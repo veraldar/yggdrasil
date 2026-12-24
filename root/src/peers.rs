@@ -76,6 +76,8 @@ pub struct Peers {
     pub look: Mutex<(String, u64)>,
     /// this root's own skin choice `{id, sha256, look}` (null = none) and revision (`data/skin.json`)
     pub skin: Mutex<(Value, u64)>,
+    /// the theme each skin keeps on this root, `{"<skin id>": "<theme id>" | null}` (`data/root.json` `skin_themes`); yggdrasil's is the world (`look`)
+    pub skin_themes: Mutex<Value>,
     /// last-known snapshot of each peer (loaded from & persisted to `data/roots/<name>.json`)
     pub snapshots: Mutex<HashMap<String, Value>>,
     /// trunk v1: root id → sha256 hex of that root's own peer token (from YGG_PEERS_FROM)
@@ -218,6 +220,7 @@ impl Peers {
             shares: Mutex::new(HashSet::new()),
             look: Mutex::new((default_theme, 0)),
             skin: Mutex::new((Value::Null, 0)),
+            skin_themes: Mutex::new(serde_json::json!({})),
             snapshots: Mutex::new(HashMap::new()),
             root_tokens: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
@@ -539,6 +542,7 @@ pub fn describe(st: &AppState) -> Value {
         "name": st.config.peers.me, "label": st.config.peers.label(&st.config.peers.me), "note": st.config.peers.note, "models": models, "profiles": profiles,
         "theme": theme, "theme_rev": theme_rev,
         "skin": skin, "skin_rev": skin_rev,
+        "skin_themes": crate::skins::current_skin_themes(st),
         "caps": crate::skins::caps(),
         "counts": crate::run_lines::main_counts(st),
         "build": build_info(),

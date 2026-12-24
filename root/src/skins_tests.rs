@@ -929,6 +929,78 @@ async fn worlds_move_under_the_yggdrasil_skin_and_each_route_keeps_the_other_in_
     assert_eq!(current_skin(&lab2).0, ygg("control"));
 }
 
+/// Rev 3.2 (ADDENDUM-20): each skin keeps its own theme on a root, beside the world. A skin PUT that names `theme` sets only that skin's
+/// entry (null = as the phone); one that does not brings back the entry it had. Switching never clears another skin's entry or the world.
+#[tokio::test]
+async fn per_skin_themes_and_the_world_survive_a_switch() {
+    let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
+    let home = state("pst-home", peers_of("home", &format!("lab={lurl}"), Some(TOKEN)));
+    let mut lp = peers_of("lab", &format!("home={hurl}"), Some(TOKEN));
+    lp.own_main = true;
+    lp.home = Some("home".into());
+    let lab = state("pst-lab", lp);
+    crate::roots::load_look(&home);
+    crate::roots::load_look(&lab);
+    serve(hl, home.clone()).await;
+    serve(ll, lab.clone()).await;
+    let get = |url: String| async move { req("GET", &url, &[], None).await.1 };
+    let a = install_dir(&hurl, &ygg_dir("pst-a", "mochi-ish")).await;
+    let b = install_dir(&hurl, &ygg_dir("pst-b", "vanta-ish")).await;
+    let put = |root: &'static str, body: Value| {
+        let url = format!("{hurl}/roots/{root}/skin");
+        async move { req("PUT", &url, &[], Some(body)).await }
+    };
+    for root in ["home", "lab"] {
+        let data = |r: &str| -> Value { serde_json::from_slice(&std::fs::read(if r == "home" { home.data_dir.join("root.json") } else { lab.data_dir.join("root.json") }).unwrap()).unwrap() };
+        let read = |r: &str| {
+            let url = if r == "home" { format!("{hurl}/root") } else { format!("{hurl}/root/lab/settings") };
+            async move { get(url).await }
+        };
+        // yggdrasil in terminus, then A in dusk, B in dawn
+        assert_eq!(put(root, json!({ "id": "yggdrasil", "theme": "terminus" })).await.0, 200);
+        let r = put(root, json!({ "id": "mochi-ish", "sha256": a, "theme": "dusk" })).await;
+        assert_eq!((r.0, r.1["skin"]["theme"].clone(), r.1["skin_themes"].clone()), (200, json!("dusk"), json!({ "mochi-ish": "dusk" })), "{:?}", r.1);
+        let r = put(root, json!({ "id": "vanta-ish", "sha256": b, "theme": "dawn" })).await;
+        assert_eq!((r.0, r.1["skin_themes"].clone()), (200, json!({ "mochi-ish": "dusk", "vanta-ish": "dawn" })), "{:?}", r.1);
+        // the world is still terminus, and A still keeps dusk: neither was touched by wearing B
+        let v = read(root).await;
+        assert_eq!((v["theme"].clone(), v["skin"]["id"].clone(), v["skin_themes"].clone()), (json!("terminus"), json!("vanta-ish"), json!({ "mochi-ish": "dusk", "vanta-ish": "dawn" })), "{root}: {v:?}");
+        // back to A with no theme in the body: it comes back in dusk (its own entry), B keeps dawn
+        let r = put(root, json!({ "id": "mochi-ish", "sha256": a })).await;
+        assert_eq!((r.0, r.1["skin"]["theme"].clone()), (200, json!("dusk")), "{:?}", r.1);
+        // yggdrasil again: its world is back, and both entries stay
+        let r = put(root, json!({ "id": null })).await;
+        assert_eq!(r.0, 200);
+        let v = read(root).await;
+        assert_eq!((v["skin"]["id"].clone(), v["skin"]["theme"].clone(), v["skin_themes"].clone()), (json!("yggdrasil"), json!("terminus"), json!({ "mochi-ish": "dusk", "vanta-ish": "dawn" })), "{root}: {v:?}");
+        // an explicit null is "as the phone" for that skin only
+        let r = put(root, json!({ "id": "mochi-ish", "sha256": a, "theme": null })).await;
+        assert_eq!((r.0, r.1["skin"]["theme"].clone(), r.1["skin_themes"].clone()), (200, Value::Null, json!({ "mochi-ish": null, "vanta-ish": "dawn" })), "{:?}", r.1);
+        // a theme the pack has not is refused on home (nothing changes); yggdrasil never gets an entry
+        assert_eq!(put(root, json!({ "id": "mochi-ish", "sha256": a, "theme": "noon" })).await.0, 400);
+        assert_eq!(put(root, json!({ "id": "yggdrasil", "theme": "aether" })).await.0, 200);
+        let v = read(root).await;
+        assert_eq!((v["theme"].clone(), v["skin_themes"].clone()), (json!("aether"), json!({ "mochi-ish": null, "vanta-ish": "dawn" })), "{root}: {v:?}");
+        // saved on that root's own computer, in root.json, with the world
+        let rj = data(root);
+        assert_eq!((rj["skin_themes"].clone(), rj["theme"].clone()), (json!({ "mochi-ish": null, "vanta-ish": "dawn" }), json!("aether")), "{rj}");
+    }
+    // home's list of roots and its cached copy of lab carry the entries too
+    let h = get(format!("{hurl}/root")).await;
+    let row = h["roots"].as_array().unwrap().iter().find(|r| r["name"] == "lab").unwrap();
+    assert_eq!(row["skin_themes"], json!({ "mochi-ish": null, "vanta-ish": "dawn" }), "{row:?}");
+    // a restart reads them back; a junk entry is dropped
+    let lab2 = state("pst-lab-restart", peers_of("lab", "", Some(TOKEN)));
+    let mut rj: Value = serde_json::from_slice(&std::fs::read(lab.data_dir.join("root.json")).unwrap()).unwrap();
+    rj["skin_themes"]["../x"] = json!("dusk");
+    rj["skin_themes"]["yggdrasil"] = json!("aether");
+    rj["skin_themes"]["bad"] = json!(7);
+    std::fs::write(lab2.data_dir.join("root.json"), serde_json::to_vec(&rj).unwrap()).unwrap();
+    crate::roots::load_look(&lab2);
+    load_choice(&lab2);
+    assert_eq!(crate::skins::current_skin_themes(&lab2), json!({ "mochi-ish": null, "vanta-ish": "dawn" }));
+}
+
 /// The built-in yggdrasil pack the app ships (`skins/yggdrasil/`, pinned by `scripts/skin-pin.sh`):
 /// it passes the host's own install checks, and `skin_builtin.rs` (THEMES, tones, pack id) is what it says.
 #[test]

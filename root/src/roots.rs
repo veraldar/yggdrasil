@@ -174,9 +174,13 @@ pub fn save_root(st: &AppState) -> Result<(), String> {
     let _g = ROOT_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let (theme, theme_rev) = st.config.peers.look.lock().unwrap().clone();
     let (skin, skin_rev) = st.config.peers.skin.lock().unwrap().clone();
+    let skin_themes = crate::skins::current_skin_themes(st);
     let mut body = json!({ "theme": theme, "rev": theme_rev, "theme_rev": theme_rev });
     if skin.is_object() {
         body["skin"] = skin;
+    }
+    if skin_themes.as_object().is_some_and(|o| !o.is_empty()) {
+        body["skin_themes"] = skin_themes;
     }
     if skin_rev > 0 {
         body["skin_rev"] = json!(skin_rev);
@@ -244,6 +248,7 @@ pub fn load_snapshots(st: &AppState) {
                 "theme_rev": snap["theme_rev"],
                 "skin": snap["skin"],
                 "skin_rev": snap["skin_rev"],
+                "skin_themes": snap["skin_themes"],
                 "caps": snap["caps"],
                 "hardware": snap["hardware"],
                 "models": snap["models"].as_array().into_iter().flatten().map(|m| if m.is_object() { m.clone() } else { json!({ "id": m }) }).collect::<Vec<_>>(),
@@ -306,6 +311,7 @@ pub fn record_peer_root(st: &AppState, name: &str, at: u64, v: &Value) {
         // skins: a brain from before them answers none of these (`caps` null = too old)
         snap["skin"] = if v["skin"]["id"].as_str().is_some_and(|i| i != crate::skins::BUILTIN) { v["skin"].clone() } else { Value::Null };
         snap["skin_rev"] = json!(v["skin_rev"].as_u64().unwrap_or(0));
+        snap["skin_themes"] = crate::skins::clean_skin_themes(&v["skin_themes"]);
         snap["caps"] = if v["caps"].is_object() { v["caps"].clone() } else { Value::Null };
         if v["hardware"].is_object() {
             snap["hardware"] = v["hardware"].clone();
@@ -424,6 +430,7 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 .unwrap_or(0);
             let pick = |key: &str| if r.get(key).is_some() { r[key].clone() } else { snap.map_or(Value::Null, |s| s[key].clone()) };
             let (skin, skin_rev, caps) = (crate::skins::skin_or_default(&pick("skin"), theme), pick("skin_rev").as_u64().unwrap_or(0), pick("caps"));
+            let skin_themes = crate::skins::clean_skin_themes(&pick("skin_themes"));
             let seen_ms = if at > 0 { at } else { snap.and_then(|s| s["seen"].as_u64()).unwrap_or(0) };
             // its last answer's build (`r`: this process's, or the one loaded from data/roots)
             let build = if r.is_object() { r["build"].clone() } else { snap.map(|s| s["build"].clone()).unwrap_or(Value::Null) };
@@ -445,7 +452,7 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 "seen": seen_ms,
                 "theme": theme,
                 "theme_rev": theme_rev,
-                "skin": skin, "skin_rev": skin_rev,
+                "skin": skin, "skin_rev": skin_rev, "skin_themes": skin_themes,
                 // what that root's brain can supply (null: older than skins)
                 "caps": if caps.is_object() { caps } else { Value::Null },
                 "os": hw["os"], "arch": hw["arch"], "cpus": hw["cpus"], "mem_gb": hw["mem_gb"],
@@ -1339,6 +1346,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             "theme_rev": theme_rev,
             "skin": skin,
             "skin_rev": skin_rev,
+            "skin_themes": crate::skins::current_skin_themes(&st),
             "caps": crate::skins::caps(),
             "hardware": desc["hardware"],
             "models": models,
@@ -1395,6 +1403,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             "theme_rev": theme_rev,
             "skin": crate::skins::skin_or_default(&v["skin"], theme),
             "skin_rev": v["skin_rev"].as_u64().unwrap_or(0),
+            "skin_themes": crate::skins::clean_skin_themes(&v["skin_themes"]),
             "caps": if v["caps"].is_object() { v["caps"].clone() } else { Value::Null },
             "hardware": v["hardware"],
             "models": models,
@@ -1418,6 +1427,7 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
         "theme_rev": snap["theme_rev"].as_u64().unwrap_or(0),
         "skin": crate::skins::skin_or_default(&snap["skin"], theme),
         "skin_rev": snap["skin_rev"].as_u64().unwrap_or(0),
+        "skin_themes": crate::skins::clean_skin_themes(&snap["skin_themes"]),
         "caps": snap["caps"],
         "hardware": if snap["hardware"].is_object() { snap["hardware"].clone() } else { json!({}) },
         "models": if snap["models"].is_array() { snap["models"].clone() } else { json!([]) },
