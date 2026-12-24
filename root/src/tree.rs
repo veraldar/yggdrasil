@@ -756,18 +756,26 @@ fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &
 }
 
 /// Phrases that say the owner ANSWERED (a subset of `credits_owner`'s: not "per the owner", which names a rule).
+/// R1224-11: not "word for word" nor "the owner said": they relay what he said, and a relay of his new order to a
+/// session whose question is open is no answer to it (12-23 #8644/#8652/#8685: six sends of his fresh words
+/// bounced; `hand_over` keeps the question and tells the child). "said yes / no / go" still answers.
 const ANSWER_CLAIMS: &[&str] = &[
     "owner's answer", "owner answer", "user's answer", "answered by the owner", "answered by the user", "the owner answered", "the user answered",
-    "owner answered", "user answered", "the owner said", "the user said", "owner replied", "user replied", "owner confirmed", "user confirmed", "word for word",
+    "owner answered", "user answered", "owner replied", "user replied", "owner confirmed", "user confirmed", "said yes", "says yes", "said no", "says no",
+    "said go", "said ok", "said okay",
 ];
 
-/// Does a send put its content on the owner's words? The listed phrases (`ANSWER_CLAIMS`), or any line that
-/// names the owner AND says he spoke or decided, in any wording (R1221-7, 12-21 #8096/#8102: "Settled from the
+/// Words that, next to the owner, say he ANSWERED or DECIDED — not that he merely spoke (R1224-11: "the owner's
+/// own words", "the owner asked", "his message" relay; they claim no answer).
+const ANSWER_WORDS: &[&str] = &["answer", "answered", "answers", "replied", "reply", "verdict", "confirmed", "approved", "decided", "call"];
+
+/// Does a send put its content on the owner's ANSWER? The listed phrases (`ANSWER_CLAIMS`), or any line that
+/// names the owner AND says he answered or decided, in any wording (R1221-7, 12-21 #8096/#8102: "Settled from the
 /// owner's own words: Mochi as the default" matched no phrase, and an old line of his "mochi seems good" was
 /// sent as the answer to a lead's open question). The refusal still needs the STATE — the target's question
 /// open, no quote of his that settles it — so a send that merely mentions the owner is left alone.
 fn claims_owner_basis(message: &str) -> bool {
-    let m = message.to_lowercase().replace('’', "'");
+    let m: String = message.to_lowercase().replace('’', "'").chars().filter(|c| !matches!(c, '"' | '“' | '”' | '«' | '»')).collect();
     if ANSWER_CLAIMS.iter().any(|w| m.contains(w)) {
         return true;
     }
@@ -778,7 +786,7 @@ fn claims_owner_basis(message: &str) -> bool {
         let words: Vec<String> = clause.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\'')).map(|x| x.replace('\'', "")).filter(|x| !x.is_empty()).collect();
         OWNER_WORDS.iter().any(|w| clause.contains(w))
             && !words.iter().any(|x| NEGATES.contains(&x.as_str()))
-            && words.iter().any(|x| SPOKE_WORDS.contains(&x.as_str()) || DECIDED.contains(&x.as_str()))
+            && words.iter().any(|x| ANSWER_WORDS.contains(&x.as_str()) || DECIDED.contains(&x.as_str()))
     })
 }
 
@@ -1119,7 +1127,9 @@ fn kept_note(st: &AppState, target: &str) -> String {
 
 /// What the child reads after a send that left its question open (eval 12-16 F3): the message is
 /// MAIN's own words, not the user's answer.
-pub(crate) const KEPT_FOR_CHILD: &str = "[brain note] Your QUESTION for the user is still open: the message above is the coordinator's own words, not the user's answer. Do not act on it as if the user had answered.";
+/// R1224-11: it may carry the user's own words now (a new order of theirs relayed while the question waits), so it
+/// no longer says "the coordinator's own words".
+pub(crate) const KEPT_FOR_CHILD: &str = "[brain note] Your QUESTION for the user is still open: the message above does not answer it (no answer the user gave to that question is in it). Act on what it asks, but do not act on it as if the user had answered your question.";
 
 /// A question that asks whether to deploy, release, ship or merge a fix (eval 12-16 F1, #7102/#7111:
 /// a fix session asked the owner to approve deploying its Broken fix — the coordinator decides

@@ -237,3 +237,51 @@ async fn r1224_10_an_exact_older_quote_of_his_goes_through() {
     assert!(no.contains(OWNER_ANSWER_REFUSED), "{no}");
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+// ── R1224-11: "word for word" relays his words; it claims no answer ───────────────────────────────
+
+/// #8685 (12-23 22:23), the 2nd send to the voice lead: his whole message, quoted, as a new order.
+const M8685_2: &str = "The owner's own words, word for word: \"I haven't really tested the duplex voice since it's been implemented, and I'm testing it now, and I have. I feel like I have some issues sometimes. How should we test that?\"\n\nSo: the storyboard question is not the priority — testing the duplex voice is. \"Sometimes\" is the key: one happy path proves nothing. Hunt the intermittent.";
+/// #8652 (12-23 10:23), the 2nd send to the humanoit lead.
+const M8652_2: &str = "The owner's own words, word for word: \"not the filme the 3d head animated state / emotions?\" — this is an instruction, not an answer to your question. They want the animated 3D head itself running the states/emotions, not the pre-rendered mp4. Report back: can the live three.js humanoit head run in the phone's browser at a usable frame rate?";
+/// The voice lead's open question (put to the owner on 12-17).
+const FACE_Q: &str = "Do you want a separate storyboard for \"the face listens to you\" (/api/artifact/voice-sense-answer.html), now that duplex is live? I suggest yes.";
+
+#[tokio::test]
+async fn r1224_11_a_relay_of_his_new_order_reaches_a_session_with_an_open_question() {
+    let st = tree_state("c1224-11");
+    let asked = now_ms() - 6 * 24 * HOUR;
+    setup(
+        &st,
+        vec![
+            owner_msg("not the filme the 3d head animated state / emotions?", now_ms() - 12 * HOUR + 60_000),
+            owner_msg("Hello. I haven't really tested the duplex voice since it's been implemented, and I'm testing it now, and I have. I feel like I have some issues sometimes. How should we test that?", now_ms() - 60_000),
+        ],
+        json!({ "status": "done", "needs": FACE_Q, "needs_at": asked, "updated": asked, "asked_at": asked + HOUR }),
+    );
+    for (name, m) in [("#8685", M8685_2), ("#8652", M8652_2)] {
+        // red before the fix: "word for word" was "the owner answered", and the open question refused it
+        assert!(owner_answer_claim_refusal(&st, "main", "kid", m).is_none(), "{name}: a relay, not an answer");
+    }
+    let out = send(&st, "main", &json!({ "id": "kid", "message": M8685_2 }));
+    assert!(out.ok && out.output.starts_with("SENT"), "{}", out.output);
+    // delivered with the note, and the question stays open, as already put
+    let s = st.sessions.lock().unwrap();
+    let last = s["kid"].messages.iter().rev().find(|m| m["info"]["role"] == "user").expect("delivered");
+    let text = message_text(last);
+    assert!(text.contains("I feel like I have some issues sometimes") && text.contains(KEPT_FOR_CHILD), "{text}");
+    assert!(!KEPT_FOR_CHILD.contains("coordinator's own words"), "his words are in it: no longer MAIN's own");
+    assert_eq!(s["kid"].info["card"]["needs"].as_str(), Some(FACE_Q), "the question stays");
+    drop(s);
+    // an explicit answer claim on words that do not answer it is still refused
+    for said in [
+        "The owner answered the open question. His own words, word for word: \"not the filme the 3d head animated state / emotions?\"",
+        "The owner's answer: \"not the filme the 3d head animated state / emotions?\"",
+        "The owner said yes to the storyboard.",
+        "Settled from the owner's own words: skip the storyboard.",
+    ] {
+        let no = owner_answer_claim_refusal(&st, "main", "kid", said).unwrap_or_else(|| panic!("refused: {said}"));
+        assert!(no.contains(OWNER_ANSWER_REFUSED), "{no}");
+    }
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
