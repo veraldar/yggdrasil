@@ -6,12 +6,10 @@
  *  trunk). The world list is the theme switch (components/world-picker.tsx, the same list a
  *  computer's settings tab shows). Tapping applies at once via next-themes — one data-theme
  *  attribute on <html>, transitions suppressed for the swap frame. */
-import { useHomeHref } from '@/lib/home-path';
 import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { LineIcon } from '@/components/line-icon';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { WorldPicker } from '@/components/world-picker';
 import { useTrunkMode } from '@/lib/auth-mode';
@@ -20,7 +18,6 @@ import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from 
 import { chosenWorld } from '@/lib/worlds';
 
 export default function SettingsPage() {
-  const homeHref = useHomeHref();
   const router = useRouter();
   // v1 (trunk mode): the account, its 2FA and the devices live on the trunk — one link there
   const trunk = useTrunkMode();
@@ -92,9 +89,6 @@ export default function SettingsPage() {
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
       <header className="oz-head justify-start gap-2.5">
-        <Link href={homeHref} className="oz-k sm">
-          <LineIcon name="back" size={13} /> back
-        </Link>
         <span className="text-[13px]">settings</span>
       </header>
 

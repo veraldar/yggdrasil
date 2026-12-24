@@ -97,7 +97,7 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
     await expect(page.getByTestId('artifacts-view')).toBeVisible();
     await assertNoOverflow360(page, 'its artifacts');
     await shot(page, '3-artifacts');
-    await page.getByTestId('artifacts-back').click();
+    await page.goBack(); // no back key: the phone's back
     await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}$`), { timeout: 15_000 });
 
     // 3. Its settings (its name → /roots/<home>/settings): pick terminus, verify saved on
@@ -174,7 +174,7 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'aether');
 
     // back returns to its page; the roots key there opens the sheet (every computer)
-    await page.getByTestId('settings-back').click();
+    await page.goBack(); // no back key: the phone's back
     await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}$`), { timeout: 15_000 });
     await page.getByTestId('roots-key').click();
     await expect(page.getByTestId('roots-sheet')).toBeVisible({ timeout: 15_000 });
@@ -305,7 +305,7 @@ test.describe('offline remote root at 360px', () => {
     await expect(art).toBeDisabled();
     await expect(page.getByTestId('artifact-grid')).toHaveCount(0);
     await assertNoOverflow360(page, 'offline artifacts');
-    await page.getByTestId('artifacts-back').click();
+    await page.goBack(); // no back key: the phone's back
     await page.waitForURL(/\/roots\/mac-studio$/, { timeout: 15_000 });
 
     await page.getByTestId('home-title').click();

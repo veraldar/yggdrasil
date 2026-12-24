@@ -203,7 +203,7 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
       })
       .toBe('terminus');
     await shot(page, 'lab-settings');
-    await page.getByTestId('settings-back').tap();
+    await page.goBack(); // no back key: the phone's back
     await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
   });
 

@@ -34,6 +34,7 @@ import { lastRead } from '@/lib/read';
 import { useNewHeader } from '@/lib/skin/header';
 import { takeListFromMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
+import { ColdSeed } from '@/components/cold-seed';
 import { MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import {
   type WorldId,
@@ -693,6 +694,8 @@ function RootHome({ rootId }: { rootId: string }) {
       data-theme={world ?? undefined}
       className="min-h-dvh bg-[var(--oz-bg)] text-[var(--oz-text)]"
     >
+      {/* cold entry: this computer's list walks back to MAIN when it is home's, else to the roots (ADDENDUM-16 c) */}
+      <ColdSeed parent={isHome ? `/session/${MAIN_SLUG}` : '/roots'} ready={!!homeName} />
       {/* the last row scrolls clear of the roots (84 px + the safe area) */}
       <main
         className="relative mx-auto flex min-h-dvh max-w-md flex-col px-3"

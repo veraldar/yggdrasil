@@ -93,7 +93,7 @@ test('home: settings → harnesses → root → add provider → program → may
   await page.locator('[data-testid="provider-row"][data-provider="zai"] button').click();
   await expect(page.getByTestId('provider-env')).toContainText("picked at install · set in omarchy's start file");
   await shot(page, 'A5-install-provider');
-  await page.getByTestId('provider-back').click();
+  await page.getByTestId('provider-close').click();
   // edit then delete (two taps)
   await page.locator('[data-testid="provider-row"][data-provider="openrouter"] button').click();
   await expect(page.getByTestId('provider-key')).toHaveAttribute('placeholder', /leave blank/);

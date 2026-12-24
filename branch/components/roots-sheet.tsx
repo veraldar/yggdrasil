@@ -513,11 +513,11 @@ export function RootsSheet({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (ask) setAsk(null);
-      else onClose();
+      else if (!page) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ask, onClose]);
+  }, [ask, onClose, page]);
 
   async function go(fn: () => Promise<void>) {
     if (busy) return;
@@ -768,7 +768,7 @@ export function RootsSheet({
                             held.current = false;
                             return;
                           }
-                          onClose();
+                          if (!page) onClose(); // the page's onClose would push home first: one forward step only
                           clearListFromMain();
                           // the one walk (addendum 14, Q): a root opens on its MAIN — walk off: its session list, as always
                           if (!walk) router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));

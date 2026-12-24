@@ -4,30 +4,13 @@
  *  header, the "<root> needs an update for this" panel, and the "may use" switch with its
  *  confirm sheet (storyboard A6/A7). */
 import { useState } from 'react';
-import Link from 'next/link';
-import { LineIcon } from '@/components/line-icon';
 import { type HarnessRow } from '@/lib/harnesses';
 import { needsUpdate } from '@/lib/root-outdated';
 
-/** header: back (to the page above) · "<what> · <root>" */
-export function SvHead({
-  href,
-  back,
-  what,
-  root,
-  testId,
-}: {
-  href: string;
-  back: string;
-  what: string;
-  root: string;
-  testId?: string;
-}) {
+/** header: "<what> · <root>" (no back key: back is the phone's back) */
+export function SvHead({ what, root }: { what: string; root: string }) {
   return (
     <header className="oz-head justify-start gap-2.5">
-      <Link href={href} className="oz-k sm" data-testid={testId || 'sv-back'}>
-        <LineIcon name="back" size={13} /> {back}
-      </Link>
       <span className="min-w-0 truncate text-[13px]">
         {what}
         <span className="text-[var(--oz-dim)]"> · {root}</span>

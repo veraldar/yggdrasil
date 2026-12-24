@@ -16,7 +16,6 @@ function RootHarness({ rootId }: { rootId: string }) {
   const enc = encodeURIComponent(rootId);
   const ident = useRootIdentity();
   const rootName = ident.label;
-  const hs = encodeURIComponent(ident.slug);
   const b = useRootBundle(rootId, { rows: true });
   const row = b.rows?.find((r) => r.name === 'root');
   const eng = b.settings?.engines?.find((e) => e.name === 'root');
@@ -27,7 +26,7 @@ function RootHarness({ rootId }: { rootId: string }) {
       data-testid="root-harness-page"
       data-root={rootId}
     >
-      <SvHead href={`/roots/${hs}/harnesses`} back="harnesses" what="root" root={rootName} />
+      <SvHead what="root" root={rootName} />
 
       <section className="oz-blk">
         <h2>root · built-in</h2>

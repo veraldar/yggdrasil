@@ -3,6 +3,7 @@ import { ThemeProvider } from 'next-themes';
 import localFont from 'next/font/local';
 import { DeviceAuth } from '@/components/device-auth';
 import { DiagBoot } from '@/components/diag-boot';
+import { ColdSeedBoot } from '@/components/cold-seed';
 import { FreshReload } from '@/components/fresh-reload';
 import { PinStateLine } from '@/components/pin-state';
 import { SkinProvider } from '@/components/skin/skin-provider';
@@ -85,6 +86,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {/* after pairing through a trunk: the app's traffic on the QR-pinned channel (lib/pinned.ts) */}
           <PinStateLine />
           <FreshReload />
+          <ColdSeedBoot />
           {/* skins: the skin this root wears (theme, words, voice, stages) — nothing when none is chosen */}
           <SkinProvider>{children}</SkinProvider>
         </ThemeProvider>

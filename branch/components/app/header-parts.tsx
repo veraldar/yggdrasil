@@ -9,6 +9,8 @@ import { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { LineIcon, type LineIconName } from '@/components/line-icon';
 import { ROOTS_PATH } from '@/lib/home-path-of';
+import { consumeOverlayMarker } from '@/lib/overlay-history';
+import { useOverlayEntry } from '@/lib/use-overlay-entry';
 
 export function RootsKey({
   joins = 0,
@@ -83,7 +85,7 @@ export type MoreEntry = {
   ariaLabel?: string;
 };
 
-/** ⋮: closed by default; a tap on it again, a tap outside (the shade), Esc or a choice closes it. The entries keep their own testids. */
+/** ⋮: closed by default; the phone's back, a tap on it again, a tap outside (the shade), Esc or a choice closes it. The entries keep their own testids. */
 export function MoreMenu({
   open,
   onOpen,
@@ -97,6 +99,8 @@ export function MoreMenu({
 }) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  // the menu owns one history entry while it is up: the phone's back closes it and the page stays (ADDENDUM-16 c)
+  useOverlayEntry(open, onClose);
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => {
@@ -139,7 +143,12 @@ export function MoreMenu({
                   aria-label={e.ariaLabel}
                   data-testid={e.testId}
                   className={e.on ? 'on' : ''}
-                  onClick={onClose}
+                  // leaves the page: it takes the menu's entry over (replace), it does not stack on it
+                  replace
+                  onClick={() => {
+                    consumeOverlayMarker();
+                    onClose();
+                  }}
                 >
                   {body}
                 </Link>

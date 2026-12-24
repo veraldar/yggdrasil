@@ -280,16 +280,6 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   page,
 }) => {
   test.setTimeout(180_000);
-  // how /settings and /artifacts open from home: where their back keys sit
-  await page.goto('/settings');
-  const backOf = async (sel: string) => {
-    await expect(page.locator(sel).first()).toBeVisible({ timeout: 20_000 });
-    return page.locator(sel).first().boundingBox();
-  };
-  const settingsBack = await backOf('header.oz-head .oz-k.sm');
-  await page.goto('/artifacts');
-  const artifactsBack = await backOf('header.oz-head .oz-k.sm');
-
   await page.goto('/home');
   await expect(page.getByTestId('roots-key')).toBeVisible({ timeout: 20_000 });
   await expect(async () => {
@@ -314,19 +304,17 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   ).toHaveCount(8);
   await expect(page.getByTestId('root-rows-block')).toBeVisible(); // settings v2: harnesses › / roles › rows
   await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
-  expect(await page.getByTestId('settings-back').boundingBox()).toEqual(settingsBack);
+  await expect(page.getByTestId('settings-back')).toHaveCount(0); // no back key (rev 2.8)
   await noOverflow(page, 'lab settings');
   await shot(page, 'a5-lab-settings');
-  await page.getByTestId('settings-back').tap();
+  await page.goBack(); // the phone's back
   await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
 
   // the artifacts key → its artifacts (as /artifacts), back → its page
   await page.getByTestId('artifacts-key').tap();
   await page.waitForURL(/\/roots\/lab\/artifacts$/, { timeout: 20_000 });
   await expect(page.getByTestId('artifacts-view')).toHaveAttribute('data-root', 'lab');
-  expect(await page.locator('header.oz-head .oz-k.sm').first().boundingBox()).toEqual(
-    artifactsBack
-  );
+  await expect(page.locator('header.oz-head .oz-k.sm[data-testid="artifacts-back"]')).toHaveCount(0); // no back key (rev 2.8)
   await page.getByRole('button', { name: /^all/ }).tap();
   const file = page.locator('[data-testid="artifact-row"][data-name="lab-notes.md"]');
   await expect(file).toBeVisible({ timeout: 20_000 });
@@ -335,8 +323,8 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   // the file is read from lab itself
   await file.tap();
   await expect(page.getByText('hello from lab')).toBeVisible({ timeout: 20_000 });
-  await page.getByRole('button', { name: 'back to list' }).tap();
-  await page.getByTestId('artifacts-back').tap();
+  await page.goBack(); // the viewer closes (one history entry)
+  await page.goBack(); // then the gallery
   await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
 
   // the roots key is on this page too: every computer, and home's row is the way back to /

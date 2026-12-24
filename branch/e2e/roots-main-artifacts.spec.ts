@@ -62,7 +62,7 @@ test('MAIN header: artifacts key, badge = home, opens artifacts, back → MAIN, 
   await key.tap();
   await page.waitForURL(/\/artifacts/, { timeout: 15_000 });
   await expect(page.getByTestId('artifacts-view')).toBeVisible();
-  await page.getByTestId('artifacts-back').tap();
+  await page.goBack(); // no back key: the phone's back
   await page.waitForURL(/\/session\/main/, { timeout: 15_000 });
   await expect(page.getByTestId('artifacts-key')).toBeVisible();
   // another session has none, closed or open
@@ -165,7 +165,7 @@ test("a session on another root: its header carries that root's artifacts key", 
   expect(served.ok(), `served from lab: ${served.status()}`).toBe(true);
   expect(await served.text()).toContain(`<h1>${names[0]}</h1>`);
   if (OUT) await page.screenshot({ path: join(OUT, 'after-8-remote-artifacts.png') });
-  await page.getByTestId('artifacts-back').tap();
+  await page.goBack(); // no back key: the phone's back
   await page.waitForURL(/\/session\/main-lab/, { timeout: 15_000 });
   await expect(page.getByTestId('artifacts-key')).toBeVisible();
 });

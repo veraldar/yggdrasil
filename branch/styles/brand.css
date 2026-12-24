@@ -969,7 +969,7 @@ html[data-ui='edge'] [data-testid='roots-title'] { font-size: 13px; font-weight:
 /* rev 2.8 (owner 12-23): every root is a square 1:1 tile, two per row, in every set (flag off too — app-wide like the header).
    The list is a grid; each <li> holds the square (aspect-ratio), the button fills it. A set only dresses the square. */
 .oz-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.oz-tiles > li { aspect-ratio: 1 / 1; min-width: 0; }
+.oz-tiles > li { aspect-ratio: 1 / 1; min-width: 0; container-type: inline-size; }
 .oz-tiles > li.oz-tiles-wait { grid-column: 1 / -1; aspect-ratio: auto; }
 .oz-row.oz-sq {
   position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; padding: 12px; overflow: hidden;
@@ -977,20 +977,21 @@ html[data-ui='edge'] [data-testid='roots-title'] { font-size: 13px; font-weight:
 }
 /* plain: the flat square — dot + state on top, the name, then os · running · skin word */
 .oz-row.oz-sq > .oz-r1 { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.oz-row.oz-sq .oz-sq-name { display: block; font-size: 17px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; max-height: 2.4em; overflow: hidden; }
+.oz-row.oz-sq .oz-sq-name { display: block; font-size: clamp(12px, 10.6cqw, 17px); font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
 .oz-row.oz-sq .oz-sq-mid { min-width: 0; }
-.oz-row.oz-sq > .oz-r2 { font-size: 11.5px; line-height: 1.35; min-height: 2.7em; overflow: hidden; }
+.oz-row.oz-sq > .oz-r2 { font-size: clamp(9.5px, 7.2cqw, 11.5px); line-height: 1.35; min-height: 2.7em; overflow: hidden; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
 /* soft tile: a rounded square, the face on top, the name, one quiet line and the state as a word chip */
 .oz-row.oz-sq[data-tile-ui='soft'] {
   align-items: center; justify-content: center; text-align: center; gap: 1px; padding: 8px 6px;
   border-radius: 24px; background: var(--oz-surface); border: 1px solid var(--oz-border); font-family: var(--oz-round);
 }
 .oz-sq[data-tile-ui='soft'] .oz-tile-face {
-  flex: none; width: 56px; height: 56px; border-radius: 50%; overflow: hidden; margin-bottom: 4px; display: flex; justify-content: center;
+  flex: none; width: 54px; height: 54px; border-radius: 50%; overflow: hidden; margin-bottom: 4px; display: flex; justify-content: center;
 }
 .oz-sq[data-tile-ui='soft'] .oz-tile-body { display: flex; flex-direction: column; align-items: center; min-width: 0; max-width: 100%; }
-.oz-sq[data-tile-ui='soft'] .oz-tile-name { font-size: 15px; font-weight: 800; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.oz-sq[data-tile-ui='soft'] .oz-tile-sub { font-size: 11px; color: var(--oz-dim); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* no word is cut (rev 2.8): the type shrinks with the tile's width and a long word wraps; the tile never grows */
+.oz-sq[data-tile-ui='soft'] .oz-tile-name { font-size: clamp(11px, 9.4cqw, 15px); line-height: 1.15; font-weight: 800; max-width: 100%; overflow-wrap: anywhere; }
+.oz-sq[data-tile-ui='soft'] .oz-tile-sub { font-size: clamp(9px, 6.9cqw, 11px); line-height: 1.2; color: var(--oz-dim); max-width: 100%; overflow-wrap: anywhere; }
 /* scoped to the tile body: a bare `.oz-chip` also is the app's own listen chip and file chips (flag-off must look as it always did) */
 .oz-tile-body > .oz-chip {
   display: inline-block; margin-top: 4px; font-size: 11px; font-weight: 700; padding: 2px 10px; border-radius: 999px;
@@ -1012,8 +1013,8 @@ html[data-ui='edge'] [data-testid='roots-title'] { font-size: 13px; font-weight:
 }
 .oz-row.oz-sq[data-tile-ui='edge'][data-tile-s='working']::before { background: var(--oz-success); }
 .oz-sq[data-tile-ui='edge'] .oz-tile-body { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.oz-sq[data-tile-ui='edge'] .oz-tile-name { font-size: 12px; letter-spacing: .16em; text-transform: uppercase; font-weight: 700; overflow-wrap: anywhere; max-height: 2.6em; overflow: hidden; }
-.oz-sq[data-tile-ui='edge'] .oz-tile-sub { font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--oz-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oz-sq[data-tile-ui='edge'] .oz-tile-name { font-size: clamp(9px, 7.5cqw, 12px); letter-spacing: .16em; text-transform: uppercase; font-weight: 700; overflow-wrap: anywhere; }
+.oz-sq[data-tile-ui='edge'] .oz-tile-sub { font-size: clamp(8px, 5.9cqw, 9.5px); letter-spacing: .08em; text-transform: uppercase; color: var(--oz-dim); overflow-wrap: anywhere; }
 .oz-sq[data-tile-ui='edge'] .oz-tile-state { font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--oz-dim); }
 .oz-sq[data-tile-ui='edge'][data-tile-s='working'] .oz-tile-state { color: var(--oz-success); }
 .oz-row.oz-sq[data-tile-ui='edge'][data-tile-s='asks']::before { background: var(--oz-active); }

@@ -2032,13 +2032,17 @@ const redInit = (mode) => {
     );
   }
 };
-// E2E_TILE_RED=wide: the root list's cells are twice as wide as tall (a tile that is not a square) → (n3) goes red
+// E2E_TILE_RED=wide|cut: the root list's cells are twice as wide as tall (a tile that is not a square) → (n3) goes red
 const TILE_RED = process.env.E2E_TILE_RED || '';
 const tileRedInit = (mode) => {
-  if (mode !== 'wide') return;
+  if (mode !== 'wide' && mode !== 'cut') return;
   addEventListener('DOMContentLoaded', () => {
     const st = document.createElement('style');
-    st.textContent = '.oz-tiles > li { aspect-ratio: 2 / 1 !important; }';
+    st.textContent =
+      mode === 'wide'
+        ? '.oz-tiles > li { aspect-ratio: 2 / 1 !important; }'
+        : // the old way a long word was dealt with: one line, clipped
+          '.oz-sq .oz-tile-name, .oz-sq .oz-sq-name, .oz-sq .oz-tile-sub, .oz-sq > .oz-r2 { white-space: nowrap !important; overflow: hidden !important; overflow-wrap: normal !important; font-size: 17px !important; }';
     document.head.appendChild(st);
   });
 };
@@ -2056,6 +2060,50 @@ const navRedInit = (mode) => {
     true
   );
 };
+
+// ── rev 2.8 (ADDENDUM-16): no back key anywhere; back is the phone's; forward steps push; overlays and cold entry own history entries ──
+//   E2E_TILE_RED=cut        the tiles' text is nowrap + clipped (the way a long name was once cut with an ellipsis)  → "(n3) no word cut" goes red
+//   E2E_SEED_RED=double     a reload counts as a cold entry too (the page seeds its parent again on every load)    → "(n2b)" goes red
+//   E2E_OVERLAY_RED=none    the overlay's history entry is never pushed (the page then leaves on back; the group aborts)  → (n2c) / the walk go red
+//   E2E_OVERLAY_RED=stay    a back never reaches the app while an overlay is up                                      → "(n2c) back … closes it" goes red
+//   E2E_HEADER_RED=back     (above) draws a back key in every header                                                → "(n1)" goes red everywhere
+const SEED_RED = process.env.E2E_SEED_RED || '';
+const OVERLAY_RED = process.env.E2E_OVERLAY_RED || '';
+const historyRedInit = ({ seedMode, overlayMode }) => {
+  if (seedMode === 'double') {
+    // every page believes it stands at the first entry
+    try { Object.defineProperty(window.navigation, 'currentEntry', { get: () => ({ index: 0 }), configurable: true }); } catch {}
+  }
+  if (overlayMode === 'stay') {
+    // the overlay's entry is made, but a back never reaches the app while ⋮ / a sheet / the viewer is up (the way a page without the hook behaves)
+    window.addEventListener('popstate', (e) => { if (document.querySelector('[data-testid="more-menu"], [data-testid="ctx-sheet"], [data-testid="head-more"], [data-testid="artifact-viewer"]')) e.stopImmediatePropagation(); }, true);
+  }
+  if (overlayMode === 'none') {
+    const push = History.prototype.pushState;
+    const guard = function (state, ...rest) {
+      if (state && state.ozOv) return undefined; // the marker entry is never made
+      return push.call(this, state, ...rest);
+    };
+    // Next's patch calls through the instance's own original (the prototype method); a hook on the prototype sees every push
+    History.prototype.pushState = guard;
+  }
+};
+/** runs in the page: everything that is, or draws, a back key (the message sender label `← main` is not one) */
+const backishIn = () => {
+  const hits = new Set();
+  const skip = (e) => e.closest('[data-testid="msg-from"], .oz-who');
+  document.querySelectorAll('[data-testid="back-key"], [data-testid="list-back"], [data-testid="roots-close"], [data-testid$="-back"], .oz-back, .oz-backkey').forEach((e) => hits.add(e));
+  document.querySelectorAll('svg').forEach((s) => { if (s.querySelector('path[d^="M13.5 8h-11"]') && !skip(s)) hits.add(s); });
+  document.querySelectorAll('a, button, [role="button"]').forEach((e) => {
+    if (skip(e)) return;
+    const al = (e.getAttribute('aria-label') || '').trim();
+    const tx = (e.textContent || '').trim();
+    if (/^(back\b|←|‹|<-)/i.test(al) || /^(back\b|←|‹|<-)/i.test(tx)) hits.add(e);
+  });
+  return [...hits].map((e) => e.tagName.toLowerCase() + '[' + (e.getAttribute('data-testid') || e.getAttribute('aria-label') || (e.textContent || '').trim().slice(0, 12)) + ']');
+};
+const backList = (p) => p.evaluate(backishIn);
+const backCount = async (p) => (await backList(p)).length;
 
 async function groupX(b) {
   const pathOf = (p) => new URL(p.url()).pathname;
@@ -2075,7 +2123,6 @@ async function groupX(b) {
   for (let i = 0; i < 40 && !want; i++) { want = await asksNow(); if (!want) await sleep(1000); }
   check('x', 'setup: a session on home asks (the brain card says so)', want >= 1, `asks ${want}`);
   const keys4 = ['head-toggle', 'ctx-key', 'search-key', 'settings-key'];
-  const BACKISH = '[data-testid="back-key"], [data-testid="list-back"], [data-testid="roots-close"], .oz-back, .oz-backkey'; // every shape a back key had (rev 2.8: none)
   const xs = async (p, ids) => {
     const out = {};
     for (const id of ids) out[id] = await p.evaluate((i) => { const e = document.querySelector(i === 'title' ? '.oz-head .oz-slug' : `[data-testid="${i}"]`); const r = e?.getBoundingClientRect(); return r && r.width > 0 ? Math.round(r.x) : null; }, id);
@@ -2091,6 +2138,7 @@ async function groupX(b) {
     await c.addInitScript(redInit, HEADER_RED);
     await c.addInitScript(navRedInit, NAV_RED);
     await c.addInitScript(tileRedInit, TILE_RED);
+    await c.addInitScript(historyRedInit, { seedMode: SEED_RED, overlayMode: OVERLAY_RED });
     // a cold phone: empty localStorage, straight onto /session/main (no root list before it) — `sessions` must open THIS root's list.
     // E2E_HOME_LOOKUP=old stands for the old lookup (localStorage only, no brain): the tree is refused to this page
     {
@@ -2125,15 +2173,58 @@ async function groupX(b) {
       const firstRow = t.filter((r) => r.y === t[0].y).length;
       chk(`(n3) ${w} px: every root is a square tile (|w−h| ≤ 1), two per row, ≥ 3 roots; home wears ${set}`, t.length >= 3 && t.every((r) => Math.abs(r.w - r.h) <= 1) && cols === 2 && firstRow === 2 && (t.find((r) => r.root === ROOT)?.ui ?? '') === set, JSON.stringify(t));
       if (w === 360) await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-roots.png`) });
+      // (n3) no word is cut: every text in a tile fits its box (scrollWidth ≤ clientWidth) and stays inside the square — as the roots are named, and with a long name put in
+      const cut = () => p.evaluate(() => {
+        const bad = [];
+        for (const r of document.querySelectorAll('[data-testid="root-row"]')) {
+          const tb = r.getBoundingClientRect();
+          for (const e of r.querySelectorAll('*')) {
+            if (![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+            const eb = e.getBoundingClientRect();
+            if (eb.width === 0) continue;
+            if (e.scrollWidth > e.clientWidth + 0.5 || eb.right > tb.right + 0.5 || eb.bottom > tb.bottom + 0.5) bad.push(`${r.dataset.root}:${(e.className || e.tagName).toString().slice(0, 24)} "${e.textContent.trim().slice(0, 18)}" sw ${e.scrollWidth} cw ${e.clientWidth}`);
+          }
+        }
+        return bad;
+      });
+      chk(`(n3) ${w} px: no word is cut in any tile (scrollWidth ≤ clientWidth, inside the square)`, (await cut()).length === 0, JSON.stringify(await cut()));
+      const longName = await p.evaluate((roots) => {
+        const out = [];
+        for (const root of roots) {
+          const r = document.querySelector(`[data-testid="root-row"][data-root="${root}"]`);
+          const nm = r?.querySelector('.oz-tile-name, .oz-sq-name');
+          if (!nm) continue;
+          out.push({ root, keep: nm.textContent });
+          nm.textContent = 'hydraziel-verylongname';
+        }
+        return out;
+      }, [ROOT, 'moss']);
+      await p.waitForTimeout(200);
+      const cut2 = await cut();
+      const sizes = await p.evaluate(() => [...document.querySelectorAll('[data-testid="root-row"]')].map((r) => { const b = r.getBoundingClientRect(); return Math.abs(b.width - b.height) <= 1; }));
+      chk(`(n3) ${w} px: a long name ("hydraziel-verylongname") on the home tile (${set}) and the plain one is not cut and no tile grows`, longName.length === 2 && sizes.every(Boolean) && cut2.length === 0, JSON.stringify({ longName: longName.map((x) => x.root), sizes, cut2 }));
+      await p.evaluate((keeps) => { for (const k of keeps) { const nm = document.querySelector(`[data-testid="root-row"][data-root="${k.root}"] :is(.oz-tile-name, .oz-sq-name)`); if (nm) nm.textContent = k.keep; } }, longName);
     }
     await p.setViewportSize({ width: 360, height: 640 });
+    // (n3, dress) the set's exact tile dress (ADDENDUM-16 b): soft = radius 24 + a 54 px face · edge = cut 16 + a 3 px edge + a two-digit running count · plain = a flat square
+    {
+      const d = await p.evaluate((root) => {
+        const r = document.querySelector(`[data-testid="root-row"][data-root="${root}"]`);
+        if (!r) return null;
+        const cs = getComputedStyle(r);
+        const face = r.querySelector('.oz-tile-face')?.getBoundingClientRect();
+        return { radius: cs.borderTopLeftRadius, clip: cs.clipPath, faceW: face ? Math.round(face.width) : null, faceH: face ? Math.round(face.height) : null, edgeW: getComputedStyle(r, '::before').width, cnt: r.querySelector('.oz-tile-count b')?.textContent.trim() ?? null };
+      }, ROOT);
+      const ok = !d ? false : set === 'soft' ? d.radius === '24px' && d.faceW === 54 && d.faceH === 54 : set === 'edge' ? /16px/.test(d.clip) && d.edgeW === '3px' && /^\d\d$/.test(d.cnt ?? '') : d.radius === '0px' && d.clip === 'none';
+      chk(`(n3, dress) the home tile wears ${set === 'soft' ? 'soft: radius 24, face 54 px' : set === 'edge' ? 'edge: cut 16, edge 3 px, a two-digit running count' : 'plain: a flat square, no radius, no cut'}`, ok, JSON.stringify(d));
+    }
     // ── MAIN
     await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
     await settle();
     chk(`MAIN wears the set (${set})`, ((await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) ?? 'plain') === set);
     const mx = await xs(p, ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key']);
     chk('MAIN header, left to right: roots · title … artifacts · sessions · ⋮', inOrder(mx, ['roots-key', 'title', 'artifacts-key', 'sessions-key-header', 'more-key']), JSON.stringify(mx));
-    chk('(n1) MAIN: no back key of any shape in the page', (await p.locator(BACKISH).count()) === 0, String(await p.locator(BACKISH).count()));
+    chk('(n1) MAIN: no back key of any shape in the page', (await backCount(p)) === 0, String(await backCount(p)));
     const vis0 = await none(keys4);
     chk('⋮ is closed by default: none of the four keys is visible, no menu', vis0.length === 0 && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify(vis0));
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-closed.png`) });
@@ -2189,7 +2280,7 @@ async function groupX(b) {
     await p.waitForTimeout(1200);
     // ── the list
     const lx = await xs(p, ['roots-key']);
-    chk('(n1) list header: the roots key, and no back key or pill of any shape (soft/edge/plain)', lx['roots-key'] != null && (await p.locator(BACKISH).count()) === 0, JSON.stringify(lx) + ' back-ish ' + (await p.locator(BACKISH).count()));
+    chk('(n1) list header: the roots key, and no back key or pill of any shape (soft/edge/plain)', lx['roots-key'] != null && (await backCount(p)) === 0, JSON.stringify(lx) + ' back-ish ' + JSON.stringify(await backList(p)));
     chk('the list has no sessions key and no ⋮', (await p.getByTestId('sessions-key-header').count()) === 0 && (await p.getByTestId('more-key').count()) === 0);
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-list.png`) });
     await p.getByTestId('roots-key').first().click();
@@ -2198,7 +2289,7 @@ async function groupX(b) {
     await p.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
     await settle();
     const sx = await xs(p, ['roots-key', 'title', 'more-key']);
-    chk('(n1) session header: roots · title … ⋮, no back key of any shape (a home session has no artifacts key, as before: ADDENDUM-15 H3)', inOrder(sx, ['roots-key', 'title', 'more-key']) && (await p.locator(BACKISH).count()) === 0 && (await p.getByTestId('artifacts-key').count()) === 0, JSON.stringify(sx) + ' back-ish ' + (await p.locator(BACKISH).count()));
+    chk('(n1) session header: roots · title … ⋮, no back key of any shape (a home session has no artifacts key, as before: ADDENDUM-15 H3)', inOrder(sx, ['roots-key', 'title', 'more-key']) && (await backCount(p)) === 0 && (await p.getByTestId('artifacts-key').count()) === 0, JSON.stringify(sx) + ' back-ish ' + JSON.stringify(await backList(p)));
     chk('a session has no sessions key', (await p.getByTestId('sessions-key-header').count()) === 0);
     const sv = await none(keys4);
     chk('a session\'s ⋮ is closed by default too', sv.length === 0 && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify(sv));
@@ -2209,6 +2300,80 @@ async function groupX(b) {
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-session.png`) });
     await p.getByTestId('roots-key').first().click();
     chk('the roots key in a session → the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
+    // (n1) the app's own pages (ADDENDUM-16 a): settings, profiles, devices, artifacts, requests, a root's settings / harnesses / roles, a session's settings — none draws a back key
+    for (const u of ['/settings', '/settings/profiles', '/devices', '/artifacts', '/requests', `/roots/${ROOT}/settings`, `/roots/${ROOT}/harnesses`, `/roots/${ROOT}/roles`, `/session/${sid}/settings`]) {
+      await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('header.oz-head', { timeout: 30000 }).catch(() => {});
+      await p.waitForTimeout(1200);
+      chk(`(n1) ${u}: a header, and no back key of any shape`, (await p.locator('header.oz-head').count()) > 0 && (await backCount(p)) === 0, pathOf(p) + ' ' + JSON.stringify(await backList(p)));
+    }
+    // (n2c) back closes what is open on top of the page and the page stays (ADDENDUM-16 c): ⋮, its sheets, the artifacts viewer — one history entry each
+    {
+      await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+      await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      await settle();
+      const nav = () => p.evaluate(() => ({ n: navigation.entries().length, i: navigation.currentEntry.index, path: location.pathname, m: window.__same ?? null }));
+      await p.evaluate(() => { window.__same = 1; });
+      const n0 = await nav();
+      await openMore(p);
+      await p.waitForTimeout(250);
+      const n1 = await nav();
+      chk('(n2c) ⋮ open takes one history entry', n1.n === n0.n + 1 && n1.i === n0.i + 1, JSON.stringify({ n0, n1 }));
+      await p.goBack();
+      const closed = await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false);
+      const n2 = await nav();
+      chk('(n2c) back with ⋮ open closes the menu and stays on the page (same URL, same document)', closed && n2.path === '/session/main' && n2.m === 1 && n2.i === n0.i, JSON.stringify({ closed, n0, n2 }));
+      // a close by its own key leaves nothing behind
+      await openMore(p);
+      await p.waitForTimeout(200);
+      await p.keyboard.press('Escape');
+      await p.getByTestId('more-menu').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+      await p.waitForTimeout(600);
+      const n3 = await nav();
+      chk('(n2c) ⋮ closed by Esc: its entry is popped with it (the walk is as before: same index)', n3.i === n0.i && n3.path === '/session/main', JSON.stringify({ n0, n3 }));
+      // ⋮ → settings leaves the page by replacing the menu's entry: one back returns to the page, menu closed
+      await clickMore(p, 'settings-key');
+      await urlIs(p, /^\/session\/main\/settings\/?$/);
+      await p.waitForTimeout(500);
+      const ns = await nav();
+      await p.goBack();
+      await urlIs(p, /^\/session\/main\/?$/);
+      await settle();
+      const nb = await nav();
+      chk('(n2c) ⋮ → settings, then back: the page again (no stale menu entry in between), menu closed', ns.i === n0.i + 1 && nb.path === '/session/main' && nb.i === n0.i && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify({ n0, ns, nb }));
+      // a ⋮ sheet: what this session knows (context), details, search
+      for (const [id, up, label] of [['ctx-key', 'ctx-sheet', 'the context sheet'], ['head-toggle', 'head-more', 'the details'], ['search-key', 'input[placeholder^="search"]', 'search']]) {
+        await clickMore(p, id);
+        const sel = up.includes('[') ? p.locator(up).first() : p.getByTestId(up);
+        const opened = await sel.waitFor({ timeout: 5000 }).then(() => true, () => false);
+        await p.waitForTimeout(250);
+        await p.goBack();
+        const gone = await sel.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false);
+        await p.waitForTimeout(300);
+        const nq = await nav();
+        chk(`(n2c) back with ${label} open closes it and stays on the page`, opened && gone && nq.path === '/session/main' && nq.m === 1 && nq.i === n0.i && (await p.getByTestId('more-menu').count()) === 0, JSON.stringify({ opened, gone, n0, nq }));
+      }
+      // the artifacts viewer
+      fs.mkdirSync(ART, { recursive: true });
+      fs.writeFileSync(path.join(ART, 'rev28-viewer.md'), '# viewer\n\nrev 2.8 overlay proof\n');
+      await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
+      await p.goto(`${APP}/artifacts`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="artifacts-view"]', { timeout: 30000 });
+      await p.evaluate(() => { window.__same = 1; });
+      await p.getByRole('button', { name: /^all( \d+)?$/ }).click();
+      const art0 = await nav();
+      await p.locator('[data-testid="artifact-row"][data-name="rev28-viewer.md"]').click({ timeout: 20000 });
+      const vOpen = await p.getByTestId('artifact-viewer').waitFor({ timeout: 10000 }).then(() => true, () => false);
+      await p.waitForTimeout(250);
+      const art1 = await nav();
+      await p.goBack();
+      const vGone = await p.getByTestId('artifact-viewer').waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false);
+      const art2 = await nav();
+      chk('(n2c) back with the artifacts viewer open closes it: the gallery stays (one entry for the viewer, none left behind)', vOpen && vGone && art1.n === art0.n + 1 && art2.path === '/artifacts' && art2.m === 1 && art2.i === art0.i && (await backCount(p)) === 0, JSON.stringify({ vOpen, vGone, art0, art1, art2 }));
+      fs.unlinkSync(path.join(ART, 'rev28-viewer.md'));
+    }
     // (n2) the phone's back walks session → list → MAIN → roots (each a real entry, none replaced)
     await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
@@ -2231,24 +2396,63 @@ async function groupX(b) {
     await settle();
     await p.getByTestId('roots-key').first().click({ timeout: 8000 }).catch(() => {});
     chk('the roots key on MAIN → the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
-    // (n2, cold) a deep link opened first: empty history. Choice: nothing is pushed under it — the phone's back leaves the page (the browser's own
-    // way out; on an installed app, out of the app). No back key to be stuck behind, and the roots key + the page's own keys still lead on.
+    // (n2, cold) a deep link opened first (empty history): the missing parents are seeded ONCE (ADDENDUM-16 c) — raw replaceState to the parent, then a push of the page —
+    // and the phone's back walks them soft (a replace into the seed, no reload): session → its list → MAIN → roots
+    {
+      const coldPage = async () => {
+        const cc = await phone(b);
+        await cc.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+        await cc.addInitScript(historyRedInit, { seedMode: SEED_RED, overlayMode: OVERLAY_RED });
+        const q = await cc.newPage();
+        await q.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
+        await q.waitForSelector('textarea', { timeout: 30000 });
+        await dismissAll(q);
+        return { cc, q };
+      };
+      const seeded = (q, v = 'seeded') => q.waitForFunction((x) => window.__ozSeed?.seed === x && window.__ozSeed?.for === location.pathname, v, { timeout: 20000 }).then(() => true, () => false);
+      const paths = (q) => q.evaluate(() => navigation.entries().map((e) => new URL(e.url).pathname.replace(/(.)\/$/, '$1')));
+      const { cc, q } = await coldPage();
+      chk('(n2, cold) a session URL opened first: its list is seeded under it', await seeded(q), await q.evaluate(() => window.__ozSeed?.seed ?? 'none'));
+      await q.evaluate(() => { window.__same = 1; });
+      const e0 = await paths(q);
+      chk('(n2, cold) …the entries are [its list, the session]: seeded once, nothing else', JSON.stringify(e0) === JSON.stringify([`/${ROOT}`, `/session/${sid}`]), JSON.stringify(e0));
+      chk('(n2, cold) the deep link has no back key to be stuck behind', (await backCount(q)) === 0 && pathOf(q) === `/session/${sid}`, pathOf(q));
+      const stepBack = async (re, next) => { await q.goBack(); const ok = await urlIs(q, re); const sd = next ? await seeded(q) : true; return ok && sd; };
+      const toList = await stepBack(new RegExp(`^/${ROOT}/?$`), true);
+      const e1 = await paths(q);
+      const toMain = await stepBack(/^\/session\/main\/?$/, true);
+      const toRoots = await stepBack(/^\/roots\/?$/, false);
+      const e2 = await paths(q);
+      chk('(n2, cold) goBack ×3 walks session → its list → MAIN → the root list', toList && toMain && toRoots, `${toList} ${toMain} ${toRoots} ${pathOf(q)} entries ${JSON.stringify(e0)} → ${JSON.stringify(e1)} → ${JSON.stringify(e2)}`);
+      chk('(n2, cold) …every step a soft replace into the seed: the page was never reloaded (its own script state lives)', (await q.evaluate(() => window.__same ?? null)) === 1);
+      await q.getByTestId('roots-key').count();
+      await cc.close();
+    }
+    // (n2b) a reload does not seed again: reload a session URL twice, then goBack ×3 lands on the root list, not twice on the list
     {
       const cc = await phone(b);
       await cc.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+      await cc.addInitScript(historyRedInit, { seedMode: SEED_RED, overlayMode: OVERLAY_RED });
       const q = await cc.newPage();
       await q.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
       await q.waitForSelector('textarea', { timeout: 30000 });
-      await dismissAll(q);
-      await q.waitForTimeout(1200);
-      const back = await q.goBack();
-      const left = !new URL(q.url()).pathname.startsWith('/session/');
-      chk('(n2, cold) a deep link opened first has no back key of any shape, and the phone\'s back leaves the page — nothing of the app is under it (no synthetic parent entry)', left && (await Promise.resolve(back)) === null, `after back: ${q.url().slice(0, 40)}`);
-      await q.goForward();
-      await q.waitForSelector('textarea', { timeout: 30000 }).catch(() => {});
-      chk('(n2, cold) the deep link has no back key to be stuck behind', (await q.locator(BACKISH).count()) === 0 && new URL(q.url()).pathname === `/session/${sid}`, new URL(q.url()).pathname);
-      await q.getByTestId('roots-key').first().click({ timeout: 8000 }).catch(() => {});
-      chk('(n2, cold) …and the roots key still leads on from it', await urlIs(q, /^\/roots\/?$/), new URL(q.url()).pathname);
+      await q.waitForFunction(() => window.__ozSeed?.seed === 'seeded', null, { timeout: 20000 }).catch(() => {});
+      for (let i = 0; i < 2; i++) {
+        await q.reload({ waitUntil: 'domcontentloaded' });
+        await q.waitForSelector('textarea', { timeout: 30000 });
+        await q.waitForFunction(() => !!window.__ozSeed, null, { timeout: 20000 }).catch(() => {});
+        await q.waitForTimeout(800);
+      }
+      const ent = await q.evaluate(() => navigation.entries().length);
+      const seedAfter = await q.evaluate(() => window.__ozSeed?.seed ?? 'none');
+      const walk = [];
+      for (let i = 0; i < 3; i++) {
+        await q.goBack().catch(() => {});
+        await q.waitForTimeout(1500);
+        walk.push(new URL(q.url()).pathname.replace(/(.)\/$/, '$1'));
+      }
+      chk('(n2b) a session URL reloaded twice still has the two entries it was seeded with (a reload seeds nothing)', ent === 2 && seedAfter === 'warm', `entries ${ent} seed ${seedAfter}`);
+      chk('(n2b) …and goBack ×3 ends on the root list, not twice on the list', walk[0] === `/${ROOT}` && walk[1] === '/session/main' && walk[2] === '/roots', JSON.stringify(walk));
       await cc.close();
     }
     await c.close();
@@ -2270,7 +2474,7 @@ async function groupX(b) {
 // Test-side red flags: E2E_BAND_PAD=40 (the band widened past the header box → the band-is-the-box arm fails),
 //   E2E_HEADER_RED=outside (a session key drawn outside ⋮ → (3) fails; same flag as group x),
 //   E2E_FLAGOFF_RED=chip (the old bare `.oz-chip` rule back in the candidate → the pixel arm fails where the app's own chips are: MAIN's listen chip, the transcript's file chip),
-//   E2E_FLAGOFF_RED=content (a 40×6 px mark under the header in the candidate only → (1) fails: the pixel arm has teeth).
+//   E2E_FLAGOFF_RED=content (a 40×6 px mark at the foot of the page, outside every allowed box (header, ⋮, tile list), in the candidate only → (1) fails: the pixel arm has teeth).
 const BAND_PAD = Number(process.env.E2E_BAND_PAD || 0);
 const FLAGOFF_RED = process.env.E2E_FLAGOFF_RED || '';
 async function groupY(b) {
@@ -2367,7 +2571,7 @@ async function groupY(b) {
       if (FLAGOFF_RED === 'chip')
         await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = ".oz-chip{display:inline-block;margin-top:6px;font-size:11.5px;font-weight:700;padding:2px 10px;border-radius:999px;background:color-mix(in srgb,var(--oz-dim) 12%,transparent);color:var(--oz-dim)}"; document.head.appendChild(st); }));
       if (FLAGOFF_RED === 'content')
-        await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:150px;top:330px;width:40px;height:6px;background:#f0f;z-index:99999;pointer-events:none'; document.body.appendChild(d); }));
+        await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:150px;top:606px;width:40px;height:6px;background:#f0f;z-index:99999;pointer-events:none'; document.body.appendChild(d); }));
     }
     // the flag-off paths of the candidate: `?skin=off` on the URL, or the device key oz-skin=off (the branch point has neither: it never had skins)
     if (!base && via?.key) await c.addInitScript((k) => localStorage.setItem('oz-skin', k), via.key);
@@ -2408,7 +2612,7 @@ async function groupY(b) {
       question: /QUESTION/.test(document.body.innerText),
       text: document.body.innerText,
     }));
-    return { c, p, png, hdr, fresh, keys, pop, reg, backish: await p.locator('[data-testid="back-key"], [data-testid="list-back"], [data-testid="roots-close"], .oz-back, .oz-backkey').count(), text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen, flat };
+    return { c, p, png, hdr, fresh, keys, pop, reg, backish: await p.evaluate(backishIn), text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen, flat };
   };
   /** pixels that differ outside the bands (rects), as a fraction of the pixels outside */
   const pixOutside = (a, bb, rects) => {
@@ -2435,6 +2639,8 @@ async function groupY(b) {
     { name: 'a session', url: `/session/${sid}`, ready: 'textarea', keys: { has: ['roots-key', 'more-key'], not: ['back-key', 'list-back', 'sessions-key-header', 'artifacts-key'], order: ['roots-key', 'title', 'more-key'], more: true } },
     { name: 'a session with messages', url: '/session/pop-transcript?id=ses_poptranscript', ready: 'textarea', populated: (q) => q.code >= 1 && q.img >= 1 && q.file >= 1, keys: { has: ['roots-key', 'more-key'], not: ['back-key', 'list-back', 'sessions-key-header', 'artifacts-key'], order: ['roots-key', 'title', 'more-key'], more: true } },
     { name: 'artifacts', url: '/artifacts', ready: 'header.oz-head', keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
+    // (/settings is left out on purpose: it prints the build's own version line, which differs between the two builds by definition)
+    { name: 'devices', url: '/devices', ready: 'header.oz-head', keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
     { name: 'session settings', url: '/session/main/settings', ready: 'header.oz-head', volatile: /reachable \d+\s?ms/, keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
   ];
   try {
@@ -2466,7 +2672,7 @@ async function groupY(b) {
       chk('pixels outside the header band equal the branch point', px.frac === 0, `${px.n} of ${px.outside} differ (${(px.frac * 100).toFixed(3)} %), band ${JSON.stringify(bands)}${' · cand wears ' + JSON.stringify(cand.wear)}${holes.length ? ' (the last ' + holes.length + ' are live latency readouts, not the header)' : ''}${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') + '…' : ''}`);
       chk('the text outside the header equals the branch point', base.text === cand.text, base.text === cand.text ? '' : (() => { const A = base.text.split('\n'), B = cand.text.split('\n'); const i = A.findIndex((l, k) => l !== B[k]); return `line ${i}: ${JSON.stringify(A[i])} vs ${JSON.stringify(B[i])}`; })());
       chk('no stage, <html> carries no skin style and the branch point\'s attributes', !cand.flat.stage && !/--oz-bg/.test(cand.flat.htmlStyle) && base.flat.htmlAttrs === cand.flat.htmlAttrs, JSON.stringify({ base: base.flat.htmlAttrs, cand: cand.flat }));
-      chk('(n1) no back key of any shape on the page (back-key, list-back, roots-close, .oz-back, .oz-backkey), flag off', cand.backish === 0, String(cand.backish));
+      chk('(n1) no back key of any shape on the page (back-key, list-back, roots-close, .oz-back, .oz-backkey), flag off', cand.backish.length === 0, JSON.stringify(cand.backish));
       if (spec.name === 'root list') {
         // (n3) flag off too: every root a square tile (|w−h| ≤ 1), two per row, at 320 / 360 / 412 px
         for (const w of [320, 360, 412]) {

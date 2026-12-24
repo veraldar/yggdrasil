@@ -152,7 +152,9 @@ import {
 } from '@/lib/voice-token';
 import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
-import { homePathOf } from '@/lib/home-path-of';
+import { homePathOf, ROOTS_PATH } from '@/lib/home-path-of';
+import { ColdSeed } from '@/components/cold-seed';
+import { useOverlayEntry } from '@/lib/use-overlay-entry';
 import { clearListFromMain } from '@/lib/skin/nav';
 import {
   type WorldId,
@@ -1116,6 +1118,10 @@ export default function SessionView({
   const newHead = useNewHeader();
   const hk = headKeys(skinMain ? 'main' : 'session');
   const [moreOpen, setMoreOpen] = useState(false);
+  // details, search and the context sheet are overlays too: the phone's back closes the one on top (ADDENDUM-16 c)
+  useOverlayEntry(headOpen, () => setHeadOpen(false));
+  useOverlayEntry(searchOpen, () => setSearchOpen(false));
+  useOverlayEntry(ctxOpen, () => setCtxOpen(false));
   const asks = useRootAsks(sessionRoot, newHead && skinMain);
   const asksN = asks ?? skinSnap?.counts.needs ?? 0;
   // the skin this page wears is its root's: home's for MAIN and home's sessions; before the tree has
@@ -4326,6 +4332,11 @@ export default function SessionView({
       data-recede={receded ? '1' : undefined}
     >
       {/* skins (spec §5 `main`): the full page behind the UI, only on MAIN's page and only while it is ready */}
+      {/* cold entry: MAIN walks back to the roots, a session to its list (ADDENDUM-16 c) */}
+      <ColdSeed
+        parent={isMainSlug(slug) || skinMain ? ROOTS_PATH : listHref}
+        ready={skinMain || (!!me?.card?.root && !!homeRoot)}
+      />
       {worn && skinMain && <SkinMainLayer worn={worn} covered={ctxOpen} />}
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}

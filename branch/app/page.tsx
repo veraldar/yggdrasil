@@ -22,6 +22,7 @@ import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
 import { useNewHeader } from '@/lib/skin/header';
 import { slugify } from '@/lib/slug';
+import { ColdSeed } from '@/components/cold-seed';
 import { DOOR_KEY, MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import { VOICE_TEST_SLUG, voiceTestOn } from '@/lib/voice-test';
 import { cacheTreeThemes, cachedRootTheme, chosenWorld } from '@/lib/worlds';
@@ -814,6 +815,8 @@ export default function SessionsPage() {
 
   return (
     <>
+      {/* cold entry: the list walks back to MAIN (ADDENDUM-16 c) */}
+      <ColdSeed parent={pathname === '/' ? null : `/session/${MAIN_SLUG}`} />
       {/* the last row scrolls clear of the roots (84 px + the safe area) */}
       <main
         className="relative mx-auto flex min-h-dvh max-w-md flex-col px-3"

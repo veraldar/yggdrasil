@@ -17,7 +17,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { LineIcon } from '@/components/line-icon';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
 import { useSkinScope } from '@/components/skin/skin-provider';
@@ -348,11 +347,8 @@ function RootSettings({ rootId }: { rootId: string }) {
       data-root-theme={world ?? undefined}
       data-reachable={reachable ? 'on' : 'off'}
     >
-      {/* the /settings header: back (to this computer's page) · settings · whose */}
+      {/* the /settings header: settings · whose (no back key: back is the phone's back) */}
       <header className="oz-head justify-start gap-2.5">
-        <Link href={`/roots/${hs}`} className="oz-k sm" data-testid="settings-back">
-          <LineIcon name="back" size={13} /> back
-        </Link>
         <span className="min-w-0 truncate text-[13px]">
           settings<span className="text-[var(--oz-dim)]"> · {rootName}</span>
         </span>

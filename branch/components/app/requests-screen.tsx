@@ -135,17 +135,7 @@ export function RequestsScreen() {
       data-testid="requests-view"
     >
       <header className="oz-head">
-        <Link
-          href="/"
-          className="flex min-w-0 items-center gap-2.5"
-          aria-label="back to sessions"
-          data-testid="requests-back"
-        >
-          <span className="oz-k sm">
-            <LineIcon name="back" size={13} />
-          </span>
-          <h1 className="truncate text-[13px]">requests</h1>
-        </Link>
+        <h1 className="min-w-0 truncate text-[13px]">requests</h1>
         <button
           onClick={() => void load()}
           aria-label="refresh requests"
