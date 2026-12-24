@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.0.0 (rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -276,13 +276,13 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     - **A session:** roots · title … artifacts · ⋮. No `sessions` (the phone's back already goes to the list).
     - **`roots`** is the trunk drawing, first on the left of every header, and opens the root list (on the plain session list it moves from the right to the left).
     - **The root list's header** has `roots`, the title and, after `roots`, a **gear key** (icon only, accessible name "app settings") in every set; it opens the app's settings
-      (`/settings`). The home list's title stays a way in as well. No back key there either; the page wears the home root's set and theme.
+      (`/settings`). The gear is the **only** way into `/settings`: **no page title is a link.** No back key there either; the page wears the home root's set and theme.
     - **`artifacts`** stays in the row, on MAIN and on a session that has one.
     - **⋮ opens the session bar (icon keys, drawn by the set)**, closed by default and on every page load. The bar is a second row right under the header, part of the
       header block and in the flow (it pushes the page down by its own height and covers nothing), only on pages that have ⋮ (MAIN and a session, never a list). It holds
       **four icon-only keys, no text, label or tooltip on screen** (each has an accessible name), the same four in the same order in every set: show details (the full log
-      and the session card), what this session knows (context), search the transcript, session settings. ⋮ shows as on while the bar is open. It closes on ⋮ again, on any
-      bar key (the key opens its thing and the bar folds) and on the phone's back (opening the bar pushes one history entry). Tapping the title still opens settings. There
+      and the session card), what this session knows (context), search the transcript, session settings (on MAIN this is the root's settings with the look block on top). ⋮ shows as on while the bar is open. It closes on ⋮ again, on any
+      bar key (the key opens its thing and the bar folds) and on the phone's back (opening the bar pushes one history entry). A page's title is plain text, not a key. There
       is no dropdown or list of text rows. **The set draws the bar** — plain square line keys under ⋮ with a rule below, soft round keys on a tinted pill tray, edge four
       equal cut-corner keys across the width with a 3 px edge — but never changes what the keys do. "Different per skin" means exactly this: the skin's `ui` set picks the
       bar's look; a pack never ships CSS or script for the app's pages, and a new look is an app release (§6).
@@ -300,8 +300,10 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
   themes or looks as chips. The skin worn on this root is tagged and its chip is on (a stored theme the skin does not have shows the skin's `default` on, §6). **A chip tap
   wears that skin with that theme or look on this root at once** — no confirm, no reload — and the root list then shows that root's tile in its new skin and theme (and, if
   the root is the home root, the whole root-list page takes the new skin). `yggdrasil`'s row carries the eight worlds as its theme chips: a root's world *is* its
-  theme chip on its look. Below the block: today's model and host settings. The page wears that root's UI set and theme. It is reached from three places: the settings
-  key of MAIN's session bar, the "look · per root" row of the app settings, and the root list's title.
+  theme chip on its look. Below the block: today's model and host settings. The page wears that root's UI set and theme. It is reached from two places only: the settings
+  key of MAIN's session bar (⋮, then key 4 — the root's settings with the look block on top) and the "look · per root" row of the app settings. MAIN's own session settings
+  are reached by a **"MAIN's session ›"** row on the root's settings page, below "set a model". The two settings pages (the app's and a root's) have a header of the
+  `roots` key and a title, with no back key and no ⋮.
 - **App settings** (`/settings`) is reached by the gear key of the root-list header. Its first block is **look · per root**: one row per root (a swatch of its theme, its
   name, `skin · theme`) that opens that root's look page. **Picking a look is per root**; the old app-wide world picker is gone from the app settings. Then today's rows
   (account and devices, harnesses, agents, voice tests, walk-through, about). The page wears the home root's set and theme.
