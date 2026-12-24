@@ -156,7 +156,7 @@ def test_aggregate_and_table():
 
 
 def test_two_replies_that_open_alike_are_told_apart():
-    case = {"replies": [{"text": "Understood: no separate storyboard, that question is closed."}, {"text": "Understood. I will go on with that instead."}]}
-    tts = [{"t": 1, "text": "Understood: no separate storyboard, that question is closed."}, {"t": 9, "text": "Understood."}, {"t": 10, "text": "I will go on with that instead."}]
+    case = {"replies": [{"text": "Understood: the harbour survey is closed, nothing is left to check."}, {"text": "Understood. I will go on with that instead."}]}
+    tts = [{"t": 1, "text": "Understood: the harbour survey is closed, nothing is left to check."}, {"t": 9, "text": "Understood."}, {"t": 10, "text": "I will go on with that instead."}]
     assert rs.tts_assign(case, tts) == [0, 1]
     assert rs.tts_assign(case, tts[:1]) == [0, None]  # the second never reached the voice

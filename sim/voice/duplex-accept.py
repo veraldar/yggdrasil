@@ -813,11 +813,36 @@ def load_cases(d, only=None):
     return cs
 
 
+def choose_speech(which):
+    """the box's own CPU speech (faster-whisper-small + Kokoro on :8000: slow, 8–25 s per recognition) or the live line's: the Mac's STT/TTS
+    (Qwen3-ASR + Kokoro-MLX, ~1 s) — what the owner really has. The replay runs only when the live line is quiet, so sharing it is safe.
+    auto = the Mac when it answers /health. Returns a one-line description; sets the env stack.py reads."""
+    import urllib.request as ur
+    env = stackmod.env_file("~/.cache/root-sim/preview-agent.env")
+    url, model = env.get("SPEACHES_URL"), env.get("STT_MODEL")
+    mac_ok = False
+    if which in ("auto", "mac") and url and model:
+        try:
+            with ur.urlopen(url.rsplit("/v1", 1)[0] + "/health", timeout=3) as r:
+                mac_ok = r.status == 200
+        except Exception:  # noqa: BLE001
+            mac_ok = False
+    if which == "mac" and not mac_ok:
+        raise RigError(f"--speech mac: {url} does not answer")
+    if mac_ok:
+        os.environ["VSIM_SPEACHES_URL"], os.environ["VSIM_STT_MODEL"] = url, model
+        os.environ.pop("VSIM_TTS_PCM_DOOR", None)
+        return f"the Mac's: STT {model} @ {url}"
+    return f"this box's CPU speech: STT {os.environ.get('VSIM_STT_MODEL')} @ {os.environ.get('VSIM_SPEACHES_URL')} (slow: timings are the box's)"
+
+
 def run_replay(a):
     cases = load_cases(a.cases, a.only.split(",") if a.only else None)
     if not cases:
         raise RigError(f"no cases in {a.cases} (python3 sim/voice/replay_extract.py writes them)")
-    modes = ["classic", "new"] if a.conv == "both" else [a.conv]
+    modes = ["classic", "new"] if a.conv in (None, "both") else [a.conv]
+    sp = choose_speech(a.speech)
+    log(f"replay speech: {sp}")
     if a.fault == "early0":
         os.environ["VSIM_EARLY_SPEECH"] = "0"  # the agent's EARLY_SPEECH off: a deliberate fault — `new` must lose its early start
     os.makedirs(a.out, exist_ok=True)
@@ -893,7 +918,7 @@ def replay_summary(results, cases, modes, a, rig_err):
                 if x[key] != y[key]:
                     diffs.append({"case": c["id"], "score": key, modes[0]: x[key], modes[1]: y[key]})
     md = ["# duplex replay (R5) — " + ", ".join(modes), "",
-          f"{len(cases)} cases × {a.runs} run(s) · fault: {a.fault} · built {time.strftime('%Y-%m-%d %H:%M')}", "",
+          f"{len(cases)} cases × {a.runs} run(s) · fault: {a.fault} · speech: {os.environ.get('VSIM_STT_MODEL')} @ {os.environ.get('VSIM_SPEACHES_URL')} · built {time.strftime('%Y-%m-%d %H:%M')}", "",
           "Timings and WER are medians over the runs; the counts are sums over the runs.", "", RS.table(agg, cases, tuple(modes)), ""]
     if diffs:
         md += ["## scores that differ " + " vs ".join(modes), ""] + [f"- {d['case']} · {d['score']}: {modes[0]} {d[modes[0]]} → {modes[1]} {d[modes[1]]}" for d in diffs] + [""]
@@ -905,7 +930,7 @@ def replay_summary(results, cases, modes, a, rig_err):
     if rig_err:
         md += [f"**rig error**: {rig_err}", ""]
     open(os.path.join(a.out, "replay-summary.md"), "w").write("\n".join(md))
-    json.dump({"modes": modes, "runs": a.runs, "fault": a.fault, "agg": {f"{k[0]}|{k[1]}": v for k, v in agg.items()}, "diffs": diffs, "invalid_plays": invalid, "rig_error": rig_err},
+    json.dump({"modes": modes, "runs": a.runs, "fault": a.fault, "speech": os.environ.get("VSIM_SPEACHES_URL"), "agg": {f"{k[0]}|{k[1]}": v for k, v in agg.items()}, "diffs": diffs, "invalid_plays": invalid, "rig_error": rig_err},
               open(os.path.join(a.out, "replay-summary.json"), "w"), indent=1)
     print("\n".join(md))
     return {"agg": agg, "diffs": diffs}
@@ -919,13 +944,14 @@ def main():
     ap.add_argument("--name", default="dxacc")
     ap.add_argument("--nap", type=float, default=20.0, help="seconds the model takes to answer the slow turn")
     ap.add_argument("--out", default=os.path.expanduser(f"~/.cache/rs-accept/runs/dx-{time.strftime('%Y%m%d-%H%M%S')}"))
-    ap.add_argument("--conv", choices=["classic", "new"], default="classic",
-                    help="the A/B chip on the hands-free dock: classic = today (R4 early speech is then RED by design), new = the new rules")
+    ap.add_argument("--conv", choices=["classic", "new", "both"], default=None,
+                    help="the A/B chip on the hands-free dock: classic = today (R4 early speech is then RED by design), new = the new rules; "
+                         "R1–R4 default classic; R5 (--cases) default both = the replay plays every case in each mode")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--cases", help="R5: a directory of replay cases (sim/voice/replay_extract.py) — runs the replay instead of R1–R4")
-    ap.add_argument("--conv", choices=["classic", "new", "both"], default="both", help="R5: the conversation rules the phone chooses")
     ap.add_argument("--only", help="R5: comma-separated case id prefixes (c01,c05)")
     ap.add_argument("--fault", choices=["none", "early0"], default="none", help="R5: a deliberate fault — early0 = the agent's EARLY_SPEECH off")
+    ap.add_argument("--speech", choices=["auto", "mac", "box"], default="auto", help="R5: whose STT/TTS the agent and the app use (auto = the Mac's when it answers)")
     ap.add_argument("--quiet-min", type=float, default=10.0, help="R5: minutes the live voice line must have been quiet")
     ap.add_argument("--quiet-wait-min", type=float, default=180.0)
     ap.add_argument("--no-quiet", action="store_true", help="R5: skip the live-line check (a rig with its own speech server only)")
