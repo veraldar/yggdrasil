@@ -174,3 +174,33 @@ fn r1224_6_an_owners_call_is_asked_by_its_id_or_a_question_with_half_its_words()
     assert_eq!(how_closed(&st, &call), ("closed".into(), "asked".into()));
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+#[test]
+fn r1224_7_owed_and_answered_use_the_same_rule() {
+    let st = tree_state("c1224-7");
+    let (call, wifi) = route_door(&st, "msg_8600");
+    // owed: red before the fix — #8600's strewn words took R1223-21 off the owed list, so no nudge fired
+    let owed: Vec<String> = crate::ledger::owed_in_turn(&st, "main", "msg_8600", R8600).into_iter().map(|i| i.id).collect();
+    assert!(owed.contains(&call), "#8600 still owes R1223-21: {owed:?}");
+    let asked = "One call is yours: when you already said yes to new work, does its deploy need a second yes from you?";
+    let owed: Vec<String> = crate::ledger::owed_in_turn(&st, "main", "msg_8600", asked).into_iter().map(|i| i.id).collect();
+    assert!(!owed.contains(&call), "asked in this turn: {owed:?}");
+    // both put to the owner
+    crate::ledger::turn_ended(&st, "main", "msg_8600", &format!("{asked} And the Wi-Fi dropped on a DFS switch: move omarchy to Ethernet, or the router to channels 36–48?"));
+    assert_eq!(how_closed(&st, &call), ("closed".into(), "asked".into()));
+    assert_eq!(how_closed(&st, &wifi), ("closed".into(), "asked".into()));
+    // answered: red before the fix — "yes … deploy … new work" from him closed R1223-21 as answered
+    let not_it = "yes, deploy the skins merge tonight; the new work on thor can wait";
+    assert!(!crate::ledger::answers_call_for_test(not_it, &call, R1223_21));
+    crate::ledger::owner_said(&st, "main", not_it);
+    assert_eq!(how_closed(&st, &call), ("closed".into(), "asked".into()), "his yes to another thing answers nothing");
+    // words of the call strewn over two sentences answer nothing either
+    assert!(!crate::ledger::answers_call_for_test("I already sent it. The second run is fine.", &call, R1223_21));
+    // his answer in its own words, or by id, does
+    assert!(crate::ledger::answers_call_for_test("no second yes for a deploy of work i already said yes to, ship it", &call, R1223_21));
+    assert!(crate::ledger::answers_call_for_test(&format!("{call}: ship on the build go"), &call, R1223_21));
+    // an answer names ONE option: three of the Wi-Fi call's nine words (R1223-17's real answer) still answer it
+    crate::ledger::owner_said(&st, "main", "move omarchy to ethernet, i plugged the cable");
+    assert_eq!(how_closed(&st, &wifi), ("closed".into(), "answered".into()));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}

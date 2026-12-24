@@ -915,18 +915,17 @@ pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
 
 /// R1223-17: the owner's own turn at the door (not a session's, a script's or another root's). An
 /// Owner's call that was put to the owner closes as answered when the owner's words name its id or
-/// carry enough of its words (`shares_words`, the same rule that says MAIN asked it). Before, an
+/// carry enough of its words in one sentence (`answers_call`, R1224-7: the rule that says MAIN asked it). Before, an
 /// asked call stayed "put to the owner" for ever, and the roll-up listed it as waiting.
 pub fn owner_said(st: &AppState, door: &str, text: &str) {
     if text.trim().is_empty() {
         return;
     }
     let now = now_ms();
-    let have: HashSet<String> = tokens(text).into_iter().collect();
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| i.kind == "Owner's call" && i.closed_by.as_ref().is_some_and(|c| c.how == "asked")) {
-            if mentions_id(text, &i.id) || shares_words_loose(&have, &i.text) {
+            if answers_call(text, &i.id, &i.text) {
                 i.closed_by = Some(ClosedBy { how: "answered".into(), reason: Some(format!("the owner: {}", clip(text.trim(), 80))), at: now, ..Default::default() });
                 any = true;
             }
@@ -966,14 +965,6 @@ fn shares_words(have: &HashSet<String>, text: &str) -> bool {
     hit >= 2 && hit >= words.len().min(3) && hit * 2 >= words.len()
 }
 
-/// The match before R1224-6 (two content words and a third of them, anywhere), still used by `owner_said`
-/// and `owed_in_turn`.
-fn shares_words_loose(have: &HashSet<String>, text: &str) -> bool {
-    let words = content_words(text);
-    let hit = words.iter().filter(|w| have.contains(*w)).count();
-    hit >= 2 && hit as f64 >= words.len() as f64 / 3.0
-}
-
 /// The sentences of `text`, each with whether it ends in `?` (a `.` ends a sentence only before a space or the
 /// end: "z.ai" is one word).
 fn sentences(text: &str) -> Vec<(String, bool)> {
@@ -1001,6 +992,26 @@ fn sentences(text: &str) -> Vec<(String, bool)> {
 /// in `?` carries the call's words (`shares_words`). Words strewn over a reply that asks nothing are no ask.
 fn asks_call(reply: &str, id: &str, text: &str) -> bool {
     mentions_id(reply, id) || sentences(reply).iter().any(|(q, ask)| *ask && shares_words(&tokens(q).into_iter().collect(), text))
+}
+
+/// R1224-7: do the owner's words ANSWER the Owner's call `id` / `text`? The same rule as `asks_call` — its id,
+/// or one sentence that carries the call's own words (`GENERIC` ones count for nothing) — but an answer
+/// names ONE of the options the call offered ("move omarchy to Ethernet" for "…move omarchy to Ethernet, or
+/// the router's 5 GHz to channels 36–48?"), so a third of the call's words do, three at least (all when it
+/// has fewer), and it needs no `?`. "yes … deploy … new work" answers nothing.
+fn answers_call(said: &str, id: &str, text: &str) -> bool {
+    let words: Vec<String> = content_words(text).into_iter().filter(|w| !GENERIC.contains(&w.as_str())).collect();
+    mentions_id(said, id)
+        || sentences(said).iter().any(|(s, _)| {
+            let have: HashSet<String> = tokens(s).into_iter().collect();
+            let hit = words.iter().filter(|w| have.contains(*w)).count();
+            hit >= 2 && hit >= words.len().min(3) && hit * 3 >= words.len()
+        })
+}
+
+#[cfg(test)]
+pub fn answers_call_for_test(said: &str, id: &str, text: &str) -> bool {
+    answers_call(said, id, text)
 }
 
 #[cfg(test)]
@@ -1163,7 +1174,7 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
         d.items
             .iter()
             .filter(|i| (i.is_open() || i.tell_check) && !i.is_alert() && i.turn.as_deref() == Some(turn_id))
-            .filter(|i| i.kind != "Owner's call" || !(mentions_id(said, &i.id) || shares_words_loose(&have, &i.text)))
+            .filter(|i| i.kind != "Owner's call" || !asks_call(said, &i.id, &i.text))
             // R1223-9: a tell-the-owner item is owed until the turn's text says it
             .filter(|i| !i.asks_tell() || !tells(&have, &i.tell_words()))
             .cloned()
