@@ -24,7 +24,7 @@ import { STALL_MS, ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
-import { listCard, pickListed, plainPreview } from '@/lib/session-list-pick';
+import { LIST_MAX, pickListed, plainPreview } from '@/lib/session-list-pick';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
 import { idem } from '@/lib/idem';
@@ -70,6 +70,7 @@ type BrainSession = {
   card?: unknown;
   archived?: unknown;
   harness?: unknown;
+  runs?: unknown;
 };
 
 /** root-coord tree fields off a brain session info — absent on opencode */
@@ -99,8 +100,7 @@ function treeFields(s: {
   };
 }
 
-/** a list row from the brain's session info alone: no transcript read (an older session, or one
- *  whose transcript failed) */
+/** a list row from the brain's session info alone: its transcript could not be read */
 function plainRow(s: BrainSession, preview: string) {
   const rs = runState(s.state, isRunLive(s.id), false, 0, STALL_MS);
   return {
@@ -140,11 +140,12 @@ export async function GET() {
     if (cached) return NextResponse.json(cached);
     const gen = cacheGen();
     const sessions = (await ocFetch('/session')) as BrainSession[];
-    // the newest 50 read in full; every older one not closed listed too (lib/session-list-pick)
-    const { rich, plain } = pickListed(sessions);
+    // at most LIST_MAX rows, picked by retention tier — a lead is the last one the limit drops
+    // (lib/session-list-pick); MAIN and other roots' MAINs always ride along
+    const listed = pickListed(sessions, LIST_MAX, isRunLive);
     // enrich with last-message preview (LAN-local, fast; cached 60s)
     const enriched = await Promise.all(
-      rich.map(async (s) => {
+      listed.map(async (s) => {
         try {
           // NOTE: /messages (plural) is the SPA catch-all HTML page, not an
           // API — r.json() throws and every session silently enriched empty
@@ -233,15 +234,11 @@ export async function GET() {
             stateSource: rs.source,
           };
         } catch {
-          return plainRow(s, '');
+          // its transcript failed: the brain's own info, its last headline as the preview
+          return plainRow(s, plainPreview(s.card));
         }
       })
     );
-    // every older session that is not closed, from the brain's own info (12-24: a done lead past
-    // the newest 50 fell off the list); its preview is what it last reported
-    // (its card trimmed to what the app reads: the list stays light on the phone's channel)
-    for (const s of plain)
-      enriched.push(plainRow({ ...s, card: listCard(s.card) }, plainPreview(s.card)));
     enriched.sort((a, b) => (b.userAt || 0) - (a.userAt || 0));
     // never pin an empty list: a transient opencode scope/failure window must
     // not get cached as "no sessions" — the next poll retries instead

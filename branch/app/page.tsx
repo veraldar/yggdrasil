@@ -17,6 +17,7 @@ import type { ArtifactEntry } from '@/lib/artifacts';
 import { CARD_ST, rowState, type Card, type Runs } from '@/lib/card';
 import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
+import { topicAt } from '@/lib/session-list-pick';
 import { slugify } from '@/lib/slug';
 import { DOOR_KEY, MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import { VOICE_TEST_SLUG, voiceTestOn } from '@/lib/voice-test';
@@ -617,8 +618,16 @@ export default function SessionsPage() {
   }, [onlyWorking, tops, sessions, byId]);
 
   // the list's order law (owner 11-17): the session with the newest message first — a running
-  // or unread one shows its dot, it does not jump the order
-  const sortTop = (list: Sess[]) => [...list].sort((a, b) => byOwner(b) - byOwner(a));
+  // or unread one shows its dot, it does not jump the order. Per topic (owner 12-24, "order
+  // topics"): a top row and everything under it is one topic, placed by the owner's newest word
+  // anywhere in it (lib/session-list-pick topicAt)
+  // (the top row shows that time, so the order reads on the screen)
+  const topicTime = useMemo(
+    () => new Map(tops.map((s) => [s.id, topicAt(s, (id) => kidsById.get(id), byOwner)])),
+    [tops, kidsById]
+  );
+  const sortTop = (list: Sess[]) =>
+    [...list].sort((a, b) => (topicTime.get(b.id) || 0) - (topicTime.get(a.id) || 0));
 
   /** One level of the tree: its open sessions, then — behind a small
    *  "N closed" key (`key` remembers it) — the closed ones. Top level rows
@@ -783,7 +792,7 @@ export default function SessionsPage() {
                 {engineWord(s.engine)}
               </span>
             )}
-            <time>{fmtListTime(byOwner(s))}</time>
+            <time>{fmtListTime((!depth && topicTime.get(s.id)) || byOwner(s))}</time>
           </div>
           {(sub || !depth) && <div className="oz-r2">{sub || '\u00a0'}</div>}
         </SwipeRow>

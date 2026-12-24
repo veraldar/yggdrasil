@@ -28,6 +28,7 @@ import { engineWord, roleOf, sessionTag } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { CARD_ST, type Card } from '@/lib/card';
 import { lastRead } from '@/lib/read';
+import { topicAt } from '@/lib/session-list-pick';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import {
@@ -396,13 +397,18 @@ function RootHome({ rootId }: { rootId: string }) {
     return { work, hot };
   }, [displaySessions, byId]);
 
-  const topSessions = useMemo(
+  const topRanked = useMemo(
     () =>
       displaySessions
         .filter((s) => !s.parentId || !byId.has(s.parentId))
-        .sort((a, b) => byOwner(b) - byOwner(a)),
-    [displaySessions, byId]
+        // one topic per top row, placed by the owner's newest word anywhere in it (12-24)
+        .map((s) => ({ s, at: topicAt(s, (id) => kidsById.get(id), byOwner) }))
+        .sort((a, b) => b.at - a.at),
+    [displaySessions, byId, kidsById]
   );
+  const topSessions = useMemo(() => topRanked.map((x) => x.s), [topRanked]);
+  // a top row shows its topic's time, so the order reads on the screen
+  const topicTime = useMemo(() => new Map(topRanked.map((x) => [x.s.id, x.at])), [topRanked]);
 
   const runningCount = useMemo(() => {
     if (!reachable) return 0;
@@ -598,7 +604,7 @@ function RootHome({ rootId }: { rootId: string }) {
                 {eng}
               </span>
             )}
-            <time>{fmtListTime(byOwner(s))}</time>
+            <time>{fmtListTime((!depth && topicTime.get(s.id)) || byOwner(s))}</time>
           </div>
           {(sub || !depth) && <div className="oz-r2">{sub || '\u00a0'}</div>}
         </button>
