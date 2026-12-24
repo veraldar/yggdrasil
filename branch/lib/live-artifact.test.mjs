@@ -129,14 +129,15 @@ test('normal artifacts are unchanged (plus nosniff)', async () => {
     assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
 });
 
-test('the lock-out prelude: first thing after the doctype, hash in script-src, webrtc blocked in the CSP', async () => {
+test('the lock-out prelude: first thing after the doctype, hash in script-src', async () => {
   const served = await (await get('cube.live.html', { accept: '*/*' })).text();
   assert.ok(served.startsWith(`<!doctype html><script>${PRELUDE_JS}</script><script>window.__ran=1`), 'prelude right after the doctype, before the page\'s first script');
   assert.equal(served.split(PRELUDE_JS).length, 2, 'once');
   const script = SEALED_CSP.split('; ').find((d) => d.startsWith('script-src'));
   assert.ok(script.includes(PRELUDE_HASH) && PRELUDE_HASH === sha(PRELUDE_JS));
   assert.ok(!script.includes("'unsafe-inline'"));
-  assert.ok(SEALED_CSP.split('; ').includes("webrtc 'block'"));
+  // no webrtc directive: browsers log it as unrecognized (a console error on every sealed page) and none enforces it
+  assert.ok(!/webrtc/.test(SEALED_CSP));
   // the page's own hashes are those of its own text (the prelude is a separate script)
   assert.ok(script.includes(sha('window.__ran=1')));
   // the prelude is the same fixed text for every page, and a page cannot make the server skip it

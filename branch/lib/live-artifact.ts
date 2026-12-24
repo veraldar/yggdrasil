@@ -7,7 +7,16 @@
  *     frame-src 'self') holding <iframe sandbox="allow-scripts"> on the same URL with ?sealed=1;
  *   · the SEALED page — the file itself, with a CSP `sandbox allow-scripts` (no allow-same-origin: an
  *     opaque origin — no cookies, storage, service worker, no same-origin fetch), default-src 'none'
- *     (no network of any kind) and script-src limited to inline code + the shelf's fingerprints. */
+ *     (every fetch directive shut: no fetch, XHR, WebSocket, WebTransport, image, font, frame or form
+ *     request), script-src limited to inline code + the shelf's fingerprints, and the lock-out PRELUDE.
+ *
+ *  What CSP does not shut is WebRTC: `new RTCPeerConnection({iceServers:[{urls:'stun:…'}]})` sends UDP
+ *  from the browser whatever default-src says (measured 12-20, Chromium 153 and 159: 5–13 packets to an
+ *  outside listener). So the server also puts one fixed script (PRELUDE_JS) at the very top of the sealed
+ *  document, before any byte of the page, and names its hash in script-src. (The CSP has no
+ *  `webrtc 'block'`: no shipping browser knows the directive — Chromium 153–160 logs "Unrecognized
+ *  Content-Security-Policy directive" on every sealed page — so it would add a console error and close
+ *  nothing. Add the one line back when a browser enforces it.) */
 import { createHash } from 'crypto';
 import { SHELF } from '@/lib/artifact-shelf';
 
@@ -101,7 +110,6 @@ export function sealedCsp(html: string): string {
     "frame-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",
-    "webrtc 'block'", // not enforced by Chromium 153–159: the prelude is what closes it
   ].join('; ');
 }
 
