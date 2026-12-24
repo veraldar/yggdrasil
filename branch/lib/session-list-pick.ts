@@ -7,6 +7,7 @@
  *  13:29 — the list carried every session not closed: 168 rows.
  *  14:xx — "show all list without limit needs a limit like befor you need to order topics and not
  *  keepmall session open with leads having a differwnt priority to stay".
+ *  Then: "50 is too much max 25".
  *
  *  So: the list holds at most LIST_MAX sessions again, but who stays is decided by a retention
  *  priority, not by age alone. When the limit has to drop sessions it drops the lowest tier first,
@@ -24,8 +25,8 @@
  *
  *  Only the kept sessions get their transcript read (preview, unread, run state). */
 
-/** the most sessions the list carries ("a limit like befor": 50) */
-export const LIST_MAX = 50;
+/** the most sessions the list carries: "a limit like befor" (50), then "50 is too much max 25" */
+export const LIST_MAX = 25;
 
 /** the newest sessions whose transcript search reads; older ones match by name */
 export const ENRICH_MAX = 50;

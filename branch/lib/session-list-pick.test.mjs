@@ -37,19 +37,19 @@ const MAIN = s(
   0
 );
 
-test('the list has a limit again: at most 50 rows besides MAIN', () => {
+test('the list has a limit: at most 25 rows besides MAIN ("50 is too much max 25")', () => {
   const many = [MAIN, ...Array.from({ length: 300 }, (_, i) => s({}, i))];
   const kept = pickListed(many);
-  assert.equal(LIST_MAX, 50);
+  assert.equal(LIST_MAX, 25);
   assert.ok(
     kept.some((x) => x.id === 'main'),
     'MAIN rides along'
   );
-  assert.equal(kept.filter((x) => x.id !== 'main').length, 50);
+  assert.equal(kept.filter((x) => x.id !== 'main').length, LIST_MAX);
   // among equals the most recently active stay
   assert.deepEqual(
     kept.filter((x) => x.id !== 'main').map((x) => x.id),
-    many.slice(1, 51).map((x) => x.id)
+    many.slice(1, 1 + LIST_MAX).map((x) => x.id)
   );
 });
 
@@ -64,7 +64,7 @@ test('a lead is the last thing the limit drops — even a week-old done one', ()
     kept.some((x) => x.id === 'iot'),
     'the old lead stays'
   );
-  assert.equal(kept.filter((x) => x.id !== 'main').length, 50);
+  assert.equal(kept.filter((x) => x.id !== 'main').length, LIST_MAX);
 });
 
 test('the order of who stays: lead, asks the owner, running, the rest, closed', () => {
@@ -85,7 +85,7 @@ test('when even the leads do not fit, the most recently active leads stay', () =
   const leads = Array.from({ length: 60 }, (_, i) => s({ id: `L${i}`, agent: 'lead' }, i));
   const kept = pickListed([MAIN, ...leads, s({ id: 'q', card: { needs: 'yes?' } }, 0)]);
   const rows = kept.filter((x) => x.id !== 'main');
-  assert.equal(rows.length, 50);
+  assert.equal(rows.length, LIST_MAX);
   assert.ok(
     rows.every((x) => x.agent === 'lead'),
     'nothing outranks a lead'
@@ -96,7 +96,7 @@ test('when even the leads do not fit, the most recently active leads stay', () =
 test('a question for the owner outlasts a newer done build; closed ones go first', () => {
   const asks = s({ id: 'asks', card: { status: 'done', needs: 'merge it?' } }, 200);
   const closed = Array.from({ length: 10 }, (_, i) => s({ archived: true }, i / 100));
-  const builds = Array.from({ length: 49 }, (_, i) => s({}, i / 10 + 1));
+  const builds = Array.from({ length: LIST_MAX - 1 }, (_, i) => s({}, i / 10 + 1));
   const kept = pickListed([MAIN, ...closed, ...builds, asks]);
   assert.ok(kept.some((x) => x.id === 'asks'));
   assert.ok(!kept.some((x) => x.archived === true), 'no room left for closed ones');
@@ -117,7 +117,7 @@ test("other roots' MAINs ride along uncounted (the roots sheet reads them)", () 
   const proxy = s({ id: 'pm', parentID: null, card: { kind: 'root-main', root: 'hub' } }, 900);
   const kept = pickListed([MAIN, ...Array.from({ length: 80 }, (_, i) => s({}, i)), proxy]);
   assert.ok(kept.some((x) => x.id === 'pm'));
-  assert.equal(kept.filter((x) => x.id !== 'main' && x.id !== 'pm').length, 50);
+  assert.equal(kept.filter((x) => x.id !== 'main' && x.id !== 'pm').length, LIST_MAX);
 });
 
 test('a run the app tracks itself counts as running', () => {
