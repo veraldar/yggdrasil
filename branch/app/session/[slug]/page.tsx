@@ -47,11 +47,13 @@ import {
   setPlayFailHandler,
   setPlayGate,
   setQuietGate,
+  duckSpeech,
   applyVoiceCommand,
 } from '@/lib/speech';
 import { noteMic, quietWait } from '@/lib/quiet-gate';
 import { LineCue, cuesOn } from '@/lib/cues';
 import { playLineBack, playLineDrop, playTick } from '@/lib/tone';
+import { CONV_TOAST, type Conv, convLine, readConv, writeConv } from '@/lib/conv';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { EarlyReply } from '@/lib/early-speech';
 import { engineWord } from '@/lib/agents';
@@ -124,6 +126,7 @@ import {
   releaseMicDevice,
   servingAgent,
   tellCuePlayed,
+  tellConvMode,
   tellDeckState,
   tellLineBack,
   tellPhoneMode,
@@ -690,6 +693,29 @@ export default function SessionView({
       undefined,
       () => modeRef.current === 'free'
     );
+  // ── the A/B switch "classic | new" (brief5b; lib/conv.ts): a chip on the hands-free dock, kept per device ──────
+  // `classic` = today's conversation (the fixes included). `new` = early start + the duck: the agent runs the first
+  // (told by RPC conv_mode), the duck is its push to this page (RPC duck → lib/speech.ts).
+  const [conv, setConv] = useState<Conv>('classic');
+  const convRef = useRef<Conv>('classic');
+  useEffect(() => {
+    const c = readConv(); // after mount: the server render never knows the device's choice
+    convRef.current = c;
+    setConv(c);
+  }, []);
+  function flipConv() {
+    const next: Conv = convRef.current === 'new' ? 'classic' : 'new';
+    convRef.current = next; // the very next turn uses it, mid-conversation too
+    setConv(next);
+    writeConv(next);
+    showNote({ glyph: '→', text: CONV_TOAST[next] }, 2_400);
+    diagEvent('voice', convLine(next, 'chip flipped'));
+    void tellConvMode(roomRef.current, next);
+  }
+  // the agent learns the choice with every room (a fresh one after a reconnect or a switch's jump)
+  useEffect(() => {
+    if (voiceState === 'ready') void tellConvMode(roomRef.current, conv);
+  }, [conv, voiceState]);
   // S2: a reply the page starts waits until 0.4 s after the owner's last sound (lib/speech.ts asks once per start)
   useEffect(() => {
     setQuietGate(() => quietWait());
@@ -2013,6 +2039,7 @@ export default function SessionView({
         if (p.isAgent || p.identity.startsWith('agent-'))
           void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text').then(() => {
             if (deckAudible()) tellDeckState(room, true, lastSpoken().text);
+            void tellConvMode(room, convRef.current); // the A/B chip: an agent that joins learns it too
           });
       });
       room.on(RoomEvent.ParticipantDisconnected, lastEvt);
@@ -2047,6 +2074,7 @@ export default function SessionView({
           // by it (the owner's next words are the next turn). A reply paused under their words
           // (D1) goes on when the agent closes the turn (turn_state), not here.
           setFreeCycle('processing');
+          diagEvent('voice', convLine(convRef.current, 'turn sent ("over")'));
           firstFreeRef.current(); // the walk's hands-free way: "over" said
         }
         return 'ok';
@@ -2072,6 +2100,19 @@ export default function SessionView({
           tickAt = Date.now();
           diagEvent('voice', 'cue: your turn was sent — one tick');
           playTick();
+        } catch {
+          return 'bad-payload';
+        }
+        return 'ok';
+      });
+      // T4 (new conversation): the agent heard the owner's voice over the playing reply — it goes to 30 % at once; back to
+      // full when what it heard was echo, noise, a backchannel or one junk word (real words pause it through turn_state)
+      room.localParticipant.registerRpcMethod('duck', async (data) => {
+        try {
+          const o = JSON.parse(data.payload);
+          if (convRef.current !== 'new') return 'ignored';
+          duckSpeech(!!o.on);
+          diagEvent('voice', convLine('new', `duck ${o.on ? 'on' : 'off'}`));
         } catch {
           return 'bad-payload';
         }
@@ -5252,6 +5293,26 @@ export default function SessionView({
                  working row and the deck card, the strip stays wordless */
               <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
             )}
+          </button>
+          {/* the A/B switch: one tap flips it, even mid-conversation; the next turn uses it. Always here while hands-free is on. */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={conv === 'new'}
+            aria-label="conversation rules: classic or new"
+            data-testid="conv-chip"
+            data-conv={conv}
+            onClick={() => {
+              if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
+              flipConv();
+            }}
+            className="oz-conv"
+          >
+            <span data-on={conv === 'classic'}>classic</span>
+            <span className="bar" aria-hidden>
+              |
+            </span>
+            <span data-on={conv === 'new'}>new</span>
           </button>
           <span aria-label="hands-free duration" className="oz-htime sr-only">
             {Math.floor(freeSecs / 60)}:{String(freeSecs % 60).padStart(2, '0')}

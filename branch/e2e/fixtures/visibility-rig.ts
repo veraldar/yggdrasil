@@ -305,6 +305,19 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
         wp.__cuePlayed.push(JSON.parse(data.payload));
         return 'ok';
       });
+      // the A/B switch (brief5b): the phone's chip tells the agent its rules (conv_mode). An agent from before the
+      // switch has no such method (convSupport(false) takes it away: UNSUPPORTED_METHOD).
+      const wk = window as unknown as { __convs: string[]; __setConv: (on: boolean) => void };
+      wk.__convs = [];
+      wk.__setConv = (on: boolean) => {
+        r.localParticipant.unregisterRpcMethod('conv_mode');
+        if (!on) return;
+        r.localParticipant.registerRpcMethod('conv_mode', async (data) => {
+          wk.__convs.push(JSON.parse(data.payload).mode);
+          return 'ok';
+        });
+      };
+      wk.__setConv(true);
       // the tap on the bars asks the agent to commit the turn
       r.localParticipant.registerRpcMethod('commit_turn', async () => {
         ww.__commits++;
@@ -356,6 +369,10 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
       ),
     /** every cue_played the phone told this agent, in order */
     cuePlayed: () => page.evaluate(() => (window as unknown as { __cuePlayed: { kind: string; ago_ms: number }[] }).__cuePlayed),
+    /** the agent from before the switch (false: UNSUPPORTED_METHOD for conv_mode) or the current one */
+    convSupport: (on: boolean) => page.evaluate((o) => (window as unknown as { __setConv: (on: boolean) => void }).__setConv(o), on),
+    /** every conv_mode the phone told this agent, in order */
+    convModes: () => page.evaluate(() => (window as unknown as { __convs: string[] }).__convs),
     /** every line_back the phone told this agent, in order */
     lineBacks: () => page.evaluate(() => (window as unknown as { __lineBacks: { cut_ms: number; why: string }[] }).__lineBacks),
     /** any RPC the agent can make to the phone (voice_command with fields …): the phone's answer */

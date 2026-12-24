@@ -130,6 +130,23 @@ export async function tellLineBack(room: Room | null, cutMs: number, why: string
     .catch(() => {});
 }
 
+/** The A/B switch (brief5b): which conversation rules this phone wants, told to the voice agent on every flip
+ *  and whenever an agent joins. (The agent also reads the participant attribute `conv` when a token lets the
+ *  phone set one — this app's does not, so the RPC is the way.) An old agent has no such method: harmless. */
+export async function tellConvMode(room: Room | null, mode: 'classic' | 'new', ms = 10_000): Promise<void> {
+  if (!room) return;
+  const agent = await agentInRoom(room, ms).catch(() => null);
+  if (!agent) return;
+  await room.localParticipant
+    .performRpc({
+      destinationIdentity: agent.identity,
+      method: 'conv_mode',
+      payload: JSON.stringify({ mode }),
+      responseTimeout: 3_000,
+    })
+    .catch(() => {});
+}
+
 /** E1/E2: the phone played one of its cues (`kind`: 'back' — the line-back notes; the tick is the agent's own) — told to the
  *  agent so a sound it may pick up from the speaker is never taken for the owner's words (voice/agent.py cue window).
  *  An agent from before the cues has no such method: harmless. */

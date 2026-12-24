@@ -26,10 +26,13 @@ OFFERS = ("if you want", "if you need", "let me know", "feel free", "hope this",
 QUIET = re.compile(r"^\s*\(quiet\)\s*$", re.I)
 
 
-def enabled() -> bool:
+def enabled(chosen: bool = False) -> bool:
     """EARLY_SPEECH (default OFF until the owner's yes, 12-24): `1`/`on`/`true`/`yes` turns early-start speech on;
-    anything else keeps today's behaviour verbatim (the reply speaks after the run ends)."""
-    return os.environ.get("EARLY_SPEECH", "0").strip().lower() in ("1", "on", "true", "yes")
+    anything else keeps today's behaviour verbatim (the reply speaks after the run ends).
+    `chosen`: the owner's phone chose the "new" conversation (the A/B chip) — that IS the yes, for that phone: the
+    default is then on, and the env var is only a kill switch (`0`/`off`/`false`/`no`)."""
+    v = os.environ.get("EARLY_SPEECH", "1" if chosen else "0").strip().lower()
+    return v in ("1", "on", "true", "yes") if not chosen else v not in ("0", "off", "false", "no")
 
 
 def max_words() -> int:

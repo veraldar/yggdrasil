@@ -38,6 +38,10 @@ if [ "${DX_SKIP_AGENT:-0}" != 1 ]; then
   if [ -f "$ROOT/branch/voice/test_cues.py" ] && [ -f "$VOICE/cue_window.py" ]; then
     (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_cues.py) || rc=1
   fi
+  # the A/B switch (brief5b): classic = today's, new = early start + duck (CONV=new, the default)
+  if [ -f "$ROOT/branch/voice/test_conv.py" ] && [ -f "$VOICE/conv_ab.py" ]; then
+    (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_conv.py) || rc=1
+  fi
   # brief5b fixes (F1 fragments, F4, O3 thanks, J1 one word over a reply): in every conversation
   if [ -f "$ROOT/branch/voice/test_fixes.py" ] && [ -f "$VOICE/turn_fixes.py" ]; then
     (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_fixes.py) || rc=1

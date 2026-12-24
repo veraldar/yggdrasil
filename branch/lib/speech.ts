@@ -273,6 +273,22 @@ let quietPending = false;
 export function setQuietGate(f: (() => number) | null): void {
   quietGate = f;
 }
+/** T4 (new conversation, lib/conv.ts): the reply plays at 30 % while the owner's voice is over it; the agent says when
+ *  (RPC `duck`). Any stop, pause-resume or new reply is full volume again. */
+export const DUCK_VOLUME = 0.3;
+let ducked = false;
+function applyVolume(): void {
+  if (els) for (const el of els) el.volume = ducked ? DUCK_VOLUME : 1;
+}
+export function duckSpeech(on: boolean): void {
+  if (on && state.phase !== 'playing') return; // nothing is audible: nothing to lower
+  if (ducked === on) return;
+  ducked = on;
+  applyVolume();
+}
+export function isDucked(): boolean {
+  return ducked;
+}
 let heldAt: { idx: number; offsetSec: number } | null = null; // where the held reply starts
 let pendingFloat: Float32Array | null = null; // received PCM not yet wrapped
 let pendingLen = 0;
@@ -413,6 +429,7 @@ function ensureEls(): [HTMLAudioElement, HTMLAudioElement] {
       (a as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
       a.addEventListener('ended', () => onPieceEnded(a));
       a.addEventListener('pause', () => onForeignPause(a));
+      a.volume = ducked ? DUCK_VOLUME : 1;
       return a;
     };
     els = [make(), make()];
@@ -862,8 +879,10 @@ export function startSpeech(
   held = !!opts.hold;
   gated = !!opts.gated && !held;
   quietPending = gated; // only a reply the page chose to start (not the owner's own tap on ▶ / listen)
+  ducked = false;
   heldAt = null;
   ensureEls();
+  applyVolume();
   abort = new AbortController();
   startedAt = Date.now();
   streamDone = false;
@@ -898,6 +917,8 @@ export function pauseSpeech(): void {
 export function resumeSpeech(): void {
   if (state.phase !== 'paused') return;
   userPaused = false;
+  ducked = false;
+  applyVolume();
   if (els && curIdx >= 0 && els[activeEl].ended) {
     // paused from a boundary stall: play() would replay the piece that already
     // finished. If the tail landed while paused (pieces beyond curIdx), play
@@ -1018,6 +1039,7 @@ export function stopSpeech(): void {
   held = false;
   gated = false;
   quietPending = false;
+  ducked = false;
   heldAt = null;
   startedAt = 0;
   if (tickTimer) {
