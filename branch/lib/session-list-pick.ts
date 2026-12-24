@@ -155,3 +155,24 @@ export function topicAt<S extends { id: string }>(
   }
   return best;
 }
+
+/** a topic's time over the WHOLE brain list (12-24, the 25 limit): the newest owner-side time
+ *  (`time.user`, else birth) anywhere in each session's sub-tree — sub-sessions the limit leaves
+ *  out included — so a project whose dropped sub-session just moved does not sink */
+export function subtreeAt<T extends Pickable>(sessions: T[]): Map<string, number> {
+  const byId = new Map(sessions.map((x) => [x.id, x]));
+  const out = new Map<string, number>();
+  for (const x of sessions) {
+    const at = x.time?.user || x.time?.created || 0;
+    const seen = new Set<string>();
+    for (
+      let cur: T | undefined = x;
+      cur && !seen.has(cur.id);
+      cur = cur.parentID ? byId.get(cur.parentID) : undefined
+    ) {
+      seen.add(cur.id);
+      if ((out.get(cur.id) || 0) < at) out.set(cur.id, at);
+    }
+  }
+  return out;
+}

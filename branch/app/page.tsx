@@ -42,6 +42,8 @@ type Sess = {
   lastAt?: number;
   /** when the owner last wrote in it (their own newest message orders the list) */
   userAt?: number;
+  /** the newest owner-side time anywhere in its sub-tree, hidden sub-sessions included */
+  topicAt?: number;
   lastHasQ?: boolean;
   msgs?: number;
   pending?: boolean;
@@ -623,7 +625,7 @@ export default function SessionsPage() {
   // anywhere in it (lib/session-list-pick topicAt)
   // (the top row shows that time, so the order reads on the screen)
   const topicTime = useMemo(
-    () => new Map(tops.map((s) => [s.id, topicAt(s, (id) => kidsById.get(id), byOwner)])),
+    () => new Map(tops.map((s) => [s.id, topicAt(s, (id) => kidsById.get(id), (x) => Math.max(byOwner(x), x.topicAt || 0))])),
     [tops, kidsById]
   );
   const sortTop = (list: Sess[]) =>

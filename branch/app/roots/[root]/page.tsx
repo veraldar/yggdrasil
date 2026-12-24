@@ -59,6 +59,8 @@ type RootSess = {
   pending?: boolean;
   updated?: number | null;
   userAt?: number | null;
+  /** the newest owner-side time anywhere in its sub-tree, hidden sub-sessions included */
+  topicAt?: number;
   lastRole?: string;
   lastAt?: number;
   lastHasQ?: boolean;
@@ -402,7 +404,7 @@ function RootHome({ rootId }: { rootId: string }) {
       displaySessions
         .filter((s) => !s.parentId || !byId.has(s.parentId))
         // one topic per top row, placed by the owner's newest word anywhere in it (12-24)
-        .map((s) => ({ s, at: topicAt(s, (id) => kidsById.get(id), byOwner) }))
+        .map((s) => ({ s, at: topicAt(s, (id) => kidsById.get(id), (x) => Math.max(byOwner(x), x.topicAt || 0)) }))
         .sort((a, b) => b.at - a.at),
     [displaySessions, byId, kidsById]
   );

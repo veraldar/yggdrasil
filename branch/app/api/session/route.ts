@@ -24,7 +24,7 @@ import { STALL_MS, ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
-import { LIST_MAX, pickListed, plainPreview } from '@/lib/session-list-pick';
+import { LIST_MAX, pickListed, plainPreview, subtreeAt } from '@/lib/session-list-pick';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
 import { idem } from '@/lib/idem';
@@ -143,6 +143,8 @@ export async function GET() {
     // at most LIST_MAX rows, picked by retention tier — a lead is the last one the limit drops
     // (lib/session-list-pick); MAIN and other roots' MAINs always ride along
     const listed = pickListed(sessions, LIST_MAX, isRunLive);
+    // each row's topic time over the whole list, the sub-sessions left out included
+    const famAt = subtreeAt(sessions);
     // enrich with last-message preview (LAN-local, fast; cached 60s)
     const enriched = await Promise.all(
       listed.map(async (s) => {
@@ -207,6 +209,8 @@ export async function GET() {
             ...treeFields(s),
             updated: s.time?.updated || 0,
             userAt,
+            // the newest owner-side time anywhere in its sub-tree (lib/session-list-pick subtreeAt)
+            topicAt: Math.max(userAt, famAt.get(s.id) || 0),
             preview: lastText.slice(0, 80),
             lastRole,
             // full-text question check — the client only sees an 80-char
@@ -235,7 +239,7 @@ export async function GET() {
           };
         } catch {
           // its transcript failed: the brain's own info, its last headline as the preview
-          return plainRow(s, plainPreview(s.card));
+          return { ...plainRow(s, plainPreview(s.card)), topicAt: famAt.get(s.id) || 0 };
         }
       })
     );

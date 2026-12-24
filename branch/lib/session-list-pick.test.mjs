@@ -13,6 +13,7 @@ import {
   pickListed,
   plainPreview,
   retentionTier,
+  subtreeAt,
   topicAt,
 } from './session-list-pick.ts';
 
@@ -172,4 +173,17 @@ test('search finds an older session by its name', () => {
   );
   assert.ok(!nameHits(brain, 's1').some((x) => Number(x.id.slice(4)) < 50));
   assert.deepEqual(nameHits(brain, 'i'), []);
+});
+
+test("a topic's time counts the sub-sessions the limit left out", () => {
+  const lead = s({ id: 'duplex', agent: 'lead' }, 24 * 8);
+  const sub = s({ id: 'ab', parentID: 'duplex' }, 1);
+  const subsub = s({ id: 'abx', parentID: 'ab' }, 0.5);
+  const at = subtreeAt([MAIN, lead, sub, subsub]);
+  assert.equal(at.get('duplex'), subsub.time.user);
+  assert.equal(at.get('ab'), subsub.time.user);
+  // a parent loop never hangs it
+  const a = s({ id: 'x1', parentID: 'x2' }, 2);
+  const b = s({ id: 'x2', parentID: 'x1' }, 3);
+  assert.equal(subtreeAt([a, b]).get('x2'), a.time.user);
 });
