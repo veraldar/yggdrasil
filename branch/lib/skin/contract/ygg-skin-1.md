@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.0.0 (rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -275,6 +275,8 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     - **Session list:** roots · the root's name … the list's own keys (plain: artifacts, refresh; soft and edge: search). No `sessions` (this is the list) and no ⋮.
     - **A session:** roots · title … artifacts · ⋮. No `sessions` (the phone's back already goes to the list).
     - **`roots`** is the trunk drawing, first on the left of every header, and opens the root list (on the plain session list it moves from the right to the left).
+    - **The root list's header** has `roots`, the title and, after `roots`, a **gear key** (icon only, accessible name "app settings") in every set; it opens the app's settings
+      (`/settings`). The home list's title stays a way in as well. No back key there either; the page wears the home root's set and theme.
     - **`artifacts`** stays in the row, on MAIN and on a session that has one.
     - **⋮ opens the session bar (icon keys, drawn by the set)**, closed by default and on every page load. The bar is a second row right under the header, part of the
       header block and in the flow (it pushes the page down by its own height and covers nothing), only on pages that have ⋮ (MAIN and a session, never a list). It holds
@@ -293,6 +295,16 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     fails or stalls becomes **its set's page in its colours** — for `edge`, an edge page in the skin's colours — within 1 s. Only a skin that cannot be worn at all (not
     in the library, pin mismatch, interface out of range) lands on the compiled-in `yggdrasil` in the root's last world.
   Per root the look and the theme are chosen separately; the set belongs to the skin.
+
+- **The look page** (a root's look; `/roots/<root>/settings`, its **first block**, `skin`). One row per installed skin: its preview, its kind · UI set (`ui`) · and its
+  themes or looks as chips. The skin worn on this root is tagged and its chip is on (a stored theme the skin does not have shows the skin's `default` on, §6). **A chip tap
+  wears that skin with that theme or look on this root at once** — no confirm, no reload — and the root list then shows that root's tile in its new skin and theme (and, if
+  the root is the home root, the whole root-list page takes the new skin). `yggdrasil`'s row carries the eight worlds as its theme chips: a root's world *is* its
+  theme chip on its look. Below the block: today's model and host settings. The page wears that root's UI set and theme. It is reached from three places: the settings
+  key of MAIN's session bar, the "look · per root" row of the app settings, and the root list's title.
+- **App settings** (`/settings`) is reached by the gear key of the root-list header. Its first block is **look · per root**: one row per root (a swatch of its theme, its
+  name, `skin · theme`) that opens that root's look page. **Picking a look is per root**; the old app-wide world picker is gone from the app settings. Then today's rows
+  (account and devices, harnesses, agents, voice tests, walk-through, about). The page wears the home root's set and theme.
 
 ## 6. Themes and words
 - **UI sets are not themes and not packs.** `ui` (§2) names one of the app's built-in sets (`plain`, `soft`, `edge`); the shapes — tiles, rows, keys, fields, messages,
@@ -329,7 +341,7 @@ built-in `yggdrasil` is ever copied into the app repo (it is public): `skins/ski
 version, pack id) and tests hold the copied bytes to the lock.
 
 ### 7.1 Brain endpoints (host side, informative)
-- **The look page** (root settings, block `skin`): one row per installed skin — its preview, its kind, its UI set (`ui`), and its themes or looks as chips; a chip wears that skin with that theme or look on this root. `yggdrasil`'s row carries the eight worlds.
+- The look page and the app settings that lead to it are described in §5.
 - `GET /skins` → installed packs `[{ id, sha256, kind, name, looks, version }]`
 - `POST /skins/install` `{ line }` → installs a registry line (home only)
 - `GET /skin/<sha256>/<path>` → a pack file (only files of `pack/`; `Content-Type` by extension)
