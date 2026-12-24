@@ -2918,6 +2918,9 @@ async function groupY(b) {
     const hdr = await boxOf(p);
     const keys = await keysOf(p);
     const png = path.join(OUT, `y-${base ? 'base' : 'cand'}-${spec.name.replace(/\W+/g, '-')}-${Date.now()}.png`);
+    // the live tree band at the top of a list (`.oz-band.live`) draws a signal that moves with the clock, not with CSS (a few 1-3 level pixels
+    // between two shots 700 ms apart, in either build alone): a declared hole — hidden in BOTH builds, its box stays
+    await p.evaluate(() => document.querySelectorAll('.oz-band').forEach((e) => { e.style.visibility = 'hidden'; }));
     await p.screenshot({ path: png, animations: 'disabled' }); // the working dot breathes: frozen alike in both builds
     const fresh = await boxOf(p);
     // the root list's own region (rev 2.8: every root a square tile, app-wide — the one place the list differs from the branch point on purpose):
