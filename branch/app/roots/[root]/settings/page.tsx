@@ -327,10 +327,10 @@ function RootSettings({ rootId }: { rootId: string }) {
         <div className="oz-hl">
           <RootsKey />
         </div>
-        <div className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
+        <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
           settings
           <span className="text-[var(--oz-dim)]"> · {rootName}</span>
-        </div>
+        </h1>
       </header>
 
       {/* a root's look (addendum 17 L2): the first block — one row per installed skin, its themes as chips; a chip wears skin + theme

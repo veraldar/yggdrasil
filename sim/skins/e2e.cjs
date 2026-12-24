@@ -2282,7 +2282,7 @@ async function groupX(b) {
     chk(`(b3, ${set}) the first message's top moves down by the bar's height (scroll offset accounted for), and sits below the bar`, go.hasMsg && dm != null && Math.abs(dm - (go.bar.h + go.mg)) <= 1.5, JSON.stringify({ msgClosed: gc.msg?.t, msgOpen: go.msg?.t, scroll: [gc.st, go.st], barH: go.bar?.h, moved: dm }));
   };
   // ── ADDENDUM-17 L0–L3: no title is a link; the gear; look · per root; a root's look; a chip tap wears at once; the root list follows
-  const L_RED = process.env.E2E_L_RED || ''; // title | titlerole | nogear | rowhref | nofirst | plainpage | stale | chipoff | nopush | mainlink
+  const L_RED = process.env.E2E_L_RED || ''; // title | titlerole | nogear | rowhref | nofirst | plainpage | stale | chipoff | nopush | mainlink | nonh1
   const lRedInit = (mode) => {
     if (!mode) return;
     const tick = () => {
@@ -2290,6 +2290,7 @@ async function groupX(b) {
         const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]');
         if (t && !t.closest('a')) { const a = document.createElement('a'); a.href = '/settings'; t.parentNode.insertBefore(a, t); a.appendChild(t); }
       }
+      if (mode === 'nonh1') document.querySelectorAll('h1').forEach((h) => { if (!h.__red) { h.__red = 1; const d = document.createElement('div'); d.className = h.className; d.setAttribute('data-testid', h.getAttribute('data-testid') || ''); d.innerHTML = h.innerHTML; h.replaceWith(d); } });
       if (mode === 'titlerole') { const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]'); if (t) t.setAttribute('role', 'link'); }
       if (mode === 'nopush' && !window.__nopush) { window.__nopush = 1; const push = history.pushState, rep = history.replaceState; history.pushState = function (st, t, u) { return location.pathname === '/settings' ? rep.call(this, st, t, u) : push.call(this, st, t, u); }; }
       if (mode === 'mainlink') document.querySelectorAll('[data-testid="main-session-link"]').forEach((e) => { if (!e.__red) { e.__red = 1; e.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopImmediatePropagation(); location.assign('/devices'); }, true); } });
@@ -2324,13 +2325,15 @@ async function groupX(b) {
     const uiOf = (q) => q.evaluate(() => document.documentElement.getAttribute('data-ui') ?? 'plain');
     // (l9) no page title is a link, on every page that has one: no <a>, no role=link, no onclick, no pointer cursor, around or inside it
     const pagesL0 = ['/session/main', `/session/${sidL}`, `/${ROOT}`, '/roots/lab', '/roots', '/settings', `/roots/${ROOT}/settings`, '/devices', `/roots/${ROOT}/harnesses`];
-    const l0 = {};
+    const l0 = {}, l0h = {};
     for (const u of pagesL0) {
       await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' });
       await p.waitForSelector('header, h2', { timeout: 30000 }).catch(() => {});
       await p.waitForTimeout(1500);
       l0[u] = await titleLinks(p);
+      if (!['/devices', `/roots/${ROOT}/harnesses`].includes(u)) l0h[u] = await p.evaluate(() => { const t = document.querySelector('.oz-slug, [data-testid="home-title"], [data-testid="roots-title"], [data-testid="settings-title"]'); return !!t && (t.tagName === 'H1' || !!t.querySelector('h1') || !!t.closest('h1')); });
     }
+    chk('(l9) every page title is a plain h1 (MAIN, a session, the lists, the root list, /settings, root settings)', Object.values(l0h).every(Boolean), JSON.stringify(l0h));
     chk('(l9) no page title is a link (MAIN, a session, the session lists, the root list, /settings, root settings, devices, harnesses): no <a>, role=link, onclick or pointer around or inside any title', Object.values(l0).every((v) => v === 0), JSON.stringify(l0));
     // (l1) the gear on the root list: icon only, after the title (and the trunk key), opens /settings
     await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });

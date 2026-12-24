@@ -89,9 +89,9 @@ export default function SettingsPage() {
         <div className="oz-hl">
           <RootsKey />
         </div>
-        <div className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
+        <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
           settings
-        </div>
+        </h1>
       </header>
 
       {/* L1: every root's look first; a root's world is now its yggdrasil theme chip on its look (the theme block left this page) */}
