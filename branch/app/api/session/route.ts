@@ -24,6 +24,7 @@ import { STALL_MS, ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
+import { LIST_MAX, pickListed, plainPreview, subtreeAt } from '@/lib/session-list-pick';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
 import { idem } from '@/lib/idem';
@@ -69,6 +70,7 @@ type BrainSession = {
   card?: unknown;
   archived?: unknown;
   harness?: unknown;
+  runs?: unknown;
 };
 
 /** root-coord tree fields off a brain session info — absent on opencode */
@@ -98,6 +100,28 @@ function treeFields(s: {
   };
 }
 
+/** a list row from the brain's session info alone: its transcript could not be read */
+function plainRow(s: BrainSession, preview: string) {
+  const rs = runState(s.state, isRunLive(s.id), false, 0, STALL_MS);
+  return {
+    id: s.id,
+    title: s.title || s.id,
+    parentId: s.parentID || null,
+    ...treeFields(s),
+    updated: s.time?.updated || 0,
+    userAt: s.time?.user || s.time?.created || 0,
+    preview,
+    lastRole: '',
+    lastHasQ: false,
+    lastAt: 0,
+    msgs: 0,
+    pending: rs.state === 'working',
+    state: rs.state,
+    stateReason: rs.reason,
+    stateSource: rs.source,
+  };
+}
+
 export async function GET() {
   try {
     // arms the opencode event stream (idempotent, one per process): its
@@ -116,9 +140,14 @@ export async function GET() {
     if (cached) return NextResponse.json(cached);
     const gen = cacheGen();
     const sessions = (await ocFetch('/session')) as BrainSession[];
+    // at most LIST_MAX rows, picked by retention tier — a lead is the last one the limit drops
+    // (lib/session-list-pick); MAIN and other roots' MAINs always ride along
+    const listed = pickListed(sessions, LIST_MAX, isRunLive);
+    // each row's topic time over the whole list, the sub-sessions left out included
+    const famAt = subtreeAt(sessions);
     // enrich with last-message preview (LAN-local, fast; cached 60s)
     const enriched = await Promise.all(
-      sessions.slice(0, 50).map(async (s) => {
+      listed.map(async (s) => {
         try {
           // NOTE: /messages (plural) is the SPA catch-all HTML page, not an
           // API — r.json() throws and every session silently enriched empty
@@ -180,6 +209,8 @@ export async function GET() {
             ...treeFields(s),
             updated: s.time?.updated || 0,
             userAt,
+            // the newest owner-side time anywhere in its sub-tree (lib/session-list-pick subtreeAt)
+            topicAt: Math.max(userAt, famAt.get(s.id) || 0),
             preview: lastText.slice(0, 80),
             lastRole,
             // full-text question check — the client only sees an 80-char
@@ -207,24 +238,8 @@ export async function GET() {
             stateSource: rs.source,
           };
         } catch {
-          const rs = runState(s.state, isRunLive(s.id), false, 0, STALL_MS);
-          return {
-            id: s.id,
-            title: s.title || s.id,
-            parentId: s.parentID || null,
-            ...treeFields(s),
-            updated: s.time?.updated || 0,
-            userAt: s.time?.user || s.time?.created || 0,
-            preview: '',
-            lastRole: '',
-            lastHasQ: false,
-            lastAt: 0,
-            msgs: 0,
-            pending: rs.state === 'working',
-            state: rs.state,
-            stateReason: rs.reason,
-            stateSource: rs.source,
-          };
+          // its transcript failed: the brain's own info, its last headline as the preview
+          return { ...plainRow(s, plainPreview(s.card)), topicAt: famAt.get(s.id) || 0 };
         }
       })
     );
