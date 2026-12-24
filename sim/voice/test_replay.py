@@ -58,6 +58,8 @@ def corpus(tmp_path):
 def test_helpers():
     assert rx.clean_spoken("[calm] See **this** [link](http://x.y) `code`.") == "See this link code."
     assert rx.trim_reply("One. Two two. Three three three.", 14) == "One. Two two."
+    long1 = "This is one very long sentence, with a first clause that is fine, and a second clause that runs on and on without any end in sight at all."
+    assert rx.trim_reply(long1, 70) == "This is one very long sentence, with a first clause that is fine."
     segs = rx.split_segments("One two three four. Five six seven eight. Nine ten.", open_to_commit_s=20.0)
     assert [s["gap_s"] for s in segs][0] == 0 and 0.3 <= segs[1]["gap_s"] <= 6.0 and len(segs) == 3
     assert rx.split_segments("Just one thing", None)[0]["gap_s"] == 0.0
@@ -73,7 +75,8 @@ def test_reader_and_cases(tmp_path):
     bc = cases["c02-backchannels"]
     assert bc["steps"][1]["tag"] == "backchannel" and bc["steps"][1]["anchor"]["on"] == "reply_onset"
     assert bc["replies"][0]["run_s_real"] == 30.0 and bc["replies"][0]["ttfb_s"] == 3.0
-    assert "omarchy" in cases["c07-switch"]["steps"][0]["segments"][0]["text"].lower()  # the rig has one root: it names its own
+    sw = cases["c07-switch"]
+    assert "lab" in sw["steps"][0]["segments"][0]["text"].lower() and sw["on_main"]  # the rig's second root is the lab; a MAIN command
 
 
 def test_sample_case_is_schema_valid():
@@ -115,6 +118,7 @@ def test_wer_and_turns():
     ok = rs.score(CASE, trace(steps=steps, brain=[{"t": 1, "heard": "Book the railing repair for Tuesday."}]))
     lost = rs.score(CASE, trace(steps=steps, brain=[{"t": 1, "heard": "Book the repair."}]))
     assert ok["wer"] == 0.0 and lost["wer"] >= 0.4 and ok["turns_sent"] == 1
+    assert rs.score(CASE, trace(agent=[(5, "voice command (stop) from 'Stop.'")]))["commands"] == 1
 
 
 def test_held_and_unspoken():

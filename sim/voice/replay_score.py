@@ -15,6 +15,7 @@ and the CASE (its replies and expectations). Scores (None = not applicable to th
   talkover_to_silence_ms  the owner's talk-over / "stop" → the reply's sound goes quiet (None + never_silenced: it never did)
   wer                  WER of the words the brain got against the words he said (his "over" removed)
   turns_sent / turns_expected  turns that reached the brain vs. what the case expects
+  commands             "stop" / "switch to …" the agent took as a command (a log line "voice command (…)")
   held                 replies that waited > HELD_S for the speaker after the brain finished them AND his turn was closed
   unspoken             replies the brain finished that were never given to the voice
   open_at_end          1 when his turn is still open when the case ends (the strip or the agent says so)
@@ -156,6 +157,7 @@ def score(case, tr):
     heard = " ".join(strip_over(b["heard"]) for b in tr["brain"])
     out["wer"] = wer(said, heard) if said else None
     out["turns_sent"], out["turns_expected"] = len(tr["brain"]), exp.get("turns_to_brain")
+    out["commands"] = sum(1 for t, m in tr["agent"] if "voice command (" in m)  # "stop" / "switch to …" taken as a command by the agent
     # held replies / unspoken replies
     closed_at = sorted(t for t, m in tr["agent"] if CLOSERS_RX.search(m))
     held, unspoken, waits = 0, 0, []
@@ -177,7 +179,9 @@ def score(case, tr):
     last_agent = [m for t, m in tr["agent"] if "turn_state →" in m]
     agent_open = bool(last_agent) and "→ open" in last_agent[-1]
     badge_open = bool(tr["badge"]) and tr["badge"][-1].get("turn") == "open"
-    out["open_at_end"] = int(agent_open or badge_open)
+    switched = any("voice command (switch" in m for t, m in tr["agent"])  # the page moved to another room: this agent's last state is of the room it left
+    out["open_at_end"] = int(badge_open or (agent_open and not switched))
+    out["open_agent"], out["open_badge"] = int(agent_open), int(badge_open)  # the agent's last turn_state / the phone's strip (what holds replies)
     out["open_after_wait"] = [w["turn"] for w in tr.get("waits", [])]
     # junk / backchannel
     js = [s for s in steps if s.get("tag") in ("junk", "backchannel")]
@@ -207,7 +211,7 @@ def score(case, tr):
 
 
 NUMERIC = ("over_to_sound_ms", "talkover_to_silence_ms", "wer")
-COUNTS = ("held", "unspoken", "open_at_end", "junk_paused", "junk_sent", "sent_lost", "sent_repeated", "turns_sent", "never_silenced", "reply_paused_any")
+COUNTS = ("commands", "held", "unspoken", "open_at_end", "junk_paused", "junk_sent", "sent_lost", "sent_repeated", "turns_sent", "never_silenced", "reply_paused_any")
 
 
 def median(xs):
@@ -233,7 +237,7 @@ def aggregate(scores):
 def table(agg, cases, modes=("classic", "new")):
     """markdown: one row per case, classic | new for each score"""
     cols = [("over→sound ms", "over_to_sound_ms"), ("talk-over→silence ms", "talkover_to_silence_ms"), ("WER", "wer"), ("held", "held"),
-            ("open at end", "open_at_end"), ("junk paused", "junk_paused"), ("lost / repeated", None), ("turns sent", "turns_sent")]
+            ("open at end", "open_at_end"), ("junk paused", "junk_paused"), ("lost / repeated", None), ("turns sent", "turns_sent"), ("cmds", "commands")]
     lines = ["| case | " + " | ".join(f"{c[0]} ({modes[0]} / {modes[1]})" if len(modes) > 1 else c[0] for c in cols) + " |",
              "|---|" + "---|" * len(cols)]
 

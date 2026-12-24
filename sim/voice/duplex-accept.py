@@ -444,8 +444,60 @@ class RRun(DRun):
         self.wavcache = {}
 
     def up(self):
-        super().up()
+        """two roots as the root-switch rig has them (home + a lab brain only): "switch to lab" needs a root to switch to"""
+        base = self.a.port
+        busy = subprocess.run(["ss", "-ltnH"], capture_output=True, text=True).stdout
+        taken = {int(m) for m in re.findall(r":(\d+)\s", busy)}
+        want = [base, base + 1, base + 10, base + 20, base + 21, base + 3800, base + 3801, base + 4000, base + 14000]
+        clash = sorted(set(want) & taken)
+        if clash:
+            raise RigError(f"ports taken: {clash} — pick another --port")
+        roots = []
+        for i, n in enumerate((HOME, rsa.LAB)):
+            mport = base + 20 + i
+            mlog = os.path.join(self.logs, f"model-{n}.jsonl")
+            self.mock_logs[n] = mlog
+            env = dict(os.environ, MOCK_ROOT=n, MOCK_LOG=mlog, **(self.mock_env if i == 0 else {}))
+            self.mocks.append(subprocess.Popen([sys.executable, os.path.join(HERE, "rs_upstream.py"), str(mport)], env=env,
+                                               stdout=open(os.path.join(self.logs, f"model-{n}.log"), "a"), stderr=subprocess.STDOUT))
+            if not stackmod.wait_http(f"http://127.0.0.1:{mport}/calls", 15):
+                raise RigError("the mock model did not come up")
+            roots.append({"name": n, "note": "the lab machine" if n == rsa.LAB else "the main computer",
+                          "env": {"SIM_UPSTREAM_BASE_URL": f"http://127.0.0.1:{mport}"}, "no_ui": n == rsa.LAB})
+        stackmod.wipe(self.name, roots)
+        log(f"[run {self.k}] stack {self.name} up on base :{base} …")
+        try:
+            self.stack = stackmod.up(self.name, roots, base)
+        except Exception as e:  # noqa: BLE001
+            raise RigError(f"stack: {e}") from e
+        self.home, self.lab = self.stack["roots"][0], self.stack["roots"][1]
+        self.hb, self.lb = hsim.Brain(self.home["brain"]), hsim.Brain(self.lab["brain"])
+        self.home_main, self.lab_main = self.hb.main_id(), self.lb.main_id()
+        self.lb.req("POST", f"/session/{self.lab_main}/message", {"parts": [{"type": "text", "text": "Morning, lab machine here."}]}, timeout=90)
+        if not self.wait_reachable(True, 60):
+            raise RigError(f"home never saw {rsa.LAB} answer: {self.root_entry()}")
+        self.lab_proxy = self.root_entry().get("main_proxy") or rsa.post(self.home["brain"] + f"/root/{rsa.LAB}/adopt", {"id": self.lab_main}).get("proxy")
+        self.phone = Phone("owner", self.logs, {"noiseDb": None, "echo": 0}, headed=self.a.headed)
         self.url = self.home["app"] + f"/session/main?id={self.home_main}"
+        self.phone.call("open", tab=self.tab, url=self.url, timeout=90)
+        self.handsfree_on()
+        r = self.say("Good morning. Over.")
+        entry, onset, last, _ = self.wait_spoken(r["t1"], self.reply_rx(HOME), 90)
+        if not onset:
+            raise RigError(f"setup: the morning turn's reply was never heard (said: {entry and entry.get('text')!r})")
+        self.settle(30)
+
+    def room_ready(self, since, secs, room=None):
+        """a page that opens a room whose agent is still in it (the MAIN's) gets no new 'ready' line: the agent answering the page's mode is the same"""
+        r = super().room_ready(since, 2, room)
+        if r:
+            return r
+        end = time.time() + secs
+        while time.time() < end:
+            if any("mode → free" in m for _, m in self.agent_lines(since - 500)):
+                return room or self.sid or self.home_main
+            time.sleep(0.4)
+        return None
 
     # ── the owner's mouth: his sentences with his gaps ────────────────────────────────────────────────────────────
     def seg_wav(self, text):
@@ -495,8 +547,10 @@ class RRun(DRun):
         """the dock's own chip (data-testid conv-chip): one tap flips it, the page tells the agent by RPC conv_mode, mid-conversation too"""
         js = "(document.querySelector('[data-testid=\"conv-chip\"]')||{getAttribute:()=>null}).getAttribute('data-conv')"
         cur = self.phone.call("eval", tab=self.tab, js=js)
-        if cur is None:
-            raise RigError("no conv chip on the hands-free dock (this build has no classic|new switch)")
+        if cur is None:  # a build without the switch IS classic: only "new" cannot be played on it
+            if mode == "new":
+                raise RigError("no conv chip on the hands-free dock: this build has no classic|new switch, `--conv new` cannot run on it")
+            return
         if cur != mode:
             t = now_ms()
             self.phone.call("tap", tab=self.tab, testid="conv-chip")
@@ -558,7 +612,13 @@ class RRun(DRun):
 
     def play(self, case, mode, clip=False):
         a = self.a
-        self.new_session(f"replay {case['id']} {mode}")
+        if case.get("on_main"):
+            self.sid, self.url = self.home_main, self.home["app"] + f"/session/main?id={self.home_main}"
+            self.phone.call("open", tab=self.tab, url=self.url, timeout=90)
+            self.handsfree_on()
+            self.settle(15)
+        else:
+            self.new_session(f"replay {case['id']} {mode}")
         self.set_mode(mode)
         json.dump({"q": [{"text": r["text"], "ttfb_s": r["ttfb_s"], "run_s": r["run_s"]} for r in case["replies"]]}, open(self.replay_q, "w"))
         for bus in ("reply", "mic"):
@@ -649,12 +709,19 @@ class RRun(DRun):
         tr = {"t_end": t_end, "steps": steps, "spans": sn["reply"], "tts": sn["tts"], "badge": badge, "agent": agent,
               "brain": [{"t": c["t"], "heard": c["heard"]} for c in self.model_calls(HOME, t_case, "voice_turn") if "Good morning" not in c["heard"]],
               "done": done, "waits": waits}
+        tail_badge = [{"t": b["t"] - t_case, "turn": b.get("turn"), "paused": b.get("paused"), "deck": b.get("deck"), "want": b.get("want")} for b in badge[-3:]]
         sc = RS.score(case, tr)
+        # this box's CPU voice: a reply whose first audio takes > 20 s makes the app give up ("tts: no first audio after 20000ms") — the play
+        # measures the box, not the rules: flagged, kept out of the medians (replies are cut at --max-reply-chars to keep this rare)
+        sc["tts_giveups"] = sum(1 for d in sn["diag"] if "no first audio" in d["msg"])
+        sc["rig_invalid"] = int(sc["tts_giveups"] > 0)
         if fault:
             sc["rig_notes"] = fault
         out = {"case": case["id"], "mode": mode, "t": t_case, "score": sc,
-               "trace": {"steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
-                         "tts": [{"t": x["t"] - t_case, "text": x["text"][:100]} for x in sn["tts"]][:30],
+               "trace": {"badge_tail": tail_badge, "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
+                         "tts": [{"t": x["t"] - t_case, "text": x["text"][:100], "status": x.get("status"), "head_ms": (x.get("tHead") or x["t"]) - x["t"]} for x in sn["tts"]][:30],
+                         "spans": [[x["a"] - t_case, x["b"] - t_case] for x in sn["reply"]][:60],
+                         "page": [f"{(d['t'] - t_case) // 1000}s {d['msg'][:110]}" for d in sn["diag"] if re.search(r"voice\]|early|reply|deck|hold|turn|speak|tts|mic|echo|pause|duck", d["msg"])][-40:],
                          "agent": [[t - t_case, m[:140]] for t, m in agent][:80]}}
         if clip:
             self.save_clip(case["id"], mode)
@@ -807,6 +874,9 @@ def replay_summary(results, cases, modes, a, rig_err):
     for r in results:
         if r.get("score"):
             by.setdefault((r["case"], r["mode"]), []).append(r["score"])
+    invalid = [(r["case"], r["mode"], r["run"]) for r in results if r.get("score") and r["score"].get("rig_invalid")]
+    by = {k: [x for x in v if not x.get("rig_invalid")] for k, v in by.items()}
+    by = {k: v for k, v in by.items() if v}
     agg = {key: RS.aggregate(v) for key, v in by.items()}
     diffs = []
     if len(modes) == 2:
@@ -827,13 +897,15 @@ def replay_summary(results, cases, modes, a, rig_err):
           "Timings and WER are medians over the runs; the counts are sums over the runs.", "", RS.table(agg, cases, tuple(modes)), ""]
     if diffs:
         md += ["## scores that differ " + " vs ".join(modes), ""] + [f"- {d['case']} · {d['score']}: {modes[0]} {d[modes[0]]} → {modes[1]} {d[modes[1]]}" for d in diffs] + [""]
+    if invalid:
+        md += ["## plays left out of the medians (the box's voice gave up: no first audio in 20 s)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
     errs = [r for r in results if r.get("error")]
     if errs:
         md += ["## plays that failed", ""] + [f"- run {r['run']} {r['case']} {r['mode']}: {r['error']}" for r in errs] + [""]
     if rig_err:
         md += [f"**rig error**: {rig_err}", ""]
     open(os.path.join(a.out, "replay-summary.md"), "w").write("\n".join(md))
-    json.dump({"modes": modes, "runs": a.runs, "fault": a.fault, "agg": {f"{k[0]}|{k[1]}": v for k, v in agg.items()}, "diffs": diffs, "rig_error": rig_err},
+    json.dump({"modes": modes, "runs": a.runs, "fault": a.fault, "agg": {f"{k[0]}|{k[1]}": v for k, v in agg.items()}, "diffs": diffs, "invalid_plays": invalid, "rig_error": rig_err},
               open(os.path.join(a.out, "replay-summary.json"), "w"), indent=1)
     print("\n".join(md))
     return {"agg": agg, "diffs": diffs}

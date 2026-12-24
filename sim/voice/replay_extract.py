@@ -79,7 +79,12 @@ def trim_reply(text, max_chars):
         out = (out + " " + s).strip()
         if len(out) >= max_chars:
             break
-    return out or (text or "")[:max_chars]
+    if out and len(out) <= max_chars * 1.15:
+        return out
+    # one long sentence: cut it at the last clause break that fits (the voice must start within the app's 20 s first-audio limit)
+    head = (out or text or "")[:max_chars]
+    cut = max(head.rfind(", "), head.rfind("; "), head.rfind(": "), head.rfind(" — "))
+    return (head[:cut] if cut > max_chars // 2 else head.rsplit(" ", 1)[0]).rstrip(" ,;:—") + "."
 
 
 def spoken_s(text):
@@ -259,7 +264,7 @@ class Corpus:
         """a reply is playing; the owner says `words` over it at offsets from the reply's first sound"""
         sid, rep, q, t = picks
         c = self.base(cid, family, title, sid, t)
-        c["replies"].append(reply_of(rep, max(self.max_chars, 320), self.max_run))
+        c["replies"].append(reply_of(rep, self.max_chars, self.max_run))
         c["steps"].append(self.owner_q(sid, q))
         reply_s = spoken_s(c["replies"][0]["text"])
         t_off = 0.0
@@ -355,7 +360,7 @@ class Corpus:
         if tos:
             t, sid, rep, q, nxt = sorted(tos, key=lambda x: -x[0])[0]
             c = self.base("c05-talkover", "talkover", "a content talk-over: real words over a playing reply, then over", sid, t)
-            c["replies"] = [reply_of(rep, max(self.max_chars, 320), self.max_run), {"text": "Understood. I will go on with that instead.", "ttfb_s": 2.0, "run_s": 4.0, "run_s_real": 4.0}]
+            c["replies"] = [reply_of(rep, self.max_chars, self.max_run), {"text": "Understood. I will go on with that instead.", "ttfb_s": 2.0, "run_s": 4.0, "run_s_real": 4.0}]
             c["steps"] = [self.owner_q(sid, q),
                           say_step(nxt["text"], True, "talkover", True, {"on": "reply_onset", "reply": 0, "dt_s": 3.0}, None, max_words=30),
                           {"do": "wait_reply", "reply": 1, "s": 90}]
@@ -375,14 +380,15 @@ class Corpus:
             cases.append(self.over_reply_case("c06-stop", "stop", "\"stop\" mid-reply — silence at once, nothing sent", (sid, rep, q, t), "stop", False,
                                               {"turns_to_brain": 1, "talkover": True, "reply_plays_out": False}, [txt or "Stop."], [4.0]))
 
-        # 7 · "switch to …" (one root in the rig: the words name the rig's own root → "already with omarchy")
+        # 7 · "switch to …" (the rig has the root-switch rig's two roots: the words name the lab one)
         sws = [(t, sid, txt) for sid, evs in self.ev.items() for t, kind, txt in evs if kind == "switch"]
         if sws:
             t, sid, txt = sorted(sws, key=lambda x: -x[0])[0]
-            words = re.sub(r"\b(the )?(hub|loki|thor|debian[- ]box|omarchy[- ]lab|lab|main)\b", "omarchy", txt, flags=re.I)
+            words = re.sub(r"\b(the )?(hub|loki|thor|debian[- ]box|omarchy[- ]lab|main)\b", "lab", txt, flags=re.I)
             c = self.base("c07-switch", "switch", "\"switch to …\" — taken as a command, nothing sent to the brain", sid, t)
-            c["steps"] = [say_step(words if "omarchy" in words.lower() else "Switch to omarchy.", over=False, tag="switch", content=False,
+            c["steps"] = [say_step(words if re.search(r"switch to (the )?lab", words, re.I) else "Switch to lab.", over=False, tag="switch", content=False,
                                    anchor={"on": "start", "dt_s": 0.5}), {"do": "wait", "s": 14.0}]
+            c["on_main"] = True  # a MAIN command: played on the home MAIN, the rig has a second root (lab) to go to
             c["expect"] = {"turns_to_brain": 0, "command": "switch"}
             cases.append(c)
 
@@ -485,7 +491,7 @@ class Corpus:
             cases.append(c)
             c = self.base("c13-fault-echo", "fault", "FAULT: the reply's own sound wired into the mic", sid, u["t"])
             long_rep = next((x for x in sorted(self.ses.get(sid, []), key=lambda x: -len(x["text"])) if x["role"] == "assistant" and len(clean_spoken(x["text"])) > 300), r)
-            c["replies"] = [reply_of(long_rep, max(self.max_chars, 320), self.max_run)]
+            c["replies"] = [reply_of(long_rep, 240, self.max_run)]
             c["steps"] = [say_step(u["text"], True, "owner", True, {"on": "start", "dt_s": 0.5}),
                           {"do": "echo", "gain": 0.7, "dur_s": 7.0, "anchor": {"on": "reply_onset", "reply": 0, "dt_s": 3.0}},
                           {"do": "wait_reply", "reply": 0, "s": 90}]
@@ -519,7 +525,7 @@ def main():
     ap.add_argument("--sessions", default=DEF_SESS)
     ap.add_argument("--diag-glob", default=DEF_DIAG)
     ap.add_argument("--since", default="2026-11-23")
-    ap.add_argument("--max-reply-chars", type=int, default=420, help="a reply is cut at a sentence end ≤ this (real-time audio costs)")
+    ap.add_argument("--max-reply-chars", type=int, default=300, help="a reply is cut at a sentence end ≤ this (real-time audio costs)")
     ap.add_argument("--max-run", type=float, default=40.0, help="a real run time is capped at this many seconds (the real one is kept as run_s_real)")
     ap.add_argument("--list", action="store_true", help="print the cases (their words are the owner's: to the terminal only) and write nothing")
     a = ap.parse_args()
