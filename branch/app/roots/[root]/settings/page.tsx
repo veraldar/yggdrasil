@@ -328,8 +328,8 @@ function RootSettings({ rootId }: { rootId: string }) {
           <RootsKey />
         </div>
         <div className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
-          {rootName}
-          <span className="text-[var(--oz-dim)]"> · settings</span>
+          settings
+          <span className="text-[var(--oz-dim)]"> · {rootName}</span>
         </div>
       </header>
 

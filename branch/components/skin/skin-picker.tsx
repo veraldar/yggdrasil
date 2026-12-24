@@ -11,6 +11,7 @@ import { BUILTIN_THEMES } from '@/lib/skin/builtin.gen';
 import { type SkinChoice, type TreeLike, skinInTree } from '@/lib/skin/choice';
 import { manifestOf } from '@/lib/skin/manifest';
 import { themeOf } from '@/lib/skin/pack';
+import { chosenWorld } from '@/lib/worlds';
 
 /** the UI set the pack names (`ui` in its skin.json, addendum 14): read from the pack itself, shown as one more word */
 function UiSetWord({ sha }: { sha: string }) {
@@ -64,6 +65,11 @@ export function SkinPicker({
   const [available, setAvailable] = useState(true);
   const [current, setCurrent] = useState<SkinChoice | null | undefined>(undefined); // undefined: not heard yet
   const [world, setWorld] = useState(''); // the root's world: yggdrasil's theme (also the fallback of any other skin)
+  // a root that picked no world wears the app's: the chip on is the world the page wears (as the old world list showed it)
+  const [pageWorld, setPageWorld] = useState('');
+  useEffect(() => {
+    setPageWorld(document.documentElement.getAttribute('data-theme') || '');
+  }, [world, rootId]);
   const [rootOld, setRootOld] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -88,7 +94,22 @@ export function SkinPicker({
       setCurrent(skinInTree(t, isHome ? null : rootId).choice);
       const r = !isHome ? t.roots?.find((x) => (x.id || x.name) === rootId) : t.home;
       const sk = (r as { skin?: { id?: unknown; theme?: unknown } } | null | undefined)?.skin;
-      setWorld(sk?.id === 'yggdrasil' && typeof sk.theme === 'string' ? sk.theme : '');
+      // the world a root wears when it has no pack: its own `theme` word (what /api/roots/<root>/theme saves; a joined
+      // root's tree skin lags that by one peer poll), else the one its built-in skin choice names
+      const own = chosenWorld(
+        (r as { theme?: string | null } | null | undefined)?.theme,
+        (r as { theme_rev?: number } | null | undefined)?.theme_rev
+      );
+      const builtin = !sk || sk.id === 'yggdrasil';
+      setWorld(
+        builtin
+          ? typeof own === 'string' && own
+            ? own
+            : sk && typeof sk.theme === 'string'
+              ? sk.theme
+              : ''
+          : ''
+      );
     }
   }, [rootId, isHome]);
 
@@ -147,10 +168,16 @@ export function SkinPicker({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: 'yggdrasil', theme: w }),
       }).catch(() => null);
-      const d = (await r?.json().catch(() => null)) as { error?: string } | null;
+      const d = (await r?.json().catch(() => null)) as {
+        error?: string;
+        outdated?: boolean;
+      } | null;
       if (!r) setErr(`${rootName} did not answer`);
-      else if (!r.ok) setErr(d?.error || `${rootName} did not save it (${r.status})`);
-      else {
+      else if (!r.ok) {
+        // a brain from before skins has no such route: one plain line, never the status (as a pack choice does)
+        if (r.status === 404 || r.status === 409 || d?.outdated) setRootOld(true);
+        else setErr(d?.error || `${rootName} did not save it (${r.status})`);
+      } else {
         // the hub's tree takes `theme_rev` from this route at once (the skin route leaves it to the next poll): the root list's tile
         // follows without waiting, as the world picker's own route always made it
         await fetch(`/api/roots/${encodeURIComponent(rootId)}/theme`, {
@@ -226,7 +253,7 @@ export function SkinPicker({
                       data-skin="yggdrasil"
                       data-theme-id={t.id}
                       title={t.desc}
-                      aria-pressed={none && world === t.id}
+                      aria-pressed={none && (world || pageWorld) === t.id}
                       disabled={busy || !reachable}
                       onClick={() => void chooseWorld(t.id)}
                     >

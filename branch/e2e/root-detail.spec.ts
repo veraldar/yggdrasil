@@ -114,12 +114,13 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
     await expect(page.getByTestId('roots-state')).toHaveText('on');
     await assertNoOverflow360(page, 'its settings');
 
-    await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]').click();
+    await page
+      .locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]')
+      .click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'terminus');
-    await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]')).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
+    await expect(
+      page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]')
+    ).toHaveAttribute('aria-pressed', 'true');
     await shot(page, '4-settings-terminus');
 
     // verify saved on the brain itself
@@ -160,7 +161,8 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
     await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}/roles$`), {
       timeout: 15_000,
     });
-    await page.locator('[data-testid="role-row"][data-role="lead"]').click();
+    // the row's link, not its middle: a row with a warning under the link is taller than the link
+    await page.locator('[data-testid="role-row"][data-role="lead"] a').click();
     await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}/roles/lead$`), {
       timeout: 15_000,
     });
@@ -170,11 +172,14 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
     await expect(page.getByTestId('root-skin-block')).toBeVisible();
 
     // restore home theme to aether
-    await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]').click();
+    await page
+      .locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]')
+      .click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'aether');
 
-    // back returns to its page; the roots key there opens the sheet (every computer)
-    await page.goBack(); // no back key: the phone's back
+    // its page again (settings has no back key since rev 2.8, and the walk above went by address); the roots key there
+    // opens the sheet (every computer)
+    await page.goto(`/roots/${encodeURIComponent(home)}`);
     await page.waitForURL(new RegExp(`/roots/${encodeURIComponent(home)}$`), { timeout: 15_000 });
     await page.getByTestId('roots-key').click();
     await expect(page.getByTestId('roots-sheet')).toBeVisible({ timeout: 15_000 });
@@ -312,7 +317,9 @@ test.describe('offline remote root at 360px', () => {
     await page.waitForURL(/\/roots\/mac-studio\/settings$/, { timeout: 15_000 });
     await expect(page.getByTestId('roots-state')).toContainText('last seen');
     await expect(page.getByTestId('root-skin-block')).toHaveCSS('opacity', '0.5');
-    await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]').first()).toBeDisabled();
+    await expect(
+      page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]').first()
+    ).toBeDisabled();
     // remove still works when offline
     await expect(page.getByTestId('root-remove-btn')).toBeEnabled();
     await assertNoOverflow360(page, 'offline settings');
@@ -451,8 +458,8 @@ test.describe('same design as the home screen at 360px', () => {
       );
     };
     const homeKeys = await keyBoxes();
-    // the home-only requests key (12-02, home-parts requestsHref): the keys stay right-aligned, so on a
-    // computer's page the roots key takes the slot this key has on the home screen
+    // the home-only requests key (12-02, home-parts requestsHref): the keys stay right-aligned; since rev 2.7 the roots
+    // key is the first key on the LEFT of the name on the home screen and on a computer's page alike
     const homeRequests = await page.getByTestId('requests-key').boundingBox();
     expect(homeRequests, 'the home has its requests key').not.toBeNull();
     const homeBg = await bgOf('main'); // the home screen's, before the roots page replaces it
@@ -477,7 +484,9 @@ test.describe('same design as the home screen at 360px', () => {
     // key — and no tab strip (11-24: settings and artifacts are pages, as on home)
     const [rootsHere, artifactsHere, refreshHere] = await keyBoxes();
     await expect(page.getByTestId('requests-key'), 'no requests key on a computer').toHaveCount(0);
-    expect(rootsHere, 'roots key (the slot of the home-only requests key)').toEqual(homeRequests);
+    expect(rootsHere, 'roots key (left of the name, the same box as on the home screen)').toEqual(
+      homeKeys[0]
+    );
     expect({ w: rootsHere!.width, h: rootsHere!.height }, 'roots key box').toEqual({
       w: homeKeys[0]!.width,
       h: homeKeys[0]!.height,
@@ -500,10 +509,9 @@ test.describe('same design as the home screen at 360px', () => {
     await page.goto('/roots/debian-box/settings');
     await page.waitForURL(/\/roots\/debian-box\/settings$/, { timeout: 15_000 });
     await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]')).toHaveCount(8);
-    await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
+    await expect(
+      page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')
+    ).toHaveAttribute('aria-pressed', 'true');
     await assertNoOverflow360(page, 'unpicked settings');
     await shot(page, '9-unpicked-settings');
   });

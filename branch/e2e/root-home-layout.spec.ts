@@ -183,7 +183,8 @@ test('a) the home screen and every computer: the same header, band and rows in t
   const roots = ['home', 'lab', ...(OLD ? ['old'] : [])];
 
   await page.goto('/home');
-  await expect(page.getByTestId('home-title')).toHaveText('BIFROST', { timeout: 20_000 });
+  // rev 2.7: the tree home carries BIFROST until its own root is known, then that root's name (page.tsx title)
+  await expect(page.getByTestId('home-title')).toHaveText(/^(BIFROST|home)$/, { timeout: 20_000 });
   const ref = await measure(page);
   expect(await htmlWorld(page)).toBe('utopia');
   await noOverflow(page, '/');
@@ -211,16 +212,17 @@ test('a) the home screen and every computer: the same header, band and rows in t
       });
       await expect(page.getByTestId('home-title')).toHaveText(r);
       const got = await measure(page);
-      // the header keys: the very same boxes — except the requests key, which only the tree's home shows
-      // (12-02, home-parts requestsHref): the keys stay right-aligned, so a computer's roots key sits in
-      // the slot the home's requests key takes, and artifacts and refresh do not move
+      // the header keys: the very same boxes. Since rev 2.7 the roots key is the first key on the LEFT, before the
+      // name, on the home screen and on a computer alike; on the right, the requests key is the tree home's own
+      // (12-02, home-parts requestsHref) — the keys stay right-aligned, so artifacts and refresh do not move
       expect(got.requests, 'no requests key on a computer').toBeNull();
       expect(ref.requests, 'the home has its requests key').not.toBeNull();
-      expect(got.roots, 'roots key (the slot of the home-only requests key)').toEqual(ref.requests);
-      expect({ w: got.roots!.w, h: got.roots!.h }, 'roots key box').toEqual({
-        w: ref.roots!.w,
-        h: ref.roots!.h,
-      });
+      expect(got.roots, 'roots key (left of the name, the same box on the home screen)').toEqual(
+        ref.roots
+      );
+      expect(ref.roots!.x, 'the roots key opens the header, on the left').toBeLessThan(
+        ref.title!.x
+      );
       expect(got.artifacts, 'artifacts key').toEqual(ref.artifacts);
       expect(got.refresh, 'refresh key').toEqual(ref.refresh);
       expect(got.head, 'header').toEqual(ref.head);
@@ -236,12 +238,17 @@ test('a) the home screen and every computer: the same header, band and rows in t
         ref.newKey!.y,
         ref.newKey!.h,
       ]);
-      // the name sits where BIFROST sits, set the same way
-      expect([got.title!.x, got.title!.y, got.title!.h]).toEqual([
-        ref.title!.x,
-        ref.title!.y,
-        ref.title!.h,
-      ]);
+      // the name sits where BIFROST sits, set the same way: since rev 2.7 it sits between the roots key on the left and
+      // the right-hand keys, so its box moves with the word's length and the home's extra requests key — its line,
+      // height and type do not, and it never touches a key
+      expect([got.title!.y, got.title!.h]).toEqual([ref.title!.y, ref.title!.h]);
+      expect(got.title!.x, 'the name starts after the roots key').toBeGreaterThanOrEqual(
+        got.roots!.x + got.roots!.w
+      );
+      expect(
+        got.title!.x + got.title!.w,
+        'the name ends before the artifacts key'
+      ).toBeLessThanOrEqual(got.artifacts!.x);
       expect(got.titleType).toEqual(ref.titleType);
       // the app's world, and nothing of the old page: no tab strip, no back arrow, no info line
       expect(await htmlWorld(page)).toBe('utopia');
@@ -314,7 +321,9 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   await page.getByTestId('artifacts-key').tap();
   await page.waitForURL(/\/roots\/lab\/artifacts$/, { timeout: 20_000 });
   await expect(page.getByTestId('artifacts-view')).toHaveAttribute('data-root', 'lab');
-  await expect(page.locator('header.oz-head .oz-k.sm[data-testid="artifacts-back"]')).toHaveCount(0); // no back key (rev 2.8)
+  await expect(page.locator('header.oz-head .oz-k.sm[data-testid="artifacts-back"]')).toHaveCount(
+    0
+  ); // no back key (rev 2.8)
   await page.getByRole('button', { name: /^all/ }).tap();
   const file = page.locator('[data-testid="artifact-row"][data-name="lab-notes.md"]');
   await expect(file).toBeVisible({ timeout: 20_000 });
@@ -345,7 +354,7 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   }
   await page.locator('[data-testid="root-row"][data-root="home"]').tap();
   await page.waitForURL((u) => u.pathname === '/home', { timeout: 20_000 });
-  await expect(page.getByTestId('home-title')).toHaveText('BIFROST');
+  await expect(page.getByTestId('home-title')).toHaveText(/^(BIFROST|home)$/);
   await expect(page.getByTestId('roots-sheet')).toHaveCount(0);
 });
 
@@ -358,12 +367,12 @@ test("b) a world picked for lab is saved on lab, survives a reload, and is lab's
   const before = await treeOf(request);
 
   await page.goto('/roots/lab/settings');
-  const terminus = page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]');
-  await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')).toHaveAttribute(
-    'aria-pressed',
-    'true',
-    { timeout: 20_000 }
+  const terminus = page.locator(
+    '[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]'
   );
+  await expect(
+    page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')
+  ).toHaveAttribute('aria-pressed', 'true', { timeout: 20_000 });
   await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
   const saved = page.waitForResponse(
     (r) => r.url().endsWith('/api/roots/lab/skin') && r.request().method() === 'PUT'
@@ -406,11 +415,9 @@ test("b) a world picked for lab is saved on lab, survives a reload, and is lab's
   await expect(page.getByTestId('look-block')).toBeVisible(); // /settings: look · per root (the world picker left it, rev 2.9)
   await shot(page, 'b3-app-settings-still-utopia');
   await page.goto('/roots/home/settings');
-  await expect(page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')).toHaveAttribute(
-    'aria-pressed',
-    'true',
-    { timeout: 20_000 }
-  );
+  await expect(
+    page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]')
+  ).toHaveAttribute('aria-pressed', 'true', { timeout: 20_000 });
   const after = await treeOf(request);
   expect([after.theme, after.theme_rev], "home's own world is untouched").toEqual([
     before.theme,
@@ -440,7 +447,7 @@ test("b) a world picked for lab is saved on lab, survives a reload, and is lab's
     timeout: 20_000,
   });
   await other.goto('/home');
-  await expect(other.getByTestId('home-title')).toHaveText('BIFROST', { timeout: 20_000 });
+  await expect(other.getByTestId('home-title')).toHaveText(/^(BIFROST|home)$/, { timeout: 20_000 });
   await other.waitForTimeout(1500);
   expect(await htmlWorld(other)).toBe('utopia');
   await ctx.close();
@@ -516,8 +523,12 @@ test('d) a computer on an older brain: one plain line instead of an error; what 
 
   await page.goto('/roots/old/settings');
   await expect(page.getByTestId('roots-state')).toHaveText('on', { timeout: 20_000 });
-  const utopia = page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]');
-  const terminus = page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]');
+  const utopia = page.locator(
+    '[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="utopia"]'
+  );
+  const terminus = page.locator(
+    '[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="terminus"]'
+  );
   await expect(utopia).toHaveAttribute('aria-pressed', 'true');
 
   // the pick that showed the owner an error on 11-24
