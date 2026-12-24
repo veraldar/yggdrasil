@@ -285,3 +285,50 @@ async fn r1224_11_a_relay_of_his_new_order_reaches_a_session_with_an_open_questi
     }
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+// ── R1224-8: a whole owner message settles a question only when it is about it ───────────────────
+
+/// #8687 (12-23 22:24), the send that closed the voice lead's storyboard question on a cut voice turn.
+const M8687: &str = "The owner answered the open question. His own words, word for word: \"No, I'm speaking\" — so the separate \"face listens to you\" storyboard stays unstarted; don't build it. His earlier message, word for word: \"I haven't really tested the duplex voice since it's been implemented, and I'm testing it now, and I have. I feel like I have some issues sometimes. How should we test that?\" A separate review session (\"Duplex voice stability test\") is now running the four arms on a twin and will report rates; you don't need to duplicate that. Stand by on the storyboard question and report anything else the duplex line still needs from you.";
+
+#[tokio::test]
+async fn r1224_8_a_voice_fragment_settles_no_question() {
+    let st = tree_state("c1224-8");
+    let asked = now_ms() - 6 * 24 * HOUR;
+    let mut put = crate::make_message("main", "assistant", vec![text_part("The voice lead is waiting on one open question of its own, word for word: do you want a separate storyboard for \"the face listens to you\", now that duplex is live? I suggested yes, but the testing is your priority right now.")]);
+    put["info"]["time"]["created"] = json!(now_ms() - 3 * 60_000);
+    put["info"]["time"]["completed"] = json!(now_ms() - 2 * 60_000);
+    setup(
+        &st,
+        vec![
+            owner_msg("Hello. I haven't really tested the duplex voice since it's been implemented, and I'm testing it now, and I have. I feel like I have some issues sometimes. How should we test that?", now_ms() - 4 * 60_000),
+            put,
+            owner_msg("No, I'm speaking", now_ms() - 60_000),
+        ],
+        json!({ "status": "done", "needs": FACE_Q, "needs_at": asked, "updated": asked, "asked_at": asked + HOUR }),
+    );
+    let door = st.sessions.lock().unwrap()["main"].messages.clone();
+    // red before the fix: his whole message was a plain hit, and a plain hit settled any question
+    assert!(quotes_owner(&door, M8687, asked), "the words are his");
+    assert!(!settles_question(&door, M8687, asked, FACE_Q, "Voice full-duplex lead", "kid"), "\"No, I'm speaking\" is not about the storyboard");
+    let out = send(&st, "main", &json!({ "id": "kid", "message": M8687 }));
+    assert!(!out.ok && out.output.contains(OWNER_ANSWER_REFUSED), "{}", out.output);
+    assert_eq!(st.sessions.lock().unwrap()["kid"].info["card"]["needs"].as_str(), Some(FACE_Q), "the question stays");
+    // the other arm: what he would have said to it settles it
+    for (his, about) in [
+        ("no", "a bare no"),
+        ("yes, go ahead", "a bare yes"),
+        ("no, skip the storyboard for now", "a no that names it"),
+        ("not now, the face can wait until duplex is stable", "two of its words"),
+    ] {
+        let mut d = door.clone();
+        d.push(owner_msg(his, now_ms() - 30_000));
+        assert!(settles_question(&d, &format!("His answer: \"{his}\""), asked, FACE_Q, "Voice full-duplex lead", "kid"), "{about}: {his}");
+    }
+    // a word picked from the question is an answer; a word from elsewhere is not
+    let mut d = door.clone();
+    d.push(owner_msg("glyph", now_ms() - 30_000));
+    assert!(settles_question(&d, "His answer: \"glyph\"", asked, "Which look is the default: Mochi, Deep or Glyph?", "skins", "kid"));
+    assert!(!settles_question(&d, "His answer: \"glyph\"", asked, FACE_Q, "Voice full-duplex lead", "kid"));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
