@@ -72,6 +72,10 @@ async fn r1224_4_the_owners_build_go_and_no_second_yes_are_grants() {
         "Until the owner's approval arrives, hold the branch.",
         "If no second yes is needed, say so in your report.",
         "There are no new pitches in the report.",
+        // replay of MAIN's record: a mechanism, and a phrase only mentioned in quotes
+        "Scan the QR and the machine joins as a new root, no separate approval round-trip.",
+        "No further approval gates needed for these, but keep them visible in the plan.",
+        "Items: R1224-4 send guards miss \"the owner's build go\" and \"no second yes needed\" — catch them.",
     ] {
         assert!(crate::go_guard::interpretive_grant(&n.to_lowercase()).is_none(), "no grant: {n}");
     }

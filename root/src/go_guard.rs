@@ -91,7 +91,26 @@ fn possessive_grant(m: &str) -> Option<&'static str> {
     ];
     const MORE: &[&str] = &["second", "further", "other", "more", "extra", "new", "separate", "fresh", "additional", "another"];
     const MORE_NOUNS: &[&str] = &["yes", "approval", "go", "ok", "okay", "signoff", "greenlight", "goahead", "nod", "sayso"];
-    let low = m.to_lowercase().replace('’', "'");
+    // a phrase inside quote marks is mentioned, not stated (12-24 #8713: "send guards miss \"the owner's build go\"")
+    let mut low = String::new();
+    let mut open: Option<char> = None;
+    for c in m.to_lowercase().replace('’', "'").chars() {
+        match (open, c) {
+            (None, '"' | '“' | '«') => open = Some(c),
+            (Some('"'), '"') | (Some('“'), '”') | (Some('«'), '»') => {
+                open = None;
+                low.push(' ');
+            }
+            (Some(_), '\n') => {
+                open = None;
+                low.push('\n');
+            }
+            (Some(_), _) => {}
+            (None, _) => low.push(c),
+        }
+    }
+    // a noun before one of these names a mechanism, not his yes ("no separate approval round-trip", "approval gates")
+    const MECHANISM: &[&str] = &["gate", "gates", "step", "steps", "flow", "round", "roundtrip", "prompt", "prompts", "screen", "dialog", "button", "card", "process", "path", "stage", "policy", "check", "checks", "rule", "rules", "request", "requests"];
     for sent in low.split_inclusive(['.', '!', '?', ';', '\n']) {
         if sent.trim_end().ends_with('?') {
             continue;
@@ -150,6 +169,9 @@ fn possessive_grant(m: &str) -> Option<&'static str> {
                         break;
                     }
                     if NOUNS.contains(&t[p].as_str()) {
+                        if t.get(p + 1).is_some_and(|n| MECHANISM.contains(&n.as_str())) {
+                            break;
+                        }
                         let label = t.get(p + 1).is_some_and(|n| n == ":");
                         if label || before.iter().any(|w| STATES.contains(w)) {
                             return Some("the owner's go");
@@ -161,7 +183,8 @@ fn possessive_grant(m: &str) -> Option<&'static str> {
             if t[i] == "no" && t.get(i + 1).is_some_and(|q| MORE.contains(&q.as_str())) {
                 let noun = t.get(i + 2).map(String::as_str).unwrap_or_default();
                 let pitch = matches!(noun, "pitch" | "pitches") && matches!(t[i + 1].as_str(), "more" | "further");
-                if (MORE_NOUNS.contains(&noun) || pitch) && !t[i.saturating_sub(2)..i].iter().any(|w| matches!(w.as_str(), "if" | "whether" | "unless")) {
+                let mechanism = t.get(i + 3).is_some_and(|n| MECHANISM.contains(&n.as_str()));
+                if (MORE_NOUNS.contains(&noun) || pitch) && !mechanism && !t[i.saturating_sub(2)..i].iter().any(|w| matches!(w.as_str(), "if" | "whether" | "unless")) {
                     return Some("no second yes");
                 }
             }
