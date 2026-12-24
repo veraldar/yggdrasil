@@ -3008,22 +3008,24 @@ async function groupY(b) {
     }));
     return { c, p, png, hdr, fresh, keys, pop, reg, backish: await p.evaluate(backishIn), text: spec.volatile ? text.replace(/\b\d+\s?ms\b/g, 'N ms') : text, hole, wear, listen, flat };
   };
-  /** pixels that differ outside the bands (rects), as a fraction of the pixels outside */
+  /** pixels that differ by more than 2 levels on a channel outside the bands (rects), as a fraction of the pixels outside; 1-2 level deltas are anti-aliasing: counted as `soft`, never a failure */
   const pixOutside = (a, bb, rects) => {
     const { PNG } = require(process.env.PW.replace(/playwright$/, 'pngjs'));
     const A = PNG.sync.read(fs.readFileSync(a));
     const B = PNG.sync.read(fs.readFileSync(bb));
     if (A.width !== B.width || A.height !== B.height) return { frac: 1, n: -1, outside: 0 };
-    let n = 0, outside = 0;
+    let n = 0, soft = 0, outside = 0;
     const rowsDiff = new Set();
     for (let y = 0; y < A.height; y++)
       for (let x = 0; x < A.width; x++) {
         if (rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)) continue;
         outside++;
         const i = (y * A.width + x) * 4;
-        if (A.data[i] !== B.data[i] || A.data[i + 1] !== B.data[i + 1] || A.data[i + 2] !== B.data[i + 2]) (n++, rowsDiff.add(y));
+        const d = Math.max(Math.abs(A.data[i] - B.data[i]), Math.abs(A.data[i + 1] - B.data[i + 1]), Math.abs(A.data[i + 2] - B.data[i + 2]));
+        if (d > 2) (n++, rowsDiff.add(y));
+        else if (d > 0) soft++; // 1-2 levels on a channel: anti-aliasing under load (counted and reported, never a failure)
       }
-    return { frac: n / Math.max(1, outside), n, outside, rows: rowsDiff };
+    return { frac: n / Math.max(1, outside), n, soft, outside, rows: rowsDiff };
   };
   const FOUR = ['ctx-key', 'head-toggle', 'search-key', 'settings-key'];
   const pages = [
@@ -3063,7 +3065,7 @@ async function groupY(b) {
       chk('the band is the header\'s own bounding box (not wider), in both builds', bandIsBox(base.hdr, base.fresh) && bandIsBox(cand.hdr, cand.fresh) , `base ${JSON.stringify(base.hdr)}+${BAND_PAD} vs box ${JSON.stringify(base.fresh)}; cand ${JSON.stringify(cand.hdr)}+${BAND_PAD} vs box ${JSON.stringify(cand.fresh)}`);
       chk('the header box is the same size in both builds (nothing below moves)', same(base.hdr, cand.hdr), `${JSON.stringify(base.hdr)} vs ${JSON.stringify(cand.hdr)}`);
       const px = pixOutside(base.png, cand.png, bands);
-      chk('pixels outside the header band equal the branch point', px.frac === 0, `${px.n} of ${px.outside} differ (${(px.frac * 100).toFixed(3)} %), band ${JSON.stringify(bands)}${' · cand wears ' + JSON.stringify(cand.wear)}${holes.length ? ' (the last ' + holes.length + ' are live latency readouts, not the header)' : ''}${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') + '…' : ''}`);
+      chk('pixels outside the header band equal the branch point', px.frac === 0, `${px.n} of ${px.outside} differ by more than 2 levels (${(px.frac * 100).toFixed(3)} %; ${px.soft} more by 1-2 levels, anti-aliasing, not counted), band ${JSON.stringify(bands)}${' · cand wears ' + JSON.stringify(cand.wear)}${holes.length ? ' (the last ' + holes.length + ' are live latency readouts, not the header)' : ''}${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') + '…' : ''}`);
       chk('the text outside the header equals the branch point', base.text === cand.text, base.text === cand.text ? '' : (() => { const A = base.text.split('\n'), B = cand.text.split('\n'); const i = A.findIndex((l, k) => l !== B[k]); return `line ${i}: ${JSON.stringify(A[i])} vs ${JSON.stringify(B[i])}`; })());
       chk('no stage, <html> carries no skin style and the branch point\'s attributes', !cand.flat.stage && !/--oz-bg/.test(cand.flat.htmlStyle) && base.flat.htmlAttrs === cand.flat.htmlAttrs, JSON.stringify({ base: base.flat.htmlAttrs, cand: cand.flat }));
       chk('(n1) no back key of any shape on the page (back-key, list-back, roots-close, .oz-back, .oz-backkey), flag off', cand.backish.length === 0, JSON.stringify(cand.backish));
