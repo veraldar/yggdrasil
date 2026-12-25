@@ -1,0 +1,76 @@
+{
+ "schema": "duplex-replay/1",
+ "id": "s02-second-message",
+ "family": "queue",
+ "title": "SYNTHETIC (invented words): a second message with over while still waiting for the first sound; reply 1 whole, then reply 2 whole, each once",
+ "source": {
+  "session": "synthetic",
+  "at": null
+ },
+ "by_reply": true,
+ "second_before_reply": true,
+ "replies": [
+  {
+   "name": "first",
+   "text": "The orchard count is done. The apple rows are healthy this year. Two pear trees need pruning. The plum harvest starts in August.",
+   "ttfb_s": 9.0,
+   "run_s": 12.0
+  },
+  {
+   "name": "second",
+   "text": "Yes, the cider press is repaired. A new screw was fitted on Monday.",
+   "ttfb_s": 1.5,
+   "run_s": 3.0
+  }
+ ],
+ "steps": [
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Please read me the orchard report.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": true,
+   "tag": "owner",
+   "content": true,
+   "anchor": {
+    "on": "start",
+    "dt_s": 0.5
+   }
+  },
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Also tell me whether the cider press is repaired.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": true,
+   "tag": "owner",
+   "content": true,
+   "anchor": {
+    "on": "prev_end",
+    "dt_s": 1.5
+   }
+  },
+  {
+   "do": "wait_reply",
+   "reply": 0,
+   "s": 90
+  },
+  {
+   "do": "wait_reply",
+   "reply": 1,
+   "s": 90
+  }
+ ],
+ "expect": {
+  "turns_to_brain": 2,
+  "talkover": false,
+  "reply_paused": false,
+  "reply_plays_out": true
+ }
+}

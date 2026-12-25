@@ -32,27 +32,81 @@
  "steps": [
   {
    "do": "say",
-   "segments": [{"text": "Please summarise the harbour survey for me.", "gap_s": 0.0}],
+   "segments": [
+    {
+     "text": "Please summarise the harbour survey for me.",
+     "gap_s": 0.0
+    }
+   ],
    "over": true,
    "tag": "owner",
    "content": true,
-   "anchor": {"on": "start", "dt_s": 0.5}
+   "anchor": {
+    "on": "start",
+    "dt_s": 0.5
+   }
   },
   {
    "do": "say",
    "segments": [
-    {"text": "Wait, before you go on, there is something else.", "gap_s": 0.0},
-    {"text": "Please book the railing repair for Tuesday.", "gap_s": 0.8}
+    {
+     "text": "Wait, before you go on, there is something else.",
+     "gap_s": 0.0
+    },
+    {
+     "text": "Please book the railing repair for Tuesday.",
+     "gap_s": 0.8
+    }
    ],
    "over": true,
    "tag": "talkover",
    "content": true,
-   "anchor": {"on": "reply_onset", "reply": 0, "dt_s": 3.0},
+   "anchor": {
+    "on": "reply_onset",
+    "reply": 0,
+    "dt_s": 3.0
+   },
    "report_after_s": 1.0,
-   "report": {"text": "The lamp work at the lighthouse is done.", "from": "Lighthouse crew"}
+   "report": {
+    "text": "The lamp work at the lighthouse is done.",
+    "from": "Lighthouse crew"
+   }
   },
-  {"do": "wait_reply", "reply": 1, "s": 90},
-  {"do": "wait_reply", "reply": 2, "s": 60}
+  {
+   "do": "wait_reply",
+   "reply": 1,
+   "s": 90
+  },
+  {
+   "do": "wait_kept",
+   "reply": 2,
+   "s": 30
+  },
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Catch up.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": false,
+   "tag": "catchup",
+   "content": false,
+   "anchor": {
+    "on": "prev_end",
+    "dt_s": 1.0
+   }
+  },
+  {
+   "do": "wait",
+   "s": 12
+  },
+  {
+   "do": "wait_reply",
+   "reply": 2,
+   "s": 40
+  }
  ],
  "expect": {
   "turns_to_brain": 2,

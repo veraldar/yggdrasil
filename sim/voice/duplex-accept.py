@@ -618,6 +618,41 @@ class RRun(DRun):
             time.sleep(0.3)
         return onset, last
 
+    def transcribe(self, path, t0, quiet_s=0.8):
+        """what the speaker played, stretch by stretch (quiet ≥ quiet_s splits them), recognised: [{"a","b" (wall ms),"text"}]"""
+        rate, am = speech.read_wav(path)
+        env = RS.rms_env(am, rate, 0.1)
+        stretches, start, last = [], None, None
+        for i, v in enumerate(env + [0] * 20):
+            if v > 150:
+                start = i if start is None else start
+                last = i
+            elif start is not None and (i - last) * 0.1 >= quiet_s:
+                stretches.append((start, last))
+                start = None
+        out = []
+        for a_, b_ in stretches:
+            seg = os.path.join(self.audio, "heard.wav")
+            speech.write_wav(seg, rate, am[max(0, int((a_ * 0.1 - 0.2) * rate)):int(((b_ + 1) * 0.1 + 0.2) * rate)])
+            try:
+                text = speech.stt(seg)
+            except Exception as e:  # noqa: BLE001
+                raise RigError(f"the recogniser failed on the speaker's audio: {e}") from e
+            out.append({"a": t0 + a_ * 100, "b": t0 + (b_ + 1) * 100, "text": text})
+        return out
+
+    def wait_kept(self, case, k, since, secs):
+        """until reply k was asked of the voice, or the page said it keeps one for "catch up" — and the speaker has gone quiet"""
+        end = time.time() + secs
+        while time.time() < end:
+            sn = self.since(since)
+            known = RS.reply_tts_index(case, sn["tts"], k) is not None or any(RS.COUNT_RX.search(x.get("text") or "") for x in sn["tts"])
+            last = max([x["b"] for x in sn["reply"]] or [since])
+            if known and not sn["playing"] and sn["now"] - last > 2500:
+                return True
+            time.sleep(0.4)
+        return False
+
     def prepare(self, case):
         """his words as audio BEFORE the clock starts: a first play must not lose seconds to the box's TTS inside a timed step"""
         for st in case["steps"]:
@@ -645,9 +680,11 @@ class RRun(DRun):
             self.phone.call("pull", tab=self.tab, bus=bus, path=os.path.join(self.audio, "discard.wav"))
         t_case = now_ms()
         stop, badge = threading.Event(), []
+        loads = [os.getloadavg()[0]]
 
         def sampler():
             while not stop.is_set():
+                loads.append(os.getloadavg()[0])
                 b = self.badge()
                 if b:
                     b["t"] = now_ms()
@@ -659,6 +696,12 @@ class RRun(DRun):
         try:
             for i, st in enumerate(case["steps"]):
                 an = st.get("anchor") or {"on": "prev_end", "dt_s": 0.5}
+                if st.get("if_unsaid") is not None and RS.reply_tts_index(case, self.since(t_case)["tts"], st["if_unsaid"]) is not None:
+                    continue  # "catch up" is only what he says when the report was not read out
+                if st["do"] == "wait_kept":
+                    self.wait_kept(case, st["reply"], t_case, st.get("s", 30))
+                    prev_end = now_ms()
+                    continue
                 if st["do"] in ("wait", "wait_reply"):
                     if st["do"] == "wait":
                         time.sleep(st["s"])
@@ -727,13 +770,15 @@ class RRun(DRun):
             stop.set()
         t_end = now_ms()
         sn = self.since(t_case)
-        env = clip_paths = None
+        env = clip_paths = heard = None
         try:  # what the speaker played, from the case's start: its level envelope scores a duck (a −6 dB drop) as well as a stop
             pr = self.phone.call("pull", tab=self.tab, bus="reply", path=os.path.join(self.audio, f"reply-{case['id']}-{mode}.wav"))
             pm = self.phone.call("pull", tab=self.tab, bus="mic", path=os.path.join(self.audio, f"mic-{case['id']}-{mode}.wav"))
             if pr.get("n"):
                 rr, ar_ = speech.read_wav(pr["path"])
                 env = {"t0": pr["t0"], "hop_s": 0.1, "v": RS.rms_env(ar_, rr, 0.1)}
+                if case.get("any_order") or case.get("by_reply"):
+                    heard = self.transcribe(pr["path"], pr["t0"])
             clip_paths = (pm, pr)
         except Exception as e:  # noqa: BLE001
             fault["pull-failed"] = str(e)[:100]
@@ -745,7 +790,7 @@ class RRun(DRun):
         agent = [(t, m) for t, m in self.agent_lines(t_case - 500) if re.search(r"turn_state →|keyword commit|turn → opencode|heard over|echo of|their turn|voice command|conv=|line cut|line back|duck|paused|early|thanks", m)]
         tr = {"t_end": t_end, "steps": steps, "spans": sn["reply"], "tts": sn["tts"], "badge": badge, "agent": agent,
               "brain": [{"t": c["t"], "heard": c["heard"]} for c in self.model_calls(HOME, t_case, "voice_turn") if "Good morning" not in c["heard"]],
-              "done": done, "waits": waits, "env": env}
+              "done": done, "waits": waits, "env": env, "heard": heard}
         tail_badge = [{"t": b["t"] - t_case, "turn": b.get("turn"), "paused": b.get("paused"), "deck": b.get("deck"), "want": b.get("want")} for b in badge[-3:]]
         sc = RS.score(case, tr)
         # this box's CPU voice: a reply whose first audio takes > 20 s makes the app give up ("tts: no first audio after 20000ms") — the play
@@ -761,10 +806,21 @@ class RRun(DRun):
                 if at is None:
                     sc["rig_invalid"] = 1
                     fault["report-never-answered"] = True
+        if case.get("second_before_reply"):  # the case is "he speaks again before the first sound": else it did not happen
+            says = [x for x in steps if x["do"] == "say"]
+            on = RS.reply_onset(case, {"tts": sn["tts"], "spans": sn["reply"]}, 0)
+            sc["second_before_sound_ms"] = None if on is None or len(says) < 2 else int(on - says[1]["t1"])
+            if sc["second_before_sound_ms"] is None or sc["second_before_sound_ms"] < 0:
+                sc["rig_invalid"] = 1
+                fault["second-message-late"] = True
+        sc["load_max"] = round(max(loads), 1)
+        sc["overloaded"] = int(sc["load_max"] > LOAD_MAX)
+        if sc["overloaded"]:
+            sc["rig_invalid"] = 1
         if fault:
             sc["rig_notes"] = fault
         out = {"case": case["id"], "mode": mode, "t": t_case, "score": sc,
-               "trace": {"badge_tail": tail_badge, "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
+               "trace": {"badge_tail": tail_badge, "heard": [{"a": x["a"] - t_case, "text": x["text"]} for x in heard or []], "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
                          "tts": [{"t": x["t"] - t_case, "text": x["text"][:100], "status": x.get("status"), "head_ms": (x.get("tHead") or x["t"]) - x["t"]} for x in sn["tts"]][:30],
                          "spans": [[x["a"] - t_case, x["b"] - t_case] for x in sn["reply"]][:60],
                          "env": ({"t0": env["t0"] - t_case, "hop_s": env["hop_s"], "v": [round(v) for v in env["v"]]} if env else None),
@@ -1169,6 +1225,17 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
 RRun.play_reactive = run_reactive_play
 
 
+LOAD_START, LOAD_MAX = 20.0, 25.0  # a play starts under the first; one that passed the second is thrown away and played again
+
+
+def wait_load(below=LOAD_START, wait_max_min=60.0):
+    end = time.time() + wait_max_min * 60
+    while os.getloadavg()[0] >= below:
+        if time.time() > end:
+            raise RigError(f"the box's load stayed at {below:.0f} or more for {wait_max_min:.0f} min")
+        time.sleep(15)
+
+
 def load_cases(dirs, only=None):
     """one directory, or several joined by commas (the owner's cases outside git, a synthetic one in it)"""
     cs = []
@@ -1229,21 +1296,26 @@ def run_replay(a):
                 for mode in order:
                     if not a.no_quiet and hub_quiet_s() < a.quiet_min * 60:
                         wait_quiet(a.quiet_min, a.quiet_wait_min)
-                    log(f"[run {k}] {case['id']} · {mode}")
-                    try:
-                        r = run.play(case, mode, clip=(k == 1 and case["id"] in CLIP_CASES))
-                    except RigError:
-                        raise
-                    except Exception as e:  # noqa: BLE001
-                        log(f"[run {k}] {case['id']} · {mode} failed: {type(e).__name__}: {e}")
-                        r = {"case": case["id"], "mode": mode, "error": f"{type(e).__name__}: {e}", "score": None}
-                    r["run"] = k
-                    results.append(r)
-                    json.dump(results, open(os.path.join(a.out, "replay-results.json"), "w"), indent=1)
-                    if r.get("score"):
-                        s = r["score"]
-                        log(f"    over→sound {s['over_to_sound_ms']} · talk-over→silence {s['talkover_to_silence_ms']} · wer {s['wer']} · held {s['held']} · open {s['open_at_end']} "
-                            f"· junk paused {s['junk_paused']}/{s['junk_steps']} · lost/rep {s['sent_lost']}/{s['sent_repeated']} · sent {s['turns_sent']}/{s['turns_expected']}")
+                    for attempt in (1, 2, 3):
+                        wait_load()
+                        log(f"[run {k}] {case['id']} · {mode}" + (f" (again, attempt {attempt})" if attempt > 1 else ""))
+                        try:
+                            r = run.play(case, mode, clip=(k == 1 and case["id"] in CLIP_CASES))
+                        except RigError:
+                            raise
+                        except Exception as e:  # noqa: BLE001
+                            log(f"[run {k}] {case['id']} · {mode} failed: {type(e).__name__}: {e}")
+                            r = {"case": case["id"], "mode": mode, "error": f"{type(e).__name__}: {e}", "score": None}
+                        r["run"] = k
+                        results.append(r)
+                        json.dump(results, open(os.path.join(a.out, "replay-results.json"), "w"), indent=1)
+                        s = r.get("score")
+                        if s:
+                            log(f"    over→sound {s['over_to_sound_ms']} · talk-over→silence {s['talkover_to_silence_ms']} · wer {s['wer']} · held {s['held']} · open {s['open_at_end']} "
+                                f"· junk paused {s['junk_paused']}/{s['junk_steps']} · lost/rep {s['sent_lost']}/{s['sent_repeated']} · sent {s['turns_sent']}/{s['turns_expected']} "
+                                f"· replies {','.join(s['reply_status'])} · load {s['load_max']}" + (f" · NOT COUNTED {s.get('rig_notes') or ''}" if s.get("rig_invalid") else ""))
+                        if not (s and s.get("overloaded")):
+                            break
         except RigError as e:
             rig_err = f"run {k}: {e}"
             log(f"RIG ERROR {rig_err}")
@@ -1295,20 +1367,26 @@ def replay_summary(results, cases, modes, a, rig_err):
         md += ["## scores that differ " + " vs ".join(modes), ""] + [f"- {d['case']} · {d['score']}: {modes[0]} {fmtv(d[modes[0]])} → {modes[1]} {fmtv(d[modes[1]])}" for d in diffs] + [""]
     per = []
     for c in cases:
-        if not c.get("any_order"):
+        if not (c.get("any_order") or c.get("by_reply")):
             continue
         for m in modes:
             sc = by.get((c["id"], m)) or []
             if not sc:
                 continue
-            names = [r.get("name") or f"reply {i + 1}" for i, r in enumerate(c["replies"])]
-            cells = [f"{n} unspoken {sum((s['unspoken_by_reply'][i] or 0) for s in sc)}/{len(sc)} (sentences asked of the voice: {RS.median([s['said_share'][i] for s in sc])})"
-                     for i, n in enumerate(names)]
-            per.append(f"- {c['id']} · {m}: " + " · ".join(cells) + f" · report landed while he talked {sum(s.get('report_landed_in_talk') or 0 for s in sc)}/{len(sc)}")
+            cells = []
+            for i, rep in enumerate(c["replies"]):
+                seen = {}
+                for x in sc:
+                    seen[x["reply_status"][i]] = seen.get(x["reply_status"][i], 0) + 1
+                cells.append(f"{rep.get('name') or f'reply {i + 1}'}: " + ", ".join(f"{v} {n}/{len(sc)}" for v, n in sorted(seen.items()))
+                             + f" (share of its sentences heard: {RS.median([(x.get('heard_share') or x['said_share'])[i] for x in sc])})")
+            extra = (f" · report landed while he talked {sum(x.get('report_landed_in_talk') or 0 for x in sc)}/{len(sc)}" if any(r.get("report") for r in c["replies"]) else
+                     f" · in order {sum(x['replies_in_order'] for x in sc)}/{len(sc)} · a sentence heard twice {sum(any(n > 1 for n in (x.get('heard_max_times') or [])) for x in sc)}/{len(sc)}")
+            per.append(f"- {c['id']} · {m}: " + " · ".join(cells) + extra)
     if per:
-        md += ["## unspoken, reply by reply", ""] + per + [""]
+        md += ["## reply by reply", ""] + per + [""]
     if invalid:
-        md += ["## plays left out of the medians (the box's voice gave up: no first audio in 20 s)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
+        md += ["## plays left out of the medians (no first audio in 20 s, load over 25, or the case did not happen as written)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
     errs = [r for r in results if r.get("error")]
     if errs:
         md += ["## plays that failed", ""] + [f"- run {r['run']} {r['case']} {r['mode']}: {r['error']}" for r in errs] + [""]
@@ -1411,7 +1489,7 @@ def reactive_summary(results, scns, modes, a, rig_err):
         md += [f"- **{s['id']}** — {s['title']}"]
     md += [""]
     if invalid:
-        md += ["## plays left out of the medians (the box's voice gave up: no first audio in 20 s)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
+        md += ["## plays left out of the medians (no first audio in 20 s, load over 25, or the case did not happen as written)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
     errs = [r for r in results if r.get("error")]
     if errs:
         md += ["## plays that failed", ""] + [f"- run {r['run']} {r['case']} {r['mode']}: {r['error']}" for r in errs] + [""]

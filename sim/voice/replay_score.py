@@ -25,7 +25,7 @@ and the CASE (its replies and expectations). Scores (None = not applicable to th
   junk_sent            junk / backchannel words that reached the brain as a turn
   sent_lost / sent_repeated  sentences of a reply that plays out which the voice never got / got more than once
 """
-import re
+import difflib, re
 
 HELD_S = 3.0
 SILENCE_MS = 700  # a quiet this long is "the reply stopped"
@@ -188,6 +188,78 @@ def closers(tr):
     return [s for s in tr["steps"] if s.get("closes")]
 
 
+# the page's one line for replies it keeps for "catch up" (lib/unheard.ts skippedLine)
+COUNT_RX = re.compile(r"older repl(y|ies) skipped", re.I)
+
+
+def heard_sentences(sentences, heard):
+    """each sentence against what the speaker PLAYED, transcribed: → [[wall ms of each time it was heard]]. A sentence is heard where
+    a run of the transcript holds ≥ 60 % of its words in order (the recognizer's slips allowed, a few common words are not enough)"""
+    words = [(w, seg["a"]) for seg in heard for w in norm_words(seg["text"])]
+    flat = [w for w, _ in words]
+    out = []
+    for s in sentences:
+        key, hits, i = norm_words(s), [], 0
+        n = len(key)
+        while n and i < len(flat):
+            window = flat[i:i + n + 1]
+            got = sum(b.size for b in difflib.SequenceMatcher(None, key, window, autojunk=False).get_matching_blocks())
+            if got / n >= 0.6 and window[0] in key:
+                hits.append(words[i][1])
+                i += n
+            else:
+                i += 1
+        out.append(hits)
+    return out
+
+
+def reply_heard(case, tr):
+    """per reply: (sentences, when each was heard) — None without a transcript of the speaker"""
+    if tr.get("heard") is None:
+        return None
+    out = []
+    for rep in case.get("replies") or []:
+        ss = sents(re.sub(r"^\s*\[[a-z]+\]\s*", "", rep["text"]))
+        out.append((ss, heard_sentences(ss, tr["heard"])))
+    return out
+
+
+def reply_status(case, tr, tts_idx):
+    """what became of each reply: said · kept (counted aloud, said after "catch up") · kept-silent (said after "catch up", never
+    counted) · counted-only (counted aloud but "catch up" did not say it) · unspoken (none of these) · missing (the brain never
+    finished it, so there was nothing to say)"""
+    catch = next((s["t0"] for s in tr["steps"] if s.get("tag") == "catchup"), None)
+    counted_at = [x["t"] for x in tr["tts"] if COUNT_RX.search(x.get("text") or "")]
+    heard = reply_heard(case, tr)
+    out = []
+    for k in range(len(case.get("replies") or [])):
+        done = tr["done"][k] if k < len(tr["done"]) else None
+        if done is None:
+            out.append("missing")
+            continue
+        counted = any(t >= done - 500 for t in counted_at)
+        if heard is not None:  # what was PLAYED decides, not what the voice was asked for (a unit cut off after 0.3 s is not said)
+            times = heard[k][1]
+            before = [bool([t for t in x if catch is None or t < catch]) for x in times]
+            if times and all(before):
+                out.append("said")
+            elif times and all(times):
+                out.append("kept" if counted else "kept-silent")
+            elif any(times):
+                out.append("cut")
+            else:
+                out.append("counted-only" if counted else "unspoken")
+            continue
+        n = tts_idx[k]
+        if n is None:
+            out.append("counted-only" if counted else "unspoken")
+        elif catch is not None and tr["tts"][n]["t"] >= catch:
+            out.append("kept" if counted else "kept-silent")
+        else:
+            out.append("said")
+    return out
+
+
 def score(case, tr):
     exp = case.get("expect") or {}
     out = {}
@@ -232,13 +304,16 @@ def score(case, tr):
     closed_at = sorted(t for t, m in tr["agent"] if CLOSERS_RX.search(m))
     tts_idx = tts_assign(case, tr["tts"])
     held, unspoken, waits = 0, 0, []
+    status = reply_status(case, tr, tts_idx)
     for k, rep in enumerate(replies):
         done = tr["done"][k] if k < len(tr["done"]) else None
         if done is None:
             continue
         n = reply_tts_index(case, tr["tts"], k)
-        if n is None:
-            unspoken += 1
+        if n is None or status[k] == "unspoken":
+            unspoken += status[k] == "unspoken"
+            continue
+        if status[k].startswith("kept"):  # it waited for "catch up", as it should: not a hold
             continue
         t_req = tr["tts"][n]["t"]
         t_closed = max([t for t in closed_at if t <= t_req] or [0])
@@ -251,6 +326,8 @@ def score(case, tr):
                 on = reply_onset(case, tr, j)
                 if on is not None:
                     t_free = max(t_free, playing_until(tr["spans"], on))
+        if case.get("any_order") or case.get("by_reply"):  # the voice does not talk over him: the wait starts when he stops
+            t_free = max([t_free] + [s["t1"] for s in steps if s.get("do") == "say" and s["t0"] < t_req and s["t1"] > done and s["t1"] <= t_req + 1500])
         w = (t_req - max(done, t_closed, t_free)) / 1000
         waits.append(round(w, 1))
         held += w > HELD_S
@@ -264,9 +341,16 @@ def score(case, tr):
         keys = [x for x in keys if x]
         done = tr["done"][k] if k < len(tr["done"]) else None
         missing += done is None
-        per.append(None if done is None else int(tts_idx[k] is None))
+        per.append(None if done is None else int(status[k] == "unspoken"))
         share.append(round(sum(any(x in t for t in asked) for x in keys) / len(keys), 2) if keys else None)
     out["unspoken_by_reply"], out["said_share"], out["replies_missing"] = per, share, missing
+    out["reply_status"] = status
+    hd = reply_heard(case, tr)
+    out["heard_share"] = None if hd is None else [round(sum(map(bool, t)) / len(t), 2) if t else None for _, t in hd]
+    out["heard_max_times"] = None if hd is None else [max([len(x) for x in t] or [0]) for _, t in hd]
+    firsts = ([min(x for x in t if x) for _, t in hd if any(t)] if hd is not None else [n for n in tts_idx if n is not None])
+    out["replies_in_order"] = int(firsts == sorted(firsts))
+    out["count_lines"] = sum(1 for x in tr["tts"] if COUNT_RX.search(x.get("text") or ""))
     # a turn left open
     last_agent = [m for t, m in tr["agent"] if "turn_state →" in m]
     agent_open = bool(last_agent) and "→ open" in last_agent[-1]

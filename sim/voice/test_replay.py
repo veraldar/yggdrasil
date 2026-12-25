@@ -201,7 +201,7 @@ def test_assign_fallback_for_a_reply_whose_opening_was_said_in_an_earlier_unit()
 
 def _three(tts_order, done=(1, 1, 1)):
     """an invented trace of the report case: which replies the voice was asked to say, in which order"""
-    case = json.load(open(os.path.join(HERE, "scenarios", "report", "s01-report-lands.json")))
+    case = json.load(open(os.path.join(HERE, "scenarios", "extra", "s01-report-lands.json")))
     tts, spans, t = [], [], T0
     for k in tts_order:
         t += 6000
@@ -238,3 +238,42 @@ def test_report_reply_is_not_in_the_voice_queue(tmp_path, monkeypatch):
     r = up.plan({"messages": [{"role": "user", "content": "SESSION Lighthouse crew: [rig-report] The lamp work is done."}]})
     assert r["text"] == "news"
     assert up.replay_pop()["text"] == "first" and up.replay_report()["text"] == "news"  # a pop keeps the report
+
+
+def test_a_kept_report_is_not_unspoken():
+    case = json.load(open(os.path.join(HERE, "scenarios", "extra", "s01-report-lands.json")))
+    line = "1 older reply skipped — say 'catch up' to hear all"
+
+    def run(said, catch_up=False):
+        tts, spans, steps, t = [], [], [], T0
+        for what in said:
+            t += 6000
+            if what == "catch":
+                steps.append({"do": "say", "tag": "catchup", "t0": t, "t1": t + 800})
+                continue
+            tts.append({"t": t, "text": line if what == "count" else case["replies"][what]["text"]})
+            spans.append({"a": t + 500, "b": t + 4500})
+        tr = {"t_end": t + 9000, "steps": steps, "spans": spans, "tts": tts, "badge": [], "agent": [], "brain": [], "done": [T0 + 5900, T0 + 11900, T0 + 12000], "waits": [], "env": None}
+        return rs.score(case, tr)
+
+    sc = run([0, 1, "count", "catch", 2])
+    assert sc["reply_status"] == ["said", "said", "kept"] and sc["unspoken"] == 0 and sc["held"] == 0 and sc["count_lines"] == 1
+    assert run([0, 1, "count", "catch"])["reply_status"][2] == "counted-only"
+    assert run([0, 1, "catch", 2])["reply_status"][2] == "kept-silent"
+    lost = run([0, 1, "catch"])
+    assert lost["reply_status"][2] == "unspoken" and lost["unspoken"] == 1 and lost["unspoken_by_reply"] == [0, 0, 1]
+
+
+def test_a_reply_cut_off_in_the_speaker_is_not_said():
+    """12-25 shakeout: the report was asked of the voice, sounded 0.3 s and was cut by the next early reply — asked is not heard"""
+    case = json.load(open(os.path.join(HERE, "scenarios", "extra", "s01-report-lands.json")))
+    tts = [{"t": T0 + 6000 * (i + 1), "text": case["replies"][k]["text"]} for i, k in enumerate((0, 2, 1))]
+    tr = {"t_end": T0 + 60000, "steps": [{"do": "say", "tag": "catchup", "t0": T0 + 30000, "t1": T0 + 31000}], "spans": [], "tts": tts, "badge": [],
+          "agent": [], "brain": [], "done": [T0 + 100] * 3, "waits": [], "env": None,
+          "heard": [{"a": T0 + 7000, "text": "The harbor survey is finished."}, {"a": T0 + 13000, "text": ""},
+                    {"a": T0 + 19000, "text": "Understood. I will book the railing repair for Tuesday morning."}]}
+    sc = rs.score(case, tr)
+    assert sc["reply_status"] == ["cut", "said", "unspoken"] and sc["unspoken"] == 1 and sc["heard_share"] == [0.25, 1.0, 0.0], sc
+    tr["heard"].append({"a": T0 + 33000, "text": "News from the lighthouse crew. The new lamp is fitted and burning."})
+    assert rs.score(case, tr)["reply_status"][2] == "kept-silent"  # "catch up" reached it, nothing had counted it
+    assert rs.heard_sentences(["The new lamp is fitted and burning."], [{"a": 1, "text": "the railing and the pier is new"}]) == [[]]
