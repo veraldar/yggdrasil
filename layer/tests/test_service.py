@@ -1,0 +1,357 @@
+"""The running service against the fake brain."""
+import json
+import stat
+import sys
+import time
+import urllib.error
+import urllib.request
+from html.parser import HTMLParser
+
+from conftest import CONTRACT, script, until, validate
+from fake_brain import root, session
+from ygglayer import menu, page, reader, service
+
+
+def q(sid, needs="Which room? I suggest the office.", **kw):
+    return session(sid, f"Task {sid}", status="blocked", needs=needs, needs_at=kw.pop("needs_at", 1798000000000), **kw)
+
+
+def get(port, path="/v1.json", host=None, method="GET"):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, headers={"Host": host} if host else {})
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            return None
+
+    try:
+        with urllib.request.build_opener(Stay).open(req, timeout=5) as r:
+            return r.status, r.read(), r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), e.headers
+
+
+def test_snapshot_file_and_address(fake, start):
+    fake.tree = [q("s1")]
+    run = start()
+    snap = until(lambda: run.snapshot()["roots"][1]["questions_total"] == 0 and run.snapshot())
+    validate(snap)
+    assert stat.S_IMODE(run.paths.snapshot.stat().st_mode) == 0o600
+    assert [r["id"] for r in snap["roots"]] == ["oak", "ash", "elm"]
+    assert snap["limits"][0]["name"] == "Claude, week" and snap["health"]["home_release"] == "v1.2.2-1"
+    code, body, _ = get(start.port)
+    assert code == 200 and json.loads(body)["contract"] == 1
+    checks = until(lambda: {c["id"]: c["ok"] for c in run.snapshot()["health"]["checks"] if c["at"]})
+    assert checks == {"roots": True, "panel": None, "menu": True, "agents": None, "page": True}
+    assert not list(run.paths.state.glob(".v1.json*"))  # replaced by rename, no leftovers
+
+
+def test_written_again_while_nothing_changes(fake, start):
+    run = start()
+    first = until(run.snapshot)["at"]
+    until(lambda: run.snapshot()["at"] > first + 300)
+
+
+def test_a_slow_root_holds_nobody_back(fake, start, monkeypatch):
+    monkeypatch.setattr(service, "TIMEOUT_S", 3.0)
+    monkeypatch.setattr(service, "FIRST_S", 0.8)
+    fake.delay["/root/ash/sessions"] = 20
+    fake.sessions["elm"] = [q("e1")]
+    began = time.monotonic()
+    run = start()
+    until(lambda: run.root("elm")["questions_total"] == 1, 4)
+    assert time.monotonic() - began < 2.5 and run.root("ash")["questions_total"] is None
+    # elm and the home root keep moving while ash hangs
+    fake.sessions["elm"] = [q("e1"), q("e2", needs="Another?", needs_at=1798000001000)]
+    fake.home["running"] = 7
+    until(lambda: run.root("elm")["questions_total"] == 2 and run.root("oak")["working"] == 7, 2)
+
+
+def test_a_dripping_answer_ends_at_the_timeout():
+    import socket
+    import threading
+
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        conn, _ = server.accept()
+        conn.recv(1000)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+        try:
+            for _ in range(100):
+                conn.sendall(b" ")
+                time.sleep(0.2)
+        except OSError:
+            pass
+
+    threading.Thread(target=drip, daemon=True).start()
+    began = time.monotonic()
+    assert reader.get_json(f"http://127.0.0.1:{server.getsockname()[1]}/", 1.0) is None
+    assert time.monotonic() - began < 2.0
+
+
+def test_a_root_goes_off_and_returns(fake, start):
+    fake.sessions["elm"] = [q("e1")]
+    run = start()
+    until(lambda: run.root("elm")["questions_total"] == 1)
+    fake.roots[1].update(reachable=False, running=0)
+    elm = until(lambda: run.root("elm")["state"] == "off" and run.root("elm"))
+    assert (elm["questions_total"], elm["working"], elm["off_reason"]) == (None, None, "no reason given")
+    assert run.snapshot()["counts"]["answering"] == 2
+    asked = sum(p == "/root/elm/sessions" for _, p in fake.hits)
+    time.sleep(0.8)
+    assert sum(p == "/root/elm/sessions" for _, p in fake.hits) == asked  # an off root is left alone
+    fake.roots[1].update(reachable=True, running=1)
+    until(lambda: run.root("elm")["questions_total"] == 1 and run.root("elm")["state"] == "working")
+    assert start.notes() == []  # the same question, not told again
+
+
+def test_a_read_that_keeps_failing_becomes_not_known(fake, start):
+    fake.sessions["elm"] = [q("e1")]
+    run = start()
+    until(lambda: run.root("elm")["questions_total"] == 1)
+    fake.fail.add("/root/elm/sessions")
+    until(lambda: run.root("elm")["questions_total"] is None)
+    assert run.root("elm")["questions"] == [] and run.root("elm")["reachable"]
+
+
+def test_brain_restart_goes_stale_and_comes_back(fake, start):
+    fake.tree = [q("s1")]
+    fake.home["running"] = 4
+    run = start()
+    until(lambda: run.root("oak")["working"] == 4 and run.root("elm")["questions_total"] == 0)
+    fake.stop()
+    time.sleep(0.5)
+    frozen = run.snapshot()["at"]
+    time.sleep(1.0)
+    down = run.snapshot()
+    validate(down)
+    assert down["at"] == frozen and down["counts"]["roots"] == 3  # kept, with its age
+    assert all(r["state"] != "off" for r in down["roots"])
+    fake.home["running"] = 1
+    fake.start()
+    until(lambda: run.snapshot()["at"] > frozen and run.root("oak")["working"] == 1, 10)
+    assert start.notes() == []
+
+
+def test_app_up_brain_down_is_not_all_off(fake, start):
+    run = start()
+    until(lambda: run.root("elm")["reachable"])
+    fake.home_null = True
+    time.sleep(0.6)
+    at = run.snapshot()["at"]
+    time.sleep(0.6)
+    assert run.snapshot()["at"] == at and run.root("elm")["reachable"] and run.root("ash")["state"] == "quiet"
+
+
+def test_nothing_read_yet(fake, start):
+    fake.home_null = True
+    run = start()
+    until(lambda: get(start.port, "/layer")[0] == 200)
+    time.sleep(0.5)
+    assert not run.paths.snapshot.exists() and get(start.port)[0] == 503
+    assert b"Not known yet" in get(start.port, "/layer")[1]
+
+
+def test_an_event_reads_at_once(fake, start, monkeypatch):
+    monkeypatch.setattr(service, "HOME_S", 30)
+    monkeypatch.setattr(service, "WRITE_S", 30)
+    run = start()
+    until(lambda: run.snapshot() and fake.streams)
+    time.sleep(0.6)
+    fake.home["running"] = 9
+    fake.event("message.part.updated")  # not one that matters
+    time.sleep(0.6)
+    assert run.root("oak")["working"] == 2
+    fake.event("tree.updated")
+    until(lambda: run.root("oak")["working"] == 9, 2)
+
+
+def test_many_events_read_at_most_every_gap(fake, start, monkeypatch):
+    monkeypatch.setattr(service, "HOME_S", 30)
+    monkeypatch.setattr(service, "EVENT_GAP_S", 0.5)
+    run = start()
+    until(lambda: run.snapshot() and fake.streams)
+    seen = sum(p == "/api/roots" for _, p in fake.hits)
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        fake.event("session.updated")
+        time.sleep(0.02)
+    assert 2 <= sum(p == "/api/roots" for _, p in fake.hits) - seen <= 6
+
+
+# ---------------------------------------------------------------- notifications
+
+def test_one_notification_per_new_question_and_never_again(fake, start):
+    fake.tree = [q("old")]
+    fake.sessions["elm"] = [q("e-old")]
+    run = start()
+    until(lambda: run.root("elm")["questions_total"] == 1)
+    time.sleep(0.5)
+    assert start.notes() == []  # they already waited when the service came up
+    hostile = q("e-new", needs='<a href="https://evil.example/x">ok</a>; $(touch /tmp/ygg-owned) & `id` -g --exec rm', needs_at=1798000005000, proxy="ses_here")
+    fake.sessions["elm"] = [q("e-old"), hostile]
+    note = until(start.notes)[0]
+    assert note[:6] == ["--app-name", "Yggdrasil", "-u", "normal", "elm has a question for you", note[5]]
+    assert note[6:] == ["--exec", "xdg-open", "https://home.example/session/task-e-new?id=ses_here"]
+    assert "<" not in note[5] and "://" not in note[5] and "$(touch /tmp/ygg-owned)" in note[5]
+    # re-worded by the brain: the same question (its time stays)
+    hostile["card"]["needs"] = "Asked in other words?"
+    time.sleep(1.0)
+    assert len(start.notes()) == 1
+    # a restart of the service: not told again, and the other one that waits neither
+    run.stop()
+    start()
+    time.sleep(1.5)
+    assert len(start.notes()) == 1
+
+
+def test_three_at_once_and_then_one_summary(fake, start):
+    run = start()
+    until(lambda: run.root("elm")["questions_total"] == 0)
+    fake.sessions["elm"] = [q(f"e{i}", needs=f"q{i}", needs_at=1798000000000 + i) for i in range(5)]
+    until(lambda: len(start.notes()) >= 4)
+    time.sleep(0.6)
+    notes = start.notes()
+    assert len(notes) == 4
+    assert [n[4] for n in notes] == ["elm has a question for you"] * 3 + ["2 more questions wait"]
+
+
+def test_no_desktop_without_the_install(fake, start, desktop_calls):
+    run = start(desktop=False)
+    until(lambda: run.root("elm")["questions_total"] == 0)
+    fake.sessions["elm"] = [q("e1")]
+    until(lambda: run.root("elm")["questions_total"] == 1)
+    time.sleep(0.3)
+    assert start.notes() == [] and not run.paths.menu.exists()
+
+
+def test_menu_rows_follow_the_roots(fake, start):
+    run = start()
+    until(lambda: run.paths.menu.exists())
+    fake.sessions["elm"] = [q("e1")]
+    rows = until(lambda: "elm — 1 question waiting" in run.paths.menu.read_text() and menu.parse(run.paths.menu.read_text()))
+    assert rows["yggdrasil.ask-elm"]["action"] == "xdg-open 'https://home.example/session/task-e1?id=e1'"
+    assert rows["yggdrasil.main"]["action"] == "xdg-open https://home.example/session/main"
+
+
+COLLECTOR = """
+import json, os, sys, time
+config = json.load(open(sys.argv[sys.argv.index("--config") + 1]))
+path = os.environ["XDG_STATE_HOME"] + "/yggdrasil/layer/tokens.json"
+runs = 1 + (json.load(open(path))["today"] if os.path.exists(path) else 0)
+computers = [{"id": c["id"], "today": runs, "week": runs, "at": 1798000000000} for c in config["computers"] if c.get("here")]
+tokens = {"at": int(time.time() * 1000), "today": runs, "week": runs, "computers": computers, "roots": [], "models": [], "not_counted": []}
+json.dump(tokens, open(path, "w"))
+"""
+
+
+def test_the_token_collector_is_run_and_its_file_is_merged(fake, start, tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "TOKENS_S", 0.5)
+    (tmp_path / "collect.py").write_text(COLLECTOR)
+    run = start(tokens_command=[sys.executable, str(tmp_path / "collect.py")], hostname="Desk Host")
+    tokens = until(lambda: run.snapshot()["tokens"])
+    here = [c["id"] for c in run.snapshot()["computers"] if c["here"]]
+    assert [c["id"] for c in tokens["computers"]] == here == ["Desk-Host"]  # this computer is named for it
+    until(lambda: run.snapshot()["tokens"]["today"] >= 2)  # and it runs again
+
+
+def test_a_collector_that_hangs_is_stopped_with_the_service(fake, start, tmp_path):
+    run = start(tokens_command=[str(script(tmp_path / "bin/hang", "exec sleep 60\n"))])
+    child = until(lambda: run.layer.collector)
+    until(run.snapshot)  # the service goes on beside it
+    run.stop()
+    assert child.poll() is not None
+
+
+# ---------------------------------------------------------------- the server
+
+def test_host_check_and_read_only(fake, start):
+    start(hosts=["layer.example", "box.example:8447"])
+    until(lambda: get(start.port)[0] == 200)
+    for host in (f"127.0.0.1:{start.port}", "localhost", f"[::1]:{start.port}", "layer.example", "box.example:8447", "home.example"):
+        assert get(start.port, "/layer", host)[0] == 200, host
+    for host in ("evil.example", "127.0.0.1.evil.example", "localhost.evil.example", "box.example", "layer.example.evil.example", ""):
+        for path in ("/layer", "/v1.json"):
+            assert get(start.port, path, host or " ")[0] == 403, (host, path)
+    for method in ("POST", "PUT", "DELETE", "PATCH"):
+        assert get(start.port, "/v1.json", method=method)[0] == 501
+    assert get(start.port, "/layer/nope")[0] == 404 and get(start.port, "/layerx")[0] == 404
+    assert get(start.port, "/layer/../../etc/passwd")[0] == 404
+    code, _, headers = get(start.port, "/roots/oak")
+    assert (code, headers["Location"]) == (302, "https://home.example/roots/oak")
+    code, body, headers = get(start.port, "/layer", method="HEAD")
+    assert code == 200 and body == b"" and "script-src 'sha256-" in headers["Content-Security-Policy"]
+
+
+def test_it_listens_on_loopback_only(fake, start):
+    run = start()
+    until(lambda: run.layer.server)
+    assert run.layer.server.server_address[0] == "127.0.0.1"
+
+
+# ---------------------------------------------------------------- the page and hostile data
+
+class Tags(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tags, self.attrs, self.text = [], [], ""
+        self.inside = None
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append(tag)
+        self.attrs += [(tag, k, v) for k, v in attrs]
+        self.inside = tag
+
+    def handle_data(self, data):
+        if self.inside not in ("script", "style"):
+            self.text += data
+
+
+ALLOWED = {"html", "head", "meta", "title", "style", "body", "main", "nav", "a", "div", "svg", "g", "path", "span", "i", "h1", "h2", "h3",
+           "small", "section", "details", "summary", "b", "dl", "dt", "dd", "ul", "li", "p", "script", "table", "thead", "tbody", "tr",
+           "th", "td", "br", "code", "input", "label"}
+
+
+def test_hostile_fixture_leaks_no_markup():
+    snapshot = json.loads((CONTRACT / "fixtures/hostile.json").read_text())
+    snapshot["roots"][1].update(release="<script>alert(1)</script>", network='"><img onerror=x>', off_reason="<b>")
+    snapshot["computers"][1]["name"] = "</style><script>x()</script>"
+    snapshot["limits"][0]["name"] = "<iframe>"
+    snapshot["links"]["relay"] = None
+    snapshot["roots"][1]["url"] = 'https://home.example/roots/a" onmouseover="x()'
+    snapshot["roots"][1]["questions"][0]["url"] = "javascript:alert(1)"
+    for view in page.VIEWS:
+        parsed = Tags()
+        parsed.feed(page.render(snapshot, view, "https://home.example", now=snapshot["at"]))
+        assert set(parsed.tags) <= ALLOWED, (view, set(parsed.tags) - ALLOWED)
+        assert parsed.tags.count("script") == 1 and parsed.tags.count("style") == 1
+        assert not [a for a in parsed.attrs if a[1].startswith("on")]
+        for tag, key, value in parsed.attrs:
+            if key in ("href", "src"):
+                assert value == "#" or value.startswith(("/", "http://", "https://")), value
+    roots = page.render(snapshot, "", "https://home.example", now=snapshot["at"])
+    assert "&lt;img src=&quot;https://example.invalid/x&quot;&gt;" in roots and "<img" not in roots
+
+
+def test_every_fixture_renders_and_stays_on_the_door():
+    for name in ("calm", "running", "asking", "off", "paused", "hostile"):
+        snapshot = json.loads((CONTRACT / f"fixtures/{name}.json").read_text())
+        validate(snapshot)
+        for view in page.VIEWS:
+            out = page.render(snapshot, view, "https://home.example", now=snapshot["at"])
+            assert "Not fresh" not in out and "https://home.example" not in out.replace("https://example.invalid", "")
+    old = page.render(snapshot, "", "https://home.example", now=snapshot["at"] + 46_000)
+    assert "Not fresh: these numbers are 46 s old." in old and 'class="grey"' in old
+
+
+def test_script_is_small():
+    assert len(page.SCRIPT.encode()) <= 3 * 1024
+
+
+def test_a_large_read_is_parsed_only_when_its_bytes_move(fake):
+    url, last = f"{fake.url}/tree", {}
+    fake.tree = [q("s1")]
+    first = reader.get_json(url, last=last)
+    assert reader.get_json(url, last=last) is first
+    fake.tree = [q("s1"), q("s2")]
+    assert [r["id"] for r in reader.get_json(url, last=last)] == ["s1", "s2"]
