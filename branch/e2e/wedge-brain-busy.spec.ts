@@ -135,6 +135,29 @@ const SESSIONS: Record<string, { title: string; busy: boolean; msgs: (now: numbe
   },
 };
 
+// duplex 12-23 21:24:59: run 1 had worked for a minute when the owner's 2nd voice turn arrived; run 1
+// ended and the 2nd prompt (seconds old) was the newest message in the gap before the brain started
+// it. `/__flip/ses_gapnew` is that moment: the brain goes idle, a fresh prompt is the last message.
+let gapFlippedAt = 0;
+SESSIONS.ses_gapnew = {
+  title: 'wedge fresh second turn',
+  busy: true,
+  msgs: (now) =>
+    gapFlippedAt
+      ? [
+          { info: { id: 'msg_g1', role: 'user', time: { created: now - 90_000 } }, parts: text('first turn') },
+          {
+            info: { id: 'msg_g1a', role: 'assistant', parentID: 'msg_g1', time: { created: now - 90_000, completed: gapFlippedAt - 1_000 } },
+            parts: text('first answer'),
+          },
+          { info: { id: 'msg_g2', role: 'user', time: { created: gapFlippedAt } }, parts: text('the second turn, spoken meanwhile') },
+        ]
+      : [
+          { info: { id: 'msg_g1', role: 'user', time: { created: now - 90_000 } }, parts: text('first turn') },
+          { info: { id: 'msg_g1a', role: 'assistant', parentID: 'msg_g1', time: { created: now - 90_000 } }, parts: text('working…') },
+        ],
+};
+
 const aborts: { sid: string; at: number }[] = [];
 let server: http.Server;
 const streams = new Set<http.ServerResponse>();
@@ -179,6 +202,11 @@ function handler(req: http.IncomingMessage, res: http.ServerResponse) {
     streams.add(res);
     req.on('close', () => streams.delete(res));
     return;
+  }
+  if (url.pathname === '/__flip/ses_gapnew') {
+    gapFlippedAt = now;
+    SESSIONS.ses_gapnew.busy = false;
+    return json(res, 200, true);
   }
   // test control: the line to a session's root goes down / comes back
   const ctl = /^\/__offline\/([^/]+)\/(on|off)$/.exec(url.pathname);
@@ -268,7 +296,8 @@ test('the brain runs the session but its turn has no step yet: NOT aborted', asy
 test('control: nothing runs the session and the prompt was never picked up: the guard still aborts', async ({
   page,
 }) => {
-  const r = await watch(page, 'ses_wedgedead', 20_000);
+  // the guard counts 30 s from when THIS prompt-state was first seen idle (not from the busy start): ~31–33 s
+  const r = await watch(page, 'ses_wedgedead', 45_000);
   expect(r.aborted, 'the guard un-wedged the dead queue').toBe(1);
   await expect(page.getByText('no reply — the run seemed stuck')).toBeVisible();
 });
@@ -318,4 +347,22 @@ test('the line drops after the page armed its busy indicator: the guard stands d
   // the line is back: the page returns to live answers, banner gone
   await ctl('off');
   await expect(page.getByTestId('peer-offline')).toHaveCount(0, { timeout: 15_000 });
+});
+
+test('a 2nd prompt that is only seconds old when run 1 ends is NOT aborted at once; a prompt the runner never takes still is at 30 s', async ({
+  page,
+}) => {
+  const before = aborts.length;
+  const mine = () => aborts.slice(before).filter((a) => a.sid === 'ses_gapnew');
+  await page.goto(`/session/${slug(SESSIONS.ses_gapnew.title)}?id=ses_gapnew`);
+  await expect(page.getByTestId('working-row'), 'armed on run 1 (busy for 90 s already)').toBeVisible({ timeout: 15_000 });
+  await fetch(`http://127.0.0.1:${FAKE_PORT}/__flip/ses_gapnew`);
+  const flipped = Date.now();
+  // the old guard counted from the first send: it aborted within a poll or two of the flip
+  await page.waitForTimeout(20_000);
+  expect(mine(), 'a seconds-old prompt is not a wedge').toHaveLength(0);
+  // …and a prompt nobody picks up is still un-wedged once ITS state has stood 30 s
+  await expect.poll(() => mine().length, { timeout: 30_000 }).toBe(1);
+  const after = (mine()[0].at - flipped) / 1000;
+  expect(after, `the abort came ${after.toFixed(1)} s after the prompt appeared`).toBeGreaterThanOrEqual(29);
 });

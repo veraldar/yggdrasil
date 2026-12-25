@@ -287,6 +287,35 @@ impl Peers {
         self.home.as_deref().is_some_and(|h| from == h || from == HUB_DOOR_NAME)
     }
 
+    /// This root is the home root — the one the phone enters through and the owner's MAIN lives on:
+    /// it runs the app (no `YGG_ROOT_MAIN=1`) and names no other root as home.
+    pub fn is_home_root(&self) -> bool {
+        !self.own_main && self.home.is_none()
+    }
+
+    /// R1222-51 — ANOTHER ROOT'S MAIN IS A READ-ONLY PEER HERE. Only the home root's MAIN (the
+    /// owner's coordinator) places or drives work on other roots; a joined root's MAIN may read
+    /// sessions here and message this root's MAIN, never start a session here or post work to one.
+    /// `from_root`: the root the sending MAIN names (`meta.from.root`, `report_to.root`); `door`:
+    /// the `x-ygg-from` its call came in with (home's calls reach a joined root as `local`);
+    /// `says_home`: the sender's own word (`by.home` / `meta.from.home`: its [`Self::is_home_root`]) —
+    /// believed unless this root knows its home is another one; a brain before the rule says
+    /// nothing, and then this root's own view decides. Some(refusal) = refuse; None = home's MAIN.
+    pub fn peer_main_refusal(&self, from_root: &str, door: Option<&str>, says_home: Option<bool>) -> Option<String> {
+        let known_home = self.is_home(from_root) || door.is_some_and(|d| d == HUB_DOOR_NAME || self.is_home(d));
+        let home = match says_home {
+            // a joined root that names its home believes no other root's claim to be it
+            Some(h) => h && (self.home.is_none() || known_home),
+            None => !self.is_home_root() && known_home,
+        };
+        (!home).then(|| {
+            let (them, me) = (self.label(from_root), self.label(&self.me));
+            format!(
+                "refused: {them}'s MAIN is a read-only peer on root {me} — it may read sessions here and message {me}'s MAIN, but never start or drive work here (only the home root's MAIN places work on other roots). Ask {me}'s MAIN instead, or run the work on {them}."
+            )
+        })
+    }
+
     /// The call carries a peer token this root accepts: the sending root's own (its hash named by
     /// the trunk's directory, the root named by the WireGuard door) — or this root's shared one
     /// (none configured = never).
@@ -739,8 +768,18 @@ pub fn remote_of(st: &AppState, sid: &str) -> Option<(String, String)> {
 /// between roots). File parts go as references.
 pub async fn send(st: &AppState, proxy: &str, root: &str, rid: &str, parts: Vec<Value>, caller: &str, hops: u64) -> Result<(), String> {
     let title = st.sessions.lock().unwrap().get(caller).map(|s| s.info["title"].as_str().unwrap_or_default().to_string()).unwrap_or_default();
-    let from = json!({ "session": caller, "title": title, "root": st.config.peers.me, "proxy": proxy, "hops": hops });
+    // `home`: whether this root is the home one (R1222-51: only home's MAIN drives work elsewhere)
+    let from = json!({ "session": caller, "title": title, "root": st.config.peers.me, "proxy": proxy, "hops": hops, "home": st.config.peers.is_home_root() });
     crate::relay::forward(st, proxy, root, rid, parts, None, json!({ "from": from }), crate::relay::Wants::Async).await.map(|_| ()).map_err(|e| e.msg)
+}
+
+/// Who asks another root for a session (`POST /session` `by`): the asking session, whether it is
+/// this root's MAIN and whether this root is home — a joined root's MAIN is refused there
+/// (R1222-51, `Peers::peer_main_refusal`).
+fn by(st: &AppState, parent: Option<&str>) -> Value {
+    let Some(p) = parent else { return Value::Null };
+    let title = st.sessions.lock().unwrap().get(p).map(|s| s.info["title"].as_str().unwrap_or_default().to_string()).unwrap_or_default();
+    json!({ "session": p, "title": title, "main": crate::is_main_title(&title), "home": st.config.peers.is_home_root() })
 }
 
 /// Makes the real session on `root` and its proxy here (`parent`: the asking session; None = a
@@ -751,7 +790,7 @@ pub async fn open(st: &AppState, parent: Option<&str>, root: &str, title: &str, 
     // the engine asked for rides along (a root before the roles rework does not read it: there the
     // session runs on that root's own default for the role)
     let body = json!({ "title": title, "agent": profile, "engine": engine, "model": model, "variant": variant,
-        "report_to": { "root": st.config.peers.me, "session": pid }, "hops": hops });
+        "report_to": { "root": st.config.peers.me, "session": pid }, "hops": hops, "by": by(st, parent) });
     let made = call(st, root, "POST", "/session", Some(body), 20).await;
     let rid = match made.as_ref().ok().and_then(|v| v["id"].as_str()) {
         Some(r) => r.to_string(),

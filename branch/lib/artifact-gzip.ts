@@ -1,4 +1,4 @@
-/** Async gzip helper for artifact responses (/api/artifact and /api/artifact/[name]).
+/** Async gzip helper for big answers (/api/artifact, /api/artifact/[name] and /api/tree).
  *  Fixes the live regex bug `/(^|; )gzip(;|$)/` that rejected every real browser's
  *  comma-separated `Accept-Encoding: gzip, deflate, br, zstd`, and uses async zlib
  *  so large text/HTML responses never block Node's event loop. */
@@ -54,7 +54,7 @@ export async function maybeGzip(
 ): Promise<Uint8Array | null> {
   if (!acceptsGzip(acceptEncoding)) return null;
   if (!isCompressibleType(type)) return null;
-  if (raw.length < GZIP_MIN || raw.length > GZIP_MAX) return null;
+  if (raw.length < GZIP_MIN || (cacheKey && raw.length > GZIP_MAX)) return null;
   if (cacheKey) {
     const hit = gzCache.get(cacheKey);
     if (hit) return hit;

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { usePathname, useRouter } from 'next/navigation';
+import { ModelTag } from '@/components/model-tag';
 import { ContinueTerminal } from '@/components/app/continue-claude';
 import { HomeBand, HomeHead, ListHead, listSub } from '@/components/app/home-parts';
 import { LineIcon } from '@/components/line-icon';
@@ -15,11 +16,12 @@ import { Door } from '@/components/tree-door';
 import { engineWord } from '@/lib/agents';
 import { countUnseen, seenInit } from '@/lib/artifact-read';
 import type { ArtifactEntry } from '@/lib/artifacts';
-import { CARD_ST, type Card, type Runs, rowState } from '@/lib/card';
+import { CARD_ST, type Card, type Runs, modelTag, rowState } from '@/lib/card';
 import { ROOTS_PATH, homePathOf } from '@/lib/home-path';
 import { countAsks } from '@/lib/needs-count';
 import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
+import { topicAt } from '@/lib/session-list-pick';
 import { useNewHeader } from '@/lib/skin/header';
 import { slugify } from '@/lib/slug';
 import { ColdSeed } from '@/components/cold-seed';
@@ -46,6 +48,8 @@ type Sess = {
   lastAt?: number;
   /** when the owner last wrote in it (their own newest message orders the list) */
   userAt?: number;
+  /** the newest owner-side time anywhere in its sub-tree, hidden sub-sessions included */
+  topicAt?: number;
   lastHasQ?: boolean;
   msgs?: number;
   pending?: boolean;
@@ -631,8 +635,16 @@ export default function SessionsPage() {
   }, [onlyWorking, tops, sessions, byId]);
 
   // the list's order law (owner 11-17): the session with the newest message first — a running
-  // or unread one shows its dot, it does not jump the order
-  const sortTop = (list: Sess[]) => [...list].sort((a, b) => byOwner(b) - byOwner(a));
+  // or unread one shows its dot, it does not jump the order. Per topic (owner 12-24, "order
+  // topics"): a top row and everything under it is one topic, placed by the owner's newest word
+  // anywhere in it (lib/session-list-pick topicAt)
+  // (the top row shows that time, so the order reads on the screen)
+  const topicTime = useMemo(
+    () => new Map(tops.map((s) => [s.id, topicAt(s, (id) => kidsById.get(id), (x) => Math.max(byOwner(x), x.topicAt || 0))])),
+    [tops, kidsById]
+  );
+  const sortTop = (list: Sess[]) =>
+    [...list].sort((a, b) => (topicTime.get(b.id) || 0) - (topicTime.get(a.id) || 0));
 
   /** One level of the tree: its open sessions, then — behind a small
    *  "N closed" key (`key` remembers it) — the closed ones. Top level rows
@@ -800,9 +812,14 @@ export default function SessionsPage() {
                 {engineWord(s.engine)}
               </span>
             )}
-            <time>{fmtListTime(byOwner(s))}</time>
+            <time>{fmtListTime((!depth && topicTime.get(s.id)) || byOwner(s))}</time>
           </div>
-          {(sub || !depth) && <div className="oz-r2">{sub || '\u00a0'}</div>}
+          {(sub || !depth || modelTag(s)) && (
+            <div className="oz-r2w">
+              <div className="oz-r2">{sub || '\u00a0'}</div>
+              <ModelTag row={s} />
+            </div>
+          )}
         </SwipeRow>
         {open && (
           <div className="oz-kids">{group(kids, `closed:${s.id}`, depth + 1, !liveKids)}</div>

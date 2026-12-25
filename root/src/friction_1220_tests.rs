@@ -455,9 +455,11 @@ fn quoted_words_put_on_the_owner_must_be_words_he_wrote() {
     ] {
         assert!(invented_owner_quote_refusal(&st, "main", other).is_none(), "{other}");
     }
-    // no owner message in the window: a quote of him matches nothing
+    // R1224-10: his words are his at any age — a faithful quote of a 14 h old message is no invention …
     with_session(&st, "main", |s| s.messages = vec![owner_msg(OWNER_7428, now_ms() - 14 * HOUR)]);
-    assert!(invented_owner_quote_refusal(&st, "main", "The owner said: \"the last Vanta was definitely the best of all of them\"").is_some(), "outside the 12 h window");
+    assert!(invented_owner_quote_refusal(&st, "main", "The owner said: \"the last Vanta was definitely the best of all of them\"").is_none(), "an older message of his holds them");
+    // … and words no message of his holds are still refused, whatever the window
+    assert!(invented_owner_quote_refusal(&st, "main", MAIN_7824).is_some());
     // only the door is checked
     st.sessions.lock().unwrap().get_mut("main").unwrap().info["agent"] = json!("lead");
     assert!(invented_owner_quote_refusal(&st, "main", MAIN_7824).is_none());
@@ -514,7 +516,7 @@ fn new_event_id() -> String {
 /// answered the lead itself, and #7828 told the owner "still waiting on your word" on that stamp.
 #[tokio::test]
 async fn a_question_is_put_to_the_user_only_when_mains_reply_carries_it() {
-    use crate::claim_guard_tests::{says, scripted};
+    use crate::claim_guard_tests::{calls, says, scripted};
     let asked_at = |m: &crate::claim_guard_tests::Scripted, lead: &str| m.st.sessions.lock().unwrap()[lead].info["card"]["asked_at"].as_u64();
     for (carries, reply) in [(false, "Settled it with the lead from the record; nothing for you."), (true, "The Vanta lead asks which teeth fix you meant — the grin or the lids? I suggest the grin.")] {
         let m = scripted().await;
@@ -524,7 +526,11 @@ async fn a_question_is_put_to_the_user_only_when_mains_reply_carries_it() {
         with_session(&m.st, &lead, |s| s.info["card"] = json!({ "status": "blocked", "needs": q, "needs_at": now_ms() - 1000, "updated": now_ms() - 1000 }));
         let ev = lead_report(&lead, "Vanta Astra prep lead", q);
         with_session(&m.st, &main, |s| s.inbox.push(ev.clone()));
-        m.set(vec![says(reply)]);
+        // (12-25: "settled it" with nothing sent is no settling — the brain then puts the question itself. So
+        // the first arm really answers the lead; the lead is mid-turn, its next report is not this test's)
+        m.st.running.lock().unwrap().insert(lead.clone(), std::sync::Arc::new(tokio::sync::Notify::new()));
+        let answer = calls("session_send", json!({ "id": lead, "message": "The record says the grin: go on with the grin." }));
+        m.set(if carries { vec![says(reply)] } else { vec![answer, says(reply)] });
         schedule_wake(&m.st, &main, 10);
         // the wake runs and MAIN answers
         for _ in 0..200 {

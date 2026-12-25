@@ -45,6 +45,7 @@ import { proxySlug } from '@/lib/root-switch';
 import { type RootSettings, remoteRoster } from '@/lib/session-root';
 import { slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
+import { draftFilesKey } from '@/lib/draft-files';
 
 /** sessions on these run another agent harness; their models are the harness's own */
 const HARNESSES = new Set(['claude', 'opencode', 'codex', 'antigravity']);
@@ -545,6 +546,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
       if (!r.ok) throw new Error(d.error || `delete failed (${r.status})`);
       try {
         localStorage.removeItem('oz-draft:' + slug);
+        localStorage.removeItem(draftFilesKey(slug));
       } catch {
         /* private mode */
       }

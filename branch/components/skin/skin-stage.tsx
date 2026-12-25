@@ -25,7 +25,7 @@ import {
   useSnapshot,
 } from '@/lib/skin/feed';
 import { micLevel } from '@/lib/skin/levels';
-import { markListFromMain } from '@/lib/skin/nav';
+import { clearListFromMain, markListFromMain } from '@/lib/skin/nav';
 import { hasSlot, stagePath } from '@/lib/skin/pack';
 import { runSignals, subscribeRunSignals } from '@/lib/skin/run-lines';
 import {
@@ -52,6 +52,7 @@ import {
   levelWriter,
   mainLayerVisibility,
 } from '@/lib/skin/stage-cost';
+import { type StageGate, type StageState, stageGate } from '@/lib/skin/stage-gate';
 import { getCaption, mouthLevel, subscribeCaption } from '@/lib/speech';
 import { type Worn, useUiSet, useWornSkin } from './skin-provider';
 
@@ -348,27 +349,23 @@ function SkinFrame({
   const text = kind === 'drawn' && slot !== 'main' && !!worn.manifest.channels?.includes('text');
   const frame = useRef<HTMLIFrameElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
-  const [st, setSt] = useState<'loading' | 'ready' | 'failed'>('loading');
-  const stRef = useRef(st);
-  stRef.current = st;
-  const snapRef = useRef(snap);
-  snapRef.current = snap;
+  const [st, setSt] = useState<StageState>('loading');
   const t0 = useRef(0);
-  const name = worn.manifest.name || worn.id;
-
-  const fail = (why: string) => {
-    if (stRef.current === 'failed') return;
-    diagEvent('skin', `${worn.id} ${slot} stage off: ${why}`);
-    setSt('failed');
-  };
-  const ready = () => {
-    if (stRef.current !== 'loading') return;
+  // the gate decides (lib/skin/stage-gate.ts), `st` only draws what it said: no render can put an old word back
+  const gateRef = useRef<StageGate | null>(null);
+  gateRef.current ??= stageGate((next, why) => {
     diagEvent(
       'skin',
-      `${worn.id} ${slot} stage ready in ${Math.round(performance.now() - t0.current)} ms`
+      next === 'ready'
+        ? `${worn.id} ${slot} stage ready in ${Math.round(performance.now() - t0.current)} ms`
+        : `${worn.id} ${slot} stage off: ${why}`
     );
-    setSt('ready');
-  };
+    setSt(next);
+  });
+  const gate = gateRef.current;
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
+  const name = worn.manifest.name || worn.id;
 
   const hello = () => {
     const w = wrap.current?.getBoundingClientRect();
@@ -384,21 +381,16 @@ function SkinFrame({
   };
 
   // the fallbacks (15 s for the bytes, then 3 s to draw), the live frame's "ready" and its frame rate
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const arm = (ms: number, why: string) => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => stRef.current === 'loading' && fail(why), ms);
-  };
   useEffect(() => {
     t0.current = performance.now();
-    arm(FETCH_MS, `not loaded in ${FETCH_MS} ms`);
+    gate.within(FETCH_MS, `not loaded in ${FETCH_MS} ms`);
     let lowSince: number | null = null;
     let lastPerf = 0;
     const onMsg = (e: MessageEvent) => {
       if (kind !== 'live' || e.source !== frame.current?.contentWindow) return;
       const d = e.data;
       if (!d || d.ygg !== 'skin/1') return;
-      if (d.kind === 'ready') ready();
+      if (d.kind === 'ready') gate.ready();
       else if (d.kind === 'perf' && typeof d.fps === 'number') {
         lastPerf = Date.now();
         if (coveredRef.current) {
@@ -407,7 +399,7 @@ function SkinFrame({
         }
         if (d.fps < FPS_MIN) {
           lowSince ??= lastPerf;
-          if (lastPerf - lowSince >= FPS_WINDOW_MS) fail(`under ${FPS_MIN} fps for 10 s`);
+          if (lastPerf - lowSince >= FPS_WINDOW_MS) gate.fail(`under ${FPS_MIN} fps for 10 s`);
         } else lowSince = null;
       }
     };
@@ -416,13 +408,13 @@ function SkinFrame({
     const watch =
       kind === 'live' && slot === 'main'
         ? setInterval(() => {
-            if (stRef.current !== 'ready') return;
+            if (gate.state !== 'ready') return;
             if (!lastPerf || coveredRef.current) lastPerf = Date.now(); // a hidden frame is not judged
-            if (Date.now() - lastPerf >= FPS_WINDOW_MS) fail('no perf for 10 s');
+            if (Date.now() - lastPerf >= FPS_WINDOW_MS) gate.fail('no perf for 10 s');
           }, 1000)
         : null;
     return () => {
-      if (timer.current) clearTimeout(timer.current);
+      gate.stop();
       if (watch) clearInterval(watch);
       window.removeEventListener('message', onMsg);
     };
@@ -441,17 +433,17 @@ function SkinFrame({
       `${worn.id} ${slot} stage loaded in ${Math.round(performance.now() - t0.current)} ms`
     );
     if (kind === 'live') {
-      arm(READY_MS, `not ready ${READY_MS} ms after load`);
+      gate.within(READY_MS, `not ready ${READY_MS} ms after load`);
       hello();
       return;
     }
     try {
       const html = f.contentDocument?.documentElement;
-      if (!html || html.dataset.kind !== 'drawn') return fail('not a drawn stage');
+      if (!html || html.dataset.kind !== 'drawn') return gate.fail('not a drawn stage');
       if (snapRef.current) writeDrawn(html, snapRef.current, slot, motionRef.current);
-      ready();
+      gate.ready();
     } catch (e) {
-      fail(`frame unreadable: ${String(e)}`);
+      gate.fail(`frame unreadable: ${String(e)}`);
     }
   };
 
@@ -472,7 +464,7 @@ function SkinFrame({
         f.contentWindow?.postMessage(liveMessage(snapRef.current), '*');
       }
     } catch (e) {
-      fail(`write: ${String(e)}`);
+      gate.fail(`write: ${String(e)}`);
     }
   }, [key, textKey, st, kind, text, motion]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -609,7 +601,7 @@ function SkinFrame({
         src={src}
         sandbox={kind === 'live' ? 'allow-scripts' : 'allow-same-origin'}
         onLoad={onLoad}
-        onError={() => fail('frame error')}
+        onError={() => gate.fail('frame error')}
         tabIndex={-1}
         style={{
           width: '100%',
@@ -738,9 +730,12 @@ export function SessionsKey({
   needs,
   where,
   href = '/',
+  fromMain = true,
 }: {
   needs: number;
   where: 'header' | 'deck';
+  /** tapped on a MAIN page: the list's MAIN bar may then go back (lib/skin/nav.ts). From another session the entry before the list is that session, not MAIN */
+  fromMain?: boolean;
   /** this root's session list (the home screen `/<home root>`); `/` forwards to the root list */
   href?: string;
 }) {
@@ -750,7 +745,7 @@ export function SessionsKey({
       needs={needs}
       href={href}
       testId={`sessions-key-${where}`}
-      onClick={markListFromMain}
+      onClick={fromMain ? markListFromMain : clearListFromMain}
     />
   );
 }

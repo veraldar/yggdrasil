@@ -60,7 +60,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
         f("session_start", "Start a new session under you with a self-contained brief. It works in the background and reports back to you; do not wait for it.",
           json!({ "title": s("short topic title, 2-6 words, unique"), "agent": s(&format!("the role, from the work — its settings pick the engine and model (the owner's), never you — {}", offer.join(" · "))),
                   "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"),
-                  "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view"),
+                  "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view. Only the home root's MAIN places work on another root: a joined root's MAIN is a read-only peer there (it reads that root's sessions and messages its MAIN, never starts or drives work on it)"),
                   "variant": s("optional thinking: high | low | off"),
                   "related_ok": { "type": "boolean", "description": "true = start anyway after a 'related work first' refusal, when this really is new work" },
                   "attach": { "type": "boolean", "description": "true = the files in the user's current message (screenshots, documents) go to this session, unedited" },
@@ -72,8 +72,10 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "id": s("session id (or exact title)") }), &["id"]),
         f("switch_root", "Move the owner's phone to another root's MAIN conversation, or back home. Call it whenever the owner's message — spoken or typed, alone or inside a longer message — asks to switch / go / talk / move to another root (computer) or back to main/home: you assess the message and decide; never announce a switch in words without calling this. A spoken turn: the phone switches at once (its new root greets the owner) — then reply only (quiet). A typed turn: the phone cannot be moved from here — the answer says so.",
           json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
-        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept.",
+        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept. A New item (a pitch) is never skipped on a reason: a `review` started with its id writes the pitch; only the owner's own no, quoted in the reason, drops it.",
           json!({ "id": s("the item's id, e.g. R1217-2"), "reason": s("why it is not dispatched — one sentence") }), &["id", "reason"]),
+        f("route_answered", "Record the owner's answer to an Owner's call (the owner's list marks it \"asked …, no answer yet\"): his own words, quoted word for word from a message HE wrote after it was put to him. A session's report, a relay or your own paraphrase is refused. Without his answer it keeps waiting — never ask it again.",
+          json!({ "id": s("the Owner's call's id, e.g. R1224-1"), "quote": s("the owner's own words that answer it, word for word (three words or more, or his whole short message)") }), &["id", "quote"]),
         f("session_hold", "Take back an order that was misread: HOLD a session and everything under it. The brain refuses their release/deploy at once (even while they are busy) and queues a HOLD note; the [tree] card shows HELD. Use it in the same turn the user says they did not ask for it. release=true lifts it — only on the user's explicit yes.",
           json!({ "id": s("session id (or exact title)"), "reason": s("why it is held (default: the user did not order this)"),
                   "release": { "type": "boolean", "description": "true = lift the hold" } }), &["id"]),
@@ -84,7 +86,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
 }
 
 pub fn is_tree_tool(name: &str) -> bool {
-    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "session_hold" | "switch_root" | "route_skip")
+    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "session_hold" | "switch_root" | "route_skip" | "route_answered")
 }
 
 // ── tree geometry ────────────────────────────────────────────────────────────
@@ -132,7 +134,7 @@ pub fn descendants(sessions: &HashMap<String, Session>, id: &str) -> Vec<String>
     out
 }
 
-fn is_archived(s: &Session) -> bool {
+pub(crate) fn is_archived(s: &Session) -> bool {
     s.info["archived"] == true
 }
 
@@ -173,6 +175,12 @@ fn age_mark(status: &str, updated: u64) -> String {
     format!("{} ago", ago(updated))
 }
 
+/// When a card's summary was written: `summary_at` (set by `write_card`); a card from before that
+/// stamp falls back to its done report, then its last update.
+pub(crate) fn summary_at(card: &Value) -> Option<u64> {
+    card["summary_at"].as_u64().or(card["done_at"].as_u64()).or(card["updated"].as_u64()).filter(|t| *t > 0)
+}
+
 fn clip(s: &str, n: usize) -> String {
     let t = s.trim();
     if t.chars().count() <= n {
@@ -183,7 +191,7 @@ fn clip(s: &str, n: usize) -> String {
     out
 }
 
-fn one_line(s: &str, n: usize) -> String {
+pub(crate) fn one_line(s: &str, n: usize) -> String {
     clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), n)
 }
 
@@ -281,7 +289,8 @@ fn sees_whole_tree(st: &AppState, sessions: &HashMap<String, Session>, caller: &
 /// The session a tool call names (`id` = id or exact title) — if the caller may act on it.
 fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> {
     let sessions = st.sessions.lock().unwrap();
-    let t = resolve(&sessions, input["id"].as_str().unwrap_or_default()).ok_or_else(|| err("no such session — use sessions_find".into()))?;
+    let key = input["id"].as_str().unwrap_or_default();
+    let t = resolve(&sessions, key).ok_or_else(|| err(no_such_session(st, &sessions, caller, key)))?;
     if t == caller {
         return Err(err("that is you".into()));
     }
@@ -289,6 +298,29 @@ fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> 
         return Err(err("not in your subtree".into()));
     }
     Ok(t)
+}
+
+/// A mistyped id shares at least this many leading characters with the session it meant.
+const NEAR_PREFIX: usize = 12;
+
+/// R1224-18 (evaluation 12-24, #8602): MAIN's model wrote `ses_7ef0446599b34c01a4fd9376d92a4` for "IoT fleet
+/// lead" (`ses_7ef0446599b34c01a4fd9379d26bc52a`, the first 27 characters shared) and got a bare "no such
+/// session" — 25 such misses in MAIN's record. The miss now names the session in the caller's view that
+/// shares the longest start with the key (at least `NEAR_PREFIX` characters), with what would stop the
+/// call there, and does nothing: the caller calls again with the exact id.
+fn no_such_session(st: &AppState, sessions: &HashMap<String, Session>, caller: &str, key: &str) -> String {
+    let key = key.trim();
+    let shared = |id: &str| id.chars().zip(key.chars()).take_while(|(a, b)| a == b).count();
+    let near = sessions
+        .iter()
+        .filter(|(id, _)| id.as_str() != caller && shared(id) >= NEAR_PREFIX && in_scope(st, sessions, caller, id))
+        .max_by_key(|(id, s)| (shared(id), !is_archived(s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
+    let Some((id, s)) = near else { return "no such session — use sessions_find".into() };
+    let why = protected_why(st, s).map(|w| format!(" ({w})")).or_else(|| is_archived(s).then(|| " (closed)".to_string())).unwrap_or_default();
+    format!(
+        "no such session \"{key}\" — did you mean \"{}\" (id={id}){why}? Nothing was done: if that is the one, call again with that exact id.",
+        title_of(s)
+    )
 }
 
 pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out {
@@ -315,7 +347,11 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
         "session_close" => close(st, caller, input),
         "session_hold" => hold(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
-        "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default()) {
+        "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default(), at_cap(st, caller)) {
+            Ok(m) => ok(m),
+            Err(e) => err(e),
+        },
+        "route_answered" => match crate::ledger::answered(st, caller, input["id"].as_str().unwrap_or_default(), input["quote"].as_str().unwrap_or_default()) {
             Ok(m) => ok(m),
             Err(e) => err(e),
         },
@@ -349,6 +385,94 @@ fn switch_root(st: &AppState, caller: &str, input: &Value) -> Out {
     o
 }
 
+/// R1222-51 — A JOINED ROOT'S MAIN IS A READ-ONLY PEER ON EVERY OTHER ROOT: only the home root's
+/// MAIN (the owner's coordinator) starts or drives work on another root. Some(refusal) when
+/// `caller` is this root's MAIN and this root is not home. The receiving root refuses it as well
+/// (peers::Peers::peer_main_refusal), so a root still on an older brain cannot get round it.
+fn peer_main_refusal(st: &AppState, caller: &str, lbl: &str, what: &str) -> Option<String> {
+    if st.config.peers.is_home_root() {
+        return None;
+    }
+    let main = st.sessions.lock().unwrap().get(caller).is_some_and(|s| crate::is_main_title(&title_of(s)));
+    main.then(|| {
+        let me = st.config.peers.label(&st.config.peers.me);
+        format!(
+            "refused: you are {me}'s MAIN, and a joined root's MAIN is a read-only peer on root {lbl} — it may read sessions there and message {lbl}'s MAIN, never {what} there (only the home root's MAIN places work on other roots). Run it here (no root), or message {lbl}'s MAIN; never tell the user it was started."
+        )
+    })
+}
+
+/// R1223-6 (eval 12-23 #8576/#8578/#8584): home's MAIN sent thor-2's MAIN three work orders, one of
+/// them the 12-20 summary on that proxy's card re-sent after a dropped link; nothing in code stopped
+/// it (the send gate skips a root's MAIN, `peer_main_refusal` is None at home). Another root's MAIN
+/// is a read-only peer: what it says reaches home's MAIN as that root's claim, never as a report of
+/// work home placed, and home's MAIN drives it only on the owner's word. A coordinator's send to a
+/// root-main proxy goes when it only asks (`asks_only`) or carries the owner's own words in quotes
+/// (each quote a faithful span of one of his messages of the last `OWNER_QUOTE_MS`, as the quote guard
+/// checks them); anything else is refused. Some(refusal).
+fn peer_main_order_refusal(st: &AppState, caller: &str, target: &str, lbl: &str, message: &str) -> Option<String> {
+    if !st.config.peers.is_home_root() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    if !sessions.get(target).is_some_and(crate::roots::is_root_main) {
+        return None;
+    }
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    if asks_only(message) {
+        return None;
+    }
+    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
+    let spans = owner_attributed_spans(message);
+    if !spans.is_empty() && spans.iter().all(|sp| owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), since)) {
+        return None;
+    }
+    Some(format!(
+        "{PEER_MAIN_ORDER} {lbl}'s MAIN is a read-only peer: what it or its card says is {lbl}'s claim, never a report of work you placed and never a task for you to re-send. Send it a question, or the owner's own words in quotes (a message of his from the last {} hours), never work in your own words; a lost link or an old summary there is no reason to send anything.",
+        OWNER_QUOTE_MS / 3_600_000
+    ))
+}
+
+/// The head of the refusal for work sent to another root's MAIN without the owner's word.
+pub(crate) const PEER_MAIN_ORDER: &str = "not sent: no owner quote and not a question —";
+
+/// Does `message` only ask? It asks (a question mark, or a sentence that opens like a question: "what
+/// are you busy with"), re-sends nothing, and none of its sentences opens with an order ("keep …", "lift
+/// the cap …", "run …"); "report back: did it finish?" only asks.
+fn asks_only(message: &str) -> bool {
+    const ORDERS: &[&str] = &[
+        "keep", "run", "rerun", "re-run", "start", "restart", "build", "do", "lift", "remove", "fix", "deploy", "ship", "ingest", "emit", "make", "create", "stop",
+        "kill", "install", "add", "change", "set", "update", "resume", "continue", "carry", "pass", "go", "finish", "launch", "move", "write", "delete", "push",
+        "merge", "apply", "enable", "disable", "raise", "switch", "use", "retry", "spawn", "send", "put", "give", "cancel", "close", "drop", "take", "handle", "implement",
+        "proceed", "complete", "redo", "rebuild", "clean", "reset", "upgrade", "release",
+    ];
+    const ASKS: &[&str] = &[
+        "what", "whats", "where", "wheres", "when", "who", "whom", "whose", "why", "how", "hows", "which", "is", "isnt", "are", "arent", "was", "were", "does", "doesnt", "did",
+        "didnt", "can", "could", "will", "would", "have", "has", "hasnt", "any", "anything",
+    ];
+    const WHO: &[&str] = &["you", "we", "i", "they", "it", "thor", "lab"];
+    const LEAD: &[&str] = &["please", "pls", "now", "then", "also", "and", "so", "just", "ok", "okay"];
+    let m = message.to_lowercase().replace('’', "'");
+    if ["re-send", "resend", "send it again", "send the work again"].iter().any(|w| m.contains(w)) {
+        return false;
+    }
+    let (mut asks, mut orders) = (m.contains('?'), false);
+    for sentence in m.split(['.', '!', '?', ';', '\n', '—', '–']) {
+        let w: Vec<String> = claim_words(sentence).into_iter().skip_while(|x| LEAD.contains(&x.as_str())).collect();
+        let Some(first) = w.first().map(String::as_str) else { continue };
+        // "do you still run it" asks; "do the removal" orders
+        if ASKS.contains(&first) || (first == "do" && w.get(1).is_some_and(|x| WHO.contains(&x.as_str()))) {
+            asks = true;
+        } else if ORDERS.contains(&first) {
+            orders = true;
+        }
+    }
+    asks && !orders
+}
+
 /// The tree tools on another root: start there, or act on a proxy (peers.rs). `None` = local.
 /// Work placed on another root carries its hop count; past `peers::MAX_HOPS` it is refused (L6),
 /// and an approval never travels to another root either.
@@ -359,6 +483,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         let root = root.as_str();
         let lbl = st.config.peers.label(root);
         let (title, brief) = (input["title"].as_str().unwrap_or("work"), input["brief"].as_str().unwrap_or_default());
+        if let Some(no) = peer_main_refusal(st, caller, &lbl, "start work") {
+            return Some(err(no));
+        }
         let Some(asked) = asked_agent(input) else { return Some(err(agent_required(st))) };
         let profile = crate::profiles::Profiles::resolve(asked);
         if brief.trim().is_empty() {
@@ -402,6 +529,12 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             if msg.trim().is_empty() && input["attach"] != true {
                 return Some(err("message required".into()));
             }
+            // its MAIN may be messaged; no other session there is driven from a joined root's MAIN
+            if !st.sessions.lock().unwrap().get(&target).is_some_and(crate::roots::is_root_main) {
+                if let Some(no) = peer_main_refusal(st, caller, &lbl, "drive work") {
+                    return Some(err(no));
+                }
+            }
             if relays_unquoted_approval(st, caller, msg) {
                 return Some(err(relay_refusal(msg)));
             }
@@ -409,6 +542,12 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 return Some(err(no));
             }
             if let Some(no) = invented_owner_quote_refusal(st, caller, msg) {
+                return Some(err(no));
+            }
+            if let Some(no) = unbacked_owner_claim_refusal(st, caller, msg) {
+                return Some(err(no));
+            }
+            if let Some(no) = peer_main_order_refusal(st, caller, &target, &lbl, msg) {
                 return Some(err(no));
             }
             let hops = crate::roots::hops_here(st, caller) + 1;
@@ -506,7 +645,7 @@ pub(crate) fn mark_working(info: &mut Value) {
         info["card"]["needs"] = json!("");
     }
     if let Some(c) = info["card"].as_object_mut() {
-        for k in ["needs_at", "asked_at", "answered_without_owner", "deferred"] {
+        for k in ["needs_at", "asked_at", "answered_without_owner", "deferred", "ask"] {
             c.remove(k);
         }
     }
@@ -521,11 +660,29 @@ pub(crate) fn mark_working(info: &mut Value) {
 fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
     let keep = would_keep(st, caller, target, message);
     let by = st.sessions.lock().unwrap().get(caller).map(title_of).unwrap_or_default();
+    // R1223-20: the owner's words about the question it put to him reach the session: that put is spent
+    let spent = {
+        let sessions = st.sessions.lock().unwrap();
+        match (sessions.get(target), sessions.get(caller)) {
+            (Some(t), Some(door)) => {
+                let put = &t.info["card"]["put"];
+                put["at"].as_u64().is_some_and(|at| {
+                    put["needs"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|n| settles_question(&door.messages, message, at, n, &title_of(t), target))
+                })
+            }
+            _ => false,
+        }
+    };
     with_session(st, target, |s| {
         let card = s.info["card"].clone();
         mark_working(&mut s.info);
+        if spent {
+            if let Some(c) = s.info["card"].as_object_mut() {
+                c.remove("put");
+            }
+        }
         if keep {
-            for k in ["needs", "asked_at"] {
+            for k in ["needs", "ask", "asked_at"] {
                 if !card[k].is_null() {
                     s.info["card"][k] = card[k].clone();
                 }
@@ -569,12 +726,58 @@ fn would_keep(st: &AppState, caller: &str, target: &str, message: &str) -> bool 
 /// of MAIN's numbered list; sent to the simulator lead it closed the simulator's question, and ideas 1 2 3
 /// 5 were built on a yes he never gave): a quote of one numbered ITEM settles a question only when that
 /// item, in the list of MAIN's he answered, was about this question. Quoting his whole message still does.
+///
+/// R1224-8 (12-23 #8687: his whole voice turn "No, I'm speaking" — the cut tail of an 11 s turn — went to the
+/// voice lead as the answer to its storyboard question, and closed it): a quote of a PLAIN message of his settles
+/// a question only when that message is about it (`plain_is_about`), like an item.
 pub(crate) fn settles_question(door_messages: &[Value], message: &str, since: u64, question: &str, title: &str, target: &str) -> bool {
-    match quote_hit(door_messages, message, since) {
-        None => false,
-        Some(QuoteHit::Plain) => true,
-        Some(QuoteHit::Item { owner_at, n }) => item_is_about(door_messages, owner_at, n, question, title, target),
+    quote_hits(door_messages, message, since, true).into_iter().any(|(at, hit)| match hit {
+        QuoteHit::Plain => plain_is_about(door_messages, at, question, title, target),
+        QuoteHit::Item { owner_at, n } => item_is_about(door_messages, owner_at, n, question, title, target),
+    })
+}
+
+/// Words that answer a question put to him and say nothing else: yes / no / go / a number / an option.
+const BARE_ANSWER: &[&str] = &[
+    "yes", "yeah", "yep", "yup", "ya", "no", "nope", "nah", "ok", "okay", "k", "sure", "fine", "go", "ahead", "do", "it", "that", "this", "them", "please", "pls", "plz", "ship", "build", "deploy", "merge", "release",
+    "both", "neither", "none", "all", "first", "second", "third", "last", "one", "two", "three", "option", "a", "b", "c", "the", "not", "dont", "now", "later", "wait", "hold", "stop", "keep", "skip", "and", "or", "too",
+    "agreed", "approved", "proceed", "right", "correct", "good", "great", "thanks", "thx",
+];
+
+/// Is the owner message at `at` about `question` (of session `target`, titled `title`)? (a) it shares two
+/// significant words with the question or the title, or names the session's id or whole title; (b) it replies
+/// to a message of MAIN's (cites its `msg_` id: he pointed at what he answers); (c) it is a numbered answer
+/// and an item of the list it answers was about this question (`item_is_about`); (d) it opens as an answer —
+/// yes / no / go / a number, or a word picked from the question itself ("mochi" to "Mochi or Vanta?") — and is
+/// nothing more, or names one significant word of the question after it. "No, I'm speaking" is none of these.
+fn plain_is_about(door_messages: &[Value], at: usize, question: &str, title: &str, target: &str) -> bool {
+    let Some(m) = door_messages.get(at) else { return false };
+    let text = message_text(m);
+    let o = plain_words(&text);
+    if o.contains(target) || (title.chars().count() >= 5 && o.contains(&title.to_lowercase())) {
+        return true;
     }
+    let sig = |t: &str| -> HashSet<String> {
+        plain_words(t).split_whitespace().filter(|w| w.chars().count() >= 4 && !TIE_STOP.contains(w)).map(String::from).collect()
+    };
+    let mine: HashSet<String> = sig(question).union(&sig(title)).cloned().collect();
+    if sig(&text).intersection(&mine).count() >= 2 {
+        return true;
+    }
+    if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)))) {
+        return true;
+    }
+    if let Some(items) = numbered_items(&o) {
+        if (1..=items.len()).any(|n| item_is_about(door_messages, at, n, question, title, target)) {
+            return true;
+        }
+    }
+    // (d) an answer's head ("yes", "no", "ok", "not yet", "blue" to "Which colour?"), and nothing else, or a word
+    // of the question after it ("ok re-pin it, keep the old file"; "not yet, first show me mochi …")
+    let theirs: HashSet<String> = plain_words(&format!("{question} {title}")).split_whitespace().map(String::from).collect();
+    let bare = |w: &str| BARE_ANSWER.contains(&w) || w.chars().all(|c| c.is_ascii_digit()) || theirs.contains(w);
+    let Some(head) = o.split_whitespace().next() else { return false };
+    bare(head) && (o.split_whitespace().all(bare) || !sig(&text).is_disjoint(&mine))
 }
 
 /// The numbered lines of a message ("2. …", "3) …", "**4.** …", "5: …") as (number, its words, lower-cased);
@@ -629,20 +832,48 @@ fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &
 }
 
 /// Phrases that say the owner ANSWERED (a subset of `credits_owner`'s: not "per the owner", which names a rule).
+/// R1224-11: not "word for word" nor "the owner said": they relay what he said, and a relay of his new order to a
+/// session whose question is open is no answer to it (12-23 #8644/#8652/#8685: six sends of his fresh words
+/// bounced; `hand_over` keeps the question and tells the child). "said yes / no / go" still answers.
 const ANSWER_CLAIMS: &[&str] = &[
     "owner's answer", "owner answer", "user's answer", "answered by the owner", "answered by the user", "the owner answered", "the user answered",
-    "owner answered", "user answered", "the owner said", "the user said", "owner replied", "user replied", "owner confirmed", "user confirmed", "word for word",
+    "owner answered", "user answered", "owner replied", "user replied", "owner confirmed", "user confirmed", "said yes", "says yes", "said no", "says no",
+    "said go", "said ok", "said okay",
 ];
+
+/// Words that, next to the owner, say he ANSWERED or DECIDED — not that he merely spoke (R1224-11: "the owner's
+/// own words", "the owner asked", "his message" relay; they claim no answer).
+const ANSWER_WORDS: &[&str] = &["answer", "answered", "answers", "replied", "reply", "verdict", "confirmed", "approved", "decided", "call"];
+
+/// Does a send put its content on the owner's ANSWER? The listed phrases (`ANSWER_CLAIMS`), or any line that
+/// names the owner AND says he answered or decided, in any wording (R1221-7, 12-21 #8096/#8102: "Settled from the
+/// owner's own words: Mochi as the default" matched no phrase, and an old line of his "mochi seems good" was
+/// sent as the answer to a lead's open question). The refusal still needs the STATE — the target's question
+/// open, no quote of his that settles it — so a send that merely mentions the owner is left alone.
+fn claims_owner_basis(message: &str) -> bool {
+    let m: String = message.to_lowercase().replace('’', "'").chars().filter(|c| !matches!(c, '"' | '“' | '”' | '«' | '»')).collect();
+    if ANSWER_CLAIMS.iter().any(|w| m.contains(w)) {
+        return true;
+    }
+    const DECIDED: &[&str] = &["settled", "settles", "settle", "chose", "chosen", "picked", "agreed", "decision", "go-ahead"];
+    const NEGATES: &[&str] = &["no", "not", "never", "without", "yet", "unanswered", "awaiting", "waiting", "pending", "hasnt", "havent", "isnt", "didnt", "wont"];
+    // one clause at a time: "stays with the owner — no answer yet" says nobody spoke
+    m.split(['.', '!', '?', '\n', ';', '—', '–']).any(|clause| {
+        let words: Vec<String> = clause.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\'')).map(|x| x.replace('\'', "")).filter(|x| !x.is_empty()).collect();
+        OWNER_WORDS.iter().any(|w| clause.contains(w))
+            && !words.iter().any(|x| NEGATES.contains(&x.as_str()))
+            && words.iter().any(|x| ANSWER_WORDS.contains(&x.as_str()) || DECIDED.contains(&x.as_str()))
+    })
+}
 
 /// R1220-10 (12-20 F2, #7772: "answered by the owner … word for word: \"3 yes\"" went to a session whose question
 /// the brain held open — and, 12-19 #7824, "the owner's standing verdict (…)" quoted words no owner message
 /// holds): a coordinator's send that SAYS the owner answered is checked against what the brain received.
-/// Refused when no owner message arrived in the last `OWNER_QUOTE_MS` (there is nothing to have answered
-/// with), and when the target's question stays the owner's (`would_keep`: the message quotes no answer of his
+/// Refused when no owner message arrived in the last `OWNER_QUOTE_MS` and the send quotes none of his words
+/// (there is nothing to have answered with — R1224-10: a faithful quote of an older message of his is), and when the target's question stays the owner's (`would_keep`: the message quotes no answer of his
 /// that settles it). A send with no such claim is never touched here.
 fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> Option<String> {
-    let m = message.to_lowercase().replace('’', "'");
-    if !ANSWER_CLAIMS.iter().any(|w| m.contains(w)) {
+    if !claims_owner_basis(message) {
         return None;
     }
     let none_since = {
@@ -652,12 +883,21 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
             return None;
         }
         let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
-        !door.messages.iter().any(|x| crate::asks::is_owner_turn(x) && x["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
+        // R1224-10: a quote of his real words, of any age, is something of his to pass on (12-23 07:41: the
+        // route's "thor work session should be only on thor root", 35 h old, bounced 10 times)
+        !door.messages.iter().any(|x| crate::asks::is_owner_turn(x) && x["info"]["time"]["created"].as_u64().unwrap_or(0) > since) && !owner_wrote(&door.messages, message, 0)
     };
     if none_since {
-        return Some(format!("{OWNER_ANSWER_REFUSED} — the brain received no message from the owner in the last {} hours, so there is no answer of his to pass on. Say the work in your own words, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
+        return Some(format!("{OWNER_ANSWER_REFUSED} — the brain received no message from the owner in the last {} hours and your message quotes none of his words, so there is no answer of his to pass on. Quote his own words (any message of his) with their time, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
     }
-    would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). Put the question to the user; send their own words, in quotes, once they answer."))
+    // R1224-12: a question already put to him is not put again (12-23 #8685: a 6-day-old storyboard question went
+    // into his live voice test), and a new order of his goes as his message, not as an answer
+    let put_at = st.sessions.lock().unwrap().get(target).and_then(|t| t.info["card"]["asked_at"].as_u64());
+    let next = match put_at {
+        Some(at) => format!("It was already put to the user at {} — don't ask again; send their own words, in quotes, once they answer.", crate::usage::short_time(at)),
+        None => "Put the question to the user; send their own words, in quotes, once they answer.".to_string(),
+    };
+    would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). {next} A new order of his goes as his message (the owner's message of <time>, as written: “…”), never as an answer."))
 }
 
 /// Words that name the owner (a quote after them is put on him) …
@@ -708,7 +948,7 @@ fn owner_attributed_spans(message: &str) -> Vec<String> {
 /// R1220-15 (12-19 #7824: "the owner's standing verdict (\"best Vanta so far; teeth and one more remain\")" — no
 /// owner message holds those words; MAIN made them up to settle a lead's question): a coordinator's send
 /// that puts quoted words on the owner is refused unless each quote is a faithful span of a message he wrote
-/// in the last `OWNER_QUOTE_MS` (`quotes_owner`: his words, a typo fixed or a [gloss] allowed; a numbered answer's
+/// — any of them, R1224-10 (`quotes_owner`: his words, a typo fixed or a [gloss] allowed; a numbered answer's
 /// whole item). Returns the refusal naming the span.
 fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
     let spans = owner_attributed_spans(message);
@@ -720,13 +960,292 @@ fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
     if crate::profile_name_of(st, &door.info) != "coordinator" {
         return None;
     }
-    let since = now_ms().saturating_sub(OWNER_QUOTE_MS);
-    let bad = spans.iter().find(|sp| !quotes_owner(&door.messages, &format!("\"{}\"", sp.replace('"', "")), since))?;
+    // R1224-10: "do these words exist" reads ALL his messages — a faithful quote of an older one is his words
+    let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0))?;
     Some(format!(
-        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his in the last {} hours holds those words. Quote what he wrote, word for word, or drop the quote marks and say it as your own reading.",
+        "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his holds those words. Quote what he wrote, word for word, with its time; if no message of his says it, it is not his: put the question to him (\"the owner asked\", \"from the owner: …\" are checked against his messages too).",
         clip(bad, 120),
-        OWNER_QUOTE_MS / 3_600_000
     ))
+}
+
+/// The head of the refusal for a kept fact that misquotes the owner.
+pub(crate) const MISQUOTED_IN_FACT: &str = "not kept: the fact puts these words on the owner:";
+
+/// The quoted spans (3+ words) a kept fact puts on the owner. Wider than a send's (`owner_attributed_spans`):
+/// a fact files his words as his rule — "owner's rule: \"…\"", "Owner, 13:48 CET 12-24: \"…\"" — so the few
+/// words before the quote need only name him and say he spoke, ruled or wrote a line, or end in `:`. They are
+/// read back to the last `.`, `!`, `?`, `;` or line break: #512's "the 01:33 \"owner's build go\" was MAIN's"
+/// sits after a `;` and quotes MAIN.
+fn fact_attributed_spans(fact: &str) -> Vec<String> {
+    let owned = |ctx: &str| {
+        let c = ctx.to_lowercase().replace('’', "'");
+        let words: Vec<&str> = c.split(|ch: char| !ch.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        OWNER_WORDS.iter().any(|w| c.contains(w))
+            && (c.trim_end().ends_with(':') || words.iter().any(|x| SPOKE_WORDS.contains(x) || matches!(*x, "rule" | "rules" | "ruling" | "rulings" | "line" | "order")))
+    };
+    let mut out = Vec::new();
+    for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
+        let mut from = 0;
+        while let Some(i) = fact[from..].find(open) {
+            let start = from + i;
+            let after = start + open.len_utf8();
+            let Some(j) = fact[after..].find(close) else { break };
+            let span = &fact[after..after + j];
+            let ctx: String = fact[..start].chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
+            let ctx = ctx.rsplit(['\n', '.', '!', '?', ';']).next().unwrap_or_default().to_string();
+            if span.split_whitespace().count() >= 3 && owned(&ctx) {
+                out.push(span.to_string());
+            }
+            from = after + j + close.len_utf8();
+        }
+    }
+    out
+}
+
+/// R1225-22 (12-24 13:13, #516): `librarian_remember` had no misquote check. MAIN kept "owner's rule: \"lead should
+/// stay longer than other sessions\"" — he wrote "lead shoyld stay lomguer than other sessions" — and the respelled
+/// line stood as his rule, while `session_send` refused the same misquote twice in that turn. A coordinator's
+/// fact that puts quoted words on the owner is kept only when each quote is a faithful span of a message he
+/// wrote (`owner_wrote`, any age, as the send's quote check) and 80 % of its words stand in order in one message
+/// of his. Returns the refusal with his nearest message.
+pub(crate) fn remember_misquote_refusal(st: &AppState, caller: &str, input: &Value) -> Option<String> {
+    let spans = fact_attributed_spans(input["fact"].as_str().unwrap_or_default());
+    if spans.is_empty() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    // the send's check (`owner_wrote`) takes any 5-word run of his as his words; a fact files the whole quote as his,
+    // so 80 % of its words must also stand, in order, in one message of his ("a lead on a project" + an invented tail is not)
+    let his: Vec<String> = door.messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| plain_words(&message_text(m))).collect();
+    let covered = |sp: &str| {
+        let q = plain_words(sp);
+        let q: Vec<&str> = q.split_whitespace().collect();
+        his.iter().any(|o| common_words(&q, &o.split_whitespace().collect::<Vec<_>>()) * 5 >= q.len() * 4)
+    };
+    let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0) || !covered(sp))?;
+    let want = plain_words(bad);
+    let want: Vec<&str> = want.split_whitespace().collect();
+    let near = door
+        .messages
+        .iter()
+        .filter(|m| crate::asks::is_owner_turn(m))
+        .map(|m| {
+            let (t, at) = (message_text(m), m["info"]["time"]["created"].as_u64().unwrap_or(0));
+            let p = plain_words(&t);
+            (common_words(&want, &p.split_whitespace().collect::<Vec<_>>()), at, t)
+        })
+        .filter(|(c, _, _)| c * 2 >= want.len())
+        .max_by_key(|(c, at, _)| (*c, *at))
+        .map(|(_, at, t)| format!(" His nearest message ({}): \u{201c}{}\u{201d}.", crate::provider::local_time(at), clip(&t, 400)))
+        .unwrap_or_default();
+    Some(format!(
+        "{MISQUOTED_IN_FACT} \u{201c}{}\u{201d} — no message of his holds those words.{near} Keep his words exactly as he wrote them, typos too, with the time; or drop the quote marks and say it is your reading, not his.",
+        clip(bad, 120),
+    ))
+}
+
+/// R1222-46 (12-22 #8422: on a wake that held only a trunk alert, MAIN's quote "I want a second Mochi speed
+/// run on the Mac" was refused twice, and the same order went out unquoted — "The owner asked, in the chat,
+/// for a second Mochi speed run on the Mac" — and the work ran on it; the owner had asked for nothing of the
+/// kind): the quote guard read only quote marks. A coordinator's send that says, in its own words, that the
+/// owner asked / wants / said / approved something is checked against what he wrote: the claim's words
+/// (`owner_claims`) must be in one owner message, of any age since R1224-10 (`claim_backed`). Only HIS
+/// words back it — not MAIN's reply before his turn (the 12-21 reply he answered at 20:08 spoke of the Mochi
+/// run; he asked why Mac windows kept popping). Returns the refusal naming the claim.
+fn unbacked_owner_claim_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
+    let claims = owner_claims(message);
+    if claims.is_empty() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    // R1224-10: backed by any message of his, however old (an older ask the evaluation's route relays is still his)
+    let his: Vec<HashSet<String>> = door.messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| claim_words(&message_text(m)).iter().map(|w| stem(w)).collect()).collect();
+    // a noun form that introduces a faithful quote of his ("From the owner, unchanged: \"it's past 17:30\"") is
+    // backed by that quote: the label's own words ("unchanged", "verbatim") are MAIN's, not a claim about him
+    let quoted = owner_wrote(&door.messages, message, 0);
+    let (said, _, _) = claims.iter().find(|(_, words, named)| !(claim_backed(words, &his) || (*named && quoted)))?;
+    Some(format!(
+        "{UNBACKED_OWNER_CLAIM} \u{201c}{}\u{201d} — no message of his says that. Quote what he wrote, word for word, with its time; if no message of his says it, it is not his: put the question to him.",
+        clip(said, 160),
+    ))
+}
+
+/// The head of the refusal for an unquoted claim that the owner asked for what he never asked.
+pub(crate) const UNBACKED_OWNER_CLAIM: &str = "not sent: the message says the owner asked for this:";
+
+/// Verbs that, right after "the owner" / "the user", say he asked or said something.
+const CLAIM_VERBS: &[&str] = &[
+    "asked", "asks", "ask", "wants", "wanted", "said", "says", "told", "requested", "requests", "ordered", "orders", "instructed", "decided", "approved", "confirmed", "chose", "picked", "prefers", "preferred", "like", "likes", "wishes",
+];
+/// After the contraction "the owner's" (= "the owner has"): the verbs that read as a claim ("the owner's asked
+/// for a rerun"), never a noun after a possessive ("the owner's rule", "the owner's like button").
+const CLAIM_HAS_VERBS: &[&str] = &["asked", "said", "told", "requested", "ordered", "instructed", "decided", "approved", "confirmed", "chosen", "picked", "wanted", "preferred"];
+/// R1224-12: after "the owner's (own)", the nouns that put words on him ("the owner's order: …", "the owner's own
+/// words: …"). Not "rule" (a constraint on the work, 12-14 friction 6804), not "call" (the route's "Owner's call").
+const CLAIM_NOUNS: &[&str] = &[
+    "order", "orders", "request", "requests", "note", "notes", "remark", "remarks", "instruction", "instructions", "ask", "wish", "wishes", "words", "word", "message", "decision", "answer", "reply", "go", "yes",
+    "verdict", "choice", "pick", "approval", "preference", "directive", "comment",
+];
+/// Before a noun form: waiting for his words, not stating them ("waits on the owner's answer", "for the owner's go").
+/// Nor a mention of them: "nothing new from the owner", "I will pass the owner's own words on", "a relay of the
+/// owner's yes", "further than the owner's words", "record the owner's decision".
+const CLAIM_NOUN_HEDGE: &[&str] = &[
+    "wait", "waits", "waiting", "await", "awaits", "awaiting", "for", "need", "needs", "needed", "on", "without", "pending", "get", "gets", "ask", "asks", "put", "until", "before", "once", "if", "no", "not",
+    "nothing", "of", "than", "pass", "relay", "send", "record", "quote", "quotes", "verify", "whether",
+];
+/// Words that may stand between the owner and the verb ("the owner has just asked", "the owner asked, in the chat, …").
+const CLAIM_FILLER: &[&str] = &["has", "have", "had", "just", "also", "now", "already", "explicitly", "clearly", "then", "today", "again", "earlier", "twice", "directly", "really", "in", "the", "chat", "this", "morning", "tonight", "would"];
+/// Before the owner: a condition, not a claim ("until the owner says otherwise", "when the owner wants to look").
+const CLAIM_IF: &[&str] = &["if", "unless", "until", "till", "when", "whenever", "once", "whether", "so", "lest"];
+/// Passive ("the owner has been told"): he was told, he said nothing.
+const CLAIM_BE: &[&str] = &["be", "been", "being", "was", "were", "is", "are", "get", "got", "gets"];
+const CLAIM_NOT: &[&str] = &["no", "not", "never", "without", "yet", "hasnt", "havent", "didnt", "isnt", "wont", "nobody"];
+/// Words that carry no content of the claim: grammar, the claim's own words, the coordinator's routine ones.
+const CLAIM_STOP: &[&str] = &[
+    "the", "and", "for", "you", "your", "its", "this", "that", "these", "those", "are", "was", "were", "been", "did", "does", "done", "just", "also", "please", "then", "now", "there", "here", "his", "her", "him", "she", "they", "them",
+    "their", "theirs", "our", "into", "over", "about", "after", "before", "again", "more", "some", "any", "all", "one", "which", "what", "who", "how", "when", "where", "why", "can", "could", "should", "would", "will", "shall", "may",
+    "might", "must", "has", "have", "had", "very", "with", "from", "not", "but", "chat", "owner", "user", "owners", "users", "asked", "asks", "ask", "wants", "wanted", "want", "said", "says", "say", "told", "requested", "answer",
+    "report", "next", "thing", "things", "both", "two", "three", "twice", "earlier", "already", "directly", "explicitly", "clearly", "right", "today", "tonight", "still", "exactly", "verbatim", "word", "words", "literally", "own",
+    "quoted", "session", "sessions", "work", "make", "get", "see", "let",
+];
+
+/// Lower-cased words (`'` joins its word: "owner's" = "owners"; a hyphen too).
+fn claim_words(t: &str) -> Vec<String> {
+    t.to_lowercase().replace('’', "'").split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\'')).map(|x| x.replace('\'', "")).filter(|x| !x.is_empty()).collect()
+}
+
+/// A word without its ending ("runs", "checked", "checking" → "run", "check").
+fn stem(w: &str) -> String {
+    for suf in ["ing", "ed", "es", "s"] {
+        if let Some(b) = w.strip_suffix(suf).filter(|b| b.chars().count() >= 3) {
+            return b.to_string();
+        }
+    }
+    w.to_string()
+}
+
+/// The claims in `message` that the owner asked / said / wants something, in the sender's own words: "the
+/// owner" (or "the user") then, within a few filler words, a verb of `CLAIM_VERBS` — not after a condition,
+/// not negated, not passive. Each with the stemmed content words of what follows the verb in its sentence
+/// (and the next line when the sentence ends on `:` or right at the verb: "The owner asks:\n…"). Quoted
+/// words count like any (a faithful quote is his words, so it backs itself). The flag: a noun form (R1224-12:
+/// "the owner's note: …", "from the owner: …").
+fn owner_claims(message: &str) -> Vec<(String, Vec<String>, bool)> {
+    let lines: Vec<&str> = message.lines().collect();
+    let mut out = Vec::new();
+    for (li, line) in lines.iter().enumerate() {
+        for sentence in line.split(['.', '!', '?', ';', '—', '–']) {
+            let w = claim_words(sentence);
+            for k in 0..w.len() {
+                let x = w[k].as_str();
+                // R1224-4: "the owner's asked for …" is "the owner has asked" (`claim_words` makes it `owners`)
+                let has = x == "owners" || (x == "users" && k > 0 && w[k - 1] == "the");
+                if !(has || x == "owner" || (x == "user" && k > 0 && w[k - 1] == "the")) {
+                    continue;
+                }
+                // R1224-12: noun forms put words on him as surely as a verb — "the owner's (own) order / note / words
+                // …", "from the owner: …" (12-23 #8600: "A rule came in from the owner: …" passed every guard)
+                let noun = has
+                    .then(|| k + 1 + usize::from(w.get(k + 1).is_some_and(|y| y == "own")))
+                    .filter(|&n| w.get(n).is_some_and(|y| CLAIM_NOUNS.contains(&y.as_str())));
+                let from = x == "owner" && k >= 2 && w[k - 2] == "from" && w[k - 1] == "the";
+                let named = noun.is_some() || from;
+                if named && w[k.saturating_sub(4)..k].iter().any(|y| CLAIM_NOUN_HEDGE.contains(&y.as_str())) {
+                    continue;
+                }
+                let j = match noun {
+                    Some(n) => n,
+                    None => {
+                        let mut j = k + 1;
+                        while j < w.len() && j < k + 5 && CLAIM_FILLER.contains(&w[j].as_str()) {
+                            j += 1;
+                        }
+                        if j < w.len() && (if has { CLAIM_HAS_VERBS } else { CLAIM_VERBS }).contains(&w[j].as_str()) {
+                            j
+                        } else if from {
+                            k
+                        } else {
+                            continue;
+                        }
+                    }
+                };
+                if w[k.saturating_sub(4)..k].iter().any(|y| CLAIM_IF.contains(&y.as_str()))
+                    || w[k.saturating_sub(3)..(j + 3).min(w.len())].iter().any(|y| CLAIM_NOT.contains(&y.as_str()))
+                    || (j > k && w[k + 1..j].iter().any(|y| CLAIM_BE.contains(&y.as_str())))
+                {
+                    continue;
+                }
+                // what he did NOT ask is no claim to back ("asked where it is at, not for a release")
+                let mut rest: Vec<String> = w[j + 1..].iter().take_while(|y| !CLAIM_NOT.contains(&y.as_str())).cloned().collect();
+                // "the owner's order — deploy it tonight": the words are in the rest of the line
+                if rest.is_empty() && named {
+                    let after = line.find(sentence).map_or("", |at| &line[at + sentence.len()..]);
+                    rest.extend(claim_words(after).into_iter().take_while(|y| !CLAIM_NOT.contains(&y.as_str())));
+                }
+                // a bare "from the owner" with nothing after it names no words of his
+                if rest.is_empty() && from && noun.is_none() && !sentence.trim_end().ends_with(':') {
+                    continue;
+                }
+                if (rest.is_empty() && !named) || sentence.trim_end().ends_with(':') {
+                    if let Some(next) = lines[li + 1..].iter().find(|l| !l.trim().is_empty()) {
+                        rest.extend(claim_words(next));
+                    }
+                }
+                let mut content: Vec<String> = rest
+                    .iter()
+                    .filter(|y| y.chars().count() >= 3 && !CLAIM_STOP.contains(&y.as_str()) && !y.chars().all(|c| c.is_ascii_digit()))
+                    .map(|y| stem(y))
+                    .collect();
+                content.sort();
+                content.dedup();
+                out.push((sentence.trim().to_string(), content, named));
+            }
+        }
+    }
+    out
+}
+
+/// Two words alike: the same, one the other's longer form ("mochi"/"mochis"), or one typo apart in a word of
+/// 5+ letters (he types fast on a phone: "sroyboard", "realy").
+fn alike(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (ca, cb): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if ca.len() >= 4 && cb.len() >= 4 && ca[..4] == cb[..4] && (a.starts_with(b) || b.starts_with(a)) {
+        return true;
+    }
+    if ca.len() < 5 || cb.len() < 5 || ca.len().abs_diff(cb.len()) > 1 {
+        return false;
+    }
+    let p = ca.iter().zip(&cb).take_while(|(x, y)| x == y).count();
+    let (ra, rb) = (&ca[p..], &cb[p..]);
+    let tail = |a: &[char], b: &[char]| a.get(1..).unwrap_or(&[]) == b.get(1..).unwrap_or(&[]);
+    tail(ra, rb) // one letter changed
+        || ra.get(1..) == Some(rb) // one dropped
+        || Some(ra) == rb.get(1..) // one added
+        || (ra.len() >= 2 && rb.len() >= 2 && ra[0] == rb[1] && ra[1] == rb[0] && ra[2..] == rb[2..]) // two swapped
+}
+
+/// Is the claim (its content words) in one message of his: half its words or more, and at least two (or
+/// its only one)? A claim with no content word ("the owner asked this directly") claims nothing to check.
+fn claim_backed(words: &[String], his: &[HashSet<String>]) -> bool {
+    let n = words.len();
+    if n == 0 {
+        return true;
+    }
+    his.iter().any(|o| {
+        let hit = words.iter().filter(|c| o.iter().any(|x| alike(c, x))).count();
+        hit * 2 >= n && hit >= n.min(2)
+    })
 }
 
 /// The head of the refusal for a quote put on the owner that he never wrote.
@@ -816,7 +1335,9 @@ fn kept_note(st: &AppState, target: &str) -> String {
 
 /// What the child reads after a send that left its question open (eval 12-16 F3): the message is
 /// MAIN's own words, not the user's answer.
-pub(crate) const KEPT_FOR_CHILD: &str = "[brain note] Your QUESTION for the user is still open: the message above is the coordinator's own words, not the user's answer. Do not act on it as if the user had answered.";
+/// R1224-11: it may carry the user's own words now (a new order of theirs relayed while the question waits), so it
+/// no longer says "the coordinator's own words".
+pub(crate) const KEPT_FOR_CHILD: &str = "[brain note] Your QUESTION for the user is still open: the message above does not answer it (no answer the user gave to that question is in it). Act on what it asks, but do not act on it as if the user had answered your question.";
 
 /// A question that asks whether to deploy, release, ship or merge a fix (eval 12-16 F1, #7102/#7111:
 /// a fix session asked the owner to approve deploying its Broken fix — the coordinator decides
@@ -866,16 +1387,35 @@ pub(crate) enum QuoteHit {
 /// `quotes_owner`, saying WHAT it matched (R1220-9: an item settles a question only when it was that
 /// question's item — `settles_question`).
 pub(crate) fn quote_hit(door_messages: &[Value], message: &str, since: u64) -> Option<QuoteHit> {
+    quote_hit_in(door_messages, message, since, true)
+}
+
+/// `quote_hit` over ALL of his messages, a question of his too: "do these words exist" (R1221-6, #8112
+/// "…remove the wall?", #8148 "…working is it?": a faithful quote of a message of his that ends in "?"
+/// bounced 6 times, "no message of his holds those words" — it holds them).
+pub(crate) fn owner_wrote(door_messages: &[Value], message: &str, since: u64) -> bool {
+    quote_hit_in(door_messages, message, since, false).is_some()
+}
+
+/// `answers_only`: leave out the messages of his that ask something and answer nothing (`owner_answers`).
+/// A plain hit wins over an item.
+fn quote_hit_in(door_messages: &[Value], message: &str, since: u64, answers_only: bool) -> Option<QuoteHit> {
+    let hits = quote_hits(door_messages, message, since, answers_only);
+    hits.iter().find(|(_, h)| *h == QuoteHit::Plain).or(hits.first()).map(|(_, h)| *h)
+}
+
+/// Every owner message a quote in `message` matches: its index in the record, and what it matched.
+fn quote_hits(door_messages: &[Value], message: &str, since: u64, answers_only: bool) -> Vec<(usize, QuoteHit)> {
     let owner: Vec<(usize, String)> = door_messages
         .iter()
         .enumerate()
         .filter(|(_, m)| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
         .map(|(i, m)| (i, message_text(m)))
-        .filter(|(_, t)| !is_owner_question(t))
+        .filter(|(_, t)| !answers_only || owner_answers(door_messages, t))
         .map(|(i, t)| (i, plain_words(&t)))
         .collect();
     if owner.is_empty() {
-        return None;
+        return Vec::new();
     }
     let mut spans: Vec<String> = Vec::new();
     for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
@@ -893,7 +1433,7 @@ pub(crate) fn quote_hit(door_messages: &[Value], message: &str, since: u64) -> O
     // 12-19 R1219-16 (#7741/#7742: item 6 of a numbered answer, "not good enough", settled a send that
     // never carried "fable"): against a NUMBERED owner message a quote is one whole item of it (or the
     // whole message), never 3 words found somewhere in it
-    let mut best: Option<QuoteHit> = None;
+    let mut hits: Vec<(usize, QuoteHit)> = Vec::new();
     for sp in &spans {
         let pieces: Vec<String> = edit_pieces(sp).into_iter().filter(|p| p.chars().count() >= 2).collect();
         for (at, o) in &owner {
@@ -907,14 +1447,14 @@ pub(crate) fn quote_hit(door_messages: &[Value], message: &str, since: u64) -> O
                     })
                     .then_some(QuoteHit::Plain),
             };
-            match hit {
-                Some(QuoteHit::Plain) => return Some(QuoteHit::Plain),
-                Some(h) => best = best.or(Some(h)),
-                None => {}
+            if let Some(h) = hit {
+                if !hits.contains(&(*at, h)) {
+                    hits.push((*at, h));
+                }
             }
         }
     }
-    best
+    hits
 }
 
 /// The items of a numbered owner answer (`plain_words`: "1 not on the computer … 2 why? 3 yes …"): the
@@ -981,6 +1521,14 @@ pub(crate) fn plain_words(t: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// R1224-13: do the quotes of `message` carry the words `want` (a span with editorial marks: each of its pieces,
+/// `plain_words`, is in one quote)?
+pub(crate) fn quote_carries(message: &str, want: &str) -> bool {
+    let quotes: Vec<String> = crate::go_guard::quoted_spans(message).iter().map(|q| plain_words(q)).collect();
+    let pieces = edit_pieces(want);
+    !pieces.is_empty() && pieces.iter().all(|p| quotes.iter().any(|q| q.contains(p.as_str())))
+}
+
 /// A quoted span as the pieces between its editorial marks (`[…]`, `[run 2's code]`, `…`, `...`).
 fn edit_pieces(span: &str) -> Vec<String> {
     let mut pieces = vec![String::new()];
@@ -1019,6 +1567,43 @@ fn has_word_run(piece: &str, owner: &str, n: usize) -> bool {
 fn is_owner_question(t: &str) -> bool {
     let t = t.trim();
     t.ends_with('?') && t.split_whitespace().count() > 3
+}
+
+/// A statement that ends in a short tag question ("…antropic working is it?", "…it is good, isn't it?"):
+/// an auxiliary and a pronoun last, after a statement (the message does not open as a question).
+fn ends_in_tag_question(t: &str) -> bool {
+    const AUX: &[&str] = &[
+        "is", "isnt", "are", "arent", "was", "wasnt", "were", "werent", "do", "dont", "does", "doesnt", "did", "didnt", "can", "cant", "will", "wont", "would", "wouldnt", "should", "shouldnt", "has", "hasnt", "have", "havent",
+    ];
+    const PRON: &[&str] = &["it", "he", "she", "we", "they", "you", "i", "that", "there", "this"];
+    const OPENERS: &[&str] = &["what", "why", "how", "when", "where", "who", "whom", "whose", "which"];
+    let w: Vec<String> = plain_words(t).split_whitespace().map(String::from).collect();
+    let n = w.len();
+    if !t.trim().ends_with('?') || n < 5 {
+        return false;
+    }
+    let opens_as_question = w.iter().find(|x| !x.starts_with("http") && !x.starts_with("msg_")).is_some_and(|x| OPENERS.contains(&x.as_str()) || AUX.contains(&x.as_str()));
+    // "…, what is it?" asks (a wh-word right before the pair); "…working is it?" tags
+    let wh_before = OPENERS.contains(&w[n - 3].as_str());
+    AUX.contains(&w[n - 2].as_str()) && PRON.contains(&w[n - 1].as_str()) && !opens_as_question && !wh_before
+}
+
+/// The `msg_…` id (8+ hex digits) an owner message cites — the app puts the id of the message he replies
+/// to in front of his words ("https://…/session/main?id=… msg_067aff44… claude code is only … working is it?").
+fn cited_msg_ids(t: &str) -> Vec<&str> {
+    t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| w.strip_prefix("msg_").is_some_and(|h| h.len() >= 8 && h.chars().all(|c| c.is_ascii_hexdigit())))
+        .collect()
+}
+
+/// Does this owner message ANSWER something (R1221-6)? A statement does; a question of his (`is_owner_question`)
+/// does not — except a statement ending in a tag question ("…working is it?"), and one that REPLIES to a message
+/// in this record (it cites that message's `msg_` id: it answers the options that message put to him).
+pub(crate) fn owner_answers(door_messages: &[Value], t: &str) -> bool {
+    if !is_owner_question(t) || ends_in_tag_question(t) {
+        return true;
+    }
+    cited_msg_ids(t).iter().any(|id| door_messages.iter().any(|m| m["info"]["role"] == "assistant" && m["info"]["id"].as_str().is_some_and(|x| x.starts_with(id))))
 }
 
 /// How recent an owner message must be for a sender's quote of it to count as his word (12-14,
@@ -1062,7 +1647,64 @@ fn status_word(s: &Session, running: bool) -> String {
     if let Some(t) = crate::held_until(&s.info, running) {
         return format!("held (quota) until {}", crate::usage::short_time(t));
     }
-    card_status(&s.info).unwrap_or_else(|| if is_archived(s) { "archived" } else { "idle" }.to_string())
+    let word = card_status(&s.info).unwrap_or_else(|| if is_archived(s) { "archived" } else { "idle" }.to_string());
+    // R1223-10: a turn that ended while its own background job runs is not done: it waits for it
+    if matches!(word.as_str(), "done" | "stalled" | "idle" | "failed" | "aborted") {
+        if let Some(w) = s.info["id"].as_str().and_then(|id| waiting_on(&[id.to_string()], false)) {
+            return w;
+        }
+    }
+    word
+}
+
+/// R1223-10: the live processes that carry a session's id (`YGGDRASIL_SESSION_ID`: every harness CLI
+/// and every bash tool call gets it, `scripts/detach-job.sh` passes it on to a detached unit), by
+/// session: (pid, command name). Asked only for sessions with no run in flight, so what is found is
+/// the session's own background job — a ladder, a deploy, the self-wake that will start its next turn.
+/// 12-22 #8486: trunk-ap1's turn had ended while its ladder ran under a self-wake; it read "done" and
+/// MAIN closed it. One scan of /proc (≈20 ms) for all sessions; a view reuses it for 3 s, a close
+/// (`fresh`) scans again.
+pub(crate) fn background_jobs(fresh: bool) -> HashMap<String, Vec<(u32, String)>> {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, HashMap<String, Vec<(u32, String)>>)>> = std::sync::Mutex::new(None);
+    if let Some((at, m)) = CACHE.lock().unwrap().as_ref().filter(|_| !fresh) {
+        if at.elapsed() < std::time::Duration::from_secs(3) {
+            return m.clone();
+        }
+    }
+    let me = std::process::id();
+    let key = format!("{}=", crate::holds::SESSION_ENV);
+    let mut out: HashMap<String, Vec<(u32, String)>> = HashMap::new();
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if pid == me {
+            continue;
+        }
+        let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
+        let Some(sid) = env.split(|b| *b == 0).find_map(|v| std::str::from_utf8(v).ok()?.strip_prefix(key.as_str()).map(String::from)) else { continue };
+        // a zombie is no job
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        if sid.is_empty() || stat.rsplit_once(") ").is_none_or(|(_, rest)| rest.starts_with('Z')) {
+            continue;
+        }
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.trim().to_string()).unwrap_or_default();
+        out.entry(sid).or_default().push((pid, comm));
+    }
+    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), out.clone()));
+    out
+}
+
+/// R1223-10: `waiting (its own background job runs: …)` when one of `sids` has a background job
+/// (`background_jobs`), else `None`.
+pub(crate) fn waiting_on(sids: &[String], fresh: bool) -> Option<String> {
+    let jobs = background_jobs(fresh);
+    let mut found: Vec<(u32, String)> = sids.iter().filter_map(|id| jobs.get(id)).flatten().cloned().collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.sort();
+    let shown: Vec<String> = found.iter().take(3).map(|(pid, c)| format!("{c} pid {pid}")).collect();
+    let more = if found.len() > 3 { format!(" +{} more", found.len() - 3) } else { String::new() };
+    Some(format!("waiting (its own background job runs: {}{more} — it wakes itself when the job ends)", shown.join(", ")))
 }
 
 /// G2 (eval 12-09 SB): the door's open sessions as (title, status word, has reported done) — what
@@ -1275,7 +1917,7 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         // beyond it (12-15; the 12-14 pitch was refused at 24 and lost). Nothing else may.
         let room = st.config.tree.max_children + usize::from(owner_turn(&sessions, caller));
         if counted.len() >= room {
-            return err(cap_refusal(st, &sessions, &kids, &counted, input["title"].as_str().unwrap_or("work"), room > st.config.tree.max_children));
+            return err(cap_refusal(st, caller, &sessions, &kids, &counted, input["title"].as_str().unwrap_or("work"), room > st.config.tree.max_children));
         }
         over_cap = counted.len() >= st.config.tree.max_children;
         unique_title(&sessions, input["title"].as_str().unwrap_or("work"))
@@ -1507,6 +2149,12 @@ fn counted_kids(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<
     kids.get(caller).into_iter().flatten().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s) && !is_test(s) && !crate::roots::is_root_main(s))).cloned().collect()
 }
 
+/// R1222-56: are `caller`'s own sessions at the cap now (a `route_skip` then may wait for a slot)?
+fn at_cap(st: &AppState, caller: &str) -> bool {
+    let sessions = st.sessions.lock().unwrap();
+    counted_kids(&sessions, &children_map(&sessions), caller).len() >= st.config.tree.max_children
+}
+
 /// The open proxies of other roots' MAINs directly under `caller`: not counted, never closed from here.
 fn main_proxies(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, caller: &str) -> Vec<String> {
     kids.get(caller).into_iter().flatten().filter(|id| sessions.get(*id).is_some_and(|s| !is_archived(s) && !is_test(s) && crate::roots::is_root_main(s))).cloned().collect()
@@ -1584,7 +2232,7 @@ fn below(sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>
 /// close its leads' sub-sessions (20 closes that freed nothing) and to hand new topics to old
 /// sessions (27 reuses, 16 off-topic, tasks lost). 12-17: it never offers a lead, a pinned
 /// session or one waiting on the owner, says how many to close, and ranks stalled cards last.
-fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
+fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, counted: &[String], title: &str, extra_used: bool) -> String {
     let running = st.running.lock().unwrap();
     let now = now_ms();
     let limit = st.config.tree.max_children;
@@ -1604,6 +2252,18 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
         .filter(|(id, _)| !below(sessions, kids, id).iter().any(|d| sessions.get(d).is_some_and(|x| !is_archived(x) && at_work(d, x))))
         .filter(|(id, _)| protected_in_family(st, sessions, kids, id, false).is_none())
         .collect();
+    // R1224-20 (#8602): session_close refuses a family whose ROUTE items are still open, so the cap never
+    // offers one (the 12-23 evaluator owned R1223-5..27, offered, then refused)
+    let mut owes: Vec<String> = Vec::new();
+    idle.retain(|(id, s)| {
+        let mut fam = below(sessions, kids, id);
+        fam.push(id.to_string());
+        let open = crate::ledger::open_ids_for(st, caller, &fam);
+        if !open.is_empty() {
+            owes.push(format!("\"{}\" (id={id}) owes {}", title_of(s), open.join(", ")));
+        }
+        open.is_empty()
+    });
     let rank = |id: &str, s: &Session| match s.info["card"]["status"].as_str() {
         _ if is_stalled(s, running.contains_key(id), now) => 2,
         Some("done" | "failed") => 0,
@@ -1629,15 +2289,21 @@ fn cap_refusal(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMa
         out.push_str(&format!(
             " Close {need} finished or idle one(s) with session_close (closed sessions stay findable with sessions_find archived=true), then start again — never close a lead, a pinned session or one waiting on the owner. Finished first, then longest idle, stalled last:"
         ));
-        for (id, s) in idle.iter().take(CAP_SUGGEST) {
+        // R1224-19: every one that may be closed, never a pointer to the [tree] view (there, leads and
+        // pinned sessions sit beside them and look closable: #8602 closed leads first)
+        for (id, s) in idle.iter() {
             let subs = below(sessions, kids, id).iter().filter(|d| sessions.get(*d).is_some_and(|x| !is_archived(x) && !is_test(x))).count();
             let word = if rank(id, s) == 2 { format!("stalled, {} ago", ago(s.info["time"]["updated"].as_u64().unwrap_or(0))) } else { format!("{}, {} ago", status_word(s, false), ago(s.info["time"]["updated"].as_u64().unwrap_or(0))) };
             let closes = if subs > 0 { format!(" (closes {subs} sub-sessions)") } else { String::new() };
             out.push_str(&format!("\n- \"{}\" [{word}] (id={id}){closes}", title_of(s)));
         }
-        if idle.len() > CAP_SUGGEST {
-            out.push_str(&format!("\n(+{} more in your [tree] view)", idle.len() - CAP_SUGGEST));
-        }
+        out.push_str("\nOnly these may be closed: every other session in your [tree] view is at work, a lead, pinned or waiting on the owner — never pick one from there.");
+    }
+    if !owes.is_empty() {
+        out.push_str(&format!(
+            "\nNot offered, its ROUTE items are still open (session_close refuses it until each is dispatched or route_skip'd): {}.",
+            owes.join("; ")
+        ));
     }
     out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
     if !idle.is_empty() {
@@ -1656,9 +2322,6 @@ fn owner_turn(sessions: &HashMap<String, Session>, sid: &str) -> bool {
         m["info"]["role"] == "user" && meta["auto"] != true && meta["internal"] != true && meta["origin"].is_null() && meta["from"].is_null()
     })
 }
-
-/// How many close candidates the cap's refusal names.
-const CAP_SUGGEST: usize = 5;
 
 // ── what only the owner gives (11-18) ────────────────────────────────────────────────────────
 // A permission, a key, access, an approval is the owner's to give, in the session that asks for it.
@@ -1742,7 +2405,7 @@ pub(crate) fn relay_refusal(m: &str) -> String {
     match grant_phrase(&low).or_else(|| grant_label(&low)) {
         Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d})"),
         None => match crate::go_guard::interpretive_grant(&low) {
-            Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d}) — say the work to do in your own words (a status question or \"was not implemented\" orders nothing); words of his count as a go only when they themselves say yes / go / do it / build it, quoted"),
+            Some(p) => format!("{RELAY_REFUSED} (matched: \u{201c}{p}\u{201d}) — words of his count as a go only when they themselves say yes / go / do it / build it, quoted with their time (a status question or \"was not implemented\" orders nothing); without them, put the question to the user"),
             None => RELAY_REFUSED.to_string(),
         },
     }
@@ -1837,6 +2500,12 @@ fn reopen_family(st: &AppState, target: &str) {
 }
 
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
+    send_as(st, caller, input, true)
+}
+
+/// `send`; `claims` = check an unquoted owner claim (R1222-46). A HOLD note does not: it only stops work,
+/// and a hold whose note bounced on its reason's wording would leave the session running.
+fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     let Some(message) = input["message"].as_str().filter(|m| !m.trim().is_empty()) else { return err("message required".into()) };
     if labels_unquoted_approval(st, caller, message) {
         return err(relay_refusal(message));
@@ -1851,6 +2520,10 @@ fn send(st: &AppState, caller: &str, input: &Value) -> Out {
     }
     // R1220-15: so are quoted words put on him that he never wrote
     if let Some(no) = invented_owner_quote_refusal(st, caller, message) {
+        return err(no);
+    }
+    // R1222-46: and so is an unquoted "the owner asked for …" that no message of his says
+    if let Some(no) = unbacked_owner_claim_refusal(st, caller, message).filter(|_| claims) {
         return err(no);
     }
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();
@@ -1929,7 +2602,7 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     // what effectively runs it (the pair that served, never the requested engine beside another's model)
     let runs = crate::runs_view(st, s, busy);
     let mut out = format!(
-        "\"{}\" (id={t}) profile={} engine={} model={}{} status={}{}\nbrief: {}\nsummary: {}\n",
+        "\"{}\" (id={t}) profile={} engine={} model={}{} status={}{}\nbrief: {}\nsummary{}: {}\n",
         title_of(s),
         runs["role"].as_str().unwrap_or("-"),
         runs["engine"].as_str().unwrap_or("-"),
@@ -1939,6 +2612,9 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         if busy { card["status"].as_str().unwrap_or("idle").to_string() } else { status_word(s, false) },
         if busy { " (running now)" } else { "" },
         clip(card["brief"].as_str().unwrap_or("-"), 600),
+        // R1223-7 (eval 12-23 #8576): thor's MAIN card held its 12-20 summary under a fresh "failed"
+        // status, and MAIN read it as current work; every summary says how old it is
+        card["summary"].as_str().filter(|x| !x.is_empty()).and(summary_at(card)).map(|t| format!(" (as of {}, {} old)", crate::usage::short_time(t), ago(t))).unwrap_or_default(),
         clip(card["summary"].as_str().unwrap_or("-"), 600),
     );
     if let Some(n) = card["needs"].as_str().filter(|n| !n.is_empty()) {
@@ -2036,7 +2712,7 @@ fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
     let note = format!(
         "HOLD from {by} at {at}: {reason}. The user did not order this. Do not merge, release or deploy — the brain refuses a deploy from you and your sub-sessions while this stands. Stop what you are doing for it, leave what exists as it is, and reply with what you stopped. A message that says HOLD LIFTED ends it."
     );
-    let sent = if archived { false } else { matches!(send(st, caller, &json!({ "id": target, "message": note })), Out { ok: true, .. }) };
+    let sent = if archived { false } else { matches!(send_as(st, caller, &json!({ "id": target, "message": note }), false), Out { ok: true, .. }) };
     // 12-18: a message cannot reach a running turn — the hold ends it (no archive, the queue stays, so the
     // HOLD note is what runs next), unless a deploy is mid-switch: that one is never cut
     let stop = if let Some(rel) = crate::holds::deploying(&st.data_dir) {
@@ -2087,6 +2763,18 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     if busy && input["cancel"] != true {
         return err(format!("\"{title}\" is still running — leave it; close it only if the user wants it cancelled (cancel=true)"));
     }
+    // R1223-10: a family whose turn ended while its own background job runs is waiting, not done
+    let waiting = if busy {
+        None
+    } else {
+        let sessions = st.sessions.lock().unwrap();
+        let mut fam = descendants(&sessions, &target);
+        fam.push(target.clone());
+        waiting_on(&fam, true)
+    };
+    if let Some(w) = waiting.as_deref().filter(|_| input["cancel"] != true) {
+        return err(format!("\"{title}\" is {w} — leave it; close it only if the user wants it cancelled (cancel=true)"));
+    }
     // 12-17: a lead, a pinned session and one that holds a question for the owner are closed only
     // on the owner's own turn (the owner can drop a lead; MAIN's cap bookkeeping cannot)
     {
@@ -2105,7 +2793,13 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     ok(format!(
         "closed \"{title}\"{}{}",
         if n > 1 { format!(" and {} sub-session(s)", n - 1) } else { String::new() },
-        if busy { "; its run was cancelled and every message still queued for it is dropped — none of them will run" } else { "" }
+        if busy {
+            "; its run was cancelled and every message still queued for it is dropped — none of them will run"
+        } else if waiting.is_some() {
+            "; its background job was not stopped by the close (it keeps running and may still post its wake)"
+        } else {
+            ""
+        }
     ))
 }
 
@@ -2286,7 +2980,14 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     }
     // eval 12-17: what a report's ROUTE or a trunk alert still owes stays in front of MAIN, every turn
     if door {
+        // R1222-56: an item skipped at the cap is back once a slot is free
+        crate::ledger::reopen_for_slots(st, caller, st.config.tree.max_children.saturating_sub(counted.len()));
         if let Some(l) = crate::ledger::open_line(st, caller) {
+            out.push_str(&l);
+            out.push('\n');
+        }
+        // R1224-17: the owner's list as the ledger holds it now, never only the roll-up's frozen one
+        if let Some(l) = crate::ledger::owner_now_line(st, caller) {
             out.push_str(&l);
             out.push('\n');
         }
@@ -2382,6 +3083,55 @@ fn fact_status(f: &Facts) -> &'static str {
     }
 }
 
+/// R1223-12: does a reply's hand-off (its last paragraph) promise work still to come — "If all is
+/// green I deploy hub-brain…", "I'll report when the ladder ends", "release on green"? A turn that
+/// ends on such a line has not reported its results, so it is not done. Only the session's own
+/// promise counts: an offer to the user ("if you want, I'll…"), a refusal ("I will not deploy") and
+/// what already happened ("when the gates went green I deployed") are not.
+fn promises_more(reply: &str) -> bool {
+    let last = reply.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).last().unwrap_or("");
+    last.split(['.', '!', '?', ';', '\n']).any(promise_in)
+}
+
+fn promise_in(sentence: &str) -> bool {
+    // delivery verbs a session says in the present after a condition: "if green I deploy"
+    const NOW: &[&str] = &["deploy", "release", "ship", "merge", "push", "publish", "report", "post", "send", "tag", "cut", "restart", "roll"];
+    // anything a session says it will still do: "I'll rerun", "I will check back"
+    const LATER: &[&str] = &[
+        "continue", "resume", "rerun", "re-run", "retry", "run", "poll", "check", "watch", "wake", "finish", "follow", "come", "start", "keep",
+        "wait", "test", "verify", "update", "fix", "build", "write", "look",
+    ];
+    let s = sentence.to_lowercase().replace('’', "'");
+    let w: Vec<&str> = s.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '-')).filter(|x| !x.is_empty()).collect();
+    if s.contains("when green") || s.contains("on green") {
+        return true;
+    }
+    let adverb = |x: &&str| matches!(*x, "then" | "now" | "also" | "next" | "immediately" | "again" | "straight" | "right" | "just");
+    let verb_after = |from: usize| w.iter().skip(from).find(|x| !adverb(x)).copied().unwrap_or("");
+    for i in 0..w.len() {
+        let will = match w[i] {
+            "i'll" => Some(i + 1),
+            "i" if matches!(w.get(i + 1), Some(&("will" | "shall"))) => Some(i + 2),
+            "i'm" if w.get(i + 1..i + 3) == Some(&["going", "to"]) => Some(i + 3),
+            "i" if w.get(i + 1..i + 4) == Some(&["am", "going", "to"]) => Some(i + 4),
+            _ => None,
+        };
+        let offered = w.windows(2).take(i).any(|p| p[0] == "if" && p[1] == "you");
+        if let Some(j) = will {
+            let v = verb_after(j);
+            if !offered && (NOW.contains(&v) || LATER.contains(&v)) {
+                return true;
+            }
+        } else if w[i] == "i" && !offered {
+            let after_condition = w[..i].iter().any(|x| matches!(*x, "if" | "when" | "once" | "soon" | "then" | "next"));
+            if after_condition && NOW.contains(&verb_after(i + 1)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The card + event for one finished turn. Deterministic facts override the model:
 /// a failed run is failed, a line that begins with `QUESTION:` is blocked, running sub-sessions mean working.
 async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
@@ -2410,15 +3160,20 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         f.outcome,
         clip(&f.reply, 3500)
     );
-    let model = st.config.tree.digest_model.clone().unwrap_or_else(|| st.config.model.clone());
+    // R1221-1: the digest runs on the session's own model (YGG_DIGEST_MODEL overrides), not the
+    // env upstream's default
+    let model = st.config.tree.digest_model.clone().unwrap_or_else(|| crate::session_model(st, sid));
     // R1219-13 (12-19 07:00: "1 client left — <page>" became "1 client remains on <page> … outcome ok"):
     // an automation's line is shown as written; no model reads it
     let automation = f.profile == "external";
     let got = if automation { None } else { Some(tokio::time::timeout(std::time::Duration::from_secs(40), crate::upstream_once(st, &model, DIGEST_SYSTEM, &user, 700)).await) };
+    // whether the model gave a card: without one the status is the facts' alone
+    let mut carded = false;
     match got {
         None => {}
         Some(Ok(Ok(text))) => match extract_json(&text) {
             Some(v) => {
+                carded = true;
                 if let Some(h) = v["headline"].as_str().filter(|h| !h.trim().is_empty()) {
                     headline = one_line(h, 140);
                 }
@@ -2448,6 +3203,14 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         },
         Some(Ok(Err(e))) => eprintln!("digest {sid}: {e}; deterministic card"),
         Some(Err(_)) => eprintln!("digest {sid}: timeout; deterministic card"),
+    }
+    // R1223-12 (eval 12-23): the 12-22 integrator's 08:58 report ended "If all is green I deploy
+    // hub-brain, hub-app and hub-app-tailnet." The digest got no JSON, the facts said `done`, and
+    // the stalled rule above runs only on a model card — so the card read done, MAIN set no timer,
+    // and the release sat 3 h after its gates went green. A reply that ends on work still to come
+    // has not reported results: stalled, so the wake asks its parent to follow it up.
+    if !carded && !automation && status == "done" && promises_more(&f.reply) {
+        status = "stalled".into();
     }
     if automation {
         // no summary of a line: the wake shows `report:` (the line itself). Every automation card the
@@ -2498,20 +3261,27 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
             })
             .unwrap_or((None, None, None))
     };
+    // R1221-4: a ROUTE block rides whole in the body — the ledger reads the body, and a block cut
+    // at 2500 chars opened 19 of 36 items
+    let keep = crate::ledger::keep_chars(&f.reply, 2500, ROUTE_BODY_CAP);
     let mut ev = json!({
         "id": new_id("evt"), "at": now_ms(), "from": sid, "title": f.title, "profile": f.profile,
         "status": status, "headline": headline, "summary": summary, "needs": needs, "relevance": relevance,
-        "body": clip(&f.reply, 2500), "body_chars": f.reply.chars().count(), "delivered": false,
+        "body": clip(&f.reply, keep), "body_chars": f.reply.chars().count(), "delivered": false,
     });
     // the body is clipped to its head; the END of a long reply (the hand-off) rides apart, so the
     // door wake can show it (WAKE_REPORT_TAIL_CHARS)
-    if f.reply.trim().chars().count() > 2500 {
+    if f.reply.trim().chars().count() > keep {
         let t = f.reply.trim();
         let n = t.chars().count();
         ev["body_tail"] = json!(t.chars().skip(n.saturating_sub(WAKE_REPORT_TAIL_CHARS)).collect::<String>());
     }
     if !links.is_empty() {
         ev["links"] = json!(links);
+    }
+    // the question whole (`needs` is its first 300 characters: the board line, and what tells two apart)
+    if question.is_some() {
+        ev["ask"] = json!(crate::asks::questions_of(&f.reply));
     }
     ev["running_kids"] = json!(f.running_kids);
     if let Some(e) = served_engine {
@@ -2546,6 +3316,31 @@ pub(crate) fn same_question(a: &str, b: &str) -> bool {
     inter * 10 >= ws.len() * 7 && ws.len() * 2 >= wl.len()
 }
 
+/// How many wordings of one put question a card remembers (`card.put.needs`).
+const PUT_WORDINGS: usize = 8;
+
+/// R1223-20 (eval 12-23: the skins merge question reached the owner four times): the question a card's
+/// session put to the user, in every wording it came in, and when (`card.put = { at, needs: [..] }`). It
+/// outlives `asked_at`: a report with no question and a send of other work clear the card's question, not
+/// the fact that the user was given it. Only a send that carries the owner's words about it spends it
+/// (`hand_over`). Recorded wherever the card holds a question and its `asked_at`.
+fn remember_put(card: &mut Value) {
+    let (Some(n), Some(at)) = (card["needs"].as_str().filter(|n| !n.is_empty()).map(String::from), card["asked_at"].as_u64()) else { return };
+    let mut asks: Vec<Value> = if card["put"]["at"].as_u64() == Some(at) { card["put"]["needs"].as_array().cloned().unwrap_or_default() } else { Vec::new() };
+    if !asks.iter().any(|a| a.as_str() == Some(n.as_str())) {
+        asks.push(json!(n));
+    }
+    let skip = asks.len().saturating_sub(PUT_WORDINGS);
+    card["put"] = json!({ "at": at, "needs": asks[skip..] });
+}
+
+/// When question `q` was already put to the user: it is one of the card's put question's wordings (or
+/// that question in other words, `same_question`).
+fn put_before(card: &Value, q: &str) -> Option<u64> {
+    let at = card["put"]["at"].as_u64()?;
+    card["put"]["needs"].as_array()?.iter().filter_map(Value::as_str).any(|n| n == q || same_question(n, q)).then_some(at)
+}
+
 fn write_card(st: &AppState, sid: &str, ev: &Value) {
     let info = with_session(st, sid, |s| {
         let card = &mut s.info["card"];
@@ -2555,6 +3350,16 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         let before = card["needs"].as_str().unwrap_or_default().to_string();
         for k in ["status", "headline", "summary", "needs"] {
             card[k] = ev[k].clone();
+        }
+        if let Some(c) = card.as_object_mut() {
+            c.remove("ask");
+        }
+        if ev["ask"].is_array() && ev["needs"].as_str().is_some_and(|n| !n.is_empty()) {
+            card["ask"] = ev["ask"].clone();
+        }
+        // R1223-7: the summary's own date (a card's `updated` moves without it: a dropped link, a hold)
+        if ev["summary"].as_str().is_some_and(|x| !x.is_empty()) {
+            card["summary_at"] = json!(now_ms());
         }
         // when the question was asked (RY/RZ): a new or no question drops the old one's stamps
         let now_q = card["needs"].as_str().unwrap_or_default().to_string();
@@ -2570,6 +3375,11 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
             }
             if !now_q.is_empty() {
                 card["needs_at"] = json!(now_ms());
+                // R1223-20: asked again after a report with no question (12-22 14:14 → 14:18), in any
+                // of the words it was put in: still put, at the time it was
+                if let Some(at) = put_before(card, &now_q) {
+                    card["asked_at"] = json!(at);
+                }
             }
         } else if let Some(a) = ev["answered_without_owner"].as_object() {
             card["answered_without_owner"] = json!(a);
@@ -2581,6 +3391,7 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         }
         card["updated"] = json!(now_ms());
         card["runs"] = json!(card["runs"].as_u64().unwrap_or(0) + 1);
+        remember_put(card);
         note_done(&mut s.info);
         // a NEW question filed WITH a done report is as new as that report (`card_line` hides a
         // question older than the done stamp)
@@ -2669,6 +3480,53 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
     true
 }
 
+/// R1222-49 (eval 12-22): the link to the root behind `proxy` dropped while its turn ran. That root
+/// sends no report of its own (a brain that crash-loops, a tunnel that is down), so before this
+/// only the card changed and MAIN never heard the hub fixer had failed. The session that asked
+/// through the proxy gets it as a failed report (filed, woken like any report), once per drop.
+/// `false`: nobody to tell (no such proxy, or no parent / asker here).
+pub fn link_lost_report(st: &AppState, proxy: &str, root: &str, why: &str) -> bool {
+    let (parent, title, profile, peer_main, said_at) = {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(proxy).filter(|s| s.info["remote"].is_object()) else { return false };
+        let parent = parent_of(s).filter(|p| sessions.contains_key(p)).or_else(|| s.info["asked_by"].as_str().filter(|a| sessions.contains_key(*a)).map(String::from));
+        (parent, title_of(s), crate::profile_name_of(st, &s.info), crate::roots::is_root_main(s), summary_at(&s.info["card"]))
+    };
+    let Some(parent) = parent else { return false };
+    let headline = format!("{why} — link to {root} lost mid-turn");
+    let body = if peer_main {
+        // R1223-5 (eval 12-23 #8576): the owner was talking to thor's MAIN himself when the link
+        // dropped; "send the work again" made home's MAIN re-send, as an order, the 12-20 summary on
+        // that proxy's card — work it never placed. A peer MAIN's turn is that root's own: the loss
+        // is told, nothing is offered to re-send.
+        let lbl = st.config.peers.label(root);
+        format!(
+            "{why}: the link to root {root} dropped while {lbl}'s MAIN (session {proxy}) was in a turn there. \
+             That turn was {lbl}'s own (the owner may be talking to it directly); its end did not come back. \
+             This is a loss to know, not work of yours: re-send nothing and give {lbl}'s MAIN no task — its card \
+             summary{} is that root's earlier word, not an order. If the owner asks, say the link to {lbl} dropped.",
+            said_at.map(|t| format!(" (as of {})", crate::usage::short_time(t))).unwrap_or_default()
+        )
+    } else {
+        format!(
+            "{why}: the link to root {root} dropped while session {proxy} (“{title}”) was running there. \
+             Its result — or its failure on {root} — did not come back and will not be reported by {root}. \
+             Check that {root} is up (its brain may have stopped), then read it (session_read id={proxy}) or send the work again."
+        )
+    };
+    let mut ev = json!({
+        "id": new_id("evt"), "at": now_ms(), "from": proxy, "title": title, "profile": profile,
+        "status": "failed", "headline": one_line(&headline, 200), "summary": one_line(&body, 450), "needs": "",
+        "relevance": "worth_knowing", "body": body, "delivered": false, "link_lost": root,
+    });
+    if peer_main {
+        ev["peer_main"] = json!(true);
+    }
+    eprintln!("TREE {proxy} -> {parent}: failed — {headline}");
+    deliver(st, &parent, ev);
+    true
+}
+
 /// RY (eval 12-08): the report after MAIN answered a session's QUESTION without the owner still
 /// carries that question — unless the owner wrote to the session since, or the session asks a
 /// new one. Its wake says MAIN answered it without the owner (`door_wake_text`).
@@ -2693,6 +3551,9 @@ fn keep_owner_question(st: &AppState, sid: &str, ev: &mut Value) {
     let ran_since = s.messages.iter().any(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["created"].as_u64().unwrap_or(0) > answered_at);
     if ev["status"] == "done" && ran_since && deferred.is_none() {
         return;
+    }
+    if ev["ask"].is_null() && card["ask"].is_array() {
+        ev["ask"] = card["ask"].clone();
     }
     ev["needs"] = json!(q);
     if let Some(f) = flag {
@@ -2896,7 +3757,16 @@ pub async fn report_line(st: &AppState, sid: &str, status: &str, line: &str) -> 
 }
 
 /// Files an event in `parent`'s inbox and wakes it per its profile.
-pub fn deliver(st: &AppState, parent: &str, ev: Value) {
+pub fn deliver(st: &AppState, parent: &str, mut ev: Value) {
+    let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
+    if door {
+        // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or
+        // skipped. R1223-8: the route MAIN reads carries each line's id ("8. [R1223-8] Broken — …")
+        let ids = crate::ledger::on_report(st, parent, &ev);
+        if let Some(b) = ev["body"].as_str().filter(|_| !ids.is_empty()) {
+            ev["body"] = json!(crate::ledger::tag_route(b, &ids));
+        }
+    }
     let filed = with_session(st, parent, |s| {
         s.inbox.push(ev.clone());
         if s.inbox.len() > INBOX_CAP {
@@ -2908,10 +3778,7 @@ pub fn deliver(st: &AppState, parent: &str, ev: Value) {
         return;
     }
     publish(st, "inbox.updated", json!({ "sessionID": parent, "event": ev }));
-    let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
     if door {
-        // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or skipped
-        crate::ledger::on_report(st, parent, &ev);
         if ev["relevance"] != "routine" {
             schedule_wake(st, parent, st.config.tree.wake_debounce_ms);
         }
@@ -2922,10 +3789,15 @@ pub fn deliver(st: &AppState, parent: &str, ev: Value) {
 
 /// Undelivered events worth a wake: the door only wakes for what matters to the user.
 fn take_events(st: &AppState, parent: &str, door: bool) -> Vec<Value> {
+    take_events_but(st, parent, door, &HashSet::new())
+}
+
+/// `take_events`, leaving the reports named in `hold` where they are.
+fn take_events_but(st: &AppState, parent: &str, door: bool, hold: &HashSet<String>) -> Vec<Value> {
     with_session(st, parent, |s| {
         let mut out = Vec::new();
         for e in s.inbox.iter_mut() {
-            if e["delivered"] == true || (door && e["relevance"] == "routine") {
+            if e["delivered"] == true || (door && e["relevance"] == "routine") || e["id"].as_str().is_some_and(|id| hold.contains(id)) {
                 continue;
             }
             e["delivered"] = json!(true);
@@ -3085,12 +3957,58 @@ fn wake(st: &AppState, parent: &str) {
         return;
     }
     let mut puts: Vec<Value> = Vec::new();
+    // a question for the user has this wake to itself: its one line, and the reports that stay for the next wake
+    let mut ask: Option<String> = None;
+    let mut apart: HashSet<String> = HashSet::new();
     if door {
         mark_repeat_asks(st, parent, &mut events);
+        // R1223-14: a new trunk alert is said by the brain, word for word — no model is asked for
+        // it (12-22 12:30, #8552: asked for ONE line, qwen4 wrote a 15-line board around it; 19:45,
+        // #8582: the line told as "the Mac root thor is down"), and a repeat of one is said by
+        // nobody (no model turn to answer "(quiet)"). The alerts leave the wake; what else it
+        // carries still wakes MAIN.
+        if events.iter().any(trunk_alert_line) {
+            let (alerts, rest): (Vec<Value>, Vec<Value>) = events.into_iter().partition(trunk_alert_line);
+            post_alert_lines(st, parent, &alerts);
+            events = rest;
+            if events.is_empty() {
+                return;
+            }
+        }
+        if crate::door_asks::turn_waits(st, parent) {
+            // built behind a turn that hangs (`DEFER_MAX_MS`): it may be folded into another wake, so a
+            // question waits for a turn of its own
+            let (asks, rest): (Vec<Value>, Vec<Value>) = events.into_iter().partition(is_new_ask);
+            if !asks.is_empty() {
+                crate::door_asks::put_back(st, parent, &[], &asks);
+                schedule_wake(st, parent, ASK_HELD_MS);
+            }
+            events = rest;
+            if events.is_empty() {
+                return;
+            }
+        }
+        let picked = crate::door_asks::next_ask(&events);
+        if !picked.is_empty() {
+            let (mut asks, mut rest) = (Vec::new(), Vec::new());
+            for (i, e) in events.into_iter().enumerate() {
+                if picked.contains(&i) { asks.push(e) } else { rest.push(e) }
+            }
+            apart = crate::door_asks::put_back(st, parent, &asks, &rest);
+            if !rest.is_empty() || !apart.is_empty() {
+                schedule_wake(st, parent, st.config.tree.wake_debounce_ms); // put off until this turn ends
+            }
+            ask = Some(crate::door_asks::ask_line(&asks));
+            events = asks;
+        }
         // R1220-16: "put to the user" is stamped when MAIN's reply carries the question, not when the wake is built
         puts = defer_put_stamps(st, &events);
     }
-    let text = if door { door_wake_text(&events) } else { lead_wake_text(&events) };
+    let text = match &ask {
+        Some(line) => ask_wake_text(&events, line),
+        None if door => door_wake_text(&events),
+        None => lead_wake_text(&events),
+    };
     // L6: the wake carries the highest hop count of what it reports
     let hops = events.iter().filter_map(|e| e["hops"].as_u64()).max().unwrap_or(0);
     with_session(st, parent, |s| {
@@ -3109,12 +4027,16 @@ fn wake(st: &AppState, parent: &str) {
             let mid = msg["info"]["id"].clone();
             let ids: Vec<Value> = events.iter().map(|e| e["id"].clone()).filter(|v| v.is_string()).collect();
             if door {
-                let evs: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+                // (a report that comes again for its other news is carried by that wake)
+                let evs: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).filter(|id| !apart.contains(id)).collect();
                 crate::ledger::carried(st, parent, &evs, mid.as_str().unwrap_or_default());
             }
             with_session(st, parent, |s| {
                 if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"] == mid) {
                     m["info"]["meta"]["events"] = json!(ids);
+                    if let Some(line) = &ask {
+                        m["info"]["meta"]["ask"] = crate::door_asks::ask_meta(&events, line);
+                    }
                     if !puts.is_empty() {
                         m["info"]["meta"]["puts"] = json!(puts);
                     }
@@ -3124,6 +4046,30 @@ fn wake(st: &AppState, parent: &str) {
         }
         Err(_) => eprintln!("TREE wake of {parent} failed"),
     }
+}
+
+/// R1223-14: the door's new trunk alerts (`new_trunk_alert`), written into its chat by the brain as
+/// they are: one assistant message, a line each, that the owner sees and MAIN reads back as what it
+/// told them (not folded, not autoReply). The alerts' ledger items are told by it. The repeats in
+/// `alerts` (told before) are delivered and not said again.
+fn post_alert_lines(st: &AppState, parent: &str, alerts: &[Value]) {
+    let line = |e: &Value| e["body"].as_str().filter(|b| !b.trim().is_empty()).or(e["title"].as_str()).unwrap_or_default().trim().to_string();
+    let lines: Vec<String> = alerts.iter().filter(|e| new_trunk_alert(e)).map(line).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return;
+    }
+    let text = lines.join("\n");
+    let ids: Vec<String> = alerts.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect();
+    let mut rec = crate::make_message(parent, "assistant", vec![text_part(&text)]);
+    rec["info"]["meta"] = json!({ "brain_said": "trunk alert", "events": ids });
+    rec["info"]["time"]["completed"] = json!(now_ms());
+    let mid = rec["info"]["id"].as_str().unwrap_or_default().to_string();
+    if with_session(st, parent, |s| s.messages.push(rec.clone())).is_none() {
+        return;
+    }
+    publish(st, "message.updated", json!({ "info": rec["info"].clone() }));
+    crate::ledger::alerts_told(st, parent, &ids, &mid);
+    eprintln!("TREE {parent}: {} trunk alert line(s) said by the brain, no model turn", lines.len());
 }
 
 /// RL (eval 12-06): a question the door was already given — the same session's same `needs`, in
@@ -3141,7 +4087,26 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
     let owner_since = |t: u64| s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
     for e in events.iter_mut() {
         let at = e["at"].as_u64().unwrap_or(u64::MAX);
-        if matches!(e["status"].as_str(), Some("done" | "failed")) && !trunk_alert_line(e) {
+        if trunk_alert_line(e) {
+            // R1222-45: a trunk alert is told once per outage. A repeat of an alert the door was
+            // given (same words, or the same ongoing "… since" line with a later time) with no
+            // "answers again" in between is told before; a recovery, or a new outage, never is
+            let line = |o: &Value| o["body"].as_str().filter(|b| !b.trim().is_empty()).or(o["title"].as_str()).unwrap_or_default().to_string();
+            let mine = line(e);
+            let earlier = s
+                .inbox
+                .iter()
+                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && o["from"] == "external" && o["at"].as_u64().is_some_and(|t| t < at && at - t < crate::ledger::ALERT_MERGE_MS))
+                .filter(|o| crate::ledger::alert_repeats(&line(o), &mine))
+                .filter_map(|o| o["at"].as_u64())
+                .max();
+            if let Some(t0) = earlier {
+                let recovered = s.inbox.iter().any(|x| x["from"] == "external" && x["at"].as_u64().is_some_and(|t| t > t0 && t < at) && crate::ledger::is_recovery_text(&line(x)));
+                if !recovered && !crate::ledger::is_recovery_text(&mine) {
+                    e["told_before"] = json!(true);
+                }
+            }
+        } else if matches!(e["status"].as_str(), Some("done" | "failed")) {
             let last = s
                 .inbox
                 .iter()
@@ -3168,9 +4133,35 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
             e["told_before"] = json!(true);
             e["links_told"] = json!(true);
         }
-        let Some(n) = e["needs"].as_str().filter(|n| !n.is_empty()) else { continue };
+        let Some(n) = e["needs"].as_str().filter(|n| !n.is_empty()).map(String::from) else { continue };
+        let n = n.as_str();
+        let card = e["from"].as_str().and_then(|f| sessions.get(f)).map(|x| &x.info["card"]);
+        if e["asked_apart"] == true {
+            // its question had a wake of its own: this one is for the rest of the report
+            e["asked_before"] = json!(true);
+            continue;
+        }
+        // the session asks something else by now: the older question is not put any more
+        if card.and_then(|c| c["needs"].as_str()).is_some_and(|c| !c.is_empty() && c != WAKE_BUDGET_NEEDS && c != n && !same_question(c, n)) {
+            e["ask_replaced"] = json!(true);
+            continue;
+        }
+        // the card says when it was put (this question, or an earlier wording of it)
+        let put_at = card.and_then(|c| c["asked_at"].as_u64().filter(|_| c["needs"].as_str().is_some_and(|q| q == n || same_question(q, n))).or_else(|| put_before(c, n)));
+        if let Some(t) = put_at {
+            e["asked_before"] = json!(true);
+            e["asked_at"] = json!(t);
+            continue;
+        }
         let before = s.inbox.iter().any(|o| {
-            o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["needs"].as_str().is_some_and(|on| on == n || same_question(on, n)) && o["at"].as_u64().unwrap_or(u64::MAX) < at
+            o["id"] != e["id"]
+                && o["delivered"] == true
+                && o["from"] == e["from"]
+                && o["needs"].as_str().is_some_and(|on| on == n || same_question(on, n))
+                && o["at"].as_u64().unwrap_or(u64::MAX) < at
+                // 12-25 (the skins lead's mods question): the turn that carried it said nothing of it, and every
+                // later wake called it "already put to them"
+                && !crate::door_asks::carried_unsaid(&s.messages, o)
         });
         if before {
             e["asked_before"] = json!(true);
@@ -3181,6 +4172,19 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
                 e["asked_before"] = json!(true);
                 e["asked_at"] = json!(t);
                 e["asked_by_main"] = json!(true);
+            } else if crate::door_asks::stands_alone(n) {
+                // the same question from another session, still with the user: one ask covers both
+                let twin = sessions
+                    .iter()
+                    .filter(|(id, x)| e["from"].as_str() != Some(id.as_str()) && !is_archived(x))
+                    .filter(|(_, x)| x.info["card"]["needs"].as_str().is_some_and(|q| crate::door_asks::same_ask(q, n)))
+                    .filter_map(|(_, x)| x.info["card"]["asked_at"].as_u64())
+                    .max();
+                if let Some(t) = twin {
+                    e["asked_before"] = json!(true);
+                    e["asked_at"] = json!(t);
+                    e["asked_by_main"] = json!(true);
+                }
             }
         }
     }
@@ -3199,6 +4203,11 @@ fn same_source(o: &Value, e: &Value) -> bool {
 /// "trunk alert|the trunk is not answering since"). Two lines about different things differ.
 fn automation_key(e: &Value) -> String {
     let text = [&e["body"], &e["title"], &e["headline"]].iter().find_map(|v| v.as_str().filter(|t| !t.trim().is_empty())).unwrap_or_default();
+    automation_key_of(text)
+}
+
+/// `automation_key` of a line of text (the route ledger keys its alert items by it).
+pub(crate) fn automation_key_of(text: &str) -> String {
     let first = text.trim_start().lines().next().unwrap_or_default().trim();
     let (tag, rest) = match first.strip_prefix('[').and_then(|r| r.split_once(']')) {
         Some((tag, rest)) if tag.chars().count() <= 24 => (tag.trim().to_lowercase(), rest.trim()),
@@ -3216,7 +4225,8 @@ fn automation_key(e: &Value) -> String {
 
 /// A trunk watcher's alert that the trunk went silent or came back ("[trunk alert] the trunk is
 /// not answering since …", "… went down at …", "… answers again …"): the owner's phone depends
-/// on it, so it always makes the door answer — never `told_before`, never (quiet).
+/// on it, so it makes the door answer (never (quiet)) — once per outage: a repeat of the same
+/// outage is `told_before` (R1222-45), and the answer is ONE line (`ALERT_ASK`).
 pub(crate) fn trunk_alert_line(e: &Value) -> bool {
     if e["from"] != "external" {
         return false;
@@ -3272,8 +4282,33 @@ fn outgrows_note(messages: &[Value], e: &Value) -> bool {
 /// routine "✓" line is no result to force (RT).
 fn makes_door_answer(e: &Value) -> bool {
     let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
-    let question = e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true && e["asked_at"].is_null();
-    result || question || answered_untold(e) || trunk_alert_line(e)
+    result || is_new_ask(e) || new_trunk_alert(e)
+}
+
+/// A question for the user that the user was not given yet: a new one, or one MAIN answered without them.
+pub(crate) fn is_new_ask(e: &Value) -> bool {
+    e["needs"].as_str().is_some_and(|n| !n.is_empty())
+        && e["asked_apart"] != true
+        && e["ask_replaced"] != true
+        && ((e["asked_before"] != true && e["asked_at"].is_null()) || answered_untold(e))
+}
+
+/// Its question is with the user already.
+fn ask_with_user(e: &Value) -> bool {
+    e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["ask_replaced"] != true && !is_new_ask(e)
+}
+
+/// Does a report whose question goes out as `line` bring other news too: a result, a link the line does not
+/// give, a route? (A blocked session's progress notes are none: the card has them.)
+pub(crate) fn more_than_its_question(e: &Value, line: &str) -> bool {
+    (matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true)
+        || (new_link(e) && e["links"].as_array().is_some_and(|l| l.iter().filter_map(Value::as_str).any(|l| !line.contains(l))))
+        || crate::ledger::has_route(e["body"].as_str().unwrap_or_default())
+}
+
+/// A trunk alert the door was not told before (R1222-45).
+fn new_trunk_alert(e: &Value) -> bool {
+    trunk_alert_line(e) && e["told_before"] != true
 }
 
 /// A report that hands over a link the door was not given before (eval 12-09 SF: four link-only
@@ -3359,6 +4394,7 @@ fn stamp_put_to_user(st: &AppState, events: &[Value]) {
                 if card["needs"].as_str() == Some(n) && card["asked_at"].is_null() {
                     card["asked_at"] = json!(at);
                 }
+                remember_put(card);
             });
             continue;
         }
@@ -3374,12 +4410,16 @@ fn stamp_put_to_user(st: &AppState, events: &[Value]) {
             if card["asked_at"].is_null() {
                 card["asked_at"] = json!(now);
             }
+            remember_put(card);
             if answered_untold(e) && card["answered_without_owner"].is_object() {
                 card["answered_without_owner"]["told_at"] = json!(now);
             }
         });
     }
 }
+
+/// How long a question waits before the next look when a turn of the door hangs.
+const ASK_HELD_MS: u64 = 15_000;
 
 /// C5, a wake cut by a restart (lead 11-19): its text is never sent again — at 20:58 that handed
 /// MAIN an old report about a session it had just closed, and MAIN put that session back to work.
@@ -3430,6 +4470,17 @@ pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usiz
             .filter_map(|e| e["id"].as_str().map(String::from))
             .collect()
     };
+    // a question's own wake: what it put aside for the next one (`asked_apart`) was not asked after all
+    if wake["info"]["meta"]["ask"].is_object() {
+        let ids = wake["info"]["meta"]["events"].as_array().cloned().unwrap_or_default();
+        with_session(st, parent, |s| {
+            for e in s.inbox.iter_mut().filter(|e| ids.contains(&e["id"])) {
+                if let Some(o) = e.as_object_mut() {
+                    o.remove("asked_apart");
+                }
+            }
+        });
+    }
     if !back.is_empty() {
         with_session(st, parent, |s| {
             for e in s.inbox.iter_mut() {
@@ -3623,6 +4674,8 @@ pub(crate) fn retry_failed_wake(st: &AppState, parent: &str, turn_id: &str, resu
 const WAKE_REPORT_CHARS: usize = 1000;
 /// the END of a cut report rides too: the hand-off (deployed? `UNSHIPPED: branch@sha`) sits there
 const WAKE_REPORT_TAIL_CHARS: usize = 500;
+/// The most an event body grows to keep a ROUTE block whole (R1221-4).
+const ROUTE_BODY_CAP: usize = 20_000;
 
 /// How a door wake that carries an outcome ends — no (quiet) offered; the run loop retries a
 /// (quiet) answer to it once.
@@ -3632,10 +4685,23 @@ pub const OUTCOME_ASK: &str = "Finished or failed work, or a session's new quest
 /// what MAIN is told about an automation's line, in the wake and again on the forced retry.
 pub const OPEN_PAGE_FIRST: &str = "An automation's line is above: before you state any cause for what it reports, open the page it links (read that /api/artifact path) and give only what the page shows; if the line and the page name no cause, say the cause is not known.";
 
-/// An automation's report (a timer, a watcher) that is more than a routine "✓" line.
+/// An automation's report (a timer, a watcher) that is more than a routine "✓" line. A trunk alert
+/// links no page: its one-line ask (`ALERT_ASK`) already says to name no cause the line lacks.
 fn automation_news(e: &Value) -> bool {
-    e["from"] == "external" && !routine_check_line(e)
+    e["from"] == "external" && !routine_check_line(e) && !(trunk_alert_line(e) && e["links"].as_array().is_none_or(|l| l.is_empty()))
 }
+
+/// R1222-45: how a door wake ends when its only news is a new trunk alert. 12-22 night: each
+/// alert wake ended in `OUTCOME_ASK` and MAIN answered every one with the whole board (open work,
+/// questions, skins) — at 04:35, 04:40, … to a sleeping owner.
+pub const ALERT_ASK: &str = "A trunk alert above is new: tell the user in ONE line what is down, since when, and whether they must act (if not, say nothing is needed from them). Nothing else in this reply — no other news, no open work, no questions, no cause the line does not give.";
+
+/// The same, when the wake also carries other news that makes the door answer.
+pub const ALERT_ALSO: &str = " The trunk alert above is one line of that reply: what is down, since when, and whether the user must act.";
+
+/// R1222-45: how a door wake ends when it carries only trunk alerts the user was already told
+/// (the same outage said again).
+pub const ALERT_TOLD: &str = "The trunk alert above repeats one the user was already told (the same outage, nothing new): reply exactly (quiet).";
 
 /// How a door wake ends when work still in progress handed over a file (RF, eval 12-05): no
 /// (quiet) offered either — the run loop retries a (quiet) answer to it once.
@@ -3671,11 +4737,58 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
         .join("; ")
 }
 
-pub(crate) fn door_wake_text(events: &[Value]) -> String {
+/// R1224-5 (12-24 #8700: the voice lead, `blocked`, ended "early speech is a new behaviour. On the go-ahead I'll
+/// release and deploy it" with no QUESTION line; the wake said "send it what it waits for", and MAIN sent it
+/// "That is the owner's build go" — #8701): a stalled or blocked session that waits on a yes waits on the
+/// OWNER's yes. The wake says so, and never tells MAIN to send the go itself.
+pub(crate) const WAITS_ON_OWNER_GO: &str = "A session above waits on the user's yes (a go-ahead, an approval, a pitch or new behaviour): reply with ONE line and nothing else — `Waiting on you — <its title>: <its question and its suggestion, in its own words>` — and send it only the user's own quoted answer once they give one — never give it the go yourself.";
+
+/// 12-25 (#8951, #8965, #8989): a blocked session whose question the user already had still ended the wake in
+/// `WAITS_ON_OWNER_GO`, and MAIN put the same question to him again, every few minutes.
+pub(crate) const STAYS_WITH_USER: &str = "Its question is already with the user: do not ask it again, and never answer it yourself. Tell them only a result they have not heard, in one or two sentences, or reply exactly (quiet).";
+
+/// The same, after the ending of a wake that also brings other news.
+pub(crate) const STAYS_WITH_USER_ALSO: &str = " A question marked as put to the user is with them: do not ask it again or list it in this reply.";
+
+/// Does a stalled / blocked report wait on a yes (`WAITS_ON_OWNER_GO`)? Its headline or report names a
+/// go-ahead, an approval, a green light, a sign-off, "the / a / your / the owner's go|yes", a pitch or new
+/// behaviour, or the owner's call.
+pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
+    let text = format!("{} {} {}", e["headline"].as_str().unwrap_or_default(), e["body"].as_str().unwrap_or_default(), e["body_tail"].as_str().unwrap_or_default());
+    let w: Vec<String> = text.to_lowercase().replace('’', "'").split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).map(String::from).collect();
+    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or_default();
+    // "the go", "your yes", "the owner's go" — not "let's go"
+    let whose = |i: usize| matches!(at(i.wrapping_sub(1)), "a" | "the" | "your" | "his" | "their") || (at(i.wrapping_sub(1)) == "s" && matches!(at(i.wrapping_sub(2)), "owner" | "user"));
+    (0..w.len()).any(|i| match at(i) {
+        "approval" | "approve" | "greenlight" | "pitched" => true,
+        // "as a pitch", "as pitches" (a voice's pitch is none)
+        "pitch" | "pitches" => at(i.wrapping_sub(1)) == "as" || (at(i.wrapping_sub(1)) == "a" && at(i.wrapping_sub(2)) == "as"),
+        "go" => at(i + 1) == "ahead" || (whose(i) && at(i + 1) != "between"),
+        "yes" => whose(i) && at(i + 1) != "no",
+        "green" => at(i + 1) == "light",
+        "sign" => at(i + 1) == "off",
+        "say" => at(i + 1) == "so",
+        "new" => matches!(at(i + 1), "behaviour" | "behavior" | "feature"),
+        "call" | "choice" => at(i.wrapping_sub(1)) == "s" && matches!(at(i.wrapping_sub(2)), "owner" | "user"),
+        _ => false,
+    })
+}
+
+/// The wake that carries one question for the user and nothing else (`door_asks`): the report(s) that ask it, and
+/// `line`, the one line the user reads.
+pub(crate) fn ask_wake_text(events: &[Value], line: &str) -> String {
+    let ask = if events.iter().any(answered_untold) { crate::door_asks::ASK_STILL_THEIRS } else { crate::door_asks::ASK_ALONE };
+    format!("{}{ask}\n{line}", wake_lines(events))
+}
+
+/// The reports of a door wake, as MAIN reads them.
+fn wake_lines(events: &[Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
-        let question = e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| {
-            if answered_untold(e) {
+        let question = e["needs"].as_str().filter(|n| !n.is_empty() && e["ask_replaced"] != true).map(|n| {
+            if e["asked_apart"] == true {
+                " — its question was put to the user on its own".to_string()
+            } else if answered_untold(e) {
                 let at = e["answered_without_owner"]["at"].as_u64().map(crate::usage::short_time).unwrap_or_default();
                 format!(" — QUESTION for the user (MAIN answered this without the owner at {at}; it is still theirs: put it to them): {n}")
             } else if e["asked_before"] == true || e["asked_at"].is_number() {
@@ -3736,24 +4849,45 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
             t.push_str(&format!("  links: {}\n", links.join(" ")));
         }
     }
+    t
+}
+
+pub(crate) fn door_wake_text(events: &[Value]) -> String {
+    let mut t = wake_lines(events);
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
-    if events.iter().any(makes_door_answer) {
+    let forced: Vec<&Value> = events.iter().filter(|e| makes_door_answer(e)).collect();
+    if !forced.is_empty() && forced.iter().all(|e| new_trunk_alert(e)) {
+        // R1222-45: a new trunk alert is one line, never the board
+        t.push_str(ALERT_ASK);
+    } else if !forced.is_empty() {
         // eval 12-17: a done report that carries a ROUTE asks for the dispatch, not just the telling
         if events.iter().any(|e| e["status"] == "done" && crate::ledger::has_route(e["body"].as_str().unwrap_or_default())) {
             t.push_str(crate::ledger::ROUTE_ASK);
         } else {
             t.push_str(OUTCOME_ASK);
         }
+        if forced.iter().any(|e| new_trunk_alert(e)) {
+            t.push_str(ALERT_ALSO);
+        }
+    } else if events.iter().all(trunk_alert_line) && !events.is_empty() {
+        t.push_str(ALERT_TOLD);
     } else if events.iter().any(new_link) {
         t.push_str(LINK_ASK);
         if events.iter().any(|e| new_link(e) && e["status"] == "working" && e["running_kids"].as_u64().unwrap_or(0) > 0) {
             t.push_str(LINK_RUNNING);
         }
-    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked"))) {
+    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && !ask_with_user(e) && waits_on_owner_go(e)) {
+        t.push_str(WAITS_ON_OWNER_GO);
+    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && !ask_with_user(e)) {
         t.push_str("A session above stopped without asking anything new: send it what it waits for, or ask it to finish. Tell the user only what they must act on, or reply exactly (quiet).");
+    } else if events.iter().any(ask_with_user) {
+        t.push_str(STAYS_WITH_USER);
     } else {
         t.push_str("Tell the user what matters to them now, or reply exactly (quiet).");
+    }
+    if events.iter().any(ask_with_user) && !t.ends_with(STAYS_WITH_USER) {
+        t.push_str(STAYS_WITH_USER_ALSO);
     }
     if events.iter().any(automation_news) {
         t.push(' ');
@@ -3813,7 +4947,7 @@ pub(crate) fn inbox_line(e: &Value) -> String {
         e["status"].as_str().unwrap_or("?"),
         e["relevance"].as_str().unwrap_or("?"),
         e["headline"].as_str().unwrap_or_default(),
-        e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" — asks: {n}")).unwrap_or_default(),
+        e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| if ask_with_user(e) { format!(" — asked, already put to the user: {n}") } else { format!(" — asks: {n}") }).unwrap_or_default(),
         if links.is_empty() { String::new() } else { format!(" — links: {}", links.join(" ")) },
         e["ran_on"].as_str().map(|r| format!(" — ran on {r}")).unwrap_or_default()
     )
@@ -3828,19 +4962,39 @@ pub fn owner_inbox_lines(st: &AppState, sid: &str) -> Vec<String> {
 /// `owner_inbox_lines` and the ids of the events it took (eval 12-17: the route ledger tells which
 /// turn carried an alert).
 pub fn owner_inbox_take(st: &AppState, sid: &str) -> (Vec<String>, Vec<String>, Vec<Value>) {
-    let events = take_events(st, sid, false);
+    // a question the owner was not given yet is not mixed into the answer to something else: it stays for its own wake
+    let hold = held_asks(st, sid);
+    let mut events = take_events_but(st, sid, false, &hold);
+    mark_repeat_asks(st, sid, &mut events);
+    if !hold.is_empty() {
+        schedule_wake(st, sid, st.config.tree.wake_debounce_ms);
+    }
     // R1220-16: stamped when MAIN's reply to this turn carries the question (`put_after_reply`)
     let puts = defer_put_stamps(st, &events);
     (events.iter().map(inbox_line).collect(), events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect(), puts)
+}
+
+/// The undelivered reports of `sid` with a question the user was not given yet.
+fn held_asks(st: &AppState, sid: &str) -> HashSet<String> {
+    let mut waiting: Vec<Value> = match st.sessions.lock().unwrap().get(sid) {
+        Some(s) => s.inbox.iter().filter(|e| e["delivered"] != true).cloned().collect(),
+        None => return HashSet::new(),
+    };
+    mark_repeat_asks(st, sid, &mut waiting);
+    waiting.iter().filter(|e| is_new_ask(e)).filter_map(|e| e["id"].as_str().map(String::from)).collect()
 }
 
 /// G1 (TRAP 1): the read-only twin of `owner_inbox_lines` for the context preview — the same
 /// lines, but it NEVER calls `take_events`, so `delivered` stays false and MAIN's pending
 /// reports survive a preview.
 pub fn peek_owner_inbox_lines(st: &AppState, sid: &str) -> Vec<String> {
-    let sessions = st.sessions.lock().unwrap();
-    let Some(s) = sessions.get(sid) else { return Vec::new() };
-    s.inbox.iter().filter(|e| e["delivered"] != true).map(inbox_line).collect()
+    let hold = held_asks(st, sid);
+    let mut events: Vec<Value> = match st.sessions.lock().unwrap().get(sid) {
+        Some(s) => s.inbox.iter().filter(|e| e["delivered"] != true && !e["id"].as_str().is_some_and(|id| hold.contains(id))).cloned().collect(),
+        None => return Vec::new(),
+    };
+    mark_repeat_asks(st, sid, &mut events);
+    events.iter().map(inbox_line).collect()
 }
 
 /// An automated post to the door (watcher landings, lane verdict requests, external async
@@ -3941,6 +5095,27 @@ fn home(p: &str) -> String {
 
 async fn term_rows(st: &AppState) -> Result<Vec<Value>, String> {
     helper_call(st, None, "/harness").await.map(|v| v["sessions"].as_array().cloned().unwrap_or_default())
+}
+
+/// Is this conversation open in the owner's terminal, by the helper's `/harness` answer? `Err` = not
+/// known: the helper did not answer, or could not list Claude Code's sessions (its `error`). Unknown is
+/// never "not open" (12-25: a failed lookup sent the message into a conversation the owner may have open).
+/// A conversation the helper does not list is not among the ones it knows to be open.
+fn open_in_terminal(listing: Result<Value, String>, kind: &str, id: &str) -> Result<bool, String> {
+    let v = listing?;
+    let live = v["sessions"].as_array().and_then(|rows| rows.iter().find(|r| r["kind"] == kind && r["id"] == id)).and_then(|r| r["live"].as_str());
+    match (live, v["error"].as_str().map(str::trim).filter(|e| !e.is_empty())) {
+        (Some(how), _) => Ok(how != "here"),
+        (None, Some(e)) if kind == "claude" => Err(e.to_string()),
+        (None, _) => Ok(false),
+    }
+}
+
+fn open_unknown(kind: &str, why: &str) -> String {
+    format!(
+        "NOT SENT: this is a {} conversation from the owner's terminal, and whether it is open there right now could not be checked ({why}). Try again in a moment.",
+        term_label(kind)
+    )
 }
 
 async fn term_row(st: &AppState, kind: &str, id: &str) -> Result<Value, String> {
@@ -4057,7 +5232,10 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
                 }
                 // open in a terminal right now (tmux / background / a plain terminal): the user's own
                 // screen — typed into only when their message asks; one open nowhere continues here
-                let open = term_row(st, kind, id).await.ok().and_then(|r| r["live"].as_str().map(String::from)).is_some_and(|l| l != "here");
+                let open = match term_row(st, kind, id).await {
+                    Ok(r) => r["live"].as_str().is_some_and(|l| l != "here"),
+                    Err(e) => return Some(err(e)),
+                };
                 if open && !user_asked_for_terminal(st, caller) {
                     return Some(err(format!(
                         "term:{kind}:{id} is open in the user's terminal right now: read it (session_read) or offer a copy (session_start from=…); type into it only when the user's message asks for that"
@@ -4067,9 +5245,11 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
             }
             // a session here whose conversation is open in the terminal right now: typed in there
             let (kind, id) = attached_conv(st, key)?;
-            let row = term_row(st, &kind, &id).await.ok()?;
-            row["live"].as_str().filter(|l| *l != "here")?;
-            Some(term_send(st, caller, &kind, &id, message).await)
+            match open_in_terminal(helper_call(st, None, "/harness").await, &kind, &id) {
+                Ok(true) => Some(term_send(st, caller, &kind, &id, message).await),
+                Ok(false) => None, // a normal send
+                Err(e) => Some(err(open_unknown(&kind, &e))),
+            }
         }
         "session_start" => {
             let from = input["from"].as_str().map(str::trim).filter(|f| !f.is_empty())?;
@@ -4110,6 +5290,9 @@ fn attached_conv(st: &AppState, key: &str) -> Option<(String, String)> {
 }
 
 async fn term_send(st: &AppState, caller: &str, kind: &str, id: &str, message: &str) -> Out {
+    if let Err(e) = open_in_terminal(helper_call(st, None, "/harness").await, kind, id) {
+        return err(open_unknown(kind, &e));
+    }
     let row = match term_row(st, kind, id).await {
         Ok(r) => r,
         Err(e) => return err(e),
@@ -4206,6 +5389,9 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
 #[cfg(test)]
 #[path = "cap_leads_tests.rs"]
 mod cap_leads_tests;
+#[cfg(test)]
+#[path = "cap_1224_tests.rs"]
+mod cap_1224_tests;
 
 #[cfg(test)]
 #[path = "alert_cards_tests.rs"]
@@ -4219,12 +5405,39 @@ mod question_guard_tests;
 #[path = "numbered_quote_tests.rs"]
 mod numbered_quote_tests;
 #[cfg(test)]
+#[path = "quote_guard_1221_tests.rs"]
+mod quote_guard_1221_tests;
+#[cfg(test)]
 #[path = "friction_1220_tests.rs"]
 mod friction_1220_tests;
+#[cfg(test)]
+#[path = "claim_guard_1222_tests.rs"]
+mod claim_guard_1222_tests;
+#[cfg(test)]
+#[path = "peer_main_1223_tests.rs"]
+mod peer_main_1223_tests;
 
 #[cfg(test)]
 #[path = "status_not_go_tests.rs"]
 mod status_not_go_tests;
+
+#[cfg(test)]
+#[path = "put_reword_tests.rs"]
+mod put_reword_tests;
+
+#[cfg(test)]
+#[path = "lead_question_1225_tests.rs"]
+mod lead_question_1225_tests;
+
+#[cfg(test)]
+#[path = "claims_1224_tests.rs"]
+mod claims_1224_tests;
+#[cfg(test)]
+#[path = "term_open_1225_tests.rs"]
+mod term_open_1225_tests;
+#[cfg(test)]
+#[path = "memory_1225_tree_tests.rs"]
+mod memory_1225_tree_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -4726,7 +5939,11 @@ pub(crate) mod tests {
         assert!(p2 < hide && hide < landscape && landscape < broken, "{t}");
         assert!(t.contains("- \"P2\" [done, 13d ago] (id=p2)"), "{t}");
         assert!(at("idle16").is_some(), "the longest idle after the finished ones: {t}");
-        assert!(t.contains("(+16 more in your [tree] view)"), "{t}");
+        // R1224-19: every closable one is named (4 finished + 17 idle), and no pointer to the [tree] view
+        assert!(!t.contains("more in your [tree] view"), "{t}");
+        for i in 0..17 {
+            assert!(at(&format!("idle{i}")).is_some(), "idle{i} not offered: {t}");
+        }
         // never one at work (running, working, waiting on the user, a lead with work under it), another
         // root's MAIN, a lead's sub-session, a test or a closed one
         for id in ["busy", "asks", "lead", "mirror0", "mirror1", "mirror2", "v1_0", "e2e", "gone"] {
@@ -4882,6 +6099,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// R1221-4: the 12-20 route had 36 lines; the event body was cut at 2500 chars and the ledger
+    /// (which reads the body) opened 19 of them. The body keeps a ROUTE block whole.
+    #[tokio::test]
+    async fn a_long_route_reaches_the_ledger_whole() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({"status": "done", "headline": "eval", "summary": "s", "needs": "", "relevance": "worth_knowing"})));
+        let st = tree_state_at("r1221-4-route", &digest_mock(card).await);
+        let mut reply = String::from("Evaluation done. The long report is attached below with every finding in it.\n\n");
+        reply.push_str(&"A paragraph of findings that makes the report long before its route starts. ".repeat(20));
+        reply.push_str("\n\nROUTE — what MAIN should pass on (one line each, most urgent first):\n");
+        for n in 1..=36 {
+            reply.push_str(&format!("{n}. Broken — finding number {n} about thing{n} that is broken and needs a fix as described in the report — one fix session\n"));
+        }
+        reply.push_str("\nThe rest of the report: closing words that nobody needs in the ledger.\n");
+        assert!(reply.chars().count() > 2500 * 2, "the route is longer than the usual cut");
+        let ev = digest(&st, "ses_eval", &facts(&reply, "ok", 0)).await;
+        assert!(crate::ledger::parse_route(ev["body"].as_str().unwrap()).len() == 36, "the body holds the whole route");
+        assert!(ev["body"].as_str().unwrap().chars().count() < reply.chars().count(), "the closing prose is still cut");
+        crate::ledger::on_report(&st, "door", &ev);
+        let items = crate::ledger::items(&st, "door");
+        assert_eq!(items.len(), 36, "every line of the route is an item");
+        assert!(items.iter().any(|i| i.text.contains("thing36")), "the last line arrived");
+        // a short reply is not grown
+        let short = digest(&st, "ses_eval", &facts("All green.", "ok", 0)).await;
+        assert_eq!(short["body"], "All green.");
+    }
+
     /// RH (eval 12-05): the evaluation's reply asked nothing ("One point stands for the record…"),
     /// yet the digest model filed `needs: ratify or revert?` on its done card, [tree] printed
     /// NEEDS on every MAIN turn for 23.5 h and MAIN asked the owner 10 times. A card asks only
@@ -4909,6 +6152,56 @@ pub(crate) mod tests {
         assert_eq!((ev["status"].as_str(), ev["needs"].as_str(), ev["relevance"].as_str()), (Some("blocked"), Some(""), Some("worth_knowing")), "{ev}");
         assert!(!door_wake_text(&[ev.clone()]).contains("QUESTION for the user") && !door_wake_text(&[ev]).contains(OUTCOME_ASK));
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// R1223-12 (eval 12-23): the 12-22 integrator's 08:58 report, byte for byte its last
+    /// paragraph, got no JSON from the digest model; the facts said `done` and the card read done
+    /// while the gates still ran — nobody followed it up for 3 h. With no model card, a reply that
+    /// ends on work still to come is stalled; a report of results stays done.
+    #[tokio::test]
+    async fn a_report_that_promises_more_is_not_done_without_a_card() {
+        let promise = "Gate run 1 on bf3015d9 came back mixed:\n- **tree-e2e:** green 3/3 (181 ok).\n- **cargo test:** red, but it was a compile clash between two fixes, not a bug in a fix. Fixed forward in 7908808a.\n- **roots-e2e:** a rig error from my relative binary path.\n\nI also merged draft-image 57a33b6e as the 8th fix. Run 2 (`release1222-gates2`) builds, runs cargo ×3 and the node unit tests, cuts the release, then runs tree-e2e `--app` ×3 and roots-e2e ×2 on the release's own binaries. If all is green I deploy hub-brain, hub-app and hub-app-tailnet.";
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!("I could not write the card.")));
+        let st = tree_state_at("r1223-12-nojson", &digest_mock(card.clone()).await);
+        let ev = digest(&st, "s1", &facts(promise, "ok", 0)).await;
+        assert_eq!(ev["status"], "stalled", "a promise with no card is not done: {ev}");
+        assert_eq!(ev["relevance"], "worth_knowing", "{ev}");
+        assert!(door_wake_text(&[ev]).contains("stopped without asking anything new"), "its parent is told to follow it up");
+        // the model unreachable (timeout / error): the same facts, the same status
+        let down = tree_state_at("r1223-12-down", "http://127.0.0.1:1");
+        assert_eq!(digest(&down, "s1", &facts(promise, "ok", 0)).await["status"], "stalled");
+        // the other ways to say it
+        for later in [
+            "Gates run in the background.\n\nI'll report when the ladder ends.",
+            "Run 2 started.\n\nOnce it is green, I release and deploy.",
+            "Merged.\n\nI will now rerun roots-e2e twice.",
+            "Merged; release on green.",
+            "Pushed.\n\nI’m going to check the twin at 10:00.",
+            "When the build ends I merge it into the train.",
+        ] {
+            assert_eq!(digest(&st, "s1", &facts(later, "ok", 0)).await["status"], "stalled", "{later:?}");
+        }
+        // results stay done: a report, a refusal, what already happened, an offer to the user,
+        // a promise buried above the hand-off
+        for done in [
+            "Pushed fix/self-wake 1a2b3c4d. Not deployed: the release goes through the integrator.",
+            "Deployed 20261222-0907-7908808a at 12:26; health green, three roots answered.",
+            "I will not deploy; the integrator decides.",
+            "When the gates went green I deployed hub-brain and checked health.",
+            "Pushed fix/x 1a2b3c4d.\n\nIf you want, I'll also update the docs.",
+            "Plan was: if all is green I deploy.\n\nDone: deployed at 12:26, health green.",
+            "error: none. All 181 tests ok.",
+        ] {
+            assert_eq!(digest(&st, "s1", &facts(done, "ok", 0)).await["status"], "done", "{done:?}");
+        }
+        // the facts still come first: a question is blocked, a failed run is failed
+        assert_eq!(digest(&st, "s1", &facts("Gates green.\nQUESTION: deploy now? I suggest yes. If yes I deploy.", "ok", 0)).await["status"], "blocked");
+        assert_eq!(digest(&st, "s1", &facts("error: x\nI'll retry.", "failed", 0)).await["status"], "failed");
+        // a model card keeps its word (its own stalled rule covers `working`)
+        *card.lock().unwrap() = json!({"status": "done", "headline": "gates", "summary": "s", "needs": "", "relevance": "worth_knowing"});
+        assert_eq!(digest(&st, "s1", &facts(promise, "ok", 0)).await["status"], "done", "the model's card is not second-guessed");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+        let _ = std::fs::remove_dir_all(down.data_dir.as_path());
     }
 
     /// RH, the cards written before: a question the session never asked leaves at load — a blocked

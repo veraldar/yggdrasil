@@ -1,7 +1,7 @@
 /** Which skin a root wears (spec §7.1): the root's snapshot says `skin: { id, sha256, look, theme }` and `skin_rev` —
  *  read like `theme` / `theme_rev`. A root with no skin of its own wears the built-in `yggdrasil` (the app's own look, in
  *  the root's world): that is no skin to load. Pure; the brain's answers are untrusted text. */
-import { isSha } from './pack';
+import { isSha } from '@/lib/skin/pack';
 
 export const BUILTIN_SKIN = 'yggdrasil';
 export type SkinChoice = { id: string; sha256: string; look: string; theme: string };

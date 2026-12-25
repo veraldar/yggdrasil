@@ -378,13 +378,13 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
         check(
             "S1: the card says only who served (antigravity · gemini-4-neon-high); the chain stays in meta",
             row.get("engine") == "claude"  # the session keeps its HOME engine
-            and (info.get("model") or {}).get("id") == "claude-opus-5-5"  # the home model, resolved
+            and (info.get("model") or {}).get("id") == "claude-opus-5-6"  # the home model, resolved
             and (row.get("card") or {}).get("engine") == "antigravity"
             and (row.get("card") or {}).get("model") == "gemini-4-neon-high"
             and not any(k.startswith("fallback") for k in (row.get("card") or {}))
             and fb.get("from") == "claude" and fb.get("to") == "antigravity"
             and (fb.get("chain") or [{}])[0].get("tools_done") == 2
-            and (fb.get("chain") or [{}])[0].get("from") == "claude/claude-opus-5-5",  # the model that ran, not the alias
+            and (fb.get("chain") or [{}])[0].get("from") == "claude/claude-opus-5-6",  # the model that ran, not the alias
             {"engine": row.get("engine"), "model": info.get("model"), "card": row.get("card"), "fallback": fb},
         )
         u = req(brain_port, "GET", "/usage")
@@ -458,7 +458,7 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
             "S6b: chain [agy] out too -> claude once, agy once, never root; the one line names both and says it never falls back to glm",
             code == 500 and len(lines_of(claude_log)) == c0 + 1 and len(lines_of(agy_log)) == a0 + 1
             and a_chat() == calls0
-            and all(w in json.dumps(out, ensure_ascii=False) for w in ("claude/claude-opus-5-5 failed", "antigravity/gemini-4-neon-high failed", "never falls back to glm")),
+            and all(w in json.dumps(out, ensure_ascii=False) for w in ("claude/claude-opus-5-6 failed", "antigravity/gemini-4-neon-high failed", "never falls back to glm")),
             {"code": code, "body": out},
         )
         reset_marks()
@@ -536,7 +536,7 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "agy-conv-1
         check(
             "S9: Claude used up, agy's error seen -> one line naming both, never glm, nothing runs, the session stays",
             code == 500 and "engine policy:" in err
-            and "claude/claude-opus-5-5 (its 5-hour window is used up" in err and "antigravity/gemini-4-neon-high (hit its limit" in err
+            and "claude/claude-opus-5-6 (its 5-hour window is used up" in err and "antigravity/gemini-4-neon-high (hit its limit" in err
             and "this session never falls back to glm" in err and "root/glm" not in err
             and (len(lines_of(claude_log)), len(lines_of(agy_log)), a_chat()) == (c0, a0, calls0) and s9.get("engine") == "claude",
             {"code": code, "body": out},

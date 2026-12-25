@@ -27,6 +27,8 @@ export type HarnessRow = {
   sign_in_hint: string | null;
   models: string[];
   default_model: string | null;
+  /** the id the default really starts (`opus` → claude-opus-5-6); null = an older brain */
+  runs?: string | null;
   /** this root may start sessions on it (its own list; root is always on) */
   may_use: boolean;
   /** roles whose sessions start on it here */
@@ -60,6 +62,7 @@ export function normalizeHarnessRow(raw: unknown): HarnessRow | null {
     sign_in_hint: str(o.sign_in_hint),
     models: strs(o.models),
     default_model: str(o.default_model) ?? str(o.model),
+    runs: str(o.runs),
     may_use: isRoot ? true : o.may_use !== false,
     roles: strs(o.roles),
     host: str(o.host),
@@ -106,6 +109,26 @@ export function harnessesFromEngines(
     });
   }
   return normalizeHarnesses(rows);
+}
+
+/** the models the harness page offers as the default. Claude Code's list carries each model again
+ *  per think level (`opus-think-high`) — those are a role's choice; here only the models, plus the
+ *  current default whatever it is. */
+export function defaultModelChoices(name: string, models: string[], cur: string | null): string[] {
+  const list = models.filter((m) => m !== 'default');
+  if (name !== 'claude') return list;
+  const base = list.filter((m) => !/-think-[a-z]+$/.test(m));
+  return cur && base.length > 0 && !base.includes(cur) ? [cur, ...base] : base;
+}
+
+/** the roles on this harness that name a model of their own: the default does not move them */
+export function rolesWithOwnModel(
+  name: string,
+  roles: { name: string; harness?: string | null; model?: string | null }[] | undefined
+): string[] {
+  return (roles ?? [])
+    .filter((r) => (r.harness || 'root') === name && r.model && r.model !== 'default')
+    .map((r) => `${r.name} ${r.model}`);
 }
 
 /** "signed in · Claude account" / "not signed in · claude → /login" / "not here" */

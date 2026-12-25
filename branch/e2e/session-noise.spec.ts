@@ -268,7 +268,7 @@ test('MAIN header: the artifacts key + badge show without the list button; the f
   await expect(key).toBeVisible();
 });
 
-test('a session on home has no artifacts key, open or closed (only MAIN and other roots carry one)', async ({
+test('a session on home carries the artifacts key, back to itself, never a second one behind ⋮ (addendum 22 C1)', async ({
   page,
 }) => {
   const ASK = turn('user', 'Reply with exactly: worker-ok', {
@@ -277,8 +277,8 @@ test('a session on home has no artifacts key, open or closed (only MAIN and othe
   await mockApp(page, { id: 'ses_worker', title: 'worker' }, 'worker', () => [ASK]);
   await page.goto('/session/worker?id=ses_worker');
   await expect(row(page, ASK)).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
+  await expect(page.getByTestId('artifacts-key')).toHaveAttribute('href', '/artifacts?from=worker');
   await tapMore(page, 'head-toggle');
   await expect(page.getByTestId('head-more')).toBeVisible();
-  await expect(page.getByTestId('artifacts-key')).toHaveCount(0);
+  await expect(page.getByTestId('artifacts-key')).toHaveCount(1);
 });

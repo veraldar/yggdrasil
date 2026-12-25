@@ -387,12 +387,20 @@ pub fn closed_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(
         }
         sw.sort();
         sw.dedup();
+        // R1224-9 (12-23 #8687: "…, that question is closed, and the voice lead has the answer." was tied to the open
+        // "Friction research: owner's skins remark answered with a question, merge asked 4 times" by ONE word,
+        // "question" — a long word, so it counted — and "(not closed: …)" was stamped into a voice reply): one
+        // shared word ties no session, however long. Two title words do, or the whole title, or a one-word title.
+        // the whole title: in the real sentence that holds this one ("veraldar.org" is split above), or the one before
+        let real = real_sentences(text);
+        let k = real.iter().position(|r| r.contains(sent.as_str())).unwrap_or(0);
+        let said = format!("{} {}", if k > 0 { real[k - 1].as_str() } else { "" }, real.get(k).map_or("", String::as_str)).to_lowercase();
         let mut best: Option<(usize, &(String, String, bool))> = None;
         for sess in sessions {
             let tw = title_words(&sess.0);
             let shared = tw.iter().filter(|t| sw.contains(t)).count();
-            let long_one = shared == 1 && tw.iter().any(|t| sw.contains(t) && t.chars().count() >= 7);
-            if (shared >= 2 || (tw.len() == 1 && shared == 1) || long_one) && best.is_none_or(|(b, _)| shared > b) {
+            let whole = sess.0.chars().count() >= 5 && said.contains(&sess.0.to_lowercase());
+            if (shared >= 2 || (tw.len() == 1 && shared == 1) || whole) && best.is_none_or(|(b, _)| shared > b) {
                 best = Some((shared, sess));
             }
         }
@@ -401,6 +409,23 @@ pub fn closed_claim(text: &str, sessions: &[(String, String, bool)]) -> Option<(
         }
     }
     None
+}
+
+/// The sentences of `text`, a `.` ending one only before a space or the end ("veraldar.org" is one word).
+fn real_sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        cur.push(c);
+        if matches!(c, '!' | '?' | ';' | '\n') || (c == '.' && chars.peek().is_none_or(|n| n.is_whitespace())) {
+            out.push(std::mem::take(&mut cur).trim().to_string());
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
 }
 
 /// The sentence every retry note ends with (eval 12-15 c24f9d4f, 12-19 R1219-10): the model reads a

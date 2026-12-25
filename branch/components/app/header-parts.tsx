@@ -2,8 +2,10 @@
 
 /** The header's own keys (addendum 15, rev 2.7), one drawing for MAIN, the session list and a session, in every UI set:
  *    RootsKey      the trunk drawing → the root list, first on the left
- *    SessionsIcon  the bulleted-list icon with the asks badge (MAIN only; the labelled pill is gone)
- *    MoreKey       ⋮ — the key; the bar it opens under the header is drawn by HeadRows (head-edit.tsx): row 2 of the layout, icon keys, no text (default: log · context · search)
+ *    SessionsIcon  the bulleted-list icon with the asks badge (MAIN and every session; the labelled pill is gone)
+ *    SearchKey     the magnifier: the transcript search (in the row by default, addendum 22 C1)
+ *    MoreKey       ⋮ — the key; the bar it opens under the header is row 2 of the layout, drawn by HeadRows (head-edit.tsx):
+ *                  icon keys, no text (default: HEADER_DEFAULT.row2)
  *  The sets only restyle these (styles/brand.css, `html[data-ui]`); the structure is the same everywhere. */
 import Link from 'next/link';
 import { LineIcon } from '@/components/line-icon';
@@ -79,6 +81,22 @@ export function MoreKey({ open, onToggle }: { open: boolean; onToggle: () => voi
       onClick={onToggle}
     >
       <LineIcon name="more" size={14} />
+    </button>
+  );
+}
+
+/** the transcript search, in the header row since addendum 22 C1: a toggle, `on` while the search box is up */
+export function SearchKey({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="search transcript"
+      aria-pressed={open}
+      data-testid="search-key"
+      className={`oz-k sm ${open ? 'on' : ''}`}
+      onClick={onToggle}
+    >
+      <LineIcon name="search" size={15} />
     </button>
   );
 }

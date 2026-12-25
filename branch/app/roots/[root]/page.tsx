@@ -15,6 +15,7 @@
  *  the app's world unless one was picked for this computer (lib/worlds.ts).
  *  A computer that is off keeps its world, its last known rows (greyed, read-only) and says
  *  when it was last seen in its MAIN bar. Nothing is queued. */
+import { ModelTag } from '@/components/model-tag';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
@@ -29,8 +30,9 @@ import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { YggRoots } from '@/components/ygg';
 import { engineWord } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
-import { CARD_ST, type Card } from '@/lib/card';
+import { CARD_ST, modelTag, type Card, type Runs } from '@/lib/card';
 import { lastRead } from '@/lib/read';
+import { topicAt } from '@/lib/session-list-pick';
 import { useNewHeader } from '@/lib/skin/header';
 import { takeListFromMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
@@ -56,6 +58,8 @@ type RootSess = {
   engine?: string | null;
   harness?: string | null;
   card?: Card | null;
+  /** what effectively runs it, as that root's brain says */
+  runs?: Runs | null;
   archived?: boolean;
   status?: string | null;
   headline?: string | null;
@@ -64,6 +68,8 @@ type RootSess = {
   pending?: boolean;
   updated?: number | null;
   userAt?: number | null;
+  /** the newest owner-side time anywhere in its sub-tree, hidden sub-sessions included */
+  topicAt?: number;
   lastRole?: string;
   lastAt?: number;
   lastHasQ?: boolean;
@@ -407,13 +413,18 @@ function RootHome({ rootId }: { rootId: string }) {
     return { work, hot };
   }, [displaySessions, byId]);
 
-  const topSessions = useMemo(
+  const topRanked = useMemo(
     () =>
       displaySessions
         .filter((s) => !s.parentId || !byId.has(s.parentId))
-        .sort((a, b) => byOwner(b) - byOwner(a)),
-    [displaySessions, byId]
+        // one topic per top row, placed by the owner's newest word anywhere in it (12-24)
+        .map((s) => ({ s, at: topicAt(s, (id) => kidsById.get(id), (x) => Math.max(byOwner(x), x.topicAt || 0)) }))
+        .sort((a, b) => b.at - a.at),
+    [displaySessions, byId, kidsById]
   );
+  const topSessions = useMemo(() => topRanked.map((x) => x.s), [topRanked]);
+  // a top row shows its topic's time, so the order reads on the screen
+  const topicTime = useMemo(() => new Map(topRanked.map((x) => [x.s.id, x.at])), [topRanked]);
 
   const runningCount = useMemo(() => {
     if (!reachable) return 0;
@@ -637,9 +648,14 @@ function RootHome({ rootId }: { rootId: string }) {
                 {eng}
               </span>
             )}
-            <time>{fmtListTime(byOwner(s))}</time>
+            <time>{fmtListTime((!depth && topicTime.get(s.id)) || byOwner(s))}</time>
           </div>
-          {(sub || !depth) && <div className="oz-r2">{sub || '\u00a0'}</div>}
+          {(sub || !depth || modelTag(s)) && (
+            <div className="oz-r2w">
+              <div className="oz-r2">{sub || '\u00a0'}</div>
+              <ModelTag row={s} />
+            </div>
+          )}
         </button>
         {isOpen && (
           <div className="oz-kids">

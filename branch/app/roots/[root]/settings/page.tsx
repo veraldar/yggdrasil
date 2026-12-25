@@ -327,7 +327,10 @@ function RootSettings({ rootId }: { rootId: string }) {
       <header className="oz-head oz-head2" data-testid="settings-head">
         <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
           settings
-          <span className="text-[var(--oz-dim)]"> · {rootName}</span>
+          <span className="text-[var(--oz-dim)]">
+            {' '}
+            · <span className="uppercase">{rootName}</span>
+          </span>
         </h1>
       </header>
 

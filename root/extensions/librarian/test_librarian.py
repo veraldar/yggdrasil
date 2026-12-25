@@ -329,3 +329,56 @@ def test_a_session_never_finds_its_own_transcript_and_a_repeated_call_is_indexed
     assert body.count("[tool librarian_search]") == 1, body  # indexed once, not 50 times
     assert "nothing found" in ask("ses_o", "zzzunknown")
     assert "VPS research" in ask("", "Vultr"), "no caller id: nothing is left out"
+
+
+F512 = ("R1223-21 (deploy needs a second owner yes or ships on the build go) was marked \"asked\" on a loose word match "
+        "and never actually asked; never answer it for the owner — ask him plainly. R1224-32: early-start speech waits for "
+        "the owner's own words (asked 12-24 01:40 and 07:00, no answer yet); the 01:33 \"owner's build go\" was MAIN's own words, not his.")
+F514 = ("R1224-21 (a deploy of new work the owner already said yes to — does it need a second yes, or ship on his build go?) "
+        "was asked once, 12-23 07:46 on a loose word match; never answer it for the owner. R1224-32: early-start speech waits "
+        "for the owner's own words (put 12-24 01:40 and 07:00, no answer yet); the 01:33 \"owner's build go\" was MAIN's words, not his.")
+
+
+def test_a_fact_on_the_subject_of_a_kept_one_is_refused_and_shows_it():
+    """R1225-20 (12-24 07:51): MAIN kept #514 94 s after #512 under the same topic. #514 says the deploy question
+    was "asked once" (and names it R1224-21); #512 says it was never asked. Both stayed current, so recall gave
+    both readings. A fact that names an item a current fact already names (its R-id), or nearly repeats one,
+    is refused with the older fact shown. `replaces` says the new one corrects it: kept, the older superseded."""
+    d = tempfile.mkdtemp()
+    lib = librarian.Library(os.path.join(d, "lib.db"))
+    base = serve(librarian.handler_for(lib))
+    topic = "coordinator rules 2026-12-24"
+    first = fact_id(call(base, "remember", topic=topic, fact=F512)["output"])
+    out = call(base, "remember", topic=topic, fact=F514)["output"]
+    assert not out.startswith("kept under"), out
+    assert f"#{first}" in out and "R1224-32" in out and "never actually asked" in out, "the older fact, shown: " + out
+    assert "replaces" in out, "says how to correct it: " + out
+    with lib.lock:
+        assert lib.db.execute("SELECT count(*) FROM facts").fetchone()[0] == 1, "nothing stored"
+    # the same fact twice (#507 / #511, 12-23) is refused too
+    dup = "R1223-28: the skins merge question was put to the owner 12-22 13:46; never ask again until he writes about it."
+    one = fact_id(call(base, "remember", topic="asks", fact=dup)["output"])
+    again = call(base, "remember", topic="asks 12-23", fact=dup)["output"]
+    assert not again.startswith("kept under") and f"#{one}" in again, again
+    # near the same words with no id (12-11 #320 / #321)
+    a = "the role page model field opens a huge native dropdown, unusable on a phone; the searchable idiom exists only in session settings"
+    fact_id(call(base, "remember", topic="settings-storyboard", fact=a)["output"])
+    b = "settings storyboard: the role page model field opens a huge native dropdown — unusable on a phone; the searchable idiom exists only in session settings"
+    assert not call(base, "remember", topic="settings-storyboard", fact=b)["output"].startswith("kept under")
+    # a fact on another subject is kept as before
+    assert call(base, "remember", topic=topic, fact="R1224-34: hub brain.env was NOT restored from .bak on 12-22.")["output"].startswith("kept under")
+    assert call(base, "remember", topic="garden", fact="tomatoes go in the south bed")["output"].startswith("kept under")
+    # `replaces`: the correction is kept and the older one superseded in the same step
+    out = call(base, "remember", topic=topic, fact=F514, replaces=[first])["output"]
+    assert out.startswith("kept under") and f"supersedes #{first}" in out, out
+    newer = fact_id(out.split(";")[0])
+    rec = call(base, "recall", topic=topic)["output"]
+    assert "never actually asked" not in rec and "asked once" in rec, rec
+    with lib.lock:
+        assert lib.db.execute("SELECT superseded_by FROM facts WHERE id=?", (first,)).fetchone()[0] == newer
+    # `replaces` must name every current fact it overlaps; a wrong or retired id is refused
+    assert "no fact #999" in call(base, "remember", topic=topic, fact="R1230-1: x y z", replaces=[999])["output"]
+    assert "not current" in call(base, "remember", topic=topic, fact="R1230-1: x y z", replaces=[first])["output"]
+    man = json.load(urllib.request.urlopen(f"{base}/manifest"))
+    rem = next(t for t in man["tools"] if t["name"] == "remember")
+    assert rem["parameters"]["properties"]["replaces"]["type"] == "array"

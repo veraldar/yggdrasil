@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test';
 import { gotoHome } from './home';
-import { tapMore } from './more-menu';
 
 /** App-state coverage + visual evidence: key states are screenshotted into
  *  artifacts/ so the phone can render them via /api/artifact/... Search
@@ -39,7 +38,7 @@ test('session states: empty → working… → replied, screenshots each', async
 test('search: hit ring, 1/2 counter, jump, Escape closes', async ({ page }) => {
   await page.goto(`/session/${NAME}?id=${sessionId}`);
 
-  await tapMore(page, 'search-key');
+  await page.getByTestId('search-key').click();
   const input = page.getByPlaceholder('search transcript…');
   await input.fill('pong');
   // prompt echo + assistant reply both contain "pong" → 2 hits

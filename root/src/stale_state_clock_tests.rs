@@ -125,7 +125,7 @@ async fn a_door_that_dropped_200_lines_at_low_tokens_rolls_up_over_them() {
     assert_eq!(seen.len(), 1, "{seen:?}");
     let (sys, text) = (seen[0]["messages"][0]["content"].as_str().unwrap(), seen[0]["messages"][1]["content"].as_str().unwrap());
     assert!(sys.contains(rollup::DIGEST_NOTE), "{sys}");
-    assert!(text.contains("[earlier turn] item 0 =>") && text.contains("[earlier turn] item 239 =>"), "{text}");
+    assert!(text.contains("[earlier turn] OWNER: item 0 =>") && text.contains("[earlier turn] OWNER: item 239 =>"), "{text}");
     assert!(!text.contains("item 240 =>"), "the kept lines stay verbatim, not in the summary");
     // stored in front of the kept lines
     let msgs = st.sessions.lock().unwrap()[&id].messages.clone();
@@ -137,7 +137,7 @@ async fn a_door_that_dropped_200_lines_at_low_tokens_rolls_up_over_them() {
     assert_eq!(dropped.fold_lines, 0);
     assert_eq!((dropped.rollup_msgs, dropped.to), (240, 240), "the viewer counts the messages behind the roll-up");
     assert!(convo.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("loki rebound on v1.2.0"))), "the summary is in context");
-    assert!(convo.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("[earlier turn] item 259"))));
+    assert!(convo.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("[earlier turn] OWNER: item 259"))));
     assert!(!digests_dropped_since_rollup(&msgs, 200));
     // and not again right after
     rollup_after_reply(&st, &id, &tx).await;

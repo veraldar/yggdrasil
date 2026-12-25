@@ -101,4 +101,63 @@ const tapFade = (t) => {
   return { ok, text: `${tapStats(t)}; fade ${fade === null ? 'never' : fade.toFixed(1)} <= ${t ? (250 + g1(t)).toFixed(1) : '?'}` };
 };
 
-module.exports = { TAP_DELAY, FADE_MS, tapInit, armTap, readTap, tapAnswer, tapFade };
+// The way IN (the UI steps back when a reply is spoken), measured in the page by the same rule as the fade back: `armRecede(page)` before
+// the reply, then the app's own `data-recede` starts the clock. f0 = the first frame after it, v0 = the first frame where the header is
+// visibly going (opacity < 1), done = the first frame with it at 0, gap = the longest gap between two frames up to done.
+//  - the fade: v0 → done <= 250 ms + one frame (v0 is a frame at which the fade has started, so only its end is quantised);
+//  - its start: f0 → v0 <= 100 ms + one frame (the browser starts the transition 1-2 frames after f0 on an empty page, 2-3 in the app: 33-100 ms
+//    measured, 12-25). It only catches a fade that waits.
+// A page that stalls while the stage starts to speak gets that one gap and no more; a header that fades late, slowly or not at all is red
+// at any load.
+// E2E_RECEDE_RED=rule takes brand.css's `[data-recede] [data-skin-fade]` rules out of the page's stylesheets: the header never fades.
+const RECEDE_RED = process.env.E2E_RECEDE_RED || '';
+const recedeArm = (red) => {
+  let cut = 0;
+  if (red === 'rule') {
+    const strip = (list) => {
+      for (let i = list.cssRules.length - 1; i >= 0; i--) {
+        const r = list.cssRules[i];
+        if (r.selectorText && /data-recede/.test(r.selectorText) && /data-skin-fade/.test(r.selectorText)) { list.deleteRule(i); cut++; }
+        else if (r.cssRules && r.cssRules.length) strip(r);
+      }
+    };
+    for (const s of document.styleSheets) { try { strip(s); } catch { /* another origin's sheet */ } }
+  }
+  const me = (window.__recede = { on: null, f0: null, v0: null, done: null, gap: 0, last: null, cut });
+  const start = () => {
+    const t0 = performance.now();
+    me.on = 0;
+    let prev = t0;
+    const tick = (n) => {
+      me.gap = Math.max(me.gap, n - prev);
+      prev = n;
+      if (me.f0 === null) me.f0 = n - t0;
+      const h = document.querySelector('.oz-head');
+      me.last = h ? Number(getComputedStyle(h).opacity) : null;
+      if (me.last !== null && me.last < 1 && me.v0 === null) me.v0 = n - t0;
+      if (me.last === 0) me.done = n - t0;
+      else if (n - t0 < 8000) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+  const isOn = () => !!document.querySelector('main[data-recede="1"]');
+  if (isOn()) { me.on = -1; return; } // armed too late: there is nothing to time
+  new MutationObserver((_, ob) => { if (isOn()) { ob.disconnect(); start(); } }).observe(document, { attributes: true, attributeFilter: ['data-recede'], subtree: true });
+};
+const armRecede = (page) => page.evaluate(recedeArm, RECEDE_RED);
+const readRecede = async (page) => {
+  await page.waitForFunction(() => window.__recede && window.__recede.done !== null, null, { timeout: 9000, polling: 'raf' }).catch(() => {});
+  return page.evaluate(() => window.__recede);
+};
+const recedeFade = (t) => {
+  if (!t || t.on !== 0) return { ok: false, text: t && t.on === -1 ? 'armed after the UI had stepped back' : 'the UI never stepped back' };
+  const ms = (x) => (x === null ? 'never' : x.toFixed(1));
+  const start = t.v0 !== null ? t.v0 - t.f0 : null;
+  const fade = t.done !== null ? t.done - t.v0 : null;
+  return {
+    ok: fade !== null && fade <= 250 + g1(t) && start <= 100 + g1(t),
+    text: `header fade ${ms(fade)} <= ${(250 + g1(t)).toFixed(1)} ms, started ${ms(start)} <= ${(100 + g1(t)).toFixed(1)} after the first frame (longest frame gap ${t.gap.toFixed(1)}, last opacity ${t.last}${t.cut ? `, RED: ${t.cut} rule(s) taken out` : ''})`,
+  };
+};
+
+module.exports = { armRecede, readRecede, recedeFade, recedeArm, TAP_DELAY, FADE_MS, tapInit, armTap, readTap, tapAnswer, tapFade };

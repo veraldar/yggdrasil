@@ -1,3 +1,4 @@
+import { existsSync } from 'fs';
 import { defineConfig, devices } from '@playwright/test';
 import base from './playwright.config';
 
@@ -17,13 +18,25 @@ const baseURL = `http://127.0.0.1:${PROXY_PORT}`;
 export default defineConfig({
   ...base,
   testIgnore: undefined,
-  testMatch: /artifact-live\.spec\.ts/,
+  testMatch: /artifact-live(-webrtc)?\.spec\.ts/,
   timeout: 120_000,
   outputDir: `${TMP}/results`,
   use: { ...base.use, baseURL, storageState: undefined, viewport: { width: 412, height: 780 } },
+  // the WebRTC lock-out gate (artifact-live-webrtc.spec.ts) also runs on every extra Chromium build that is
+  // installed (Playwright's bundle is 153; CHROMIUM_BINS = ':'-separated paths of others, default the system one)
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 412, height: 780 } } },
-    { name: 'firefox', use: { ...devices['Desktop Firefox'], viewport: { width: 412, height: 780 } } },
+    { name: 'chromium', testIgnore: /artifact-live-webrtc\.spec\.ts$/, use: { ...devices['Desktop Chrome'], viewport: { width: 412, height: 780 } } },
+    { name: 'firefox', testIgnore: /artifact-live-webrtc\.spec\.ts$/, use: { ...devices['Desktop Firefox'], viewport: { width: 412, height: 780 } } },
+    { name: 'webrtc-chromium-bundled', testMatch: /artifact-live-webrtc\.spec\.ts$/, use: { ...devices['Desktop Chrome'], viewport: { width: 412, height: 780 } } },
+    { name: 'webrtc-firefox', testMatch: /artifact-live-webrtc\.spec\.ts$/, use: { ...devices['Desktop Firefox'], viewport: { width: 412, height: 780 } } },
+    ...(process.env.CHROMIUM_BINS || '/usr/bin/chromium')
+      .split(':')
+      .filter((b) => b && existsSync(b))
+      .map((b, i) => ({
+        name: `webrtc-chromium-extra${i}`,
+        testMatch: /artifact-live-webrtc\.spec\.ts$/,
+        use: { ...devices['Desktop Chrome'], viewport: { width: 412, height: 780 }, launchOptions: { executablePath: b } },
+      })),
   ],
   webServer: [
     {

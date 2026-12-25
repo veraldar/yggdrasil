@@ -35,6 +35,51 @@ in a fresh context. Write a dense summary that a coding agent can resume from: t
 preferences, decisions made, files and commands touched (exact paths), results of tool runs that still \
 matter, errors and how they were resolved, the current state, and open tasks. Plain text, no preamble.";
 
+/// R1222-47/48 (evaluation 12-22): the summarizer turned a lead's "Building it now." into the owner's
+/// words (#8362) and MAIN's guess "giniah=sigyn" into a fact (#8284). Every transcript line now says
+/// who wrote it (`transcript`); this tells the summarizer what the labels mean.
+pub const SENDERS_NOTE: &str = "Each line below says who wrote it. OWNER: is the owner's own words — the only lines that \
+say what the owner said, asked, decided, approved or ruled. SESSION: (with the session's name) is a report or message \
+from one of the agent's sessions, a script or another root — write it as that session's words, never as the owner's. \
+ASSISTANT: is the agent itself — its plans, guesses and claims are not facts and not the owner's word: keep a guess as \
+the agent's guess, unconfirmed, or drop it. EARLIER ROLL-UP: is an older summary, and it can be wrong: where a SESSION report, \
+an OWNER line or a stored correction says otherwise, write what they say and drop the old claim — never copy it on. In a one-line digest \
+`[earlier turn] OWNER: X => Y` (or SESSION …), X is what that sender wrote and Y the first line of the agent's answer. \
+Write \"the owner said / asked / decided\" only for what an OWNER: line holds.";
+
+/// R1224-15 (evaluation 12-24): heads the corrections the agent stored (`corrections_note`).
+pub const CORRECTIONS_LABEL: &str = "Corrections the agent stored (librarian_remember), oldest first — they override the EARLIER ROLL-UP \
+and the lines below: where one says otherwise, write what the correction says and drop the old claim, never copy it on:";
+
+/// R1224-15 (evaluation 12-24, #8532 → #8590 → #8642): every roll-up reads the one before it, so "hub
+/// brain.env restored from .bak" — written once from a cut digest, while the fixer said "I didn't put
+/// the backup back" — was copied on by every later roll-up, and the correction MAIN stored (librarian
+/// #513) never reached a summarizer. The corrections go into the roll-up's system text, above the
+/// lines (`main::stored_corrections`). Empty list: no note.
+pub fn corrections_note(corrections: &[String]) -> Option<String> {
+    if corrections.is_empty() {
+        return None;
+    }
+    let mut n = String::from(CORRECTIONS_LABEL);
+    for c in corrections {
+        n.push_str("\n- ");
+        n.push_str(c);
+    }
+    Some(n)
+}
+
+/// `prompt` with the corrections note at its end (none stored: `prompt` as it was).
+pub fn with_corrections(mut prompt: String, corrections: &[String]) -> String {
+    if let Some(n) = corrections_note(corrections) {
+        prompt.push('\n');
+        prompt.push_str(&n);
+    }
+    prompt
+}
+
+/// R1223-18: heads the reports under a station digest in the transcript (`main::add_wake_reports`).
+pub const REPORTS_LABEL: &str = "SESSION reports as written (the line above cuts each to a sentence; where they differ, these are right):";
+
 /// Added to `PROMPT` when the roll-up covers one-line digests of past exchanges (a long-lived door).
 pub const DIGEST_NOTE: &str = "The conversation below is a long stretch of days: older exchanges are one line each \
 (oldest first), newer facts override older ones. Keep, with their date and time as written, every fact \
@@ -131,18 +176,55 @@ fn trim_step(convo: &mut Vec<Value>, at: usize, keep: usize) -> usize {
 
 /// The system text of a roll-up call: the base prompt, the digest note for a long stretch of days,
 /// the facts rule, and the cutoff the summary covers (the open-items list is headed with it).
-pub fn prompt_for(digests: bool, cutoff: &str) -> String {
+pub fn prompt_for(digests: bool, cutoff: &str, owner_list: Option<&str>) -> String {
     let mut p = String::from(PROMPT);
     if digests {
         p.push('\n');
         p.push_str(DIGEST_NOTE);
     }
     p.push('\n');
+    p.push_str(SENDERS_NOTE);
+    p.push('\n');
     p.push_str(FACTS_NOTE);
     if !cutoff.is_empty() {
         p.push_str(&format!(" The conversation below ends at {cutoff}: head the list of open items \"Open as of {cutoff}\"."));
     }
+    if let Some(l) = owner_list.filter(|l| !l.is_empty()) {
+        p.push('\n');
+        p.push_str(l);
+    }
     p
+}
+
+/// R1222-48 (evaluation 12-22): the owner's open list of a door's roll-up, from the route ledger
+/// (`ledger::rollup_lists`), never from the lines (#8284 copied MAIN's 08:58 list, done research asks
+/// and all, and the boards said "waiting on you" for days). `waiting` = open Owner's calls and alerts,
+/// and calls put to the owner with no answer yet; `owed` = other open items (the agent's to hand off),
+/// `done` = handed off, skipped, answered or closed. Each entry is one line `<id> <kind> (<text>)…`.
+/// It says in words that nothing waits when the waiting list is empty (R1223-19).
+///
+/// R1225-18 (evaluation 12-25): R1223-19 listed asked calls apart as "NOT waiting on the owner", and every
+/// roll-up wrote "Waiting on the owner: nothing" while two calls were asked and never answered. An ask is
+/// no answer: an asked call waits, marked "asked …, no answer yet", and is never asked again.
+pub fn owner_list_note(waiting: &[String], owed: &[String], done: &[String]) -> String {
+    let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join("; ") };
+    let waits = if waiting.is_empty() {
+        "nothing. Nothing waits on the owner now: if the summary has an owner's list, it says \"Waiting on the owner: nothing\"".to_string()
+    } else {
+        list(waiting)
+    };
+    format!(
+        "The owner's open list comes from the route ledger (the brain's record, as it stands now), not from the lines below \
+or an earlier roll-up: list as waiting on the owner ONLY these, never another item.\n\
+Waiting on the owner: {waits}.\n\
+An item marked \"asked …, no answer yet\" was put to the owner and is still waiting on him: list it under \"Waiting on \
+the owner\" as asked <when>, no answer yet — never as answered or settled (only his own words answer it), and never ask it again.\n\
+Owed by the agent (to hand off, not the owner's): {}.\n\
+Done — never list these as open or waiting on anyone: {}.\n\
+An ask, a \"waiting on you\" or an open item in the lines that is not in this ledger is not waiting on the owner: leave it out (the sessions' own open questions are shown live every turn).",
+        list(owed),
+        list(done)
+    )
 }
 
 /// `12-17 13:29 CET`: when the last message a roll-up covers was written.
@@ -204,14 +286,30 @@ pub fn release_in(path: &str) -> Option<String> {
     }).map(String::from)
 }
 
-/// Renders upstream messages as a plain transcript for the summarizer.
+/// Renders upstream messages as a plain transcript for the summarizer. R1222-47: every user line says
+/// who wrote it — `OWNER:`, `SESSION “title”:`, `SESSION (inbox):` for the reports frozen in front of an
+/// owner turn (`_who`, `_inbox_len` from `upstream_history`); a digest line carries its sender inside
+/// (`[earlier turn] OWNER: …`) and is written as it is; the summary after a compaction ask is an
+/// `EARLIER ROLL-UP:`. A user line without a mark (the in-run fold, whose convo is already stripped)
+/// is `SESSION` when its header names one, else `USER`.
 pub fn transcript(convo: &[Value]) -> String {
     let mut out = String::new();
+    let mut after_ask = false;
     for m in convo {
         let role = m["role"].as_str().unwrap_or("?");
+        let summary = std::mem::take(&mut after_ask) && role == "assistant";
         if let Some(c) = m["content"].as_str().filter(|c| !c.is_empty()) {
+            if role == "user" && c == COMPACTION_ASK {
+                after_ask = true;
+                continue;
+            }
+            if role == "user" {
+                out.push_str(&user_line(m, c));
+                continue;
+            }
             let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else { c.to_string() };
-            out.push_str(&format!("{}: {c}\n\n", role.to_uppercase()));
+            let label = if summary { "EARLIER ROLL-UP".to_string() } else { role.to_uppercase() };
+            out.push_str(&format!("{label}: {c}\n\n"));
         }
         for tc in m["tool_calls"].as_array().into_iter().flatten() {
             let f = &tc["function"];
@@ -220,6 +318,33 @@ pub fn transcript(convo: &[Value]) -> String {
         }
     }
     out
+}
+
+/// One user message of the transcript, labelled by its sender (see `transcript`).
+fn user_line(m: &Value, c: &str) -> String {
+    if c.starts_with("[earlier turn] ") || c.starts_with("[station turn] ") {
+        // R1223-18: the reports a digested wake carried, whole (the digest keeps a sentence of each)
+        if let Some(r) = m["_report"].as_str().filter(|r| !r.trim().is_empty()) {
+            return format!("{c}\n{REPORTS_LABEL}\n{r}\n\n");
+        }
+        return format!("{c}\n\n");
+    }
+    let who = m["_who"].as_str().map(String::from).unwrap_or_else(|| {
+        if c.lines().next().is_some_and(|l| l.contains("[from session ")) { "SESSION".into() } else { "USER".into() }
+    });
+    let cut = m["_inbox_len"].as_u64().map_or(0, |n| n as usize).min(c.len());
+    if cut > 0 && c.is_char_boundary(cut) {
+        let (inbox, said) = c.split_at(cut);
+        let inbox = inbox.trim_end();
+        let inbox = inbox.strip_suffix(crate::USER_MESSAGE_LINE).unwrap_or(inbox).trim_end();
+        let said = said.trim_start_matches('\n');
+        let mut s = format!("SESSION (inbox): {inbox}\n\n");
+        if !said.trim().is_empty() {
+            s.push_str(&format!("{who}: {said}\n\n"));
+        }
+        return s;
+    }
+    format!("{who}: {c}\n\n")
 }
 
 fn clip(s: &str, max: usize) -> String {

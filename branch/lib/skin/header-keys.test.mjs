@@ -21,12 +21,18 @@ test('MAIN: roots · sessions · ⋮', () => {
 test('the session list: roots alone — no sessions key (this is the list), no ⋮ (none of the session keys lives on a list)', () => {
   assert.deepEqual(headKeys('list'), { roots: true, sessions: false, more: false });
 });
-test('a session: roots · ⋮ — no sessions key (the list is one phone-back away)', () => {
-  assert.deepEqual(headKeys('session'), { roots: true, sessions: false, more: true });
+test('a session: the same keys as MAIN — sessions too (addendum 22 C1)', () => {
+  assert.deepEqual(headKeys('session'), { roots: true, sessions: true, more: true });
 });
 test('no page has a back key (rev 2.8, owner 12-23: back is the phone\'s)', () => {
   for (const p of ['main', 'list', 'session']) assert.ok(!('back' in headKeys(p)), p);
 });
-test('⋮ holds the three session keys, in order: log · context · search (rev 3.0: no settings key)', () => {
-  assert.deepEqual([...MORE_ITEMS], ['details', 'context', 'search']);
+test('⋮ holds the two session keys, in order: log · context (addendum 22: search moved to the row; no settings key)', () => {
+  assert.deepEqual([...MORE_ITEMS], ['details', 'context']);
+});
+
+test('the default layout is the one constant: row 1 trunk · artifacts · search · sessions, row 2 log · context (addendum 22 C1)', async () => {
+  const { HEADER_DEFAULT } = await import('./header-default.ts');
+  assert.deepEqual([...HEADER_DEFAULT.row1], ['roots', 'artifacts', 'search', 'sessions']);
+  assert.deepEqual([...HEADER_DEFAULT.row2], ['log', 'context']);
 });

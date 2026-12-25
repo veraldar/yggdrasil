@@ -2,7 +2,7 @@
  *  two small files a skin may bring (a theme and its words). Pure, no imports: the loader (server), the page
  *  (client) and `node --test` share it. The pack id (spec §2.2) needs node:crypto and lives in
  *  lib/skin/pack-hash.ts, server only. */
-import { UI_SETS, type UiSet, uiSetOf } from './contract/snapshot';
+import { UI_SETS, type UiSet, uiSetOf } from '@/lib/skin/contract/snapshot';
 
 export type Kind = 'plain' | 'drawn' | 'live';
 export type SlotName = 'presence' | 'home' | 'main';

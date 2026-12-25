@@ -14,12 +14,14 @@ import { useParams, useRouter } from 'next/navigation';
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import { displaced } from '@/lib/voice-duplicate';
 import { offlineAge, offlineAgo } from '@/lib/peer-error';
+import { type PollAsk, pollGate } from '@/lib/poll-gate';
 import Link from 'next/link';
+import { ModelTag } from '@/components/model-tag';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { SpeechCaption } from '@/components/speech-caption';
 import { ArtifactsKey } from '@/components/app/home-parts';
-import { RootsKey } from '@/components/app/header-parts';
+import { RootsKey, SearchKey } from '@/components/app/header-parts';
 import { HeadRows, type KeyDraw } from '@/components/app/head-edit';
 import type { KeyId } from '@/lib/skin/header-layout';
 import { useRootAsks } from '@/lib/needs-count';
@@ -45,21 +47,30 @@ import {
   resumeSpeech,
   seekSpeech,
   startSpeech,
+  prefetchSpeech,
+  onSpeechEnd,
   stopSpeech,
   subscribeSpeech,
   setPlayFailHandler,
   setPlayGate,
+  setQuietGate,
   applyVoiceCommand,
 } from '@/lib/speech';
+import { noteMic, quietWait } from '@/lib/quiet-gate';
+import { LineCue, cuesOn } from '@/lib/cues';
+import { playLineBack, playLineDrop, playTick } from '@/lib/tone';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
+import { EarlyReply } from '@/lib/early-speech';
 import { engineWord } from '@/lib/agents';
 import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
 import { slugify } from '@/lib/slug';
 import { diagEvent } from '@/lib/diag';
+import { loadDraftFiles, saveDraftFiles } from '@/lib/draft-files';
 import {
   FILES_PER_MESSAGE,
   type FileChip,
   type FileRef,
+  fileUrl,
   isImageMime,
   refViews,
   urlHash,
@@ -133,7 +144,9 @@ import {
   agentInRoom,
   releaseMicDevice,
   servingAgent,
+  tellCuePlayed,
   tellDeckState,
+  tellLineBack,
   tellPhoneMode,
 } from '@/lib/voice-room';
 import { SignalFailed, signal, watchChannel } from '@/lib/voice-channel';
@@ -325,15 +338,17 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
       width: number
     ) => {
       analyser.getByteFrequencyData(bins);
-      const bars = Array.from({ length: PTT_BARS }, (_, i) => {
+      const lv = Array.from({ length: PTT_BARS }, (_, i) => {
         let sum = 0;
         const end = Math.min(lo + (i + 1) * width, bins.length);
         let n = 0;
         for (let b = lo + i * width; b < end; b++, n++) sum += bins[b];
         return Math.min(1, (n ? sum / n : 0) / 255) * 2.2;
       });
-      setMicLevel(bars); // a skin reads it per frame (lib/skin/levels.ts); a plain number, no render
-      setLevels(bars);
+      // S2: the quiet gate reads the owner's last sound off the same bars
+      if (Math.max(...lv) > 0.3) noteMic();
+      setMicLevel(lv); // a skin reads it per frame (lib/skin/levels.ts); a plain number, no render
+      setLevels(lv);
       raf = requestAnimationFrame(() => tick(analyser, bins, lo, width));
     };
     const findTrack = setInterval(() => {
@@ -468,27 +483,6 @@ export default function SessionView({
   const wordSynth = useWord('synthesizing', 'synthesizing');
   const wordSynthHeld = useWord('synthesizing_held', 'synthesizing · you keep talking');
   const wordDelete = useWord('delete', 'delete');
-  useEffect(() => {
-    if (!onMain) return;
-    let live = true;
-    const load = () =>
-      fetch('/api/artifact', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
-        .then((r) => r.json())
-        .then((arts) => {
-          if (!live || !Array.isArray(arts)) return;
-          seenInit(arts);
-          setUnseenArts(countUnseen(arts));
-        })
-        .catch(() => {});
-    void load();
-    const t = setInterval(() => {
-      if (!document.hidden) void load();
-    }, 10_000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, [onMain]);
   // tts deck store (speak-last-reply dock) + seek-bar drag state
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
   // recede: a skin that claims the full page gets the screen while a reply is spoken (spec §5)
@@ -623,6 +617,9 @@ export default function SessionView({
   // the same list, current between renders (picks and uploads finish out of step)
   const attachmentsRef = useRef<Attach[]>([]);
   const attachKeyRef = useRef(0);
+  // the session the chips belong to: they are kept with its draft (oz-draft-files:<slug>), so a
+  // restored draft's [image N] still has its picture (R1221-12)
+  const chipsSlugRef = useRef('');
   // files accepted by addAttachments but not yet in the list (resize runs first), and the chain
   // that keeps them in paste order — a pasted image's [image N] marker is numbered by this order
   const pendingAttachRef = useRef<File[]>([]);
@@ -715,9 +712,66 @@ export default function SessionView({
   // duplex 12-17: only a deck that is (about to be) heard counts — a held reply and a paused one
   // make no sound, so what the owner says over them is theirs
   const deckSpeaking = speech.phase === 'playing' || (speech.phase === 'loading' && !speech.held);
-  const deckText = deckSpeaking ? lastSpoken().text : '';
+  // early-start speech: the reply is said in several units — the agent strips the echo of ALL of them (a unit's
+  // recognition comes back when later ones are already playing), so it is told the words said so far
+  const earlyEchoRef = useRef<() => string>(() => '');
+  const deckText = deckSpeaking ? earlyEchoRef.current() || lastSpoken().text : '';
   useEffect(() => tellDeckState(roomRef.current, deckSpeaking, deckText), [deckSpeaking, deckText]);
   const modeRef = useRef<Mode>('text');
+  // E2 (lib/cues.ts): the line to the voice room lost for > 2 s → two notes down; back → the same two up. In hands-free only.
+  const lineCueRef = useRef<LineCue | null>(null);
+  if (!lineCueRef.current)
+    lineCueRef.current = new LineCue(
+      {
+        drop: () => {
+          diagEvent('voice', 'cue: the line dropped — two notes down');
+          playLineDrop();
+        },
+        back: () => {
+          diagEvent('voice', 'cue: the line is back — two notes up');
+          playLineBack();
+          // the agent must not take the echo of it for words (the room may not be in roomRef yet when a fresh one just connected)
+          const at = Date.now();
+          const tell = (n: number) => {
+            if (roomRef.current) void tellCuePlayed(roomRef.current, 'back', Date.now() - at);
+            else if (n < 10) setTimeout(() => tell(n + 1), 300);
+          };
+          tell(0);
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      () => modeRef.current === 'free'
+    );
+  // S2: a reply the page starts waits until 0.4 s after the owner's last sound (lib/speech.ts asks once per start)
+  useEffect(() => {
+    setQuietGate(() => quietWait());
+    return () => setQuietGate(null);
+  }, []);
+  // F1: the agent dropped words the line cut off — it says so once (the card line + a short spoken line), never over his voice
+  const lostEndRef = useRef<(lang: 'fr' | 'en') => void>(() => {});
+  lostEndRef.current = (lang) => {
+    showNote({ glyph: '×', text: lang === 'fr' ? 'fin de phrase perdue' : 'lost the end of that' }, 10_000);
+    diagEvent('voice', 'lost the end of what you said — dropped, not sent');
+    if (turnOpenRef.current || getSpeech().phase !== 'idle') return; // his voice or a reply has the room: the card says it
+    startSpeech(lang === 'fr' ? "J'ai perdu la fin — tu peux répéter ?" : 'I lost the end of that — again?', slugNowRef.current);
+  };
+  // F1: the page in the background cuts the mic like the line does — told once it is back
+  useEffect(() => {
+    let hiddenAt = 0;
+    const onVis = () => {
+      if (document.hidden) {
+        hiddenAt = Date.now();
+        return;
+      }
+      const ms = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      if (ms > 1_000 && modeRef.current === 'free') void tellLineBack(roomRef.current, ms, 'background');
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
   const unmountedRef = useRef(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -754,7 +808,12 @@ export default function SessionView({
   // the previous poll's newest message (lastKey): "something arrived" is told by key — the
   // poll window is capped at `limit`, its length never grows on a long session (arrivedAtTail)
   const pollTailRef = useRef('');
-  const pollInFlightRef = useRef(false);
+  // one messages fetch at a time; an ask that matters and finds one out gets one more after it
+  const pollGateRef = useRef<ReturnType<typeof pollGate> | null>(null);
+  pollGateRef.current ??= pollGate({
+    hidden: () => document.hidden,
+    current: () => (unmountedRef.current ? '' : slugNowRef.current),
+  });
   // identity pin (herdr §1.4): the session id this view opened. Every call
   // carries it, so a session wearing the same slug — a duplicate name, or
   // the replacement of a deleted one — never answers in its place
@@ -836,6 +895,14 @@ export default function SessionView({
     );
   }
   const wedgeFiredRef = useRef(false);
+  // since when the SAME newest-message state (`<msgid>|0|user`, no live run, brain idle, fresh polls)
+  // has stood unchanged — the wedge guard counts from here, not from the first send (duplex 12-23
+  // 21:24:59: the owner's 2nd voice turn, 4 s old, was aborted because the busy period began 38 s
+  // earlier with run 1). `at` 0 = no candidate.
+  const wedgeSeenRef = useRef({ state: '', at: 0 });
+  // when the newest-message state last CHANGED (as the ticker saw it) — the event-quiet corpse
+  // escape never counts a stall that began before the newest message came in
+  const stateSeenRef = useRef<{ state: string | null; at: number }>({ state: null, at: 0 });
   // 10s heartbeat cadence for the busy metrics (avoids a log line per second)
   const busyBeatRef = useRef(0);
   // epoch ms the current busy period started — the "working… Ns" counter is
@@ -1022,6 +1089,28 @@ export default function SessionView({
       pinRef.current = sp.id || '';
       setLogMsgs(null);
       // per-session draft: typing here, leaving, coming back must restore it
+      // …and its files with it: a pasted picture's [image N] in the text needs its chip (R1221-12).
+      // The REFs are with the brain already: the chips come back ready, the thumbnail from there
+      // (the same session again — only its ?id= moved — keeps the chips it has: one may be uploading)
+      if (chipsSlugRef.current !== p.slug) {
+        let kept: FileRef[] = [];
+        try {
+          kept = loadDraftFiles(localStorage, p.slug);
+        } catch {
+          /* private mode */
+        }
+        for (const a of attachmentsRef.current) if (a.preview) URL.revokeObjectURL(a.preview);
+        pendingAttachRef.current = [];
+        chipsSlugRef.current = p.slug;
+        attachmentsRef.current = kept.map((ref) => ({
+          key: ++attachKeyRef.current,
+          name: ref.name,
+          mime: ref.mime,
+          ref,
+          ...(isImageMime(ref.mime) && { preview: fileUrl(ref) }),
+        }));
+        setAttachments(attachmentsRef.current);
+      }
       try {
         const draft = localStorage.getItem('oz-draft:' + p.slug) || '';
         setInput(draft);
@@ -1120,17 +1209,23 @@ export default function SessionView({
   const sessionRoot = me?.card?.root && me.card.root !== homeRoot ? me.card.root : null;
   const sessionRootRef = useRef<string | null>(null);
   sessionRootRef.current = sessionRoot;
-  // `sessions` on MAIN: this root's own list (home: its screen; another computer: its page)
-  const listHref = sessionRoot ? `/roots/${encodeURIComponent(sessionRoot)}` : homePathOf(homeRoot);
+  // the root the header's keys lead into: the tree's word, and until it has answered the one this phone last heard the session on
+  const keyRoot = sessionRoot ?? (!me && slug ? cachedSessionRoot(routeSlug) : null);
+  // `sessions`: this root's own list (home: its screen; another computer: its page)
+  const listHref = keyRoot ? `/roots/${encodeURIComponent(keyRoot)}` : homePathOf(homeRoot);
   // rev 2.7 header (addendum 15): which keys this page has, the ⋮ menu, and the asks count that is the sessions icon's badge
   const newHead = useNewHeader();
   const hk = headKeys(skinMain ? 'main' : 'session');
   // rev 3.0 (item 7): a MAIN page's header names its root (home's MAIN: home's name; another root's MAIN, `main-<root>`: that root);
   // every other session keeps its slug. The name is still the link to this page's own session settings.
   const mainPage = onMain || remoteMain || (!!sessionRoot && slug === proxySlug(sessionRoot));
-  const headName =
-    (onMain ? homeRoot : remoteMain || (sessionRoot && slug === proxySlug(sessionRoot)) ? rootLabelText || sessionRoot : '') ||
-    slug;
+  // (a root's name is drawn in caps by CSS, addendum 22 C2; a session's own title as it was typed)
+  const rootName = onMain
+    ? homeRoot
+    : remoteMain || (sessionRoot && slug === proxySlug(sessionRoot))
+      ? rootLabelText || sessionRoot
+      : '';
+  const headName = rootName || slug;
   // rev 3.1 (owner 12-24 14:02): on a MAIN page the name opens the ROOT's settings page at its MAIN block (home: /settings#main; another root:
   // /roots/<root>/settings#main); any other session's name opens its own settings, as it always did
   const nameHref = mainPage
@@ -1140,7 +1235,7 @@ export default function SessionView({
   useOverlayEntry(headOpen, () => setHeadOpen(false));
   useOverlayEntry(searchOpen, () => setSearchOpen(false));
   useOverlayEntry(ctxOpen, () => setCtxOpen(false));
-  const asks = useRootAsks(sessionRoot, newHead && skinMain);
+  const asks = useRootAsks(keyRoot, newHead);
   const asksN = asks ?? skinSnap?.counts.needs ?? 0;
   // the skin this page wears is its root's: home's for MAIN and home's sessions; before the tree has
   // answered, the root this phone last heard the session on (lib/worlds.ts)
@@ -1187,22 +1282,22 @@ export default function SessionView({
     };
   }, [sessionRoot]);
   useScopedTheme(remoteWorld);
-  // a session that lives on another root carries THAT root's artifacts key (12-01: the header of
-  // main-omarchy-lab had none — only home's MAIN had one): its files, its unseen count
-  // (lib/artifact-read forRoot), back from there returns here
+  // the artifacts key's unseen count. MAIN and a home session count the app's gallery; a session that lives on another root carries
+  // THAT root's (12-01: the header of main-omarchy-lab had none — only home's MAIN had one): its files, its watermarks
+  // (lib/artifact-read forRoot)
   useEffect(() => {
-    if (!sessionRoot || isMainSlug(slug)) return;
+    if (!slug) return;
+    const from = isMainSlug(slug) ? null : keyRoot;
     let live = true;
-    const enc = encodeURIComponent(sessionRoot);
+    const url = from ? `/api/roots/${encodeURIComponent(from)}/artifacts` : '/api/artifact';
+    type Files = { name: string; mtime: number }[];
     const load = () =>
-      fetch(`/api/roots/${enc}/artifacts`, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10_000),
-      })
+      fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
         .then((r) => (r.ok ? r.json() : null))
-        .then((a: { home?: boolean; artifacts?: { name: string; mtime: number }[] } | null) => {
-          if (!live || !a || !Array.isArray(a.artifacts)) return;
-          const seen = forRoot(a.home === true ? null : sessionRoot, a.artifacts);
+        .then((a: Files | { home?: boolean; artifacts?: Files } | null) => {
+          const files = Array.isArray(a) ? a : a?.artifacts;
+          if (!live || !a || !Array.isArray(files)) return;
+          const seen = forRoot(Array.isArray(a) || a.home === true ? null : from, files);
           seenInit(seen);
           setUnseenArts(countUnseen(seen));
         })
@@ -1215,12 +1310,13 @@ export default function SessionView({
       live = false;
       clearInterval(t);
     };
-  }, [sessionRoot, slug]);
+  }, [keyRoot, slug]);
+  // every session page carries the key (addendum 22 C1): a home session's is the app's gallery, back to that session
   const artifactsHref = isMainSlug(slug)
     ? '/artifacts?from=main'
-    : sessionRoot
-      ? `/roots/${encodeURIComponent(sessionRoot)}/artifacts?from=${encodeURIComponent(slug)}`
-      : null;
+    : keyRoot
+      ? `/roots/${encodeURIComponent(keyRoot)}/artifacts?from=${encodeURIComponent(slug)}`
+      : `/artifacts?from=${encodeURIComponent(slug)}`;
   const routes = useMemo(
     () => (isMainSlug(slug) ? tree.map((r) => ({ id: r.id, title: r.title || '' })) : undefined),
     [slug, tree]
@@ -1239,12 +1335,8 @@ export default function SessionView({
     });
   }, [searchParams]);
 
-  const loadMsgs = useCallback(
+  const fetchMsgs = useCallback(
     async (lim?: number) => {
-      // backgrounded mobile tabs freeze in-flight polls for minutes and then
-      // fail in a burst on resume — never poll while hidden, never overlap
-      if (!slug || pollInFlightRef.current || document.hidden) return;
-      pollInFlightRef.current = true;
       try {
         const want = lim ?? limit;
         const r = await fetch(`/api/session/${slug}/messages?limit=${want}`, {
@@ -1418,16 +1510,21 @@ export default function SessionView({
         }
       } catch {
         /* transient */
-      } finally {
-        pollInFlightRef.current = false;
       }
     },
     [slug, limit]
   );
+  // `follow`: run ended, after a send, load more — never the timer tick (lib/poll-gate.ts).
+  // Backgrounded mobile tabs freeze in-flight polls for minutes and then fail in a
+  // burst on resume — the gate never polls while hidden, never overlaps
+  const loadMsgs = useCallback(
+    (ask?: PollAsk) => pollGateRef.current!.ask(slug, fetchMsgs, ask),
+    [slug, fetchMsgs]
+  );
 
   useEffect(() => {
     loadMsgs();
-    const t = setInterval(loadMsgs, 2500);
+    const t = setInterval(() => void loadMsgs(), 2500);
     // visibility metric + catch-up: log hide/show with the busy state at the
     // moment of the transition (background freeze is the #1 suspect for
     // stale indicators), then two polls back-to-back — the busy-clear needs
@@ -1442,7 +1539,7 @@ export default function SessionView({
             ? ` busy=${busyRef.current ? 'yes' : 'no'}`
             : ` busy=${Math.round((Date.now() - busyStartRef.current) / 1000)}s`)
       );
-      if (document.hidden) return;
+      if (document.hidden) return pollGateRef.current!.drop();
       void loadMsgs().then(() => loadMsgs());
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -1512,6 +1609,8 @@ export default function SessionView({
   useEffect(() => {
     if (!busy) return;
     wedgeFiredRef.current = false;
+    wedgeSeenRef.current = { state: '', at: 0 };
+    stateSeenRef.current = { state: null, at: 0 }; // null: the first state seen is the baseline, not a change
     // escape window for the event-quiet corpse guard below. Default 5 min —
     // well over the longest silent-but-alive tool call (`sleep 45` measured
     // ~50s quiet) and 3x faster than the 09-30 incident's effective 15 min.
@@ -1592,13 +1691,30 @@ export default function SessionView({
       // prompt behind a lead's hour-long turn; the owner opened the page and
       // this guard aborted the live turn). A dead run there is the corpse
       // escape's below (no stream event for the stall window).
+      // The 30 s count starts when THIS exact `<msgid>|0|user` state was first seen on fresh polls
+      // with no live run and an idle brain — and restarts whenever any of that stops holding. A
+      // second voice turn spoken while run 1 works is the newest message in the gap after run 1
+      // ends and before the brain starts it: it is seconds old, not `sec` old (duplex 12-23).
+      const nowMs = Date.now();
+      const rs = runStateRef.current;
+      if (rs !== stateSeenRef.current.state)
+        stateSeenRef.current = { state: rs, at: stateSeenRef.current.state === null ? 0 : nowMs };
+      const wedgeCandidate =
+        nowMs - lastGoodPollRef.current < 15_000 &&
+        !liveRef.current &&
+        !brainBusyRef.current &&
+        rs.endsWith('|0|user');
+      if (!wedgeCandidate) {
+        if (wedgeSeenRef.current.at) wedgeSeenRef.current = { state: '', at: 0 };
+      } else if (wedgeSeenRef.current.state !== rs) {
+        wedgeSeenRef.current = { state: rs, at: nowMs };
+      }
       if (
         !wedgeFiredRef.current &&
         sec >= 30 &&
-        Date.now() - lastGoodPollRef.current < 15_000 &&
-        !liveRef.current &&
-        !brainBusyRef.current &&
-        runStateRef.current.endsWith('|0|user')
+        wedgeCandidate &&
+        wedgeSeenRef.current.at > 0 &&
+        nowMs - wedgeSeenRef.current.at >= 30_000
       ) {
         wedgeFiredRef.current = true;
         diagEvent('busy', `wedge ${slug} after ${sec}s (auto-abort)`);
@@ -1622,7 +1738,9 @@ export default function SessionView({
         !wedgeFiredRef.current &&
         Date.now() - lastGoodPollRef.current < 15_000 &&
         !liveRef.current &&
-        Date.now() - Math.max(runLastEventRef.current, busyStartRef.current) >= stallMs
+        Date.now() -
+          Math.max(runLastEventRef.current, busyStartRef.current, stateSeenRef.current.at) >=
+          stallMs
       ) {
         wedgeFiredRef.current = true;
         diagEvent(
@@ -1895,8 +2013,12 @@ export default function SessionView({
       // empty / non-JSON answers become a clear error; voice-unavailable a state
       const d = await voiceToken(slug);
       const room = new Room({ adaptiveStream: false });
+      if ((window as unknown as { __ozRig?: boolean }).__ozRig) (window as unknown as { __ozRoom?: Room }).__ozRoom = room; // rig hook: the specs cut the line with it
       room.on(RoomEvent.SignalConnected, () => diagEvent('voice', 'signal connected'));
-      room.on(RoomEvent.Connected, () => diagEvent('voice', 'room connected'));
+      room.on(RoomEvent.Connected, () => {
+        diagEvent('voice', 'room connected');
+        lineCueRef.current?.back(); // a room that came back after the line was lost (E2)
+      });
       room.on(RoomEvent.Disconnected, (reason) => {
         diagEvent('voice', `room disconnected${displaced(reason) ? ' (another page joined this room)' : ''}`);
         // NOREFRESH4 (re-review): only the CURRENT room's death may act —
@@ -1906,6 +2028,7 @@ export default function SessionView({
         // one-reconnect budget, and a late disconnect of an OLD room can
         // never drop the NEW room's refs). An organic death still matches.
         if (roomRef.current !== room) return;
+        if (modeRef.current === 'free' && !displaced(reason)) lineCueRef.current?.lost(); // E2: until a room is up again
         // the room's join token is stale now — reconnecting with it just 401s
         // ("token is expired"). Drop it so the next connect mints a fresh one.
         roomRef.current = null;
@@ -2046,6 +2169,44 @@ export default function SessionView({
         }
         return 'ok';
       });
+      // early-start speech (12-23): a completed sentence of the reply being written — said at once
+      room.localParticipant.registerRpcMethod('reply_early', async (data) => {
+        try {
+          const o = JSON.parse(data.payload);
+          return earlyRpcRef.current(String(o.turn || ''), Number(o.seq) || 0, String(o.text || ''), !!o.done) ? 'ok' : 'ignored';
+        } catch {
+          return 'bad-payload';
+        }
+      });
+      // E1: the agent sent the owner's turn ("over" or a tap, with words) — one short soft tick. Never for a backchannel, junk or
+      // echo: the agent says it only at a commit. A second one within 300 ms is the same turn.
+      let tickAt = 0;
+      room.localParticipant.registerRpcMethod('cue', async (data) => {
+        try {
+          const o = JSON.parse(data.payload);
+          if (o.kind !== 'sent') return 'ignored';
+          if (!cuesOn() || modeRef.current !== 'free') return 'ignored';
+          if (Date.now() - tickAt < 300) return 'ignored';
+          tickAt = Date.now();
+          diagEvent('voice', 'cue: your turn was sent — one tick');
+          playTick();
+        } catch {
+          return 'bad-payload';
+        }
+        return 'ok';
+      });
+      // F1: a reconnect of this room is a cut — told to the agent once the line is back
+      let cutAt = 0;
+      room.on(RoomEvent.Reconnecting, () => {
+        if (!cutAt) cutAt = Date.now();
+        lineCueRef.current?.lost(); // E2
+      });
+      room.on(RoomEvent.Reconnected, () => {
+        const ms = cutAt ? Date.now() - cutAt : 0;
+        cutAt = 0;
+        lineCueRef.current?.back(); // E2
+        if (ms > 0 && modeRef.current === 'free') void tellLineBack(room, ms, 'reconnected');
+      });
       // duplex 12-17 (R7): the agent tells the phone each time the owner's turn opens or closes
       room.localParticipant.registerRpcMethod('turn_state', async (data) => {
         try {
@@ -2059,7 +2220,7 @@ export default function SessionView({
       // voice commands (owner 11-13): "stop" / "faster" / "slower" said over a reply — the agent
       // recognizes the whole utterance and the deck does what its buttons do (never a message)
       room.localParticipant.registerRpcMethod('voice_command', async (data) => {
-        let o: { cmd?: unknown } | null = null;
+        let o: { cmd?: unknown; lang?: unknown } | null = null;
         try {
           o = JSON.parse(data.payload);
         } catch {
@@ -2067,6 +2228,11 @@ export default function SessionView({
         }
         const cmd = typeof o?.cmd === 'string' ? o.cmd : '';
         diagEvent('voice', `voice command: ${cmd}`);
+        // F1: the line cut the end of what the owner said — the agent dropped it and asks once
+        if (cmd === 'lost_end') {
+          lostEndRef.current(o?.lang === 'fr' ? 'fr' : 'en');
+          return 'ok';
+        }
         // "switch to thor" (C1, lib/root-switch.ts): answered at once (the agent waits for the
         // answer), acted on right after — the jump leaves this room
         if (cmd === 'switch' || cmd === 'switch_dropped') {
@@ -2588,6 +2754,48 @@ export default function SessionView({
   // stretch yet on this page → the newest only, as before (an old backlog is never read out)
   const speakFloorRef = useRef(0);
   const freeSpokeMsgRef = useRef(0); // time of the message we auto-started
+  // EARLY-START SPEECH (12-23, lib/early-speech.ts): the agent forwards each completed sentence of the turn
+  // it posted (reply_early); the first is said while the rest is still being written, and when the run is
+  // over only what was not said follows. `earlyRef.current.busy()` = the reply is still being said or awaited:
+  // the mic is not handed back. EARLY_SPEECH off (the app: localStorage oz-early-speech=0; the agent: its env)
+  // = today's behaviour verbatim.
+  const [earlyTick, setEarlyTick] = useState(0);
+  const earlyNoneSinceRef = useRef(0); // since when the newest reply does not read as this early reply's
+  const earlyPortRef = useRef<{
+    speak: (u: { text: string; cues?: import('@/lib/feel-plan').Cue[] }) => boolean;
+    prefetch: (u: { text: string; cues?: import('@/lib/feel-plan').Cue[] }) => void;
+  }>({ speak: () => false, prefetch: () => {} });
+  const earlyRef = useRef<EarlyReply | null>(null);
+  if (!earlyRef.current) {
+    earlyRef.current = new EarlyReply({
+      speak: (u) => earlyPortRef.current.speak(u),
+      prefetch: (u) => earlyPortRef.current.prefetch(u),
+      idle: () => getSpeech().phase === 'idle',
+      changed: () => setEarlyTick((t) => t + 1),
+      log: (m) => diagEvent('voice', m),
+    });
+  }
+  earlyEchoRef.current = () => (earlyRef.current?.busy() ? earlyRef.current.echoText() : '');
+  earlyPortRef.current = {
+    speak: (u) => {
+      // the once-only guards see this reply as spoken from its first sentence (the message itself is
+      // bound when the run ends): the on-open auto-play and "catch up" never say it again
+      if (!freeSpokeMsgRef.current) freeSpokeMsgRef.current = Date.now();
+      const ok = startSpeech(u.text, slug, {
+        hold: turnOpenRef.current,
+        gated: true,
+        ...(u.cues ? { shaped: { cues: u.cues } } : {}),
+      });
+      if (ok && turnOpenRef.current) diagEvent('voice', 'a reply is due while your turn is open — synthesized, held');
+      return ok;
+    },
+    prefetch: (u) => prefetchSpeech(u.text, slug, { shaped: !!u.cues }),
+  };
+  useEffect(() => onSpeechEnd((natural) => earlyRef.current?.deckEnded(natural)), []);
+  useEffect(() => {
+    const ev = earlyRef.current;
+    return () => ev?.cancel('left the page');
+  }, []);
   const freeSpokeRef = useRef(false); // real playback happened (phase=playing)
   const runIdleRef = useRef(false); // session.idle nudge seen — run fully over
   const escapedRef = useRef(false); // dead-stream escape fired this cycle
@@ -2608,6 +2816,44 @@ export default function SessionView({
   const sayRef = useRef<{ text: string; time: number; autoReply?: boolean } | null>(null);
   const [backlogTick, setBacklogTick] = useState(0);
   const turnRpcRef = useRef<(open: boolean, seq: number) => void>(() => {});
+  const earlyRpcRef = useRef<(turn: string, seq: number, text: string, done: boolean) => boolean>(() => false);
+  earlyRpcRef.current = (turn, seq, text, done) => {
+    // only while a hands-free turn is being answered (after "over", the cycle is processing)
+    if (modeRef.current !== 'free' || freeCycleRef.current !== 'processing') {
+      if (seq === 1) diagEvent('voice', `early speech: ignored (${modeRef.current}/${freeCycleRef.current})`);
+      return false;
+    }
+    try {
+      if (localStorage.getItem('oz-early-speech') === '0') return false;
+    } catch {
+      /* private mode: the default (on) */
+    }
+    // replies that finished and wait to be said come first (oldest first, as ever): a newer reply never
+    // starts ahead of them — it waits for its full text and takes its place in the line (the tap-while-a-run-
+    // is-going case: the first turn's reply is in the transcript when the second turn's first sentence comes)
+    if (!earlyRef.current!.active() || earlyRef.current!.complete()) {
+      const waiting = planBacklog(speakMsgs, Math.max(lastHeard(slug), speakFloorRef.current)).say;
+      if (waiting.length) {
+        if (seq === 1) diagEvent('voice', `early speech: ${waiting.length} finished repl${waiting.length === 1 ? 'y waits' : 'ies wait'} to be said first — turn ${turn} waits for its full text`);
+        return false;
+      }
+    }
+    // an older turn of the owner's is still unanswered (its run goes on behind this one): its reply lands later
+    // and must not be spoken after this one — this turn waits for its full text, the line keeps its order
+    if (!earlyRef.current!.active()) {
+      const floor = Math.max(lastHeard(slug), speakFloorRef.current);
+      const asked = speakMsgs.filter((m) => m.role === 'user' && m.time > floor && !isOnboardPrompt(m.text)).length;
+      const answered = speakMsgs.filter((m) => m.role === 'assistant' && m.time > floor && !!m.text.trim()).length;
+      if (asked - answered > 1) {
+        if (seq === 1) diagEvent('voice', `early speech: an older turn is still unanswered — turn ${turn} waits for its full text`);
+        return false;
+      }
+    }
+    const ok = earlyRef.current!.feed(turn, seq, text, done);
+    if (!ok) diagEvent('voice', `early speech: turn ${turn} waits for the full reply (another early reply is still being said)`);
+    else if (seq === 1) diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
+    return ok;
+  };
   /** the agent says whether the owner's turn is open (words since the last "over", or speaking);
    *  no agent / no answer = closed, a reply is never held hostage */
   async function askTurnOpen(): Promise<boolean> {
@@ -2697,6 +2943,7 @@ export default function SessionView({
   // (it is in the transcript, the listen chip plays it), a pause under his words is forgotten
   useEffect(() => {
     if (mode === 'free') return;
+    earlyRef.current?.cancel('left hands-free');
     talkPausedRef.current = false;
     if (getSpeech().held) {
       diagEvent('voice', 'left hands-free — the held reply is dropped');
@@ -2741,7 +2988,13 @@ export default function SessionView({
     if (escapeTimerRef.current) clearTimeout(escapeTimerRef.current);
     escapeTimerRef.current = setTimeout(() => {
       escapeTimerRef.current = null;
-      if (freeCycleRef.current !== 'processing' || freeSpokeMsgRef.current) return;
+      // an early reply that is waiting for its run to end is "spoken" too — but a run-events stream that is
+      // dead for 35 s ends it (the deck still playing a unit keeps it: asked again once it is idle)
+      const ev = earlyRef.current;
+      const earlyWait = !!ev && ev.active() && !ev.finished;
+      if (earlyWait && getSpeech().phase !== 'idle') return armFreeEscape(15_000, why);
+      if (freeCycleRef.current !== 'processing' || (freeSpokeMsgRef.current && !earlyWait)) return;
+      if (earlyWait) ev!.cancel('the run-events stream is dead');
       diagEvent('voice', `hands-free: ${why} — mic back unspeaked`);
       escapedRef.current = true;
       freeMicGiveBack();
@@ -2756,7 +3009,12 @@ export default function SessionView({
       } else {
         freeWaitSinceRef.current = Date.now();
         speakFloorRef.current = Date.now() - 20_000;
-        freeSpokeMsgRef.current = 0;
+        // a new turn: an early reply of the last one that is still being said runs on (its next turn waits
+        // for it, as one reply at a time always did); one still waiting for its run to end is over
+        const ev = earlyRef.current;
+        if (ev?.active() && !ev.finished) ev.cancel('a new turn was sent');
+        if (ev && !ev.busy()) ev.reset();
+        freeSpokeMsgRef.current = ev?.busy() ? freeSpokeMsgRef.current : 0;
         freeSpokeRef.current = false;
         runIdleRef.current = false;
         escapedRef.current = false;
@@ -2778,6 +3036,47 @@ export default function SessionView({
     // step lands 10-20s later (req 09-28: audio restarted from the start).
     // Speak only once the run is fully over (session.idle nudge).
     if (!runIdleRef.current) return;
+    // EARLY-START SPEECH: this reply began speaking sentence by sentence while it was written. The run is
+    // over: the rest of the finished reply follows, and the guards below never see it again.
+    const early = earlyRef.current!;
+    if (early.active()) {
+      const la = lastAssistant;
+      if (early.finished && la && early.boundTime !== la.time) {
+        // a newer reply than the early one: it waits for the early one to be said, then goes the normal way
+        if (early.busy()) return;
+        early.reset();
+      } else {
+        if (!la || la.done === false || early.finished) return;
+        // the finished reply of THIS turn: created after the owner's turn and after "over" (a poll that has
+        // not caught up yet still shows the last turn's — that one is never matched against these sentences)
+        const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+        if ((lastUser && la.time <= lastUser.time) || la.time < speakFloorRef.current) return;
+        // …and it must read as the continuation of what was said. One that does not is most likely the last
+        // turn's reply while this turn's has not been polled yet: wait for the real one (a few seconds),
+        // and only then take it whole — a reply that was never matched is said in full, never dropped
+        if (early.peek(la.text) === 'none') {
+          if (!earlyNoneSinceRef.current) earlyNoneSinceRef.current = Date.now();
+          if (Date.now() - earlyNoneSinceRef.current < 8_000) {
+            window.setTimeout(() => setEarlyTick((t) => t + 1), 1_500);
+            return;
+          }
+        }
+        earlyNoneSinceRef.current = 0;
+        early.finish(la.text, la.time);
+        // a reply that finished BEFORE this one but was not in the transcript when its first sentence came (a
+        // second run queued right behind the first): it is not lost — it waits for "catch up", counted aloud
+        const older = planBacklog(speakMsgs, Math.max(lastHeard(slug), speakFloorRef.current)).say.filter((m) => m.time < la.time);
+        if (older.length) {
+          diagEvent('voice', `early speech: ${older.length} older repl${older.length === 1 ? 'y' : 'ies'} landed behind this one — kept for "catch up"`);
+          noteSkipped(older);
+        }
+        freeSpokeMsgRef.current = la.time;
+        markHeard(slug, la.time);
+        openPlayedRef.current = Math.max(openPlayedRef.current, la.time);
+        sayRef.current = null;
+        return;
+      }
+    }
     // the OLDEST unheard finished reply first (L16, 11-30): replies that landed in one wait are said
     // one after another — the newest alone left the others unspoken.
     // a.time is the message CREATED time: a fast run creates the reply before
@@ -2838,7 +3137,7 @@ export default function SessionView({
     }
     return;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [freeCycle, lastAssistant, slug, idleTick]);
+  }, [freeCycle, lastAssistant, slug, idleTick, earlyTick]);
   useEffect(() => {
     if (freeCycle !== 'processing') return;
     // LIVE store read, not the render snapshot: startSpeech() sets phase to
@@ -2879,12 +3178,14 @@ export default function SessionView({
       }, stuck === 'paused' ? 30_000 : 20_000);
       return () => clearTimeout(t);
     }
+    // an early reply between two of its units, or still waiting for its run to end: not over
+    if (earlyRef.current?.busy()) return;
     if (live.phase !== 'idle' || !freeSpokeMsgRef.current) return;
     // idle after a start attempt: natural end or user stop (freeSpokeRef
     // true), or playback never got going (TTS failure) — either way the
     // cycle is over, the mic goes back
     freeMicGiveBack();
-  }, [freeCycle, speech.phase, speech.held, turnOpen]);
+  }, [freeCycle, speech.phase, speech.held, turnOpen, earlyTick]);
 
   // KEYWORDS, not barge-in (owner 11-13 r2): sound in the mic never touches a
   // playing reply — the agent turns a whole command utterance into
@@ -2965,7 +3266,7 @@ export default function SessionView({
           freeWaitSinceRef.current = 0;
           speakFloorRef.current = openPlayedRef.current;
         }
-        void loadMsgsRef.current(); // pull the completed reply instantly
+        void loadMsgsRef.current({ follow: true }); // pull the completed reply instantly
         runIdleRef.current = true;
         setIdleTick((t) => t + 1);
         // stuck-cycle escape: idle arrived but nothing may speak (reply never
@@ -3032,7 +3333,8 @@ export default function SessionView({
         arrivedBusyRef.current = true;
         void mic(false); // working — no talking into a run you didn't start
         setFreeCycle('processing');
-        diagEvent('voice', 'arrived mid-run — mic paused until it settles');
+        // (hands-free: mic(false) is a no-op — only the owner shuts the mic; the cycle label alone moves)
+        diagEvent('voice', 'arrived mid-run — working, reply speaks when it settles (hands-free mic stays open)');
       }
       return;
     }
@@ -3510,7 +3812,7 @@ export default function SessionView({
     const prevHeight = el?.scrollHeight || 0;
     const next = limit + 120;
     setLimit(next);
-    await loadMsgs(next);
+    await loadMsgs({ follow: true, limit: next });
     // keep the viewport anchored to the same content after prepending
     requestAnimationFrame(() => {
       const s = scrollRef.current;
@@ -3532,7 +3834,7 @@ export default function SessionView({
     } finally {
       setBusy(false);
       runStreakRef.current = 0;
-      await loadMsgs();
+      await loadMsgs({ follow: true });
     }
   }
 
@@ -3843,6 +4145,18 @@ export default function SessionView({
     if (mode === 'free' && voiceState === 'ready') void rootsTree(60_000);
   }, [mode, voiceState]);
 
+  /** The chips change: the list, the view, and what the draft keeps (only REFs: a chip still
+   *  uploading is written when its REF lands) */
+  function putChips(next: Attach[]) {
+    attachmentsRef.current = next;
+    setAttachments(next);
+    try {
+      saveDraftFiles(localStorage, chipsSlugRef.current, next);
+    } catch {
+      /* private mode */
+    }
+  }
+
   /** Picked (or pasted) files: each goes to the brain at once, in pieces; the chip breathes
    *  until the brain has all of it. A file the brain refuses (over the limit) is dropped with
    *  the brain's own words. */
@@ -3854,12 +4168,13 @@ export default function SessionView({
     if (all.length > room) setError(`at most ${FILES_PER_MESSAGE} files in one message`);
     const take = all.slice(0, Math.max(0, room));
     pendingAttachRef.current = [...pendingAttachRef.current, ...take];
+    const at = chipsSlugRef.current; // the session they were added in
     // one after the other: a paste made while the last one is still being resized must not
     // pass it, or the chips would no longer match the [image N] markers in the draft
     const run = addChainRef.current.then(async () => {
       for (const f of take) {
         try {
-          await addOne(f);
+          await addOne(f, at);
         } finally {
           pendingAttachRef.current = pendingAttachRef.current.filter((x) => x !== f);
         }
@@ -3869,7 +4184,7 @@ export default function SessionView({
     await run;
   }
 
-  async function addOne(f: File) {
+  async function addOne(f: File, at: string) {
     let blob: Blob = f;
     let name = f.name || 'file';
     let mime = f.type || 'application/octet-stream';
@@ -3881,11 +4196,11 @@ export default function SessionView({
         name = name.replace(/\.[^.]*$/, '') + '.jpg';
       }
     }
+    if (chipsSlugRef.current !== at) return; // left that session while it was resized
     const key = ++attachKeyRef.current;
     const preview = isImageMime(mime) ? URL.createObjectURL(blob) : undefined;
     pendingAttachRef.current = pendingAttachRef.current.filter((x) => x !== f); // in the list now
-    attachmentsRef.current = [...attachmentsRef.current, { key, name, mime, preview, blob }];
-    setAttachments(attachmentsRef.current);
+    putChips([...attachmentsRef.current, { key, name, mime, preview, blob }]);
     startUpload(key);
   }
 
@@ -3943,8 +4258,7 @@ export default function SessionView({
     if (!a?.blob || a.ref) return;
     const { blob, name, mime } = a;
     const mark = (patch: Partial<Attach>) => {
-      attachmentsRef.current = attachmentsRef.current.map((x) => (x.key === key ? { ...x, ...patch } : x));
-      setAttachments(attachmentsRef.current);
+      putChips(attachmentsRef.current.map((x) => (x.key === key ? { ...x, ...patch } : x)));
     };
     mark({ failed: false });
     void uploadFile(blob, name, mime).then((res) => {
@@ -3986,8 +4300,7 @@ export default function SessionView({
         return next;
       });
     }
-    attachmentsRef.current = attachmentsRef.current.filter((a) => a.key !== key);
-    setAttachments(attachmentsRef.current);
+    putChips(attachmentsRef.current.filter((a) => a.key !== key));
   }
 
   function sendText() {
@@ -4012,14 +4325,14 @@ export default function SessionView({
     }
     if (inputRef.current) inputRef.current.style.height = 'auto';
     const sent = attachmentsRef.current;
-    attachmentsRef.current = [];
-    setAttachments([]);
+    putChips([]);
     stickRef.current = true;
     if (first !== 'off') firstSent('type'); // the walk-through's typed turn
     void sendTextAsync(text, sent);
   }
 
   async function sendTextAsync(text: string, sent: Attach[]) {
+    const at = slug; // the session these files go to (a failed send gives them back to it)
     const refs = sent.map((a) => a.ref!);
     const { images, files } = refViews(refs);
     markAsked(slug);
@@ -4059,27 +4372,36 @@ export default function SessionView({
         setErrorDetail({ text, refs: refs });
         setError(d.code === 'session_gone' ? GONE : d.error || `send failed (${r.status})`);
         setInput((prev) => (prev.trim() ? prev : text)); // draft back, no clobber
-        restoreAttachments(sent);
+        restoreAttachments(sent, at);
         setBusy(false);
       } else {
         for (const a of sent) if (a.preview) URL.revokeObjectURL(a.preview);
         if (!willQueue) addEcho(text, images, before, files); // queued sends come back via the poll
       }
-      await loadMsgs();
+      await loadMsgs({ follow: true });
     } catch {
       setErrorDetail({ text, refs: refs });
       setError('send failed');
       setInput((prev) => (prev.trim() ? prev : text)); // draft back, no clobber
-      restoreAttachments(sent);
+      restoreAttachments(sent, at);
       setBusy(false);
     }
   }
 
   /** a send that failed: its files back in the composer (they are with the brain already) */
-  function restoreAttachments(sent: Attach[]) {
-    if (!sent.length || attachmentsRef.current.length) return;
-    attachmentsRef.current = sent;
-    setAttachments(sent);
+  function restoreAttachments(sent: Attach[], at: string) {
+    if (!sent.length) return;
+    if (chipsSlugRef.current !== at) {
+      // left the session meanwhile: its draft keeps them, they come back when it opens again
+      try {
+        if (!loadDraftFiles(localStorage, at).length) saveDraftFiles(localStorage, at, sent);
+      } catch {
+        /* private mode */
+      }
+      return;
+    }
+    if (attachmentsRef.current.length) return;
+    putChips(sent);
   }
 
   /** The voice toggle (req 09-30): a TAP on the composer mic. Enters
@@ -4339,6 +4661,7 @@ export default function SessionView({
     (seekFrac ?? Math.min(1, speech.positionSec / Math.max(speech.totalEstSec, 0.5))) * 100;
   // the not-yet-synthesized tail of the reply, striped on the seek track
   const readyPos = Math.min(100, (speech.receivedSec / Math.max(speech.totalEstSec, 0.5)) * 100);
+  // one key of the header row, by its id in the default layout (lib/skin/header-default.ts)
 
   // slice H: the keys this page can draw, by id — what each does is what it always did; where each sits is the header layout's (lib/skin/header-layout.ts).
   // A key missing here does not apply on this page (`sessions` off MAIN, `artifacts` with no files link) and is skipped, never deleted from storage.
@@ -4352,7 +4675,11 @@ export default function SessionView({
       ? { artifacts: () => <ArtifactsKey href={artifactsHref} unseen={unseenArts} /> }
       : {}),
     ...(hk.sessions
-      ? { sessions: () => <SessionsKey needs={asksN} where="header" href={listHref} /> }
+      ? {
+          sessions: () => (
+            <SessionsKey needs={asksN} where="header" href={listHref} fromMain={skinMain} />
+          ),
+        }
       : {}),
     requests: () => (
       <Link href="/requests" aria-label="requests" className="oz-k sm" data-testid="requests-key">
@@ -4394,16 +4721,7 @@ export default function SessionView({
       </button>
     ),
     search: (where, close) => (
-      <button
-        type="button"
-        aria-label="search transcript"
-        aria-pressed={searchOpen}
-        data-testid="search-key"
-        className={`oz-k sm ${searchOpen ? 'on' : ''}`}
-        onClick={act(where, close, () => setSearchOpen((o) => !o))}
-      >
-        <LineIcon name="search" size={15} />
-      </button>
+      <SearchKey open={searchOpen} onToggle={act(where, close, () => setSearchOpen((o) => !o))} />
     ),
   };
 
@@ -4428,8 +4746,9 @@ export default function SessionView({
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
       {newHead ? (
-        /* rev 2.7 (addendum 15): [roots] title … [artifacts] [sessions] [⋮] — no back key anywhere (rev 2.8, owner 12-23: back is the phone's); a
-           session has no sessions key (the list is one phone-back away); the four session keys live behind ⋮ */
+        /* addendum 22 C1 (owner 12-25): [roots] title … [artifacts] [search] [sessions] [⋮] on MAIN and every session page — no back key
+           anywhere (rev 2.8, owner 12-23: back is the phone's); log and context live behind ⋮. Slice H: that is the default
+           (HEADER_DEFAULT); a long press lets the owner arrange the keys (components/app/head-edit.tsx) */
         <HeadRows
           kind="session"
           keys={headKeyDraws}
@@ -4444,7 +4763,7 @@ export default function SessionView({
                 href={nameHref}
                 aria-label="session settings"
                 data-testid="session-name-link"
-                className="hover:opacity-80"
+                className={`hover:opacity-80 ${rootName ? 'uppercase' : ''}`}
               >
                 {headName}
               </Link>
@@ -4458,7 +4777,16 @@ export default function SessionView({
           mid={
             <>
               {worn && skinMain && skinSnap?.kbd && (
-                <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
+                <SkinFigure
+                  worn={worn}
+                  snap={skinSnap}
+                  size={36}
+                  style={{
+                    marginInline: 4,
+                    width: 'var(--oz-head-face, 36px)',
+                    height: 'var(--oz-head-face, 36px)',
+                  }}
+                />
               )}
               {voiceTest && (
                 <button
@@ -4613,6 +4941,7 @@ export default function SessionView({
                 </span>
               )}
             </span>
+            <ModelTag row={me} />
             {card.needs?.trim() && (
               <span>
                 <i className="oz-asks">asks:</i> {card.needs.trim()}

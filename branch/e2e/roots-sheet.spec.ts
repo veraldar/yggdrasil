@@ -208,6 +208,8 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
   });
 
   await test.step("tap lab's MAIN bar → opens its proxy wearing lab's terminus theme", async () => {
+    // the way back was a full page load (settings was opened by its address): the bar is off until the page has heard from lab
+    await expect(page.getByTestId('root-main').getByRole('button')).toBeEnabled({ timeout: 15_000 });
     await page.getByTestId('root-main').tap();
     await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
     const id = new URL(page.url()).searchParams.get('id');

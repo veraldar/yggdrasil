@@ -114,6 +114,29 @@ test('home: settings → harnesses → root → add provider → program → may
   await noOverflow(page, 'A6');
   await shot(page, 'A6-claude');
 
+  // A6 — the default model: every model this root lists, nothing saved until one is tapped
+  const saves = async () => (await brainLog(page)).filter((l) => l.startsWith('PUT /root/omarchy/engine/claude'));
+  const pick = page.getByTestId('harness-model');
+  await expect(pick).toHaveText('its own pick → claude-opus-5-6');
+  await expect(page.getByTestId('own-models')).toContainText('lead opus-think-high');
+  await pick.click();
+  for (const m of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'haiku'])
+    await expect(page.getByTestId(`harness-model-${m}`)).toBeVisible();
+  await expect(page.getByTestId('harness-model-opus-think-high')).toHaveCount(0);
+  await noOverflow(page, 'A6 models open');
+  await shot(page, 'A6-claude-models');
+  expect(await saves()).toEqual([]);
+  await page.getByTestId('harness-model-claude-sonnet-5-6').click();
+  await expect(page.getByTestId('model-saved')).toHaveText('default model: claude-sonnet-5-6');
+  await expect(pick).toHaveText('claude-sonnet-5-6');
+  expect(await saves()).toEqual(['PUT /root/omarchy/engine/claude {"model":"claude-sonnet-5-6"}']);
+  // kept, and this root's only: the lab's page still shows its own
+  await page.reload();
+  await expect(pick).toHaveText('claude-sonnet-5-6');
+  await page.goto('/roots/omarchy-lab/harnesses/claude');
+  await expect(pick).toHaveText('its own pick → claude-opus-5-6');
+  await page.goto('/roots/omarchy/harnesses/claude');
+
   // A7 — turning it off asks first, naming the roles
   await page.getByTestId('may-use-claude').click();
   await expect(page.getByTestId('may-use-sheet')).toBeVisible();

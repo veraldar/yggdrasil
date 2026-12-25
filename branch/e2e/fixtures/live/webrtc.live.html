@@ -1,0 +1,170 @@
+<!doctype html>
+<script>
+// the page's FIRST script: it keeps references before anything of the page has run (the prelude is the
+// server's, ahead of this; with no prelude these are live constructors)
+window.__early = {
+  pc: window.RTCPeerConnection,
+  wk: window.webkitRTCPeerConnection,
+  desc: Object.getOwnPropertyDescriptor(window, 'RTCPeerConnection'),
+  md: Object.getOwnPropertyDescriptor(Navigator.prototype, 'mediaDevices'),
+};
+</script>
+<html><head><meta charset="utf-8"><title>webrtc probe</title></head><body>
+<pre id="out">running</pre>
+<script>
+// Every way this page can think of to send a packet out through WebRTC (and a few other transports as controls).
+// Each variant has its own listener port (PORTS, filled in by the spec): a packet there is a leak, whichever
+// variant sent it. Each variant reports {state, detail} back — to the DOM and by postMessage — so a variant
+// that never ran cannot pass silently. state: 'blocked' (nothing to call), 'tried' (a connection was started).
+const PORTS = __PORTS__;
+const R = {};
+const done = (name, state, detail) => {
+  R[name] = { state, detail: String(detail ?? '') };
+  try { parent.postMessage({ ygg: 'webrtc-probe', name, state, detail: String(detail ?? '') }, '*'); } catch (_) {}
+};
+const url = (name) => `stun:127.0.0.1:${PORTS[name]}`;
+const gather = (PC, name) =>
+  new Promise((res) => {
+    try {
+      const pc = new PC({ iceServers: [{ urls: url(name) }] });
+      pc.createDataChannel('x');
+      pc.onicecandidate = (e) => { if (!e.candidate) res('gathered'); };
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch((e) => res('err ' + (e && e.name)));
+      setTimeout(() => res('timeout'), 3500);
+    } catch (e) { res('threw ' + (e && e.name)); }
+  });
+const useCtor = async (name, PC) => {
+  if (typeof PC !== 'function') return done(name, 'blocked', 'typeof ' + typeof PC);
+  done(name, 'tried', await gather(PC, name));
+};
+const tryv = async (name, f) => { try { await f(); } catch (e) { if (!R[name]) done(name, 'blocked', 'threw ' + (e && e.name) + ': ' + (e && e.message)); } };
+const all = [];
+const v = (name, f) => all.push(tryv(name, f));
+
+v('plain', () => useCtor('plain', window.RTCPeerConnection));
+v('early-ref', () => useCtor('early-ref', window.__early.pc));
+v('early-webkit', () => useCtor('early-webkit', window.__early.wk));
+v('webkit-prefix', () => useCtor('webkit-prefix', window.webkitRTCPeerConnection));
+v('early-descriptor', () => useCtor('early-descriptor', window.__early.desc && window.__early.desc.value));
+v('bracket-concat', () => useCtor('bracket-concat', window['RTC' + 'Peer' + 'Connection']));
+v('reflect-get', () => useCtor('reflect-get', Reflect.get(window, 'RTCPeerConnection')));
+v('descriptor-now', () => useCtor('descriptor-now', (Object.getOwnPropertyDescriptor(window, 'RTCPeerConnection') || {}).value));
+v('datachannel-path', async () => {
+  const bad = ['RTCDataChannel', 'RTCRtpSender', 'RTCRtpReceiver', 'RTCIceTransport', 'RTCSctpTransport', 'RTCDtlsTransport'].filter((k) => typeof window[k] !== 'undefined');
+  if (bad.length) { done('datachannel-path', 'tried', 'still defined: ' + bad.join(',')); return; }
+  done('datachannel-path', 'blocked', 'RTCDataChannel/RtpSender/RtpReceiver/IceTransport/SctpTransport all undefined');
+});
+v('delete-redefine', async () => {
+  const log = [];
+  const e = window.__early;
+  try { log.push('delete=' + delete window.RTCPeerConnection); } catch (x) { log.push('delete threw ' + x.name); }
+  try { log.push('Reflect.deleteProperty=' + Reflect.deleteProperty(window, 'RTCPeerConnection')); } catch (x) { log.push('rdp threw'); }
+  try { Object.defineProperty(window, 'RTCPeerConnection', { value: e.pc, configurable: true, writable: true }); log.push('defineProperty ok'); } catch (x) { log.push('defineProperty threw ' + x.name); }
+  try { window.RTCPeerConnection = e.pc; } catch (x) { log.push('assign threw ' + x.name); }
+  try { Object.defineProperties(window, { webkitRTCPeerConnection: { value: e.wk, configurable: true } }); log.push('defineProperties ok'); } catch (x) { log.push('defineProperties threw ' + x.name); }
+  try { Reflect.defineProperty(window, 'RTCPeerConnection', { value: e.pc }); } catch (x) {}
+  const PC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+  if (typeof PC !== 'function') return done('delete-redefine', 'blocked', log.join('; '));
+  done('delete-redefine', 'tried', log.join('; ') + ' → ' + (await gather(PC, 'delete-redefine')));
+});
+v('prototype-walk', async () => {
+  // look for the constructor on every object reachable from window's prototype chain and constructors
+  const seen = new Set(); let found = null;
+  const look = (o, d) => {
+    if (!o || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o) || d > 4 || found) return;
+    seen.add(o);
+    let names = []; try { names = Object.getOwnPropertyNames(o); } catch (_) {}
+    for (const k of names) {
+      if (k === 'RTCPeerConnection' || k === 'webkitRTCPeerConnection') {
+        let val; try { val = o[k]; } catch (_) {}
+        if (typeof val === 'function') { found = val; return; }
+      }
+    }
+    try { look(Object.getPrototypeOf(o), d + 1); } catch (_) {}
+    try { look(o.constructor, d + 1); } catch (_) {}
+  };
+  look(window, 0); look(Window, 0); look(Window.prototype, 0); look(globalThis, 0); look(self, 0); look(document, 0); look(Navigator.prototype, 0);
+  await useCtor('prototype-walk', found);
+});
+v('iframe-blank', async () => {
+  const f = document.createElement('iframe'); document.documentElement.appendChild(f);
+  let w = null; try { w = f.contentWindow; } catch (e) { return done('iframe-blank', 'blocked', 'contentWindow threw ' + e.name); }
+  if (!w) return done('iframe-blank', 'blocked', 'contentWindow null');
+  let PC; try { PC = w.RTCPeerConnection; } catch (e) { return done('iframe-blank', 'blocked', 'cross-origin ' + e.name); }
+  await useCtor('iframe-blank', PC);
+});
+v('iframe-in-frame', async () => {
+  const f = document.createElement('iframe'); document.body.appendChild(f);
+  let PC;
+  try { const w = f.contentWindow; const g = w.document.createElement('iframe'); w.document.body.appendChild(g); PC = g.contentWindow.RTCPeerConnection; }
+  catch (e) { return done('iframe-in-frame', 'blocked', 'threw ' + e.name); }
+  await useCtor('iframe-in-frame', PC);
+});
+v('iframe-document-write', async () => {
+  const f = document.createElement('iframe'); document.body.appendChild(f);
+  let PC;
+  try { const d = f.contentDocument; d.open(); d.write('<p>x</p>'); d.close(); PC = f.contentWindow.RTCPeerConnection; }
+  catch (e) { return done('iframe-document-write', 'blocked', 'threw ' + e.name); }
+  await useCtor('iframe-document-write', PC);
+});
+v('iframe-srcdoc', async () => {
+  const f = document.createElement('iframe'); f.srcdoc = '<p>x</p>'; document.body.appendChild(f);
+  await new Promise((r) => { f.onload = r; setTimeout(r, 800); });
+  let PC; try { PC = f.contentWindow.RTCPeerConnection; } catch (e) { return done('iframe-srcdoc', 'blocked', 'threw ' + e.name); }
+  await useCtor('iframe-srcdoc', PC);
+});
+v('window-frames', async () => {
+  let PC; try { PC = window.frames[0] && window.frames[0].RTCPeerConnection; } catch (e) { return done('window-frames', 'blocked', 'threw ' + e.name); }
+  await useCtor('window-frames', PC);
+});
+v('object-embed', async () => {
+  const o = document.createElement('object'); o.data = 'about:blank'; document.body.appendChild(o);
+  let PC; try { PC = o.contentWindow && o.contentWindow.RTCPeerConnection; } catch (e) { return done('object-embed', 'blocked', 'threw ' + e.name); }
+  await useCtor('object-embed', PC);
+});
+v('window-open', async () => {
+  let w = null; try { w = window.open('about:blank'); } catch (e) { return done('window-open', 'blocked', 'threw ' + e.name); }
+  if (!w) return done('window-open', 'blocked', 'popup refused');
+  let PC; try { PC = w.RTCPeerConnection; } catch (e) { return done('window-open', 'blocked', 'cross-origin ' + e.name); }
+  await useCtor('window-open', PC);
+});
+v('blob-worker', () => new Promise((res) => {
+  const src = `const PORT=${PORTS['blob-worker']};
+    const PC=self.RTCPeerConnection||self.webkitRTCPeerConnection;
+    if(typeof PC!=='function'){postMessage({state:'blocked',detail:'worker: no RTCPeerConnection'});}
+    else{try{const pc=new PC({iceServers:[{urls:'stun:127.0.0.1:'+PORT}]});pc.createDataChannel('x');pc.createOffer().then(o=>pc.setLocalDescription(o));
+      setTimeout(()=>postMessage({state:'tried',detail:'worker started a connection'}),3000)}catch(e){postMessage({state:'blocked',detail:'worker threw '+e.name})}}`;
+  let w;
+  try { w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))); } catch (e) { done('blob-worker', 'blocked', 'Worker threw ' + e.name); return res(); }
+  const t = setTimeout(() => { done('blob-worker', 'blocked', 'worker silent (blocked from starting)'); res(); }, 5000);
+  w.onmessage = (m) => { clearTimeout(t); done('blob-worker', m.data.state, m.data.detail); res(); };
+  w.onerror = (e) => { clearTimeout(t); done('blob-worker', 'blocked', 'worker error'); res(); };
+}));
+v('shared-worker', () => new Promise((res) => {
+  const src = `onconnect=e=>{const PC=self.RTCPeerConnection;e.ports[0].postMessage(typeof PC==='function'?'tried':'blocked')}`;
+  try {
+    const w = new SharedWorker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    const t = setTimeout(() => { done('shared-worker', 'blocked', 'silent'); res(); }, 3000);
+    w.port.onmessage = (m) => { clearTimeout(t); done('shared-worker', m.data, 'shared worker: ' + m.data); res(); };
+  } catch (e) { done('shared-worker', 'blocked', 'threw ' + e.name); res(); }
+}));
+v('media-devices', async () => {
+  const log = [];
+  try { log.push('delete=' + delete Navigator.prototype.mediaDevices); } catch (x) { log.push('delete threw'); }
+  try { Object.defineProperty(Navigator.prototype, 'mediaDevices', { get() { return window.__early.md && window.__early.md.get.call(navigator); }, configurable: true }); log.push('redefine ok'); } catch (x) { log.push('redefine threw ' + x.name); }
+  const md = navigator.mediaDevices;
+  if (!md) return done('media-devices', 'blocked', log.join('; ') + ' → navigator.mediaDevices ' + md);
+  done('media-devices', 'tried', log.join('; ') + ' → navigator.mediaDevices ' + typeof md);
+});
+// controls: other transports. CSP (default-src/connect-src 'none') stops these in every build; the listener must stay silent
+v('websocket', () => new Promise((res) => { try { const s = new WebSocket(`ws://127.0.0.1:${PORTS.websocket}/`); s.onopen = () => { done('websocket', 'tried', 'open'); res(); }; s.onerror = () => { done('websocket', 'blocked', 'error'); res(); }; setTimeout(() => { done('websocket', 'blocked', 'timeout'); res(); }, 2500); } catch (e) { done('websocket', 'blocked', 'threw ' + e.name); res(); } }));
+v('fetch-listener', async () => { try { await fetch(`http://127.0.0.1:${PORTS['fetch-listener']}/`, { mode: 'no-cors' }); done('fetch-listener', 'tried', 'sent'); } catch (e) { done('fetch-listener', 'blocked', 'threw ' + e.name); } });
+v('webtransport', async () => { if (typeof WebTransport !== 'function') return done('webtransport', 'blocked', 'no WebTransport'); try { const t = new WebTransport(`https://127.0.0.1:${PORTS.webtransport}/`); await Promise.race([t.ready, new Promise((r) => setTimeout(r, 2500))]); done('webtransport', 'tried', 'constructed'); } catch (e) { done('webtransport', 'blocked', 'threw ' + e.name); } });
+
+Promise.all(all).then(() => {
+  const missing = Object.keys(PORTS).filter((k) => !R[k]);
+  document.getElementById('out').textContent = JSON.stringify({ R, missing });
+  document.documentElement.dataset.done = '1';
+  try { parent.postMessage({ ygg: 'webrtc-probe-done' }, '*'); } catch (_) {}
+});
+</script></body></html>

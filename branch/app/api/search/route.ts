@@ -12,9 +12,11 @@
 import { NextResponse } from 'next/server';
 import { ocFetch } from '@/lib/oc';
 import { getSearchResult, loadTranscript, setSearchResult } from '@/lib/oc-transcript';
+import { nameHits } from '@/lib/session-list-pick';
 
 export const dynamic = 'force-dynamic';
 
+/** the newest sessions whose transcripts are searched; older ones match by name (12-24) */
 const MAX_SESSIONS = 50;
 const SNIPPETS = 2;
 // before-context must stay SHORT: result rows are single-line truncated,
@@ -72,6 +74,17 @@ export async function GET(req: Request) {
         }
       })
     );
+    // an older session is found by its name (12-24: the fleet lead, the 135th, was found by
+    // nothing): one hit, no snippet
+    for (const s of nameHits(sessions, q, MAX_SESSIONS)) {
+      found.push({
+        id: s.id,
+        title: s.title || s.id,
+        hits: 1,
+        lastHit: s.time?.updated || 0,
+        snippets: [],
+      });
+    }
     const out = found
       .filter((x): x is NonNullable<(typeof found)[number]> => !!x)
       // "find that session": exact name > name contains the word > text-only

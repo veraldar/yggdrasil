@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   absentLine, harnessState, harnessesFromEngines, normalizeHarnesses, roleWarning, sharesSignIn,
+  defaultModelChoices, normalizeHarnessRow, rolesWithOwnModel,
 } from './harnesses.ts';
 import {
   appliedLine, chainKey, fieldState, makeDefaultBody, missingRoles, normalizeDefaults, resetBody, roleState,
@@ -161,4 +162,24 @@ test('provider form errors and lines', () => {
     providerLine('omarchy', { dialect: 'anthropic', type: 'zai', baseURL: 'https://api.z.ai/api/anthropic', keySource: 'env:ZAI_API_KEY' }),
     'anthropic API · api.z.ai/api/anthropic · key on omarchy'
   );
+});
+
+test('harness page: the models offered as the default, and the roles it does not move', () => {
+  const list = ['claude-opus-5-6', 'claude-sonnet-5-6', 'opus', 'opus-think-high', 'claude-opus-5-6-think-max'];
+  assert.deepEqual(defaultModelChoices('claude', list, 'opus'), ['claude-opus-5-6', 'claude-sonnet-5-6', 'opus']);
+  // a default with a think level (set elsewhere) stays visible; nothing set adds nothing
+  assert.deepEqual(defaultModelChoices('claude', list, 'opus-think-high')[0], 'opus-think-high');
+  assert.deepEqual(defaultModelChoices('claude', list, null), ['claude-opus-5-6', 'claude-sonnet-5-6', 'opus']);
+  assert.deepEqual(defaultModelChoices('claude', [], 'opus'), [], 'no list: free text');
+  assert.deepEqual(defaultModelChoices('opencode', ['default'], null), []);
+  assert.deepEqual(
+    rolesWithOwnModel('claude', [
+      { name: 'lead', harness: 'claude', model: 'opus-think-high' },
+      { name: 'fix', harness: 'claude', model: null },
+      { name: 'junior', harness: null, model: 'glm' },
+    ]),
+    ['lead opus-think-high']
+  );
+  assert.equal(normalizeHarnessRow({ name: 'claude', default_model: 'opus', runs: 'claude-opus-5-6' }).runs, 'claude-opus-5-6');
+  assert.equal(normalizeHarnessRow({ name: 'claude' }).runs, null);
 });

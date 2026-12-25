@@ -6,6 +6,8 @@
  *  (a later `mod:<id>`) is never rendered, never counted, and survives load → edit → save in its place.
  *  A key that does not apply on the page (e.g. `sessions` off MAIN) is skipped at render, not deleted. */
 
+import { HEADER_DEFAULT, LIST_DEFAULT } from './header-default';
+
 export const KEY_IDS = [
   'roots',
   'artifacts',
@@ -40,20 +42,10 @@ export const KEY_LABEL: Record<KeyId, string> = {
   context: 'context',
 };
 
-/** the default layout of each UI set and kind: today's rev 3.x header (every set draws the same keys; only the set's CSS differs) */
-export type UiName = 'plain' | 'soft' | 'edge';
-const DEFAULT_LIST: Layout = {
-  v: 1,
-  row1: ['roots', 'requests', 'artifacts', 'refresh'],
-  row2: [],
-};
-const DEFAULT_SESSION: Layout = {
-  v: 1,
-  row1: ['roots', 'artifacts', 'sessions'],
-  row2: ['log', 'context', 'search'],
-};
-export function defaultLayout(_ui: UiName, kind: HeadKind): Layout {
-  const d = kind === 'list' ? DEFAULT_LIST : DEFAULT_SESSION;
+/** the default layout of a header: the constants the app starts from (every UI set draws the same keys; only the set's CSS differs) */
+export function defaultLayout(kind: HeadKind): Layout {
+  const d: { row1: readonly string[]; row2: readonly string[] } =
+    kind === 'list' ? LIST_DEFAULT : HEADER_DEFAULT;
   return { v: 1, row1: [...d.row1], row2: [...d.row2] };
 }
 

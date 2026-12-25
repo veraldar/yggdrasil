@@ -9,8 +9,16 @@
 //! R1219-12 (08:41, #7732 → #7733): a wake was built while MAIN's reply to the same session's note
 //! was still running, so `direct_message_answered` (finished replies only) said "not told" and
 //! forced the owner a second telling. The door's wake waits for MAIN to go idle.
+//!
+//! 12-25 ("why I had to ask? normaly lead teel you and you tell me no?"): a session's question reached the
+//! owner inside a digest of everything else, was put to him again in reply after reply (the skins lead's six
+//! times in two hours: the wake said "already put to them" and ended "put its question to the user in this
+//! reply"), and got a framing nobody asked for ("yes both, or which one"). So a question goes out ALONE: its
+//! own wake (`next_ask`, `put_back`), its own message, one line in the session's own words (`ask_line`). The
+//! brain writes that line; MAIN only decides whether the question is one to settle itself (`shape_reply`), as
+//! with the trunk alerts (R1223-14): a request in the prompt did not hold on the model MAIN runs on.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 use crate::{AppState, message_text, now_ms};
@@ -25,19 +33,48 @@ fn words(t: &str) -> HashSet<String> {
     t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(String::from).collect()
 }
 
+/// 4+ letter words that say nothing about which question it is (R1222-57: "then", "that", "with"…).
+const GLUE: &[&str] = &[
+    "that", "this", "then", "than", "with", "from", "into", "your", "yours", "they", "them", "their", "there", "here", "what", "which", "when", "where", "will",
+    "would", "should", "could", "shall", "have", "been", "were", "does", "done", "also", "only", "just", "more", "most", "some", "such", "each", "other", "else",
+    "suggest", "owner", "want", "need", "needs", "like", "make", "please",
+];
+
+/// The question sentences of `text`: each piece that ends in `?`, cut at a line break or at a `.`/`!`
+/// that ends a sentence (followed by a space), so "5.5" or "a.env" do not cut one.
+fn questions(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => cur.clear(),
+            '?' => {
+                cur.push(c);
+                out.push(std::mem::take(&mut cur));
+            }
+            '.' | '!' if chars.peek().is_none_or(|n| n.is_whitespace()) => cur.clear(),
+            _ => cur.push(c),
+        }
+    }
+    out
+}
+
 /// Did MAIN's own visible reply put session `e["from"]`'s open question to the owner, before this
 /// report `e` (a session's report that carries a `needs`) came in? Returns when the reply finished.
 ///
-/// A reply counts when it is MAIN's finished answer (not quiet, not internal), asks something (`?`),
-/// the owner has written nothing since it, it is no older than an hour, and it is about that
-/// session: it names the session (title or id), or it quotes enough of the question (3 shared
-/// words), or it answers a turn that carried that session's report or note and shares 2 words.
+/// A reply counts when it is MAIN's finished answer (not quiet, not internal), the owner has written
+/// nothing since it, it is no older than an hour, and it actually PUT that question to the owner: one
+/// of its question sentences (ending `?`) quotes enough of the question (3 shared words), or 2 when
+/// the reply answers a turn that carried that session's report or note. R1222-57: naming the session
+/// (title or id) is not asking its question — #8215 (12-21 07:52) listed "Trunk-ap1 eb079400 deploy"
+/// among its dispatches and asked the owner about thor and the simulator; the fixer's `QUESTION:`
+/// (filed 07:58) was marked "already put to them at 07:52", and MAIN answered it itself.
 pub fn asked_by_main(messages: &[Value], inbox: &[Value], e: &Value) -> Option<u64> {
     let from = e["from"].as_str().filter(|f| !f.is_empty() && *f != "external")?;
     let needs = e["needs"].as_str().filter(|n| !n.is_empty())?;
     let at = e["at"].as_u64().unwrap_or_else(now_ms);
-    let title = e["title"].as_str().unwrap_or_default().to_lowercase();
-    let q = words(needs);
+    let q: HashSet<String> = words(needs).into_iter().filter(|w| !GLUE.contains(&w.as_str())).collect();
     for (i, m) in messages.iter().enumerate().rev() {
         if crate::asks::is_owner_turn(m) {
             return None; // the owner wrote after anything older: it was answered
@@ -54,16 +91,15 @@ pub fn asked_by_main(messages: &[Value], inbox: &[Value], e: &Value) -> Option<u
         if at.saturating_sub(done) > ASKED_WINDOW_MS {
             return None;
         }
-        let low = text.to_lowercase();
-        let shared = words(&text).intersection(&q).count();
-        let names = (!title.is_empty() && low.contains(&title)) || low.contains(&from.to_lowercase());
+        // the words of its questions only: a `?` in one line and the session's name in another is no ask
+        let shared = questions(&text).iter().map(|s| words(s).intersection(&q).count()).max().unwrap_or(0);
         // the turn this reply answered: a wake that carried the session's report, or its direct note
         let asked_of = messages[..i].iter().rev().find(|u| u["info"]["role"] == "user");
         let linked = asked_of.is_some_and(|u| {
             u["info"]["meta"]["from"]["session"] == from
                 || u["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.iter().filter_map(Value::as_str).any(|id| inbox.iter().any(|o| o["id"] == id && o["from"] == from)))
         });
-        if names || shared >= 3 || (linked && shared >= 2) {
+        if shared >= 3 || (linked && shared >= 2) {
             return Some(done);
         }
     }
@@ -74,18 +110,322 @@ pub fn asked_by_main(messages: &[Value], inbox: &[Value], e: &Value) -> Option<u
 /// (`told_before`, `asked_before`) read MAIN's replies, and a reply still running is not yet one. The
 /// wake is put off, not dropped: it is scheduled again, and built once the turn ends (or once its
 /// oldest report has waited `DEFER_MAX_MS`). True = put off.
+///
+/// A wake with a question in it, and any wake while a question's own turn is on its way, also waits while a
+/// turn is only queued: waiting auto turns are folded into one, and the question must have its own.
 pub fn defer_for_running_turn(st: &AppState, door: &str) -> bool {
-    if !st.running.lock().unwrap().contains_key(door) {
+    let running = st.running.lock().unwrap().contains_key(door);
+    if !running && !turn_waits(st, door) {
         return false;
     }
-    let oldest = crate::with_session(st, door, |s| s.inbox.iter().filter(|e| e["delivered"] != true && e["relevance"] != "routine").map(|e| e["at"].as_u64().unwrap_or(0)).min()).flatten();
+    let (oldest, asks) = {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(door) else { return false };
+        let waiting = || s.inbox.iter().filter(|e| e["delivered"] != true && e["relevance"] != "routine");
+        (waiting().map(|e| e["at"].as_u64().unwrap_or(0)).min(), ask_in_flight(&s.messages) || waiting().any(|e| e["needs"].as_str().is_some_and(|n| !n.is_empty())))
+    };
     let Some(oldest) = oldest else { return false };
-    if now_ms().saturating_sub(oldest) > DEFER_MAX_MS {
+    if (!running && !asks) || now_ms().saturating_sub(oldest) > DEFER_MAX_MS {
         return false;
     }
     eprintln!("TREE wake of {door} put off: a turn of it is running (its reply is part of what the wake reads)");
     crate::tree::schedule_wake(st, door, st.config.tree.wake_debounce_ms.clamp(200, 2000));
     true
+}
+
+/// A turn of `door` is queued or running (counted from the moment it was sent).
+pub fn turn_waits(st: &AppState, door: &str) -> bool {
+    st.run_locks.lock().unwrap().get(door).is_some_and(|g| g.busy())
+}
+
+/// The turn that puts a question to the owner has no finished reply yet.
+fn ask_in_flight(messages: &[Value]) -> bool {
+    messages.iter().rev().take(60).any(|m| {
+        m["info"]["meta"]["ask"].is_object()
+            && m["info"]["meta"]["retired"].is_null()
+            && !messages.iter().any(|r| r["info"]["role"] == "assistant" && r["info"]["parentID"] == m["info"]["id"] && r["info"]["time"]["completed"].is_number())
+    })
+}
+
+/// How the one line opens.
+pub const ASK_OPENS: &str = "Waiting on you";
+
+/// How a question's own wake ends, before the line itself.
+pub const ASK_ALONE: &str = "This turn is about that question only. If the user already answered it in this conversation, or it is yours to decide (routing, a fix, a merge, a release), settle it now with session_send — the user's answer goes as their own quoted words — and say so in one sentence. Otherwise reply with exactly this line and nothing else: no other news, no other question, no choices of your own:";
+
+/// The same when MAIN already answered it without the owner: it is theirs, only the line is left.
+pub const ASK_STILL_THEIRS: &str = "This turn is about that question only, and it is the user's to answer: reply with exactly this line and nothing else — no other news, no other question, no choices of your own:";
+
+/// The questions a report asks, whole (`ask`, set when it is filed); an older or another root's report has only
+/// its body or its cut `needs`.
+fn ask_words(e: &Value) -> Vec<String> {
+    let stored: Vec<String> = e["ask"].as_array().into_iter().flatten().filter_map(|q| q.as_str().map(String::from)).collect();
+    if !stored.is_empty() {
+        return stored;
+    }
+    let needs = e["needs"].as_str().unwrap_or_default();
+    let body = e["body"].as_str().unwrap_or_default();
+    if crate::asks::question_in(body).is_some_and(|q| crate::tree::one_line(q, 300) == needs) {
+        return crate::asks::questions_of(body);
+    }
+    needs.split("QUESTION:").map(|q| q.trim_matches(|c: char| c.is_whitespace() || c == '*').to_string()).filter(|q| !q.is_empty()).collect()
+}
+
+/// The one line the owner reads: who waits, the question and its suggestion in the session's words. `asks` =
+/// the same question, from one session or several.
+pub fn ask_line(asks: &[Value]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for e in asks {
+        let t = e["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("a session").to_string();
+        if !names.contains(&t) {
+            names.push(t);
+        }
+    }
+    let names = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.join(""),
+    };
+    let q = asks.first().map(ask_words).unwrap_or_default();
+    let words = if q.len() > 1 { q.iter().enumerate().map(|(i, q)| format!("{}) {q}", i + 1)).collect::<Vec<_>>().join(" ") } else { q.join("") };
+    format!("{ASK_OPENS} — **{names}**: {words}")
+}
+
+/// Words that carry no part of what is asked, for `same_ask`.
+const SMALL: &[&str] = &["the", "a", "an", "to", "of", "is", "are", "it", "its", "in", "on", "at", "as", "we", "i", "may", "can", "do", "so", "and", "be", "for", "you", "your", "my", "our"];
+
+/// What a question asks, as its set of words (the sentences that end in "?", else all of it).
+fn asked_words(q: &str) -> HashSet<String> {
+    let sentences = questions(q);
+    let text = if sentences.is_empty() { q.to_string() } else { sentences.join(" ") };
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !SMALL.contains(w)).map(String::from).collect()
+}
+
+/// The first words after "suggest" / "recommend": "yes", "no", "vp9".
+fn suggested(q: &str) -> Option<String> {
+    let low = q.to_lowercase();
+    let at = ["suggest", "recommend"].iter().filter_map(|w| low.find(w).map(|i| i + w.len())).min()?;
+    low[at..].split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty() && !matches!(*w, "ed" | "ion" | "is" | "the" | "a")).map(String::from)
+}
+
+/// Do two SESSIONS ask the owner the same thing? Stricter than `same_question` (one session's own re-wording):
+/// his one yes would count for both, and "deploy the trunk?" / "deploy the brain?" are 75 % alike. The same
+/// words in any order, and no opposite suggestion.
+pub fn same_ask(a: &str, b: &str) -> bool {
+    let (wa, wb) = (asked_words(a), asked_words(b));
+    wa.len() >= 3 && wa == wb && suggested(a).zip(suggested(b)).is_none_or(|(x, y)| x == y)
+}
+
+/// Does the question say what it is about, without the session that asked it? "Do you approve this design?"
+/// from a second session is about another design: only a question that points at nothing, or links it, was
+/// already put by the first.
+pub fn stands_alone(q: &str) -> bool {
+    let asked = questions(q).join(" ");
+    let q = if asked.is_empty() { q } else { &asked };
+    q.contains("/api/artifact/") || !q.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "this" | "that" | "these" | "those" | "it"))
+}
+
+/// The question the next wake is about: the oldest report with one the owner was not given (`is_new_ask`), and
+/// every other report in `events` that asks the same. Empty = no question waits.
+pub fn next_ask(events: &[Value]) -> Vec<usize> {
+    let new = |e: &Value| crate::tree::is_new_ask(e);
+    let Some(first) = events.iter().position(new) else { return Vec::new() };
+    let q = events[first]["needs"].as_str().unwrap_or_default();
+    let same = |e: &Value| e["needs"].as_str().is_some_and(|n| e["from"] == events[first]["from"] || same_ask(q, n));
+    (first..events.len()).filter(|i| *i == first || (new(&events[*i]) && same(&events[*i]))).collect()
+}
+
+/// Every report of `rest` goes back in the door's inbox for a wake of its own, and so does one of `asks` that
+/// brings more than its question (a result, a new link, a route): `asked_apart` says its question went out.
+/// Returns the ids of those.
+pub fn put_back(st: &AppState, door: &str, asks: &[Value], rest: &[Value]) -> HashSet<String> {
+    let id = |e: &Value| e["id"].as_str().map(String::from);
+    let line = ask_line(asks);
+    let apart: HashSet<String> = asks.iter().filter(|e| crate::tree::more_than_its_question(e, &line)).filter_map(id).collect();
+    let back: HashSet<String> = rest.iter().filter_map(id).chain(apart.iter().cloned()).collect();
+    if !back.is_empty() {
+        crate::with_session(st, door, |s| {
+            for e in s.inbox.iter_mut() {
+                let Some(id) = e["id"].as_str().map(String::from) else { continue };
+                if back.contains(&id) {
+                    e["delivered"] = json!(false);
+                }
+                if apart.contains(&id) {
+                    e["asked_apart"] = json!(true);
+                }
+            }
+        });
+    }
+    apart
+}
+
+/// What a question's own wake leaves on its message (`meta.ask`): the line, and who asked.
+pub fn ask_meta(asks: &[Value], line: &str) -> Value {
+    json!({ "line": line, "needs": asks.first().map(|e| e["needs"].clone()), "from": asks.iter().map(|e| e["from"].clone()).collect::<Vec<_>>(), "theirs": asks.iter().any(|e| e["answered_without_owner"].is_object()) })
+}
+
+/// The turn `turn_id` of `door` puts a question to the owner.
+pub fn is_ask_turn(st: &AppState, door: &str, turn_id: &str) -> bool {
+    turn_meta(st, door, turn_id).is_some_and(|(ask, _)| ask.is_object())
+}
+
+/// (`meta.ask`, is it a wake) of the user message a turn answers.
+fn turn_meta(st: &AppState, door: &str, turn_id: &str) -> Option<(Value, bool)> {
+    let sessions = st.sessions.lock().unwrap();
+    let m = sessions.get(door)?.messages.iter().rev().find(|m| m["info"]["id"].as_str() == Some(turn_id))?;
+    Some((m["info"]["meta"]["ask"].clone(), crate::is_wake(m)))
+}
+
+/// The words of `t` that say something, a link's address left out (MAIN drops or shortens it).
+fn said_words(t: &str) -> HashSet<String> {
+    let plain: Vec<&str> = t.split_whitespace().map(|w| w.find("](").or(w.find("http")).or(w.find("/api/")).map_or(w, |i| &w[..i])).collect();
+    words(&plain.join(" ")).into_iter().filter(|w| !GLUE.contains(&w.as_str())).collect()
+}
+
+/// Does `text` ask `question` — one of its question sentences holds most of what the question's own do?
+pub fn asks_it(text: &str, question: &str) -> bool {
+    let sentences = questions(question);
+    let q = said_words(sentences.first().map_or(question, String::as_str));
+    let need = (q.len() * 6).div_ceil(10).max(3);
+    questions(text).iter().any(|s| said_words(s).intersection(&q).count() >= need)
+}
+
+/// Report `o` was carried by a wake (or an owner turn) of MAIN's that ended, and no visible reply since asks its
+/// question: the owner was not given it. No record of a turn that carried it = not known, so false.
+pub fn carried_unsaid(messages: &[Value], o: &Value) -> bool {
+    let Some(q) = o["needs"].as_str().filter(|n| !n.is_empty()) else { return false };
+    let Some(i) = messages.iter().position(|m| m["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.contains(&o["id"]))) else { return false };
+    let done = |m: &&Value| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number();
+    messages[i..].iter().any(|m| done(&m) && m["info"]["parentID"] == messages[i]["info"]["id"])
+        && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && asks_it(&message_text(m), q))
+}
+
+/// The questions the owner was given and has not answered, of every open session: (question, title).
+fn put_questions(st: &AppState) -> Vec<(String, String)> {
+    let sessions = st.sessions.lock().unwrap();
+    sessions
+        .values()
+        .filter(|s| !crate::tree::is_archived(s) && s.info["card"]["asked_at"].is_number())
+        .filter_map(|s| s.info["card"]["needs"].as_str().filter(|n| !n.is_empty()).map(|n| (n.to_string(), s.info["title"].as_str().unwrap_or_default().to_string())))
+        .collect()
+}
+
+/// What MAIN writes around a question it repeats, and says nothing by it.
+const REPEAT_FRAME: &[&str] = &[
+    "waiting", "waits", "wait", "still", "word", "question", "questions", "lead", "asks", "open", "blocked", "suggests", "suggestion", "suggested", "says", "settles", "side", "call", "calls",
+    "thing", "nothing", "unanswered", "since", "asked", "once", "itself", "session", "decide", "answer",
+];
+/// A line that repeats a question holds other news when more than this many of its words are not the question's,
+/// the session's name or `REPEAT_FRAME`. Measured on the 27 such lines in MAIN's 2132 wake replies up to 12-25: at
+/// 5, #8964's line also held the owner's pick between three icons.
+const REPEAT_OTHER_WORDS: usize = 4;
+
+/// A wake's reply that asks the owner again what he was already given.
+pub struct ReAsked {
+    /// the lines that do
+    pub lines: Vec<String>,
+    /// one of them holds other news too: it is never dropped
+    pub mixed: bool,
+    /// the reply without the lines that hold nothing else (and without a heading left with nothing under it)
+    pub left: String,
+}
+
+/// `None` = it asks nothing again. Never on his own turn (he may ask what waits on him), never on the turn that
+/// puts the question.
+pub fn re_asked(st: &AppState, door: &str, turn_id: &str, text: &str) -> Option<ReAsked> {
+    if !text.contains('?') || !turn_meta(st, door, turn_id).is_some_and(|(ask, wake)| wake && ask.is_null()) {
+        return None;
+    }
+    let put = put_questions(st);
+    let (mut lines, mut mixed, mut left): (Vec<String>, bool, Vec<&str>) = (Vec::new(), false, Vec::new());
+    for l in text.lines() {
+        let hit: Vec<&(String, String)> = put.iter().filter(|(q, _)| asks_it(l, q)).collect();
+        if hit.is_empty() {
+            left.push(l);
+            continue;
+        }
+        lines.push(l.to_string());
+        let known: HashSet<String> = hit.iter().flat_map(|(q, title)| said_words(q).into_iter().chain(said_words(title))).collect();
+        if said_words(l).iter().filter(|w| !known.contains(*w) && !REPEAT_FRAME.contains(&w.as_str())).count() > REPEAT_OTHER_WORDS {
+            mixed = true;
+            left.push(l);
+            continue;
+        }
+        while left.last().is_some_and(|p| p.trim().is_empty() || p.trim_end_matches(['*', ' ']).ends_with(':')) {
+            left.pop();
+        }
+    }
+    // the choice offered between them goes with them ("Say \"yes both\", or just which one you take")
+    if lines.len() > usize::from(mixed) {
+        left.retain(|l| {
+            let l = l.to_lowercase();
+            l.chars().count() > 160 || !["yes both", "both yes", "yes to both", "which one you", "your two yeses"].iter().any(|w| l.contains(w))
+        });
+    }
+    (!lines.is_empty()).then(|| ReAsked { lines, mixed, left: left.join("\n").trim().to_string() })
+}
+
+/// What the loop says, once, to a wake's reply that asks again.
+pub fn re_asked_note(lines: &[String]) -> String {
+    format!(
+        "Your reply asks the user again what was already put to them and is still with them: {}. Give the reply again without it — only what is new, or exactly (quiet) when nothing else is. {}",
+        lines.iter().map(|l| format!("\"{}\"", crate::tree::one_line(l, 200))).collect::<Vec<_>>().join("; "),
+        crate::claims::NOT_FROM_USER
+    )
+}
+
+/// The words of a finished reply become `text`; its tool steps and notices stay.
+fn set_text(msg: &mut Value, text: &str) {
+    let mut part = crate::text_part(text);
+    part["id"] = json!(crate::new_id("prt"));
+    part["messageID"] = msg["info"]["id"].clone();
+    part["sessionID"] = msg["info"]["sessionID"].clone();
+    if let Some(parts) = msg["parts"].as_array_mut() {
+        parts.retain(|p| p["type"] != "text" || p["notice"] == true);
+        parts.push(part);
+    }
+}
+
+/// Did this turn send every session that asks an answer? (MAIN settled the question itself.)
+fn sent_to_all(msg: &Value, from: &Value) -> bool {
+    let sent: Vec<&str> = msg["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"] == "tool" && p["tool"].as_str().is_some_and(|t| t.ends_with("session_send")))
+        .filter_map(|p| p["state"]["output"].as_str())
+        .filter(|o| o.starts_with("SENT") || o.starts_with("QUEUED"))
+        .collect();
+    from.as_array().is_some_and(|f| !f.is_empty() && f.iter().filter_map(Value::as_str).all(|id| sent.iter().any(|o| o.contains(id))))
+}
+
+/// MAIN's finished reply, before it is stored: a question's own turn says the one line, whatever the model
+/// wrote around it — unless MAIN settled the question itself (sent the session its answer, and asks nothing);
+/// any other wake's reply loses the lines that only ask again what the owner was already given.
+pub fn shape_reply(st: &AppState, door: &str, turn_id: &str, msg: &mut Value) {
+    let Some((ask, wake)) = turn_meta(st, door, turn_id) else { return };
+    let said = message_text(msg);
+    if let Some(line) = ask["line"].as_str() {
+        let needs = ask["needs"].as_str().unwrap_or_default();
+        // one that stays the owner's is settled only by his own words (the card then holds no question)
+        let open = || {
+            let sessions = st.sessions.lock().unwrap();
+            ask["from"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|f| sessions.get(f).is_some_and(|s| s.info["card"]["needs"].as_str().is_some_and(|n| !n.is_empty())))
+        };
+        if sent_to_all(msg, &ask["from"]) && !asks_it(&said, needs) && !(ask["theirs"] == true && open()) {
+            return;
+        }
+        // a page the question links that does not exist is said, as in every reply (RW)
+        let text = crate::claims::mark_unbacked(line, false, &crate::files::missing_artifact_links(st, Some(door), line));
+        if said.trim() != text {
+            eprintln!("TREE {door}: a session's question goes out as its one line ({} chars of the model's reply dropped)", said.chars().count());
+        }
+        set_text(msg, &text);
+    } else if wake {
+        if let Some(r) = re_asked(st, door, turn_id, &said) {
+            eprintln!("TREE {door}: {} line(s) ask the owner again{}", r.lines.len(), if r.mixed { " (one holds other news: kept)" } else { ": dropped" });
+            set_text(msg, if r.left.is_empty() { "(quiet)" } else { &r.left });
+        }
+    }
 }
 
 /// R1220-16: does MAIN's finished reply to a wake (or an owner turn that carried reports) put session

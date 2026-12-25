@@ -14,7 +14,7 @@ import { type ReactNode, useCallback, useEffect,
   useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MoreKey, SESSION_BAR_ID } from '@/components/app/header-parts';
 import { LineIcon, type LineIconName } from '@/components/line-icon';
-import { useSkinSettled, useUiSet, useWornSkin } from '@/components/skin/skin-provider';
+import { useSkinSettled, useWornSkin } from '@/components/skin/skin-provider';
 import { currentSkinOff } from '@/lib/skin/flag';
 import { paintedSkin } from '@/lib/skin/paint';
 import {
@@ -61,14 +61,13 @@ const TRAY_ICON: Record<KeyId, LineIconName> = {
 
 /** the layout of one header: stored per skin and kind on this device; the default until storage has been read (so the first paint is today's) */
 function useStoredLayout(kind: HeadKind, enabled: boolean) {
-  const ui = useUiSet();
   const worn = useWornSkin();
   const settled = useSkinSettled();
   // before the roots tree has answered, the skin this scope wore last (kept with its paint) keys the layout, so the first paint is the right one
   const [guess, setGuess] = useState<string | null>(null);
   useIsoLayoutEffect(() => setGuess(paintedSkin()), []);
   const skinId = worn?.id ?? (settled ? 'none' : (guess ?? 'none'));
-  const base = useMemo(() => defaultLayout(ui, kind), [ui, kind]);
+  const base = useMemo(() => defaultLayout(kind), [kind]);
   const [layout, setLayout] = useState<Layout>(base);
   useIsoLayoutEffect(() => {
     if (!enabled) {
@@ -389,7 +388,8 @@ export function HeadRows({
   const part = (ids: KeyId[], all: KeyId[], row: 1 | 2, where: KeyWhere, last: boolean): ReactNode[] => {
     if (!edit) return ids.map((id) => <KeyFrag key={id}>{drawKey(id, where)}</KeyFrag>);
     const out: ReactNode[] = ids.map((id, i) => wrapped(id, where, 2 * i));
-    if (drag && drag.row === row) {
+    // addendum 22 C7: a drop the row refuses (full) opens no gap; the key goes back to where it came from
+    if (drag && drag.ok && drag.row === row) {
       const before = dropBefore(all);
       const at = before ? ids.indexOf(before) : -1;
       const slot = (order: number) => (
@@ -397,7 +397,6 @@ export function HeadRows({
           key="slot"
           className="oz-hslot"
           data-testid="hslot"
-          data-bad={!drag.ok ? '' : undefined}
           style={{ order }}
           aria-hidden="true"
         />

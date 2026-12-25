@@ -448,6 +448,12 @@
   .oz-row.unread .oz-r2 { color: color-mix(in srgb, var(--oz-text) 80%, transparent); }
   .oz-row.compact .oz-r1 { font-size: 12px; }
   .oz-row.compact .oz-r2 { font-size: 10px; }
+  /* the model a session runs on, at the right of its second line; lit for a day after a switch */
+  .oz-r2w { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .oz-r2w .oz-r2 { flex: 1; min-width: 0; }
+  .oz-mtag { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 14px; padding: 0 4px; border: 1px solid var(--oz-border); color: var(--oz-dim); }
+  .oz-card > .oz-mtag { display: block; width: fit-content; max-width: 100%; margin: 2px 0; }
+  .oz-mtag.sw { color: var(--oz-info); border-color: var(--oz-info); }
   .oz-subs { flex: none; font-size: 10px; line-height: 16px; padding: 0 7px; border: 1px solid var(--oz-border); color: var(--oz-dim); }
   .oz-subs.live { color: var(--oz-success); border-color: color-mix(in srgb, var(--oz-success) 50%, transparent); }
   .oz-subs.open { color: var(--oz-text); border-color: color-mix(in srgb, var(--oz-text) 30%, transparent); }
@@ -911,14 +917,32 @@
 .oz-head2 { position: relative; }
 .oz-head2 > .oz-slug { flex: 1; }
 .oz-sessions-key { white-space: nowrap; }
-html[data-ui='edge'] .oz-sessions-key .oz-badge { top: auto; right: 1px; bottom: 1px; }
+/* edge (addendum 22 C9, frame V2): a small badge flush in the key's bottom right corner, so the list icon stays readable; "9+" or two figures
+   grow to the left, 18 px at most. Plain and soft keep the badge above the corner. */
+html[data-ui='edge'] .oz-sessions-key .oz-badge {
+  top: auto; right: 0; bottom: 0; min-width: 13px; max-width: 18px; height: 13px; padding: 0 3px; font-size: 9px; line-height: 13px;
+}
 html[data-ui='soft'] .oz-ic[data-soft] { stroke-linecap: round; stroke-linejoin: round; }
 html[data-ui='soft'] .oz-head2 { height: 56px; }
 html[data-ui='soft'] .oz-head2 > .oz-slug { font-family: var(--oz-round); font-weight: 800; font-size: 15px; }
-html[data-ui='edge'] .oz-head2 > .oz-slug { font-size: 12px; letter-spacing: .2em; text-transform: uppercase; }
+/* a root's name is drawn in caps by the element that carries it (`uppercase`, addendum 22 C2), in every set; an ordinary session's
+   title keeps the case it was typed in (C3 / C6). Edge's settings titles stay caps, as the wireframes draw them. */
+html[data-ui='edge'] .oz-head2 > .oz-slug { font-size: 12px; letter-spacing: .2em; }
+html[data-ui='edge'] .oz-head2 > [data-testid='settings-title'] { text-transform: uppercase; }
+/* soft's header keys (addendum 22 C5, frame M7): 34 px wide, 28 px under 350 px (the face too), so a root's name stays whole beside
+   five keys on a 320 px phone. The tap area is the header's full height and takes the 6 px gap on the key's left: no dead space between
+   keys, and nothing reaches past the last one (that would scroll a 320 px header sideways). */
+html[data-ui='soft'] .oz-head2 .oz-hl > .oz-k.sm, html[data-ui='soft'] .oz-head2 .oz-hk > .oz-k.sm { width: 34px; min-width: 0; padding: 0; }
+html[data-ui='soft'] [data-testid='session-head'] .oz-hl > .oz-k.sm::before, html[data-ui='soft'] [data-testid='session-head'] .oz-hk > .oz-k.sm::before {
+  content: ''; position: absolute; left: -7px; right: -1px; top: calc((var(--oz-line) - 56px) / 2 - 1px); bottom: calc((var(--oz-line) - 56px) / 2 - 1px);
+}
+@media (max-width: 349px) {
+  html[data-ui='soft'] .oz-head2 .oz-hl > .oz-k.sm, html[data-ui='soft'] .oz-head2 .oz-hk > .oz-k.sm { width: 28px; }
+  html[data-ui='soft'] [data-testid='session-head'] { --oz-head-face: 28px; }
+}
 /* ⋮ (rev 2.9, addendum 17 B1–B6): the session bar — icon keys only, the header row's next sibling, in the flow (never absolute / fixed),
    closed by default. plain: square line keys, right-aligned, a rule under it. soft: round keys on a tinted pill tray, centred. edge: a
-   4 × 1fr grid of cut-corner keys with a 3 px info edge. The functions are the same in every set; only the set draws. */
+   2 × 1fr grid of cut-corner keys with a 3 px info edge. The functions are the same in every set; only the set draws. */
 .oz-bar {
   position: relative; display: flex; flex: none; justify-content: flex-end; align-items: center; gap: 6px;
   padding: 0 0 8px; border-bottom: 1px solid var(--oz-border);
@@ -935,7 +959,9 @@ html[data-ui='soft'] .oz-bar .oz-k {
 }
 html[data-ui='soft'] .oz-bar .oz-k.on { background: color-mix(in srgb, var(--oz-info) 18%, var(--oz-surface)); }
 html[data-ui='soft'] .oz-bar .oz-ic { stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-html[data-ui='edge'] .oz-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 0 0 8px; border-bottom: 0; }
+html[data-ui='edge'] .oz-bar { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; padding: 0 0 8px; border-bottom: 0; }
+/* slice H: a bar the owner has put more keys in */
+html[data-ui='edge'] .oz-bar:has(> :nth-child(3)) { grid-template-columns: repeat(3, 1fr); }
 html[data-ui='edge'] .oz-bar:has(> :nth-child(4)) { grid-template-columns: repeat(4, 1fr); }
 html[data-ui='edge'] .oz-bar:has(> :nth-child(5)) { grid-template-columns: repeat(5, 1fr); }
 html[data-ui='edge'] .oz-bar:has(> :nth-child(6)) { grid-template-columns: repeat(6, 1fr); }
@@ -948,6 +974,9 @@ html[data-ui='edge'] .oz-bar .oz-ic { stroke-width: 1.25; }
 .oz-hkw { position: relative; display: inline-flex; flex: none; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
 .oz-hkw[data-dragging] { z-index: 5; cursor: grabbing; opacity: .85; }
 .oz-hkw > .oz-k { pointer-events: none; }
+/* soft's 34 / 28 px header keys (addendum 22 C5) keep their width in the edit wrapper: nothing jumps when edit mode opens */
+html[data-ui='soft'] .oz-head2 .oz-hkw > .oz-k.sm { width: 34px; min-width: 0; padding: 0; }
+@media (max-width: 349px) { html[data-ui='soft'] .oz-head2 .oz-hkw > .oz-k.sm { width: 28px; } }
 .oz-hx {
   position: absolute; left: -6px; top: -6px; z-index: 3; display: inline-flex; align-items: center; justify-content: center;
   width: 15px; height: 15px; padding: 0; border-radius: 50%; border: 1px solid var(--oz-border);
@@ -961,7 +990,6 @@ html[data-ui='edge'] .oz-bar .oz-ic { stroke-width: 1.25; }
 html[data-ui='soft'] .oz-hplus { border-radius: 999px; }
 .oz-hslot { flex: none; width: 33px; height: 28px; border: 1.5px dashed var(--oz-info); }
 html[data-ui='soft'] .oz-hslot { border-radius: 999px; }
-.oz-hslot[data-bad] { border-color: var(--oz-danger); }
 .oz-bar[data-hedit] { min-height: 41px; align-items: center; }
 html[data-ui='edge'] .oz-bar[data-hedit] { display: flex; flex-wrap: wrap; justify-content: flex-start; }
 html[data-ui='edge'] .oz-bar[data-hedit]::before { display: none; }

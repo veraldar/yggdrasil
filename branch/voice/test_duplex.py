@@ -7,6 +7,10 @@
   D4  words that came in after a lost commit go in front of... the lost turn leads the next turn.
   D5  the reply's own echo over a playing reply opens nothing; the owner's real words open the turn
       (the phone pauses on that push), join it, and "over" sends them.
+  D8  tap "send what you said" + the late final the flush forces → the turn is pushed CLOSED (the phone
+      plays a held reply without ▶); words of a segment that starts after the tap stay open.
+  D9  a backchannel ("Yeah.", "Mm-hmm.", "Very cool.") over a playing reply opens no turn: the reply goes on
+      (no pause push), nothing is buffered or sent; real words and "stop" still act as before.
   D6  a free_state RPC is no longer the end of the world: keyword commit keeps the audio attached."""
 import asyncio
 import json
@@ -173,8 +177,60 @@ async def d7():
     agent.PENDING_FINAL_S = 6.0
 
 
+async def d8():
+    """D8 tap send + late final → the reply plays without ▶ (owner 12-23 21:16:29: open pushed, never closed)."""
+    RPCS.clear()
+    s, rpc = await boot()
+    st = lambda v: s.emit("user_state_changed", types.SimpleNamespace(new_state=v))  # noqa: E731
+    st("speaking")  # the owner speaks…
+    await settle()
+    check("D8a speaking opens the turn", states()[-1][0] is True, states())
+    st("listening")  # …taps just as the segment closes: its final is still on its way
+    async def late_final():
+        await emit(s, "tell the lead it is a go")  # forced by the flush, lands inside the tap's commit
+    s.on_commit = late_final
+    await call(rpc, "commit_turn")
+    await settle()
+    s.on_commit = None
+    check("D8b the last push says CLOSED (a held reply plays, no ▶ needed)", states()[-1][0] is False, states())
+    check("D8c …and the phone's own query agrees", json.loads(await call(rpc, "turn_open"))["open"] is False)
+    check("D8d the late final rode the tap's commit, not a second turn", s.pairs and s.pairs[-1] == ("tell the lead it is a go", None) and len(s.commits) == 1, (s.pairs, s.commits))
+    st("speaking")  # a segment that starts AFTER the tap is the next turn
+    await settle()
+    check("D8e a segment after the tap opens a new turn", states()[-1][0] is True, states())
+    st("listening")
+    await emit(s, "and another thing")
+    check("D8f its words keep it open (they are not the tap's)", states()[-1][0] is True and json.loads(await call(rpc, "turn_open"))["open"] is True, states())
+    await emit(s, "that is it over")
+    check("D8g the next over sends only the new words", s.commits[-1] == "and another thing that is it over", s.commits)
+
+
+async def d9():
+    RPCS.clear()
+    s, rpc = await boot()
+    reply = "The build is green and the report is attached for you to read tonight."
+    await call(rpc, "deck_state", json.dumps({"speaking": True, "text": reply}))
+    for bc in ("Yeah.", "Mm-hmm.", "Very cool.", "OK, got it."):
+        await emit(s, bc)
+    check("D9a a backchannel over the reply pushes no turn_state (the phone never pauses it)", states() == [], states())
+    check("D9b …the turn stays closed", json.loads(await call(rpc, "turn_open"))["open"] is False)
+    check("D9c …and nothing is sent", s.commits == [], s.commits)
+    await emit(s, "wait I meant the other one")
+    check("D9d real words over the reply still open the turn (D1 pause)", states() and states()[-1][0] is True, states())
+    await emit(s, "use the second one over")
+    check("D9e 'over' sends only the real words (no backchannel glued in front)", s.commits[-1:] == ["wait I meant the other one use the second one over"], s.commits)
+    RPCS.clear()
+    await emit(s, "stop")
+    check("D9f 'stop' over the reply is still the deck command", ("voice_command", {"cmd": "stop"}) in RPCS, RPCS[-3:])
+    # no reply playing: "yeah" is an ordinary word of a turn, as before
+    s2, rpc2 = await boot()
+    RPCS.clear()
+    await emit(s2, "yeah")
+    check("D9g with no reply playing, 'yeah' opens the turn as before", states() and states()[-1][0] is True, states())
+
+
 async def main():
-    for part in (d1, d2, d3, d4, d5, d6, d7):
+    for part in (d1, d2, d3, d4, d5, d6, d7, d8, d9):
         try:
             await part()
         except Exception as e:  # noqa: BLE001

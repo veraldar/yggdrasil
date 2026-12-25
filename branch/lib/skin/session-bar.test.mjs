@@ -1,4 +1,4 @@
-// the ⋮ bar (rev 3.0, owner 12-24: log · context · search, no settings key): one component, exactly three icon buttons, no text, no dropdown — read from the source
+// the ⋮ bar (rev 3.0, owner 12-24, no settings key; addendum 22: search is in the header row, so log · context): one nav, two icon buttons by default, no text, no dropdown — read from the source
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -9,7 +9,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const src = readFileSync(join(root, 'components/app/head-edit.tsx'), 'utf8');
 const page = readFileSync(join(root, 'app/session/[slug]/page.tsx'), 'utf8');
 const bar = src.slice(src.indexOf('<nav'), src.indexOf('</nav>') + 6);
-// slice H: the bar is row 2 of the header layout (HeadRows draws the nav; the page draws the keys by id). The default row 2 is log · context · search.
+// slice H: the bar is row 2 of the header layout (HeadRows draws the nav; the page draws the keys by id). The default row 2 is HEADER_DEFAULT.row2.
+const { HEADER_DEFAULT } = await import('./header-default.ts');
 const draws = page.slice(page.indexOf('const headKeyDraws'), page.indexOf('const headKeyDraws') + 4200);
 const keyDraw = (id) => draws.slice(draws.indexOf(`    ${id}: (where, close) => (`), draws.indexOf('\n    ),', draws.indexOf(`    ${id}: (where, close) => (`)) + 7);
 
@@ -20,9 +21,14 @@ test('the bar is one nav, labelled "session keys", that draws row 2 by key id �
   assert.doesNotMatch(bar, /<(a|Link|span|small)\b/);
 });
 
-test('the three default keys (log · context · search) are each one <button type="button" aria-label> with one LineIcon and no text', () => {
-  for (const id of ['log', 'context', 'search']) {
-    const b = keyDraw(id);
+test('the default row 2 is exactly log · context (addendum 22: search is in row 1), each one <button type="button" aria-label> with one LineIcon and no text', () => {
+  assert.deepEqual([...HEADER_DEFAULT.row2], ['log', 'context']);
+  assert.ok(HEADER_DEFAULT.row1.includes('search'));
+  const parts = readFileSync(join(root, 'components/app/header-parts.tsx'), 'utf8');
+  const searchKey = parts.slice(parts.indexOf('export function SearchKey'), parts.indexOf('</button>', parts.indexOf('export function SearchKey')) + 9);
+  assert.match(keyDraw('search'), /<SearchKey\b/);
+  // …and search, which the owner may drag into the bar, is drawn the same way
+  for (const [id, b] of [['log', keyDraw('log')], ['context', keyDraw('context')], ['search', searchKey]]) {
     assert.ok(b.includes('<button'), id);
     assert.match(b, /type="button"/);
     assert.match(b, /aria-label=/);

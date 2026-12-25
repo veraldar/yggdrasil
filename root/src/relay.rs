@@ -17,8 +17,8 @@
 //!   or the async answer.
 //! - **Cancel is forwarded**: while a forwarded turn runs, the proxy sits in `running` with a
 //!   handle whose notify forwards the abort.
-//! - **A link that drops** ends the turn with "no answer from <root>" (error + idle + the card),
-//!   instead of a session that hangs.
+//! - **A link that drops** ends the turn with "no answer from <root>" (error + idle + the card +
+//!   a failed report to the session that asked through the proxy), instead of a session that hangs.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -478,7 +478,8 @@ async fn resolve(st: &AppState, proxy: &str, restarted: bool) {
     after.run(st).await;
 }
 
-/// The card says it, the phone's page and the voice agent get an error, the proxy goes idle.
+/// The card says it, the phone's page and the voice agent get an error, the proxy goes idle, and
+/// the session that asked through the proxy (MAIN, a lead) gets a failed report, once per drop.
 fn link_lost(st: &AppState, root: &str) {
     let mut after = After::default();
     let mut idle = vec![];
@@ -511,6 +512,8 @@ fn link_lost(st: &AppState, root: &str) {
         publish(st, "error", json!({ "sessionID": proxy, "error": why }));
         publish(st, "session.idle", json!({ "sessionID": proxy }));
         card_says(st, &proxy, &why);
+        // R1222-49: no report comes from a root that dropped — the asking session hears it here
+        crate::tree::link_lost_report(st, &proxy, root, &why);
     }
     let st = st.clone();
     tokio::spawn(async move { after.run(&st).await });
@@ -883,6 +886,93 @@ mod tests {
         let mut v = json!({ "sessionID": "r1", "info": { "sessionID": "r1", "parentID": "msg_1", "id": "msg_2" }, "list": ["r1", "x"] });
         rewrite(&mut v, "r1", "p1");
         assert_eq!(v, json!({ "sessionID": "p1", "info": { "sessionID": "p1", "parentID": "msg_1", "id": "msg_2" }, "list": ["p1", "x"] }));
+    }
+
+    /// R1222-49 (eval 12-22): hub's fixer restarted hub's brain, which then crash-looped; the link
+    /// dropped mid-turn and only the proxy's card changed — MAIN was never told. Now the session
+    /// that asked through the proxy gets a failed report naming the session and the root, once
+    /// per drop; a proxy with nothing in flight reports nothing.
+    #[tokio::test]
+    async fn a_dropped_link_reports_the_failed_session_to_its_parent() {
+        let st = crate::tree::tests::tree_state("link-lost-report");
+        {
+            let mut ss = st.sessions.lock().unwrap();
+            for (id, s) in [
+                crate::tree::tests::sess("main", "[MAIN]", None, json!({})),
+                crate::tree::tests::sess("p_fix", "hub fixer", Some("main"), json!({ "status": "working" })),
+                crate::tree::tests::sess("p_idle", "hub reader", Some("main"), json!({ "status": "done" })),
+            ] {
+                ss.insert(id, s);
+            }
+            ss.get_mut("p_fix").unwrap().info["remote"] = json!({ "root": "hub", "id": "ses_r1" });
+            ss.get_mut("p_idle").unwrap().info["remote"] = json!({ "root": "hub", "id": "ses_r2" });
+        }
+        let (done_tx, done_rx) = oneshot::channel();
+        let watch = |rid: &str, turns: Vec<PendingTurn>| Watch { root: "hub".into(), rid: rid.into(), view_until: 0, turns, busy: None, current: None, early: vec![], lost: false };
+        {
+            let mut ws = st.relay.watches.lock().unwrap();
+            ws.insert("p_fix".into(), watch("ses_r1", vec![PendingTurn { turn_id: Some("msg_1".into()), tag: 1, sink: None, done: Some(done_tx) }]));
+            ws.insert("p_idle".into(), watch("ses_r2", vec![]));
+        }
+        link_lost(&st, "hub");
+        assert_eq!(done_rx.await.unwrap(), Err("no answer from hub".to_string()), "the turn still ends as before");
+        let inbox = st.sessions.lock().unwrap()["main"].inbox.clone();
+        assert_eq!(inbox.len(), 1, "one report, for the proxy whose turn was in flight: {inbox:?}");
+        let ev = &inbox[0];
+        assert_eq!((ev["from"].as_str(), ev["status"].as_str(), ev["delivered"].as_bool()), (Some("p_fix"), Some("failed"), Some(false)), "{ev}");
+        assert_ne!(ev["relevance"], "routine", "MAIN wakes only for non-routine reports: {ev}");
+        let body = ev["body"].as_str().unwrap();
+        assert!(body.contains("no answer from hub") && body.contains("p_fix") && body.contains("hub fixer") && body.contains("root hub"), "{body}");
+        assert_eq!(st.sessions.lock().unwrap()["p_fix"].info["card"]["status"], "failed", "the card still says it");
+        // the same drop noticed again (the follower's second path): no second report
+        link_lost(&st, "hub");
+        assert_eq!(st.sessions.lock().unwrap()["main"].inbox.len(), 1, "once per drop");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// R1223-5 (eval 12-23 #8576): the owner was talking to thor's MAIN himself (voice room) when the
+    /// link to thor-2 dropped. The drop report told home's MAIN to "send the work again"; MAIN had
+    /// placed nothing there, read the proxy card's 12-20 summary and re-sent it as an order. A drop on
+    /// a peer MAIN wakes MAIN with the loss and the summary's date, and offers nothing to re-send.
+    #[tokio::test]
+    async fn a_dropped_link_to_a_peer_main_offers_nothing_to_resend() {
+        let st = crate::tree::tests::tree_state("link-lost-peer-main");
+        let day = 86_400_000;
+        let said = now_ms() - 3 * day;
+        {
+            let mut ss = st.sessions.lock().unwrap();
+            ss.insert("main".into(), crate::tree::tests::sess("main", "[MAIN]", None, json!({})).1);
+            let card = json!({ "kind": "root-main", "root": "thor-2", "status": "done", "summary": "keep the refeed worker on the sonnet lane on omarchy going", "done_at": said, "updated": said });
+            let (k, mut p) = crate::tree::tests::sess("p_thor", "[MAIN] thor", Some("main"), card);
+            p.info["remote"] = json!({ "root": "thor-2", "id": "ses_c084" });
+            ss.insert(k, p);
+            // a work session home's MAIN placed there keeps the re-send line
+            let (k, mut w) = crate::tree::tests::sess("p_work", "thor refeed", Some("main"), json!({ "status": "working" }));
+            w.info["remote"] = json!({ "root": "thor-2", "id": "ses_w1" });
+            ss.insert(k, w);
+        }
+        let watch = |rid: &str| Watch { root: "thor-2".into(), rid: rid.into(), view_until: 0, turns: vec![PendingTurn { turn_id: Some("msg_o".into()), tag: 1, sink: None, done: None }], busy: None, current: None, early: vec![], lost: false };
+        {
+            let mut ws = st.relay.watches.lock().unwrap();
+            ws.insert("p_thor".into(), watch("ses_c084"));
+            ws.insert("p_work".into(), watch("ses_w1"));
+        }
+        link_lost(&st, "thor-2");
+        let inbox = st.sessions.lock().unwrap()["main"].inbox.clone();
+        assert_eq!(inbox.len(), 2, "{inbox:?}");
+        let of = |id: &str| inbox.iter().find(|e| e["from"] == id).cloned().unwrap();
+        let (peer, work) = (of("p_thor"), of("p_work"));
+        assert_ne!(peer["relevance"], "routine", "the loss still wakes MAIN: {peer}");
+        let wake = crate::tree::door_wake_text(std::slice::from_ref(&peer));
+        assert!(wake.contains("link to thor-2 lost mid-turn"), "the wake carries the loss: {wake}");
+        assert!(!wake.to_lowercase().contains("send the work again"), "nothing offered to re-send: {wake}");
+        assert!(wake.contains("re-send nothing"), "{wake}");
+        let date = crate::usage::short_time(said);
+        assert!(wake.contains(&format!("as of {date}")), "the card summary's date rides the wake ({date}): {wake}");
+        assert_eq!(peer["peer_main"], true);
+        // the other arm: work MAIN placed there still says it may be sent again
+        assert!(work["body"].as_str().unwrap().contains("send the work again"), "{work}");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
     #[test]

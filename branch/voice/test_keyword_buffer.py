@@ -11,6 +11,9 @@ buffer, a held/tapped turn).
       ("keyword turn sends its own words (653 of 331 chars)").
   K2  the same after a slide-to-cancel (ptt_abort RPC): the cancelled words never ride the next "over".
   K3  control: two keyword turns in a row each send their own words (unchanged behaviour).
+  K7  a tap while words are still in recognition: the late final the flush forces rides the tap's
+      commit — the turn closes (turn_state push), turn_text stays empty, the next "over" sends only
+      its own words; a segment that STARTS after the tap stays open (live 12-23 21:16:29).
   K6  a commit waits for a final only while words are still in recognition (simulator voice-tail
       12-15: a hold kept ≥ ~1.4 s past the last word waited the whole 8 s for a final that never came)."""
 import asyncio
@@ -314,8 +317,48 @@ async def k6():
     check("K6f the next turn with its final in: no wait again", await release() < 1.0, s.waits)
 
 
+async def k7():
+    """K7 tap + late final (owner 12-23): the turn must close; a segment after the tap stays open."""
+    s, rpc = await boot()
+    state = lambda st: s.emit("user_state_changed", types.SimpleNamespace(new_state=st))  # noqa: E731
+    async def is_open():
+        return json.loads(await rpc["turn_open"](types.SimpleNamespace(payload="{}", caller_identity="user_main")))["open"]
+    tap = lambda: rpc["commit_turn"](types.SimpleNamespace(payload="{}", caller_identity="user_main"))  # noqa: E731
+    # the owner says words, taps just as the segment closes: its final lands DURING the flush
+    state("speaking"); state("listening")
+    async def late_final():
+        await emit(s, "tell the lead it is a go")
+    s.on_commit = late_final
+    await tap()
+    await settle()
+    s.on_commit = None
+    check("K7a tap + late final: the turn is closed", await is_open() is False)
+    check("K7b the late final rides the tap's commit (session buffer), turn_text stays empty",
+          s.pairs and s.pairs[-1] == ("tell the lead it is a go", None), s.pairs)
+    # the next "over" sends only its own words
+    await emit(s, "and one more thing over")
+    check("K7c the next over carries only its own words", s.commits[-1] == "and one more thing over", s.commits)
+    # a segment that starts after the tap is the next turn: stays open
+    s2, rpc2 = await boot()
+    st2 = lambda st: s2.emit("user_state_changed", types.SimpleNamespace(new_state=st))  # noqa: E731
+    async def open2():
+        return json.loads(await rpc2["turn_open"](types.SimpleNamespace(payload="{}", caller_identity="user_main")))["open"]
+    st2("speaking"); st2("listening")
+    async def flush2():
+        await emit(s2, "first turn words")  # the tapped turn's final
+        st2("speaking"); st2("listening")  # the owner goes on: a new segment, after the tap
+        await emit(s2, "second turn words")
+    s2.on_commit = flush2
+    await rpc2["commit_turn"](types.SimpleNamespace(payload="{}", caller_identity="user_main"))
+    await settle()
+    s2.on_commit = None
+    check("K7d words of a segment that starts after the tap stay open as the next turn", await open2() is True)
+    await emit(s2, "and that is all over")
+    check("K7e …and ride the next over, without the tapped turn's words", s2.commits[-1] == "second turn words and that is all over", s2.commits)
+
+
 async def main():
-    for part in (k1, k2, k3, k4, k5, k6):
+    for part in (k1, k2, k3, k4, k5, k6, k7):
         try:
             await part()
         except Exception as e:  # noqa: BLE001

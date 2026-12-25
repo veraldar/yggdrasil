@@ -108,9 +108,11 @@ async fn replay_7345_to_7346_the_route_stays_open() {
     assert!(wake.contains(ledger::ROUTE_ASK) && !wake.contains(tree::OUTCOME_ASK), "{wake}");
     let ids = open_ids(&m, &main);
     assert!(wake.contains("ROUTE open:") && wake.contains(&ids[0]) && wake.contains(&ids[6]), "{wake}");
-    // the passive claim is caught: one retry, then the mark
-    assert_eq!(m.n(), 2, "claim, then exactly one retry");
+    // the passive claim is caught: one retry, then the mark — and (R1225-17) the turn's end is checked for
+    // the items it owes: one nudge, which changed nothing, so the turn ends
+    assert_eq!(m.n(), 3, "claim, one retry, then one owed-route nudge");
     assert!(m.last_user(1).contains("no session_send or session_start went through"), "{}", m.last_user(1));
+    assert!(m.last_user(2).contains("still owes") && m.last_user(2).contains(&ids[0]), "{}", m.last_user(2));
     let text = message_text(&reply);
     assert!(text.contains("they're queued for fixing") && text.contains("(not sent yet)"), "{text}");
     // nothing closed by a reply
@@ -223,8 +225,12 @@ async fn an_evaluation_with_open_items_cannot_be_closed() {
     // another session closes as before
     let o = tree::run(&m.st, &main, "session_close", &json!({ "id": other, "reason": "done" })).await;
     assert!(o.output.starts_with("closed "), "{}", o.output);
-    // dispatch or skip every item and it closes
-    for id in &ids {
+    // dispatch or skip every item and it closes (R1225-15: a New item — a pitch — by a review started with its id)
+    for (n, id) in ids.iter().enumerate() {
+        if ledger::items(&m.st, &main).iter().any(|i| &i.id == id && i.kind == "New") {
+            ledger::after_tool(&m.st, &main, "session_start", &json!({ "title": "Pitch", "agent": "review", "brief": format!("{id}: write the pitch") }), &format!("STARTED \"Pitch\" (id=ses_pitch_{n})"));
+            continue;
+        }
         let o = tree::run(&m.st, &main, "route_skip", &json!({ "id": id, "reason": "handled in another way" })).await;
         assert!(o.ok, "{}", o.output);
     }
@@ -294,6 +300,68 @@ async fn a_trunk_alert_opens_annotates_and_closes_only_when_answered() {
     let o = tree::run(&m.st, &main, "route_skip", &json!({ "id": id, "reason": "told the owner earlier" })).await;
     assert!(o.ok, "{}", o.output);
     let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R1222-45 (12-22 night): one VPS outage, and every 5-minute watcher run said a later "since" —
+/// R1222-1…40, forty tell-the-owner items for one outage. A repeat of an alert that has not
+/// recovered is that alert: open, answered or skipped, it stays one item. After "answers again", a
+/// new outage is a new item; a different alert (the channel went down) is its own item.
+#[tokio::test]
+async fn one_ongoing_outage_is_one_alert_item_however_often_it_is_said() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    tree::deliver(&m.st, &main, alert("[trunk alert] the channel to the VPS went down at 03:49 (None) and stayed down over 2 minutes"));
+    tree::deliver(&m.st, &main, alert("[trunk alert] the trunk is not answering since 03:50 (timeout, 2 test requests failed)"));
+    let sliding = ["03:55", "04:01", "04:06", "04:11", "04:16", "04:21", "04:27", "04:32"];
+    for t in sliding {
+        tree::deliver(&m.st, &main, alert(&format!("[trunk alert] the trunk is not answering since {t} (timeout, 6 test requests failed)")));
+    }
+    let all = ledger::items(&m.st, &main);
+    assert_eq!(all.len(), 2, "the channel drop + ONE outage: {:?}", all.iter().map(|i| &i.text).collect::<Vec<_>>());
+    assert!(all[1].text.contains("since 03:50"), "the item keeps the first 'since': {}", all[1].text);
+    // told (closed by a visible answer): the repeats still open nothing
+    m.set(vec![says("The trunk has not answered since 03:50 (VPS channel down); nothing for you to do.")]);
+    m.turn(&main, "status?").await;
+    assert!(ledger::items(&m.st, &main).iter().all(|i| i.state == "closed"), "{:?}", ledger::items(&m.st, &main));
+    tree::deliver(&m.st, &main, alert("[trunk alert] the trunk is not answering since 04:38 (timeout, 5 test requests failed)"));
+    assert_eq!(ledger::items(&m.st, &main).len(), 2, "a told outage said again is no new item");
+    // the recovery opens nothing; the next outage is a new item
+    tree::deliver(&m.st, &main, alert("[trunk alert] the trunk answers again (07:45; it was not answering since 03:50)"));
+    assert_eq!(ledger::items(&m.st, &main).len(), 2);
+    tree::deliver(&m.st, &main, alert("[trunk alert] the trunk is not answering since 09:10 (connect, 2 test requests failed)"));
+    let all = ledger::items(&m.st, &main);
+    assert_eq!(all.len(), 3, "a new outage after the recovery: {all:?}");
+    assert!(all[2].state == "open" && all[2].text.contains("since 09:10"));
+    // a different drop of the channel (another time, no "since") is its own item
+    tree::deliver(&m.st, &main, alert("[trunk alert] the channel to the VPS went down at 09:09 (None) and stayed down over 2 minutes"));
+    assert_eq!(ledger::items(&m.st, &main).len(), 4);
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+#[test]
+fn a_repeat_is_the_same_words_or_the_same_ongoing_since_line() {
+    let since = |t: &str| format!("[trunk alert] the trunk is not answering since {t} (timeout, 6 test requests failed)");
+    assert!(ledger::alert_repeats(&since("03:50"), &since("04:01")));
+    assert!(ledger::alert_repeats(&since("03:50"), "[trunk alert] the trunk is not answering since 05:30 (connect, 2 test requests failed)"));
+    let down = |t: &str| format!("[trunk alert] the channel to the VPS went down at {t} (None) and stayed down over 2 minutes");
+    assert!(ledger::alert_repeats(&down("03:49"), &down("03:49")), "the same words");
+    assert!(!ledger::alert_repeats(&down("03:49"), &down("05:12")), "two drops are two events");
+    assert!(!ledger::alert_repeats("[trunk alert] the trunk was not answering 04:05–04:30 (timeout, 5 test requests failed)", "[trunk alert] the trunk was not answering 05:55–06:20 (connect, 5 test requests failed)"), "two finished blips are two");
+    assert!(!ledger::alert_repeats(&since("03:50"), &down("03:49")), "another subject");
+}
+
+/// R1223-15: the watcher's lines name the root and the path now; the brain still reads one outage as
+/// one alert (old-format lines from before the deploy included) and its end as a recovery.
+#[test]
+fn an_alert_that_names_the_root_and_path_is_the_same_alert() {
+    let since = |t: &str, why: &str| format!("[trunk alert] the trunk is not answering since {t} (home root omarchy → ap.veraldar.org → omarchy: {why}; 2 test requests failed)");
+    let a = since("19:37", "ap.veraldar.org answered, omarchy gave no reply (504)");
+    assert!(ledger::alert_repeats(&a, &since("19:42", "no reply within 10 s")));
+    assert!(ledger::alert_repeats("[trunk alert] the trunk is not answering since 19:37 (no-answer, 2 test requests failed)", &a), "the line from before the deploy");
+    let back = "[trunk alert] the trunk answers again (19:52; it was not answering since 19:37; home root omarchy → ap.veraldar.org → omarchy)";
+    assert!(ledger::is_recovery_text(back) && !ledger::alert_repeats(&a, back));
+    let ev = |t: &str| serde_json::json!({ "from": "external", "body": t });
+    assert!(tree::trunk_alert_line(&ev(&a)) && tree::trunk_alert_line(&ev(back)));
 }
 
 #[tokio::test]
@@ -602,9 +670,10 @@ async fn a_final_report_after_a_midrun_note_is_not_told_before() {
     ev["body_chars"] = json!(3914);
     file(&m, &main, &ev);
     m.set(vec![says("Held the release.")]);
+    let k = m.n();
     tree::schedule_wake(&m.st, &main, 10);
     wait_assistants(&m, &main, 2).await;
-    let wake = m.last_user(m.n() - 1);
+    let wake = m.last_user(k);
     assert!(!wake.contains("told before"), "{wake}");
     assert!(wake.contains(ledger::ROUTE_ASK), "{wake}");
     let _ = std::fs::remove_dir_all(&m.dir);
@@ -634,4 +703,45 @@ fn the_prompts_name_the_three_ways_and_the_cut_rule() {
         assert!(text.contains("session_read"), "{text}");
     }
     assert!(ledger::ROUTE_ASK.contains("Owner's call") && ledger::ROUTE_ASK.contains("MAIN itself") && ledger::ROUTE_ASK.contains("N sessions"));
+}
+
+/// R1221-5: R1220-1 was closed as "asked" because the reply shared `has, and, are, the` with it
+/// (12-21: both real owner's calls of the 12-20 route were closed that way and never asked).
+/// Filler words are no question asked; the real question still is.
+const R1220_1: &str = "z.ai has no coding plan since 12-19 ~20:30; MAIN and 5 joined roots are down: renew the plan, or put in another key?";
+const R1220_6: &str = "your \"3 yes\" was the cortex item, yet simulator ideas 1 2 3 5 were built on it (nightly on, gate not live): keep it?";
+
+#[tokio::test]
+async fn an_owners_call_is_not_asked_by_shared_filler_words() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Evaluation", "build", Some(&main));
+    file(&m, &main, &report(&eval, "Evaluation", "done", &format!("ROUTE — final:\n1. Owner's call — {R1220_1} — the owner, asked once\n2. Owner's call — {R1220_6} — the owner, asked once\n")));
+    assert_eq!(open_ids(&m, &main).len(), 2);
+    // a reply that shares only filler words with them (has, and, are, the) asks nothing
+    m.set(vec![says("The build has passed and the checks are green, and there are no other items that you are waiting for.")]);
+    tree::schedule_wake(&m.st, &main, 10);
+    wait_assistants(&m, &main, 1).await;
+    assert_eq!(open_ids(&m, &main).len(), 2, "filler words are not a question: {:?}", ledger::items(&m.st, &main));
+    // the real question, in MAIN's own words, closes only that one
+    m.set(vec![says("One call is yours: z.ai has no coding plan, so should I renew the plan or put in another key?")]);
+    m.turn(&main, "what is open?").await;
+    let all = ledger::items(&m.st, &main);
+    let c = all.iter().find(|i| i.text == R1220_1).unwrap();
+    assert_eq!((c.state.as_str(), c.closed_by.as_ref().map(|b| b.how.as_str())), ("closed", Some("asked")));
+    assert_eq!(all.iter().find(|i| i.text == R1220_6).unwrap().state, "open", "the other call was not asked");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+#[test]
+fn shared_words_match_only_content_words() {
+    let have = |s: &str| -> std::collections::HashSet<String> { s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect() };
+    // the 12-20 miss: four filler words are 25 % of the item's words
+    assert!(!ledger::shares_words_for_test(&have("It has the end, and they are done."), R1220_1), "filler only");
+    assert!(!ledger::shares_words_for_test(&have("the plan is ready"), R1220_1), "one content word is no match");
+    assert!(ledger::shares_words_for_test(&have("z.ai has no coding plan: renew the plan or put in another key?"), R1220_1));
+    assert!(!ledger::shares_words_for_test(&have("It has the end, and they are done."), R1220_6));
+    // a short item, where filler alone is over any fraction: still no match
+    assert!(!ledger::shares_words_for_test(&have("the and are"), "the roots and the key are down?"), "filler only, even when it is most of the item");
+    assert!(ledger::shares_words_for_test(&have("the roots are down and the key"), "the roots and the key are down?"));
 }

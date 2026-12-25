@@ -7,6 +7,10 @@
 //!   run ends with a `stuck: repeating <tool> <input>` report.
 //! - [`is_context_error`]: an upstream 400 that says the request is over the model's window.
 //! - [`is_guard_stop`]: the error texts of the step cap and the stuck report (not a quota stop).
+//! - [`LookupBudget`] (R1222-54): the coordinator's lookups per turn. The repeat guard only stops
+//!   the 3rd IDENTICAL call, so a door that rewords its search ran 52 librarian searches and 80
+//!   calls in one turn (#8278, 234.6 s, still wrong) where one `session_send` to the session that
+//!   ran the thing would have answered.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -98,6 +102,90 @@ impl RepeatGuard {
     }
 }
 
+/// R1222-54: librarian lookups one coordinator turn may make (MAIN 12-09→12-22: 2,167 of 2,179
+/// tool turns used 4 or fewer; #8278 used 52). `YGG_COORD_LIBRARIAN_CAP` sets it, 0 = no cap.
+pub const LIBRARIAN_PER_TURN: usize = 4;
+/// …and lookups of any kind (reads, greps, globs, web fetches, session finds, librarian): 98% of
+/// those turns used 12 or fewer (#8288, the repeat of #8278: 34). `YGG_COORD_LOOKUP_CAP`, 0 = no cap.
+pub const LOOKUPS_PER_TURN: usize = 12;
+/// Refused lookups after which the turn ends (never silent: the stop text says why).
+pub const LOOKUP_STUCK_AFTER: usize = 8;
+
+/// A librarian call that only looks something up (remember/forget change the store).
+fn is_librarian_lookup(tool: &str) -> bool {
+    tool.starts_with("librarian_") && !matches!(tool, "librarian_remember" | "librarian_forget")
+}
+
+/// The calls that look for a fact instead of doing or asking. `session_read` is not one: reading
+/// the session that runs the thing is the source, not a search.
+fn is_lookup(tool: &str) -> bool {
+    is_librarian_lookup(tool) || matches!(tool, "read" | "grep" | "glob" | "webfetch" | "sessions_find")
+}
+
+/// The coordinator's lookup budget for one turn (R1222-54).
+pub struct LookupBudget {
+    librarian_cap: usize,
+    lookup_cap: usize,
+    librarian: usize,
+    lookups: usize,
+    refused: usize,
+}
+
+impl LookupBudget {
+    /// The budget with explicit caps (0 = that cap is off).
+    pub fn new(librarian_cap: usize, lookup_cap: usize) -> Self {
+        LookupBudget { librarian_cap, lookup_cap, librarian: 0, lookups: 0, refused: 0 }
+    }
+
+    /// The door's budget: the defaults above, or the box's `YGG_COORD_LIBRARIAN_CAP` / `YGG_COORD_LOOKUP_CAP`.
+    pub fn for_door() -> Self {
+        let num = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(d);
+        Self::new(num("YGG_COORD_LIBRARIAN_CAP", LIBRARIAN_PER_TURN), num("YGG_COORD_LOOKUP_CAP", LOOKUPS_PER_TURN))
+    }
+
+    /// Counts a lookup about to run; `Some(text)` = the budget is spent: do not run it, hand the
+    /// model this text instead. Other calls (sends, starts, edits) are never refused here.
+    pub fn before(&mut self, tool: &str) -> Option<String> {
+        if !is_lookup(tool) {
+            return None;
+        }
+        let lib = is_librarian_lookup(tool);
+        let over_lib = lib && self.librarian_cap > 0 && self.librarian >= self.librarian_cap;
+        let over_all = self.lookup_cap > 0 && self.lookups >= self.lookup_cap;
+        if !over_lib && !over_all {
+            self.lookups += 1;
+            if lib {
+                self.librarian += 1;
+            }
+            return None;
+        }
+        self.refused += 1;
+        let spent = if over_lib {
+            format!("{} librarian searches", self.librarian_cap)
+        } else {
+            format!("{} lookups", self.lookup_cap)
+        };
+        Some(format!(
+            "not run: this turn's lookup budget is spent ({spent}). Rewording the search will not find what the \
+             searches so far did not. If the question is about something a session runs, built or found (its page, \
+             port, build, state), `session_send` the question to that session — it knows; the [tree] lists them. \
+             Otherwise answer now with what you found, say plainly what you could not confirm, or start a \
+             `research` session for the long dig."
+        ))
+    }
+
+    /// The report that ends the turn once lookups were refused too often.
+    pub fn stuck(&self) -> Option<String> {
+        (self.refused >= LOOKUP_STUCK_AFTER).then(|| {
+            format!(
+                "stuck: lookup budget spent — {} more lookups were refused in this turn; send it a message, \
+                 or ask the session that runs the thing",
+                self.refused
+            )
+        })
+    }
+}
+
 /// An upstream refusal because the request does not fit the model's window.
 pub fn is_context_error(e: &str) -> bool {
     let low = e.to_ascii_lowercase();
@@ -112,7 +200,7 @@ pub fn is_context_error(e: &str) -> bool {
 /// The run's own stop texts (the step cap, the stuck report): never read as a quota stop, whatever
 /// words the call input echoed in them.
 pub fn is_guard_stop(e: &str) -> bool {
-    e.starts_with("stuck: repeating ") || e.starts_with("stopped at the step cap")
+    e.starts_with("stuck: repeating ") || e.starts_with("stuck: lookup budget spent") || e.starts_with("stopped at the step cap")
 }
 
 /// The text of the cap's stop.

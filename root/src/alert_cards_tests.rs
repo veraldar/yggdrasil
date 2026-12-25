@@ -44,7 +44,8 @@ fn a_trunk_alert_is_never_told_before_and_forces_an_answer() {
         assert!(makes_door_answer(e), "{e}");
     }
     let t = door_wake_text(&evs);
-    assert!(t.contains(OUTCOME_ASK) && !t.contains("(quiet)"), "{t}");
+    // R1222-45: the answer it forces is ONE line, not the board
+    assert!(t.contains(ALERT_ASK) && !t.contains(OUTCOME_ASK) && !t.contains("(quiet)"), "{t}");
     // the chain of 12-17: the 06:15 alert was delivered; the 06:20 "answers again" is still no repeat
     st.sessions.lock().unwrap().get_mut("main").unwrap().inbox[1]["delivered"] = json!(true);
     let mut again = vec![st.sessions.lock().unwrap().get("main").unwrap().inbox[2].clone()];
@@ -70,6 +71,51 @@ fn a_repeat_of_the_same_automation_is_told_before_another_automation_is_not() {
     assert!(other[0]["told_before"].is_null(), "{}", other[0]);
     // two automations' keys differ, a session's own repeat is unchanged
     assert_ne!(automation_key(&external("x", 1, "[trunk] ✓ release 2201 no worse", true)), automation_key(&external("y", 1, "[trunk alert] the trunk is not answering since 06:09", true)));
+}
+
+/// R1222-45 (12-22 night, MAIN #04:30–07:40): one outage, the watcher's line every 5 minutes with a
+/// later "since", and each wake ended in OUTCOME_ASK — MAIN answered each with the whole board. A
+/// repeat of the outage the door was given is told before and offers (quiet); the recovery and a
+/// new outage after it are new; a new alert asks for one line and no page.
+#[test]
+fn a_repeated_outage_alert_is_told_before_and_a_new_one_asks_one_line() {
+    let st = tree_state("adc-alert-repeat");
+    door(&st);
+    let since = |id: &str, at: u64, t: &str, delivered: bool| external(id, at, &format!("[trunk alert] the trunk is not answering since {t} (timeout, 6 test requests failed)"), delivered);
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![since("n1", 1_000, "03:50", true)];
+    // the first: a new alert — one line, no board, no (quiet), no page to open
+    let mut first = vec![since("n1", 1_000, "03:50", false)];
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox.clear();
+    mark_repeat_asks(&st, "main", &mut first);
+    let t = door_wake_text(&first);
+    assert!(first[0]["told_before"].is_null() && makes_door_answer(&first[0]), "{}", first[0]);
+    assert!(t.ends_with(ALERT_ASK) && !t.contains(OUTCOME_ASK) && !t.contains(OPEN_PAGE_FIRST) && !t.contains("(quiet)"), "{t}");
+    // the next run says "since 03:55": the same outage, told before → (quiet) offered, nothing forced
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![since("n1", 1_000, "03:50", true)];
+    let mut again = vec![since("n2", 2_000, "03:55", false)];
+    mark_repeat_asks(&st, "main", &mut again);
+    assert_eq!(again[0]["told_before"], json!(true), "{}", again[0]);
+    assert!(!makes_door_answer(&again[0]));
+    let t = door_wake_text(&again);
+    assert!(t.ends_with(ALERT_TOLD) && !t.contains(ALERT_ASK) && !t.contains(OUTCOME_ASK), "{t}");
+    // the recovery is news
+    let back = external("b1", 3_000, "[trunk alert] the trunk answers again (07:45; it was not answering since 03:50)", true);
+    let mut b = vec![back.clone()];
+    mark_repeat_asks(&st, "main", &mut b);
+    assert!(b[0]["told_before"].is_null() && makes_door_answer(&b[0]), "{}", b[0]);
+    // after it, the next outage is new
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox.push(back);
+    let mut next = vec![since("n3", 4_000, "09:10", false)];
+    mark_repeat_asks(&st, "main", &mut next);
+    assert!(next[0]["told_before"].is_null() && makes_door_answer(&next[0]), "{}", next[0]);
+    // a different drop of the channel is its own news
+    let mut drop2 = vec![external("d2", 5_000, "[trunk alert] the channel to the VPS went down at 09:09 (None) and stayed down over 2 minutes", false)];
+    mark_repeat_asks(&st, "main", &mut drop2);
+    assert!(drop2[0]["told_before"].is_null(), "{}", drop2[0]);
+    // with a session's finished work in the same wake: that ask, and the alert as one line of it
+    let done = json!({ "id": "s1", "at": 6_000, "from": "kid", "title": "Fix", "status": "done", "headline": "fixed, a1b2c3", "needs": "" });
+    let t = door_wake_text(&[next[0].clone(), done]);
+    assert!(t.contains(OUTCOME_ASK) && t.contains(ALERT_ALSO) && !t.contains(ALERT_ASK), "{t}");
 }
 
 // ── 2. a wake lost to an engine error ───────────────────────────────────────────────────────────
@@ -365,11 +411,16 @@ fn the_names_come_from_the_roots_registry_and_the_trunk_directory() {
 
 /// The wake runs a real turn against an engine that refuses connections (upstream 127.0.0.1:1):
 /// the reports the wake took are in the inbox again, undelivered, and a retry is scheduled.
+/// (R1223-14: a trunk alert needs no engine any more — the brain says it, engine or not; the
+/// automation's result beside it is what the engine error puts back.)
 #[tokio::test]
 async fn a_wake_against_an_unreachable_engine_is_not_lost() {
     let st = tree_state("adc-e2e-wake");
     door(&st);
-    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![external("d1", now_ms(), "[trunk alert] the trunk is not answering since 06:09 (connect, 2 test requests failed)", false)];
+    let alert = "[trunk alert] the trunk is not answering since 06:09 (connect, 2 test requests failed)";
+    // an automation's result (no session to check it against: it always goes back)
+    let result = external("r1", now_ms(), "[eval] daily eval finished: 3 failed", false);
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![external("d1", now_ms(), alert, false), result];
     wake(&st, "main");
     let mut back = false;
     for _ in 0..400 {
@@ -377,10 +428,68 @@ async fn a_wake_against_an_unreachable_engine_is_not_lost() {
         let s = st.sessions.lock().unwrap();
         let main = s.get("main").unwrap();
         if main.info["wake_retry"]["n"].as_u64() == Some(1) {
-            back = main.inbox.iter().all(|e| e["delivered"] != true);
+            back = main.inbox.iter().all(|e| (e["id"] == "d1") == (e["delivered"] == true));
             break;
         }
     }
     assert!(back, "the report went back in the inbox: {:?}", st.sessions.lock().unwrap().get("main").unwrap().inbox);
     assert!(st.wakes.lock().unwrap().contains("main"), "and a wake is scheduled for it");
+    let said = st.sessions.lock().unwrap().get("main").unwrap().messages.iter().any(|m| m["info"]["role"] == "assistant" && crate::message_text(m) == alert);
+    assert!(said, "the alert was said with no engine");
+}
+
+// ── 2c. R1223-14: the brain says a new trunk alert itself ───────────────────────────────────────
+
+fn main_messages(st: &AppState) -> Vec<Value> {
+    st.sessions.lock().unwrap().get("main").unwrap().messages.clone()
+}
+
+/// 12-22 12:30 (#8551 → #8552): the wake asked MAIN for ONE line about a new alert and qwen4 wrote a
+/// 15-line board around it; 19:45 (#8582) the line came out as "the Mac root thor is down". The
+/// brain writes the alert's own line into MAIN's chat — no model turn — and its ledger item is told.
+#[tokio::test]
+async fn a_new_trunk_alert_is_said_by_the_brain_word_for_word() {
+    let st = tree_state("adc-brain-says");
+    door(&st);
+    let line = "[trunk alert] the trunk is not answering since 19:37 (home root omarchy → ap.veraldar.org → omarchy: ap.veraldar.org answered, omarchy gave no reply (504); 2 test requests failed)";
+    let ev = external("d1", now_ms(), line, false);
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![ev.clone()];
+    crate::ledger::on_report(&st, "main", &ev);
+    assert_eq!(crate::ledger::items(&st, "main").iter().filter(|i| i.state == "open").count(), 1, "the alert opened a tell-the-owner item");
+    wake(&st, "main");
+    let msgs = main_messages(&st);
+    assert_eq!(msgs.len(), 1, "one message, no model turn: {msgs:?}");
+    assert!(msgs[0]["info"]["role"] == "assistant" && crate::message_text(&msgs[0]) == line, "the line as the watcher wrote it: {msgs:?}");
+    assert!(msgs[0]["info"]["meta"]["internal"].is_null() && msgs[0]["info"]["meta"]["folded"].is_null() && msgs[0]["info"]["meta"]["autoReply"].is_null(),
+        "the owner sees it and MAIN reads it back: {}", msgs[0]["info"]);
+    assert!(st.sessions.lock().unwrap().get("main").unwrap().inbox.iter().all(|e| e["delivered"] == true));
+    let items = crate::ledger::items(&st, "main");
+    assert!(items.iter().all(|i| i.state == "closed" && i.closed_by.as_ref().is_some_and(|c| c.how == "answered")), "told: {items:?}");
+    // the next run repeats the same outage: delivered, said by nobody
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox.push(external("d2", now_ms() + 1, &line.replace("19:37", "19:42"), false));
+    wake(&st, "main");
+    assert_eq!(main_messages(&st).len(), 1, "a repeat is not said again: {:?}", main_messages(&st));
+    // the recovery is said too
+    let back = "[trunk alert] the trunk answers again (19:52; it was not answering since 19:37; home root omarchy → ap.veraldar.org → omarchy)";
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox.push(external("d3", now_ms() + 2, back, false));
+    wake(&st, "main");
+    let msgs = main_messages(&st);
+    assert!(msgs.len() == 2 && crate::message_text(&msgs[1]) == back, "{msgs:?}");
+}
+
+/// With a session's result in the same wake, MAIN is still woken for that — and its wake carries
+/// no alert to retell: the brain said it already.
+#[tokio::test]
+async fn an_alert_beside_other_news_is_said_by_the_brain_and_the_rest_wakes_main() {
+    let st = tree_state("adc-brain-says-mixed");
+    door(&st);
+    let line = "[trunk alert] the trunk is not answering since 06:09 (home root omarchy → ap.veraldar.org → omarchy: omarchy could not connect to ap.veraldar.org; 2 test requests failed)";
+    let done = json!({ "id": "s1", "at": now_ms(), "from": "kid", "title": "Fix", "status": "done", "headline": "fixed, a1b2c3", "needs": "", "relevance": "worth_knowing", "delivered": false });
+    st.sessions.lock().unwrap().get_mut("main").unwrap().inbox = vec![external("d1", now_ms(), line, false), done];
+    wake(&st, "main");
+    let msgs = main_messages(&st);
+    assert!(msgs.iter().any(|m| m["info"]["role"] == "assistant" && crate::message_text(m) == line), "the brain said the alert: {msgs:?}");
+    let wake_text = msgs.iter().filter(|m| m["info"]["role"] == "user").map(crate::message_text).collect::<Vec<_>>().join("\n");
+    assert!(wake_text.contains("fixed, a1b2c3") && wake_text.contains(OUTCOME_ASK), "the result still wakes MAIN: {wake_text}");
+    assert!(!wake_text.contains("trunk alert") && !wake_text.contains(ALERT_ALSO) && !wake_text.contains(ALERT_ASK), "and no alert is left for it to retell: {wake_text}");
 }

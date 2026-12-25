@@ -156,6 +156,19 @@ def test_name_not_in_the_live_list():
     assert sw("go back to home", home="twin-home", roots=["thor"]) == "twin-home"
 
 
+def test_nearest_root_1223():
+    # owner 12-23 21:1x: the STT wrote "Omachi" 3 of 4 times — the one live name near in letters and sound
+    live = ["hub", "loki", "net", "omarchy-lab", "thor-2"]
+    assert sw("Switch to Omachi.", roots=live) == HOME
+    assert sw("switch to omachi lab", roots=live) == "omarchy-lab"
+    assert sw("Switch to Omachi.", roots=LIVE) == HOME
+    # nothing near enough: still no guess
+    for t in ["switch to mochi", "switch to kitchen", "switch to lokey", "switch to dark mode"]:
+        assert sw(t, roots=live) is None, (t, sw(t, roots=live))
+    # two names equally near: no guess
+    assert sw("switch to marlo", home="h0", roots=["marco", "marla"]) is None
+
+
 def test_ambiguous_fuzzy_is_none():
     # "mire" is one letter off both "mira" and "miro" and sounds like both: no guess
     assert sw("switch to mire", home="h0", roots=["mira", "miro"]) is None
@@ -772,7 +785,7 @@ async def test_Y3_other_speech_disarms_and_goes_on():
     assert r.s.commits == [] and POSTS == [], (r.s.commits, POSTS)
     r.say("over")
     await settle(lambda: POSTS)
-    assert POSTS == ["hmm tell me more yes"], POSTS
+    assert POSTS == ["tell me more yes"], POSTS  # J3: the "hmm" is filler said into silence — dropped, never part of the turn
     # a switch command while armed: disarms, and switches
     await r.rpc("expect_yes", {"then": "send", "ttl_ms": 20000})
     r.say("switch to thor")

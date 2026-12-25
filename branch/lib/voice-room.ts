@@ -113,3 +113,36 @@ export async function tellPhoneMode(
     })
     .catch(() => {});
 }
+
+/** F1: the phone was cut off from the room for `cutMs` — a reconnect, the page in the
+ *  background — and is back. Words that were being said when the line cut are a fragment, never a turn. */
+export async function tellLineBack(room: Room | null, cutMs: number, why: string): Promise<void> {
+  if (!room) return;
+  const agent = await agentInRoom(room, 4_000).catch(() => null);
+  if (!agent) return;
+  await room.localParticipant
+    .performRpc({
+      destinationIdentity: agent.identity,
+      method: 'line_back',
+      payload: JSON.stringify({ cut_ms: Math.round(cutMs), why }),
+      responseTimeout: 3_000,
+    })
+    .catch(() => {});
+}
+
+/** E1/E2: the phone played one of its cues (`kind`: 'back' — the line-back notes; the tick is the agent's own) — told to the
+ *  agent so a sound it may pick up from the speaker is never taken for the owner's words (voice/agent.py cue window).
+ *  An agent from before the cues has no such method: harmless. */
+export async function tellCuePlayed(room: Room | null, kind: 'back' | 'drop' | 'sent', agoMs = 0): Promise<void> {
+  if (!room) return;
+  const agent = await agentInRoom(room, 3_000).catch(() => null);
+  if (!agent) return;
+  await room.localParticipant
+    .performRpc({
+      destinationIdentity: agent.identity,
+      method: 'cue_played',
+      payload: JSON.stringify({ kind, ago_ms: Math.max(0, Math.round(agoMs)) }),
+      responseTimeout: 3_000,
+    })
+    .catch(() => {});
+}
