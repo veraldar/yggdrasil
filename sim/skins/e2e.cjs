@@ -4821,8 +4821,8 @@ async function groupZ(b) {
       chk(`${S.set} · ${pname}: the counts line is in the band and no longer in the header`, o.band && /^\d+ sessions?( · \d+ asks you)?$/.test(o.sub) && !o.subInHead, JSON.stringify({ sub: o.sub, subInHead: o.subInHead }));
       // the count, live (B2, B4): rows marked busy by the rig's fixture, the refresh key reads them again
       const seen = {};
-      for (const k of RED === 'band' ? [0, 0, 0, 0, 0, 0] : [0, 1, 3, 5, 6, 8]) {
-        state.k = k;
+      for (const k of [0, 1, 3, 5, 6, 8]) {
+        state.k = RED === 'band' ? 0 : k; // red: the rows never say anyone works
         await p.getByTestId('refresh-key').click();
         await p.waitForFunction((kk) => document.querySelector('[data-testid="list-band"]')?.getAttribute('data-working') === String(kk), k, { timeout: 8000 }).catch(() => {});
         seen[k] = await bandOf(p);
@@ -4879,7 +4879,7 @@ async function groupZ(b) {
       await pw.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
       await pw.getByTestId('list-band').waitFor({ timeout: 60000 });
       await pw.waitForTimeout(2500);
-      if (RED === 'bandtall') await pw.evaluate(() => { document.querySelector('[data-testid="list-band"]').style.paddingBottom = '40px'; });
+      if (RED === 'bandtall') await pw.evaluate(() => { const st = document.querySelector('[data-testid="list-band"]').style; st.maxHeight = 'none'; st.paddingBottom = '40px'; }); // its own max-height would hide the padding
       if (RED === 'bandwide') await pw.evaluate(() => { document.querySelector('[data-testid="list-sub"]').style.whiteSpace = 'nowrap'; document.querySelector('[data-testid="list-sub"]').textContent = '123 sessions · 45 asks you · and some more words'; });
       const ow = await bandOf(pw);
       const hv = await pw.evaluate(() => ({ docW: document.documentElement.scrollWidth, vw: innerWidth }));
