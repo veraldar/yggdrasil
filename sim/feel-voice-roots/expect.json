@@ -1,5 +1,5 @@
 {
-  "_": "12-09: the stored replies of one voice turn per root's MAIN (integrator check, ~/.cache/golive-1209-roots), and the feelings the card must show at their words, in order (FV_MODE=replay). Word = the lit word while that feeling holds. home-qwen4: home MAIN on omlx/qwen4-35b-uncensored, 12-09 15:48 (owner: \"the cursor stays green\") — it copied the note example's quotes and closed with a free line.",
+  "_": "12-09: the stored replies of one voice turn per root's MAIN (integrator check, ~/.cache/golive-1209-roots), and the feelings the card must show at their words, in order (FV_MODE=replay). Word = the lit word while that feeling holds. home-qwen4: home MAIN on omlx/qwen4-35b-uncensored, 12-09 15:48 (owner: \"the cursor stays green\") — it copied the note example's quotes and closed with a free line. omarchy-lab: \"the boards are routed\" became \"quiet\" on 12-25 — the claim guard (later than the reply) reads it as a hand-off with no call and has the reply rewritten.",
   "hub": [
     {
       "emo": "proud",
@@ -64,6 +64,13 @@
       "emo": "happy",
       "stance": "deadpan",
       "word": "^(Want|keep|narrating|day|voices|carry|emotions)$"
+    }
+  ],
+  "user-quotes": [
+    {
+      "emo": "curious",
+      "stance": "sincere",
+      "word": "^(export|question|notes|lead|plainer|slow|search|something)$"
     }
   ]
 }
