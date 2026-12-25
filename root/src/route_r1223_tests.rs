@@ -106,14 +106,15 @@ async fn a_tell_the_owner_item_closes_only_from_the_reply_text() {
     let ev = report(&eval, ROUTE);
     with_session(&m.st, &main, |s| s.inbox.push(ev.clone()));
     ledger::on_report(&m.st, &main, &ev);
-    let (tell, rule) = (by_n(&m, &main, 3), by_n(&m, &main, 5));
+    // (R1225-15: the New line 5 is a pitch, never skipped on a reason — the other skip is the Broken line 1)
+    let (tell, rule) = (by_n(&m, &main, 3), by_n(&m, &main, 1));
     let evs = vec![ev["id"].as_str().unwrap().to_string()];
 
     // #8486: the false skip, then the reply that says none of it
     ledger::carried(&m.st, &main, &evs, "msg_8486");
     let o = tree::run(&m.st, &main, "route_skip", &json!({ "id": tell.id, "reason": "Told to the owner directly in this reply: thor login = Terminal as hub, sudo -iu thor, claude, /login (or ssh -t mac-thor from omarchy)." })).await;
     assert!(o.ok, "{}", o.output);
-    let o2 = tree::run(&m.st, &main, "route_skip", &json!({ "id": rule.id, "reason": "covered by the rules review already running" })).await;
+    let o2 = tree::run(&m.st, &main, "route_skip", &json!({ "id": rule.id, "reason": "covered by the image-draft fix already running" })).await;
     assert!(o2.ok, "{}", o2.output);
     // while the turn runs, the item is still owed until its text says it
     let owed: Vec<String> = ledger::owed_in_turn(&m.st, &main, "msg_8486", REPLY_8486).into_iter().map(|i| i.id).collect();
@@ -121,7 +122,7 @@ async fn a_tell_the_owner_item_closes_only_from_the_reply_text() {
     ledger::turn_ended(&m.st, &main, "msg_8486", REPLY_8486);
     let i = by_n(&m, &main, 3);
     assert_eq!(i.state, "open", "the reply never said the thor login, yet the item is {}: {i:?}", i.state);
-    assert_eq!(by_n(&m, &main, 5).state, "skipped", "any other skip still holds");
+    assert_eq!(by_n(&m, &main, 1).state, "skipped", "any other skip still holds");
     assert!(ledger::open_line(&m.st, &main).is_some_and(|l| l.contains(&tell.id)), "the item is back in the ROUTE open: line");
 
     // a quiet turn, or a librarian fact naming it, does not tell the owner either

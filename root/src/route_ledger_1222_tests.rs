@@ -84,8 +84,14 @@ async fn items_skipped_at_the_cap_reopen_when_a_slot_frees() {
         let o = skip(id, why).await;
         assert!(o.ok, "{}", o.output);
     }
-    // the same cap, but MAIN lets it go for good: no slot word in the reason
+    // R1225-15: a pitch skipped at the cap waits for a slot whatever its reason says
     let o = skip(p2.id.clone(), "a duplicate of R1221-13, the same pitch").await;
+    assert!(o.ok, "{}", o.output);
+    assert!(by_n(&m, &main, 5).wait_slot, "a pitch is never let go on a reason");
+    // the same cap, but MAIN lets a fix line go for good: no slot word in the reason
+    file(&m, &main, &report("ses_evalb", "ROUTE — x:\n1. Broken — the restored draft loses its picture, said again — one fix session\n"));
+    let dup = ledger::items(&m.st, &main).into_iter().find(|i| i.source == "ses_evalb").unwrap();
+    let o = skip(dup.id.clone(), "a duplicate of R1221-13, the same fix").await;
     assert!(o.ok, "{}", o.output);
     // still full: nothing comes back
     let view = tree::snapshot(&m.st, &main);
@@ -107,7 +113,8 @@ async fn items_skipped_at_the_cap_reopen_when_a_slot_frees() {
         tree::run(&m.st, &main, "session_close", &json!({ "id": k })).await;
     }
     tree::snapshot(&m.st, &main);
-    let i = by_n(&m, &main, 5);
+    assert_eq!(by_n(&m, &main, 5).state, "open", "the waiting pitch is back");
+    let i = ledger::items(&m.st, &main).into_iter().find(|i| i.id == dup.id).unwrap();
     assert_eq!(i.state, "skipped", "a skip that did not wait for a slot stays skipped: {i:?}");
 
     // a skip with a slot free is no wait for a slot, whatever its reason says

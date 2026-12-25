@@ -31,7 +31,7 @@ use serde_json::Value;
 use crate::{AppState, now_ms};
 
 /// How a done wake of a report that carries a ROUTE ends (instead of `tree::OUTCOME_ASK`).
-pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken or New → one session_start per item with its id in the brief (an item that names N sessions needs N); Owner's call → put the question to the user in this reply; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message; an item that says \"tell the owner\": say it in this reply — only the reply's words close it); or route_skip it with a reason. Then tell the user.";
+pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken → one session_start per item with its id in the brief (an item that names N sessions needs N); New → one `review` session_start with its id in the brief writes the pitch (only the owner's yes builds it, only his quoted no drops it — never a skip); Owner's call → put the question to the user in this reply; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message; an item that says \"tell the owner\": say it in this reply — only the reply's words close it); or route_skip it with a reason. Then tell the user.";
 
 /// What the `ROUTE open:` line may grow to; the rest is counted.
 const LINE_CHARS: usize = 1100;
@@ -115,6 +115,13 @@ fn one() -> u32 {
 impl Item {
     fn is_open(&self) -> bool {
         self.state == "open"
+    }
+    /// R1225-15: a New line is a pitch. It closes only when a `review` (or an `architect`) is started with
+    /// its id in the brief, or on the owner's own "no", quoted — never on a skip's reason, never by a build
+    /// (12-24 07:50, #8711: R1224-23..30, eight "— a review pitch" lines, were skipped on "Owner is testing
+    /// live (rule 26)" and never pitched).
+    fn is_pitch(&self) -> bool {
+        self.kind == "New"
     }
     fn is_alert(&self) -> bool {
         self.kind == "Alert"
@@ -1053,11 +1060,16 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         .or_else(|| input["id"].as_str().map(String::from));
     let now = now_ms();
     let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
+    // R1225-15: what a New item takes — a review started with its id in the brief
+    let pitch_start = name == "session_start" && matches!(input["agent"].as_str().map(str::trim), Some("review" | "architect"));
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
             let need = i.need.max(1);
             let by_id = mentions_id(brief, &i.id) || mentions_id(title, &i.id);
+            if i.is_pitch() && !(pitch_start && by_id) {
+                continue;
+            }
             // quoting the text closes only an item that takes one session (a MAIN-itself send: its id only)
             let by_text = i.kind != "More" && i.kind != "MAIN itself" && need == 1 && quotes(brief, &i.text);
             if !(by_id || by_text) {
@@ -1118,6 +1130,15 @@ pub fn remembered(st: &AppState, door: &str, input: &Value) {
     });
 }
 
+/// R1225-15: does a skip's reason carry the owner's own "no", quoted — a quote of a message of his (never a
+/// session's) whose words say no ("no", "not", "don't", "drop", …)?
+fn owner_no(his: &[Value], reason: &str) -> bool {
+    const NO: &[&str] = &["no", "not", "never", "nope", "nah", "don", "dont", "drop", "skip", "cancel", "stop", "forget", "leave", "without"];
+    crate::go_guard::quoted_spans(reason)
+        .iter()
+        .any(|q| tokens(q).iter().any(|w| NO.contains(&w.as_str())) && crate::tree::owner_wrote(his, &format!("\"{}\"", q.replace('"', "'")), 0))
+}
+
 /// Does a skip's reason put it down to the session cap ("cap", "slot", "limit")?
 fn for_the_cap(reason: &str) -> bool {
     tokens(reason).iter().any(|w| matches!(w.as_str(), "cap" | "capped" | "slot" | "slots" | "limit"))
@@ -1136,6 +1157,7 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
         return Err("route_skip needs a reason: why this item is not dispatched".into());
     }
     let now = now_ms();
+    let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
     edit(st, door, |d| {
         let Some(i) = d.items.iter_mut().find(|i| i.id.eq_ignore_ascii_case(id)) else {
             let open: Vec<String> = d.items.iter().filter(|i| i.is_open()).map(|i| i.id.clone()).collect();
@@ -1157,6 +1179,18 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
                 false,
             );
         }
+        // R1225-15: a pitch is not let go on a reason: at the cap it waits for a slot; else only his quoted no drops it
+        if i.is_pitch() && !at_cap && !owner_no(&his, reason) {
+            return (
+                Err(format!(
+                    "{} is a New item — a pitch ({}): a skip's reason never closes it. Start one `review` session (agent review) with {} in the brief to write the pitch — only the owner's yes builds it; or, if the owner said no to it, route_skip with his own words, quoted (\"…\"), as the reason.",
+                    i.id,
+                    clip(&i.text, 120),
+                    i.id
+                )),
+                false,
+            );
+        }
         i.state = "skipped".into();
         i.closed_by = Some(ClosedBy { how: "skipped".into(), reason: Some(reason.to_string()), at: now, ..Default::default() });
         // R1223-9: a tell-the-owner item is not let go by a reason: this turn's reply decides
@@ -1171,7 +1205,7 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
                 true,
             );
         }
-        i.wait_slot = at_cap && matches!(i.kind.as_str(), "Broken" | "New" | "Other" | "More") && for_the_cap(reason);
+        i.wait_slot = at_cap && (i.is_pitch() || (matches!(i.kind.as_str(), "Broken" | "Other" | "More") && for_the_cap(reason)));
         let tail = if i.wait_slot { " — it waits for a slot: it is open again once one of your sessions closes" } else { "" };
         (Ok(format!("skipped {} ({}): {reason}{tail}", i.id, clip(&i.text, LABEL_CHARS))), true)
     })
@@ -1231,7 +1265,7 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
 pub fn owed_nudge(items: &[Item]) -> String {
     let list: Vec<String> = items.iter().map(|i| format!("{} {} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))).collect();
     format!(
-        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken / New → session_start with its id in the brief; Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message; a tell: say it in your reply); or route_skip <id> <reason>. Then end with one short line.)",
+        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken → session_start with its id in the brief; New → one `review` session_start with its id in the brief (the pitch; never a skip); Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message; a tell: say it in your reply); or route_skip <id> <reason>. Then end with one short line.)",
         list.join("; ")
     )
 }
@@ -1319,8 +1353,11 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
     let has = |k: &str| open.iter().any(|i| i.kind == k);
     let mut tail = String::from(" — ");
     let mut ways: Vec<&str> = Vec::new();
-    if open.iter().any(|i| matches!(i.kind.as_str(), "Broken" | "New" | "Other" | "More")) {
-        ways.push("Broken/New: a session_start per item with its id in the brief (an item that takes N sessions needs N, each naming the id)");
+    if open.iter().any(|i| matches!(i.kind.as_str(), "Broken" | "Other" | "More")) {
+        ways.push("Broken: a session_start per item with its id in the brief (an item that takes N sessions needs N, each naming the id)");
+    }
+    if has("New") {
+        ways.push("New: one `review` session_start with its id in the brief writes the pitch — only the owner's yes builds it, only his quoted no drops it, never a skip");
     }
     if has("Owner's call") {
         ways.push("Owner's call: ask the owner in this reply");

@@ -223,8 +223,12 @@ async fn an_evaluation_with_open_items_cannot_be_closed() {
     // another session closes as before
     let o = tree::run(&m.st, &main, "session_close", &json!({ "id": other, "reason": "done" })).await;
     assert!(o.output.starts_with("closed "), "{}", o.output);
-    // dispatch or skip every item and it closes
-    for id in &ids {
+    // dispatch or skip every item and it closes (R1225-15: a New item — a pitch — by a review started with its id)
+    for (n, id) in ids.iter().enumerate() {
+        if ledger::items(&m.st, &main).iter().any(|i| &i.id == id && i.kind == "New") {
+            ledger::after_tool(&m.st, &main, "session_start", &json!({ "title": "Pitch", "agent": "review", "brief": format!("{id}: write the pitch") }), &format!("STARTED \"Pitch\" (id=ses_pitch_{n})"));
+            continue;
+        }
         let o = tree::run(&m.st, &main, "route_skip", &json!({ "id": id, "reason": "handled in another way" })).await;
         assert!(o.ok, "{}", o.output);
     }

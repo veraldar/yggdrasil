@@ -1,0 +1,129 @@
+//! Evaluation 12-25 (R1225-15..19), replayed. Written against APIs the base has too, so each test can
+//! be run on the base and fail there.
+//! - R1225-15: 12-24 07:50 (#8711) eight `route_skip`s closed R1224-23..30, all New "— a review pitch"
+//!   lines, on "Owner is testing live (rule 26)"; none was ever pitched (friction-route-pitch-skip).
+//! - R1225-16: the `ROUTE open:` line showed `R1224-26 New (coordinator rule: while the owner tests live
+//!   with you, s…)` — cut at 56 characters, its "— a review pitch" ending gone.
+//! - R1225-17: #8709 opened with a tool call and ended on plain text with 8 items owed: the owed check
+//!   ran only on the "line, then hand-off" fast end (main.rs:7116), so the turn ended without a nudge.
+//! - R1225-18: R1224-1 / R1224-3 were asked 12-24 07:46 and never answered; the ledger closed them
+//!   "asked", the per-turn owner line said "waiting on the owner: nothing" and, a day later, dropped them.
+//! - R1225-19: the owner's 09:58 words (#8716) answered R1224-1 in meaning, but no word rule could link
+//!   them and MAIN had no tool to record his answer (friction-asked-not-waiting).
+
+use super::claim_guard_tests::{Scripted, scripted};
+use super::*;
+use crate::ledger::{self, Item};
+
+/// Route lines 26 and 4 of the 12-24 evaluation, and an Owner's call (R1224-1), word for word.
+const PITCH: &str = "coordinator rule: while the owner tests live with you, start no new session unasked and hold every report to one line";
+const BROKEN: &str = "go guard reads \"the owner's, say so\" as a grant: possessive_grant drops commas (go_guard.rs:121-145); keep punctuation as a stop";
+const CALL: &str = "a deploy of new work you already said yes to: does it need a second yes from you, or ship on your build go?";
+
+fn route() -> String {
+    format!("ROUTE — what MAIN should pass on (one line each, most urgent first):\n1. Owner's call — {CALL} — the owner, asked once\n2. Broken — {BROKEN} — one fix session\n3. New — {PITCH} — a review pitch\n\nThe rest of the report.")
+}
+
+fn report(from: &str, body: &str) -> Value {
+    json!({ "id": new_id("evt"), "at": now_ms(), "from": from, "title": "Coordinator evaluation 2026-12-24", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing", "body": body,
+        "body_chars": body.chars().count(), "delivered": false })
+}
+
+fn by_kind(m: &Scripted, main: &str, kind: &str) -> Item {
+    ledger::items(&m.st, main).into_iter().find(|i| i.kind == kind).unwrap_or_else(|| panic!("no {kind} item"))
+}
+
+fn item(m: &Scripted, main: &str, id: &str) -> Item {
+    ledger::items(&m.st, main).into_iter().find(|i| i.id == id).unwrap()
+}
+
+/// A message of the owner's own in MAIN's record (`at` ms), marked as the door marks his turns.
+fn owner_says(m: &Scripted, main: &str, text: &str, at: u64) {
+    let mut msg = make_message(main, "user", vec![text_part(text)]);
+    msg["info"]["time"]["created"] = json!(at);
+    msg["info"]["meta"] = json!({ "person": "owner" });
+    with_session(&m.st, main, |s| s.messages.push(msg));
+}
+
+/// A session's message in MAIN's record carrying `text` (a report, a relay).
+fn session_says(m: &Scripted, main: &str, from: &str, text: &str, at: u64) {
+    let mut msg = make_message(main, "user", vec![text_part(text)]);
+    msg["info"]["time"]["created"] = json!(at);
+    msg["info"]["meta"] = json!({ "from": { "session": from, "title": "Voice full-duplex lead" } });
+    with_session(&m.st, main, |s| s.messages.push(msg));
+}
+
+async fn filed(m: &Scripted) -> (String, String, Value) {
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Coordinator evaluation 2026-12-24", "review", Some(&main));
+    let ev = report(&eval, &route());
+    with_session(&m.st, &main, |s| s.inbox.push(ev.clone()));
+    ledger::on_report(&m.st, &main, &ev);
+    assert_eq!(ledger::items(&m.st, &main).len(), 3);
+    (main, eval, ev)
+}
+
+fn started(id: &str) -> String {
+    format!("STARTED \"x\" (id={id})")
+}
+
+/// R1225-15. A New line is a pitch: a skip on any reason does not close it (BASE: "Owner is testing
+/// live" closed it), nor does a build started for it (BASE: closed it). A `review` started with its
+/// id does; so does the owner's own "no", quoted — never a session's. At the cap it waits for a slot.
+#[tokio::test]
+async fn a_new_route_item_closes_only_on_a_review_or_the_owners_quoted_no() {
+    let m = scripted().await;
+    let (main, eval, _) = filed(&m).await;
+    let pitch = by_kind(&m, &main, "New");
+    // the 12-24 07:50 reason, word for word
+    let r = ledger::skip(&m.st, &main, &pitch.id, "Owner is testing live (rule 26) — a rule, not code; it stands recorded and is applied from now on.", false);
+    assert!(r.is_err(), "a New item is not let go on a reason: {r:?}");
+    let msg = r.unwrap_err();
+    assert!(msg.contains("review") && msg.contains("no"), "the refusal says how it closes: {msg}");
+    assert_eq!(item(&m, &main, &pitch.id).state, "open");
+    // a build started for it builds without his yes: no
+    ledger::after_tool(&m.st, &main, "session_start", &json!({ "title": "Rule 26", "agent": "build", "brief": format!("Do {} now", pitch.id) }), &started("ses_build"));
+    assert_eq!(item(&m, &main, &pitch.id).state, "open", "a build is no pitch");
+    // a session's "no" is not his
+    let t = now_ms();
+    session_says(&m, &main, &eval, "no, drop rule 26, the owner does not want it", t + 1);
+    let r = ledger::skip(&m.st, &main, &pitch.id, "the owner said \"no, drop rule 26, the owner does not want it\"", false);
+    assert!(r.is_err(), "a session's words are not the owner's no: {r:?}");
+    // his own words, but a yes
+    owner_says(&m, &main, "yes keep going with the voice work", t + 2);
+    assert!(ledger::skip(&m.st, &main, &pitch.id, "the owner said \"yes keep going with the voice work\"", false).is_err(), "a quote that says no 'no' drops nothing");
+    // at the cap: it waits for a slot, whatever the reason says
+    let r = ledger::skip(&m.st, &main, &pitch.id, "the owner is testing live", true);
+    assert!(r.is_ok(), "{r:?}");
+    let i = item(&m, &main, &pitch.id);
+    assert!(i.state == "skipped" && i.wait_slot, "at the cap a New item waits for a slot: {i:?}");
+    ledger::reopen_for_slots(&m.st, &main, 1);
+    assert_eq!(item(&m, &main, &pitch.id).state, "open");
+    // his own no, quoted
+    owner_says(&m, &main, "no, we don't need a live-test rule", t + 3);
+    let r = ledger::skip(&m.st, &main, &pitch.id, "the owner said \"no, we don't need a live-test rule\"", false);
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(item(&m, &main, &pitch.id).state, "skipped");
+    // a Broken line still skips on a reason (unchanged)
+    let fix = by_kind(&m, &main, "Broken");
+    assert!(ledger::skip(&m.st, &main, &fix.id, "already on fix/claims-r1224", false).is_ok());
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R1225-15: a review started with the New item's id in its brief closes it (an architect too).
+#[tokio::test]
+async fn a_review_started_with_its_id_closes_a_new_item() {
+    let m = scripted().await;
+    let (main, _, _) = filed(&m).await;
+    let pitch = by_kind(&m, &main, "New");
+    // quoting its text is no pitch either: the id, in a review's brief
+    ledger::after_tool(&m.st, &main, "session_start", &json!({ "title": "Pitch", "agent": "review", "brief": format!("Write the pitch: {PITCH}") }), &started("ses_r0"));
+    assert_eq!(item(&m, &main, &pitch.id).state, "open", "a review must name the id");
+    ledger::after_tool(&m.st, &main, "session_start", &json!({ "title": "Pitch rule 26", "agent": "review", "brief": format!("{}: write the pitch for: {PITCH}", pitch.id) }), &started("ses_r1"));
+    let i = item(&m, &main, &pitch.id);
+    assert_eq!(i.state, "dispatched", "{i:?}");
+    assert_eq!(i.sessions, vec!["ses_r1".to_string()]);
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
