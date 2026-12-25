@@ -5599,14 +5599,15 @@ export default function SessionView({
                 ○ ○ ○
               </span>
             ) : micMuted || micOpening ? (
-              <>
+              /* `on-stage`: a skin's stage fills the strip — "mic off" stands on top of it */
+              <span className={`oz-micoff ${dockOn ? 'on-stage' : ''}`}>
                 <span className="oz-bars flat" aria-hidden>
                   {Array.from({ length: PTT_BARS }, (_, i) => (
                     <i key={i} />
                   ))}
                 </span>
                 {micMuted && <span>mic off</span>}
-              </>
+              </span>
             ) : (
               /* duplex 12-17 (R1): the mic is open from arming to the red ■ (or his mute key) — the bars are live in
                  every state (listening, working, synthesizing, speaking); the activity is the

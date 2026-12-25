@@ -13,6 +13,7 @@ import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touch
  *   MU-6 the agent is told, also one that joins later; 15 s of silence start no reconnect
  *   MU-7 the key's label, state and size, everything fits at 360 px with the "classic | new" chip; no tap reaches the
  *        key that lands under the finger when the bars swap
+ *   MU-8 with a skin worn the bar is the same: its picture fills the middle, "mic off" stays readable on top
  */
 const LK = privateLiveKit();
 test.skip(!LK, 'needs the private LiveKit (SV_LK_* — sim/acceptance/duplex-e2e.sh)');
@@ -327,6 +328,46 @@ test('MU-7: label, state, size, 360 px with the chip; no tap reaches the key tha
   expect(pickers, 'the taps that left did not reach the attach key').toBe(0);
   await touchTap(page, page.getByRole('button', { name: 'attach' }));
   await expect.poll(() => pickers, { message: 'a tap of its own does' }).toBe(1);
+});
+
+test('MU-8: a worn skin draws inside the bars only — same order, same key, and "mic off" stands on top of its picture', async ({ page }) => {
+  await rig(page);
+  const sha = 'a'.repeat(64);
+  await page.route('**/api/roots', async (route) => {
+    const r = await route.fetch().catch(() => null);
+    const t = r?.ok() ? await r.json().catch(() => ({})) : {};
+    await route.fulfill({ json: { ...t, home: { name: 'home', ...t.home, skin: { id: 'redbox', sha256: sha, look: '', theme: '' } } } });
+  });
+  await page.route(`**/api/skin/${sha}/**`, (route) =>
+    route.request().url().endsWith('/skin.json')
+      ? route.fulfill({ json: { id: 'redbox', name: 'Red box', kind: 'drawn', slots: ['presence'], looks: [], themes: [] } })
+      : route.fulfill({ contentType: 'text/html', body: '<!doctype html><html data-kind="drawn"><body style="margin:0;height:100vh;background:#f00"></body></html>' })
+  );
+  await enter(page);
+  await expect(page.getByTestId('skin-dock')).toHaveAttribute('data-state', 'ready', { timeout: 10_000 });
+  const box = async (id: string) => (await page.getByTestId(id).boundingBox())!;
+  const [x, s, m] = [await box('free-exit'), await box('free-strip'), await box('free-mute')];
+  expect(x.x + x.width <= s.x && s.x + s.width <= m.x, 'red square | the skin\'s stage | microphone').toBe(true);
+  await mute(page);
+  await page.waitForTimeout(500);
+  const off = strip(page).getByText('mic off', { exact: true });
+  await expect(off).toBeVisible();
+  const png = (await page.screenshot({ clip: (await off.boundingBox())! })).toString('base64');
+  if (process.env.HM_SHOTS) await page.screenshot({ path: `${process.env.HM_SHOTS}/hf-mute-4-muted-skin.png` });
+  const red = await page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    [c.width, c.height] = [img.width, img.height];
+    const g = c.getContext('2d')!;
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] < 40 && d[i + 2] < 40) n++;
+    return n / (d.length / 4);
+  }, png);
+  expect(red, 'the skin\'s picture does not cover the words').toBeLessThan(0.1);
 });
 
 test('MU-shots: the three frames of the drawing at 360 px (HM_SHOTS=<dir>)', async ({ page }) => {

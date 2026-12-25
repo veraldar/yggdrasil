@@ -636,6 +636,8 @@
   .oz-bars { display: flex; align-items: center; gap: 3px; height: 24px; }
   .oz-bars i { width: 4px; background: currentColor; transition: height .14s ease-out; }
   .oz-bars.flat i { height: 2px; }
+  .oz-micoff { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+  .oz-micoff.on-stage { position: relative; padding: 0 10px; background: var(--oz-surface); }
   .oz-htime { align-self: center; font-size: 11px; color: var(--oz-dim); font-variant-numeric: tabular-nums; }
 
   /* ── tts deck ── */
