@@ -51,12 +51,12 @@ export type Gen = {
   at: number;
   firstAt: number;
   endedAt: number;
-  end: '' | 'done' | 'aborted' | 'reset';
+  end: '' | 'done' | 'aborted' | 'reset' | 'error';
 };
 
 /** the speech server: `firstByteMs` of synthesis, then `secs` of a quiet tone */
 export async function speechDoor() {
-  const door = { firstByteMs: 300, secs: 2, headFirst: false, gens: [] as Gen[], url: '', close: () => {} };
+  const door = { firstByteMs: 300, secs: 2, headFirst: false, fail: false, gens: [] as Gen[], url: '', close: () => {} };
   let running: { g: Gen; res: http.ServerResponse } | null = null;
   const srv = http.createServer(async (req, res) => {
     let b = '';
@@ -69,6 +69,10 @@ export async function speechDoor() {
       g.endedAt = Date.now();
       if (running?.g === g) running = null;
     };
+    if (door.fail) {
+      g.end = 'error';
+      return void res.writeHead(500).end('no voice');
+    }
     if (running) {
       const r = running;
       r.g.end = 'reset';

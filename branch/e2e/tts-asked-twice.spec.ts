@@ -238,3 +238,50 @@ test('(e) every other route keeps the 4 s rule, reads and writes', async ({ page
   expect(id(post[0].head)).toBeTruthy();
   expect(id(post[0].head)).toBe(id(post[1].head));
 });
+
+// ---- the speech server under load (12-25 16:43: its first sentence took 9.7 to 18.9 s) ------------
+for (const [arm, sec] of [
+  ['s13', 13],
+  ['s25', 25],
+] as const)
+  test(`(${arm}) a living channel, the first sound after ${sec} s: one generation, heard`, async ({ page }) => {
+    await phone(page);
+    door.firstByteMs = sec * 1_000;
+    await speak(page, 'The speech server is busy and this one takes its time.');
+    await expect.poll(() => heard(page), { timeout: (sec + 10) * 1_000 }).toBeGreaterThan(0);
+    expect(via(asks())).toEqual(['pinned']);
+    expect(ends()).toEqual(['done']);
+  });
+
+test('(g) tap, stop before the first sound, tap the same again: the second does not queue behind the first', async ({ page }) => {
+  await phone(page);
+  door.firstByteMs = 15_000;
+  const text = 'The same reply, tapped twice.';
+  await speak(page, text);
+  await expect.poll(() => door.gens.length).toBe(1);
+  await page.waitForTimeout(1_000);
+  door.firstByteMs = 300;
+  const at = Date.now();
+  await page.evaluate((t) => {
+    (window as unknown as W).__ozVoiceCommand!('stop');
+    (window as unknown as W).__ozSpeak!(t);
+  }, text);
+  await expect.poll(() => heard(page), { timeout: 8_000 }).toBeGreaterThan(0);
+  await expect.poll(ends).toEqual(['aborted', 'done']);
+  expect(door.gens[0].endedAt - at).toBeLessThan(1_000);
+  expect(door.gens[1].at - at).toBeLessThan(1_000);
+});
+
+for (const [arm, what] of [
+  ['h1', 'answers an error'],
+  ['h2', 'is not there'],
+] as const)
+  test(`(${arm}) the speech server ${what}: the phone says so within 2 s`, async ({ page }) => {
+    await phone(page);
+    if (arm === 'h1') door.fail = true;
+    else door.close();
+    const t0 = Date.now();
+    await page.evaluate(() => (window as unknown as W).__ozSpeak!('Nobody can say this one.'));
+    await expect(page.getByTestId('tts-failed')).toBeVisible({ timeout: 10_000 });
+    expect(Date.now() - t0).toBeLessThan(2_000);
+  });
