@@ -10,8 +10,9 @@ export type StageGate = {
   /** the stage is off */
   fail(why: string): void;
   /** off unless ready within `ms` (the last call's limit is the one that runs). A page that stalled fires this late, with the stage's
-   *  message maybe already waiting in the queue: what is waiting is handled first, the verdict is one task later. */
-  within(ms: number, why: string): void;
+   *  message maybe already waiting in the queue: what is waiting is handled first, the verdict is one task later — and behind
+   *  `waiting`, for a message that has a longer way to go (a live stage's passes its envelope: lib/skin/envelope.ts behindRelay). */
+  within(ms: number, why: string, waiting?: (then: () => void) => void): void;
   /** no verdict any more (the stage left the page) */
   stop(): void;
 };
@@ -19,6 +20,7 @@ export type StageGate = {
 export function stageGate(changed: (state: StageState, why: string) => void): StageGate {
   let state: StageState = 'loading';
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let limit = 0; // the limit that runs: a verdict of an earlier one, still on its way, does not count
   const to = (next: StageState, why: string) => {
     state = next;
     changed(next, why);
@@ -26,7 +28,10 @@ export function stageGate(changed: (state: StageState, why: string) => void): St
   const fail = (why: string) => {
     if (state !== 'failed') to('failed', why);
   };
-  const stop = () => clearTimeout(timer);
+  const stop = () => {
+    limit++;
+    clearTimeout(timer);
+  };
   return {
     get state() {
       return state;
@@ -35,12 +40,14 @@ export function stageGate(changed: (state: StageState, why: string) => void): St
       if (state === 'loading') to('ready', '');
     },
     fail,
-    within(ms, why) {
+    within(ms, why, waiting = (then) => then()) {
       stop();
+      const mine = limit;
+      const verdict = () => {
+        if (mine === limit && state === 'loading') fail(why);
+      };
       timer = setTimeout(() => {
-        timer = setTimeout(() => {
-          if (state === 'loading') fail(why);
-        }, 0);
+        timer = setTimeout(() => waiting(verdict), 0);
       }, ms);
     },
     stop,

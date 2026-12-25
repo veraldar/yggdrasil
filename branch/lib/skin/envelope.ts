@@ -53,3 +53,28 @@ export function stageEnvelope(origin: string, path: string): string {
     `</body></html>`
   );
 }
+
+/** Calls `then` once every message that already waits for the envelope has gone through it and come out at the host. A stage's `ready`
+ *  takes two hops (stage → envelope → host); after a stall of the page both are still to come when the host's late 3 s timer runs, and
+ *  one task later only the first may be done. So a word of the host's own takes the same way, behind them: into the envelope's queue,
+ *  from there into the host's. Nobody else reads it (it has no `ygg`). An envelope that is gone answers nothing: `then` after `ms`. */
+export function behindRelay(host: Window, envelope: Window, then: () => void, ms = 1000): void {
+  const word = `behind-relay ${Math.random()}`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const atEnvelope = (e: MessageEvent) => {
+    if (e.data === word) host.postMessage(word, '*');
+  };
+  const done = () => {
+    clearTimeout(timer);
+    envelope.removeEventListener('message', atEnvelope);
+    host.removeEventListener('message', atHost);
+    then();
+  };
+  const atHost = (e: MessageEvent) => {
+    if (e.data === word) done();
+  };
+  timer = setTimeout(done, ms);
+  host.addEventListener('message', atHost);
+  envelope.addEventListener('message', atEnvelope);
+  envelope.postMessage(word, '*');
+}

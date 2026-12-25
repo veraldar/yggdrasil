@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import vm from 'node:vm';
-import { RELAY_HASH, RELAY_JS, stageEnvelope } from './envelope.ts';
+import { RELAY_HASH, RELAY_JS, behindRelay, stageEnvelope } from './envelope.ts';
 
 const O = 'https://home.example:8447';
 const FILE = `/api/skin/${'ab'.repeat(32)}/stage/main.live.html`;
@@ -72,4 +72,49 @@ test('host → stage: the four kinds; not from a stranger, not from another orig
   w.say({ postMessage() {} }, { ygg: 'skin/1', kind: 'snap' });
   assert.deepEqual(plain(w.got.stage.map(([d]) => d.kind)), kinds);
   assert.equal(w.got.host.length, 0);
+});
+
+/** two windows on one task queue, one message per task, as a page that wakes from a stall has them */
+const twoWindows = () => {
+  const queue = [];
+  const win = () => {
+    const ls = new Set();
+    return {
+      ls,
+      addEventListener: (_, f) => ls.add(f),
+      removeEventListener: (_, f) => ls.delete(f),
+      postMessage(data) {
+        queue.push(() => [...ls].forEach((f) => f({ data })));
+      },
+    };
+  };
+  const host = win();
+  const env = win();
+  env.addEventListener('message', (e) => e.data?.kind === 'ready' && host.postMessage(e.data)); // the relay
+  return { host, env, step: () => queue.shift()?.(), left: () => queue.length };
+};
+
+test('behindRelay: a ready that waits at the envelope reaches the host before the verdict; one task alone would not do', () => {
+  const { host, env, step, left } = twoWindows();
+  const seen = [];
+  host.addEventListener('message', (e) => e.data?.kind === 'ready' && seen.push('ready'));
+  env.postMessage({ kind: 'ready' }); // said during the stall, still waiting
+  behindRelay(host, env, () => seen.push('verdict'));
+  step();
+  assert.deepEqual(seen, [], 'after one task the ready is only at the relay');
+  while (left()) step();
+  assert.deepEqual(seen, ['ready', 'verdict']);
+  assert.equal(host.ls.size, 1, 'its own listeners are gone');
+  assert.equal(env.ls.size, 1);
+});
+
+test('behindRelay: an envelope that is gone answers nothing, the verdict comes after its own limit, once', async () => {
+  const { host, env, step, left } = twoWindows();
+  env.postMessage = () => {};
+  let n = 0;
+  behindRelay(host, env, () => n++, 20);
+  while (left()) step();
+  assert.equal(n, 0);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(n, 1);
 });

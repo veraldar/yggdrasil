@@ -17,7 +17,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { SessionsIcon } from '@/components/app/header-parts';
 import { diagEvent } from '@/lib/diag';
 import { type RootCaps } from '@/lib/skin/choice';
-import { STAGE_FRAME_ID, stageEnvelope } from '@/lib/skin/envelope';
+import { STAGE_FRAME_ID, behindRelay, stageEnvelope } from '@/lib/skin/envelope';
 import { errorSignal } from '@/lib/skin/error-signal';
 import {
   type Slot,
@@ -458,7 +458,10 @@ function SkinFrame({
       `${worn.id} ${slot} stage loaded in ${Math.round(performance.now() - t0.current)} ms`
     );
     if (kind === 'live') {
-      gate.within(READY_MS, `not ready ${READY_MS} ms after load`);
+      const envelope = f.contentWindow;
+      gate.within(READY_MS, `not ready ${READY_MS} ms after load`, (verdict) =>
+        envelope ? behindRelay(window, envelope, verdict) : verdict()
+      );
       dress();
       // the stage's frame loads once: a second load is a stage that went somewhere else (the envelope let it reach nothing)
       f.contentDocument

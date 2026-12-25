@@ -107,3 +107,29 @@ test('stop(): no verdict after the stage left the page, also between the timer a
     tick(1);
     assert.equal(g.state, 'loading');
   }));
+
+test('a verdict with a longer way (a live stage behind its envelope): it waits for that way, and an older limit no longer counts', () =>
+  run((tick) => {
+    const { g, seen } = gate();
+    let then;
+    g.within(3000, 'not ready', (v) => (then = v));
+    tick(3000);
+    tick(1);
+    assert.equal(g.state, 'loading', 'nothing is decided before the way is done');
+    g.ready();
+    then();
+    assert.deepEqual(seen, ['ready']);
+
+    const b = gate();
+    b.g.within(3000, 'the first limit', (v) => (then = v));
+    tick(3000);
+    b.g.within(3000, 'the second limit');
+    then?.();
+    assert.equal(b.g.state, 'loading', 'the first limit was replaced');
+    const c = gate();
+    c.g.within(3000, 'never', (v) => (then = v));
+    tick(3000);
+    tick(1);
+    then();
+    assert.deepEqual(c.seen, ['failed: never']);
+  }));
