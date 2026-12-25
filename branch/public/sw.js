@@ -36,9 +36,10 @@ async function loadMode() {
   if (pinMode !== null) return pinMode;
   try {
     const r = await (await caches.open('bifrost-pin')).match(MODE_KEY);
-    pinMode = r ? (await r.text()) === '1' : false;
+    const on = r ? (await r.text()) === '1' : false;
+    pinMode ??= on; // a page may have announced its state meanwhile: its word is the newer one
   } catch {
-    pinMode = false;
+    pinMode ??= false;
   }
   return pinMode;
 }
