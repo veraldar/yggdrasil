@@ -23,6 +23,7 @@ import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { diagEvent } from '@/lib/diag';
 import { chatText } from '@/lib/feel-plan';
 import { markHeard } from '@/lib/heard';
+import { saveMute } from '@/lib/hf-mute';
 import { pinSource } from '@/lib/pinned';
 import { markRead } from '@/lib/read';
 import {
@@ -101,6 +102,7 @@ type Cycle = {
 };
 
 function setMode(m: 'text' | 'free') {
+  saveMute(false); // a hands-free begun or ended here: MAIN's mute key starts fresh
   try {
     localStorage.setItem('oz-mode', m);
   } catch {

@@ -247,7 +247,7 @@ export function privateLiveKit() {
 export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<typeof privateLiveKit>>, room: string) {
   const { AccessToken } = await import('livekit-server-sdk');
   const at = new AccessToken(lk.key, lk.secret, { identity: `agent-sv-${Date.now().toString(36)}`, ttl: 3600 });
-  at.addGrant({ room, roomJoin: true, canPublish: true, canSubscribe: true });
+  at.addGrant({ room, roomJoin: true, canPublish: true, canSubscribe: true, canUpdateOwnMetadata: true });
   const token = await at.toJwt();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
@@ -267,6 +267,13 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     async ({ url, token }) => {
       const LK = (window as unknown as { LivekitClient: typeof import('livekit-client') }).LivekitClient;
       const r = new LK.Room();
+      // what the phone says of itself (hands-free or not, muted): it tells an agent the moment it joins
+      const wq = window as unknown as { __modes: { mode: string; muted?: boolean }[] };
+      wq.__modes = [];
+      r.localParticipant.registerRpcMethod('phone_mode', async (data) => {
+        wq.__modes.push(JSON.parse(data.payload));
+        return 'ok';
+      });
       await r.connect(url, token);
       // the real agent's turn_open RPC (12-09): is the owner's turn open? the test flips __turnOpen
       const w = window as unknown as { __room: unknown; __turnOpen: boolean; __turnAsks: number };
@@ -294,6 +301,15 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
           for (const pub of p.trackPublications.values()) if (pub.source === 'microphone') return pub.isMuted;
         return null;
       };
+      // the mute key: every time the owner's mic appears in / leaves the room, and what the phone says of it (phone_mode)
+      const wm = window as unknown as { __micPubs: { on: boolean; at: number }[] };
+      wm.__micPubs = [];
+      r.on(LK.RoomEvent.TrackPublished, (pub: { source: string }) => {
+        if (pub.source === 'microphone') wm.__micPubs.push({ on: true, at: Date.now() });
+      });
+      r.on(LK.RoomEvent.TrackUnpublished, (pub: { source: string }) => {
+        if (pub.source === 'microphone') wm.__micPubs.push({ on: false, at: Date.now() });
+      });
       // what the phone tells the agent its deck is saying (echo stripping): every deck_state, in order
       (window as unknown as { __deck: { speaking: boolean; text?: string }[] }).__deck = [];
       r.localParticipant.registerRpcMethod('deck_state', async (data) => {
@@ -400,6 +416,12 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     /** every mute/unmute of the owner's microphone the room saw, and whether it is muted now */
     micEvents: () => page.evaluate(() => (window as unknown as { __micEvents: { muted: boolean; at: number }[] }).__micEvents),
     micMuted: () => page.evaluate(() => (window as unknown as { __micMuted: () => boolean | null }).__micMuted()),
+    /** the agent says it serves this room, as the real one does once it can answer the phone's calls */
+    serve: () => page.evaluate(() => (window as unknown as { __room: import('livekit-client').Room }).__room.localParticipant.setAttributes({ 'bifrost.serving': '1' })),
+    /** the owner's mic coming into / leaving the room, in order */
+    micPubs: () => page.evaluate(() => (window as unknown as { __micPubs: { on: boolean; at: number }[] }).__micPubs),
+    /** every phone_mode the phone told this agent (hands-free or not; muted), in order */
+    phoneModes: () => page.evaluate(() => (window as unknown as { __modes: { mode: string; muted?: boolean }[] }).__modes),
     /** every deck_state the phone sent (speaking + the words, for the agent's echo stripping) */
     deckStates: () => page.evaluate(() => (window as unknown as { __deck: { speaking: boolean; text?: string }[] }).__deck),
     commits: () => page.evaluate(() => (window as unknown as { __commits: number }).__commits),

@@ -22,6 +22,7 @@ from livekit.agents import (
     llm,
 )
 from livekit.agents.llm import ChatContext, LLMStream
+from livekit.agents.utils.audio import silence_frame
 from livekit.agents.voice.room_io import RoomOptions
 from livekit.plugins import openai, silero
 
@@ -108,6 +109,7 @@ PENDING_FINAL_S = 6.0
 PENDING_FINAL_MAX_S = 25.0
 # a keyword commit the LLM was not handed within this long was lost inside livekit: committed again
 COMMIT_CONFIRM_S = 3.0
+MUTE_SETTLE_S = 0.3  # the mute key: the last audio packets land within this after the phone said so
 TAP_OWED_S = 10.0  # a tap's late finals (the commit waits up to 8 s for them) stay the tap's for this long
 COMMIT_RETRIES = 2
 
@@ -1142,6 +1144,7 @@ async def entrypoint(ctx: JobContext) -> None:
     line = turn_fixes.Line() if turn_fixes else None  # F1: when the line to the phone cut
     segs = turn_fixes.Segments() if turn_fixes else None  # F1: the VAD's segments (start, end)
     lost = {"cut": None}  # F1: the cut whose fragment is waiting for the line to be back to be said
+    mic = {"muted": False}  # the phone's mute key: hands-free is on, the mic is off on purpose (phone_mode)
     session = AgentSession(
         # turn-taking is keyword-driven in hands-free (see below): turns never
         # auto-commit on silence — speech buffers until "over"/"over and out".
@@ -1542,7 +1545,8 @@ async def entrypoint(ctx: JobContext) -> None:
         try:
             # hands-free tap with the mic open keeps its audio flowing (no detach): what the owner
             # says during the flush is their next turn
-            await _commit_with_flush(detach=was_hold or mode_state["mode"] != "free")
+            # (muted: no audio flows, like a release — the flush must bring its own silence)
+            await _commit_with_flush(detach=was_hold or mode_state["mode"] != "free" or mic["muted"])
         except Exception as e:  # noqa: BLE001
             logger.warning("commit_turn on dead session: %s", e)
             return "not-running"
@@ -1645,7 +1649,7 @@ async def entrypoint(ctx: JobContext) -> None:
         """T4: the playing reply goes to 30 % under the owner's voice (the phone does it), back to full when the
         sound was its own echo, noise, a backchannel or one junk word. Real words pause it (turn_state) — the phone
         ends the duck."""
-        if not _new() or duck["on"] == on:
+        if not _new() or duck["on"] == on or (on and mic["muted"]):
             return
         duck["on"] = on
         duck["n"] += 1
@@ -1659,8 +1663,8 @@ async def entrypoint(ctx: JobContext) -> None:
     def _line_cut(at: float, why: str) -> None:
         """The line to the phone cut (it dropped, reconnected, went to the background …). Only hands-free has a line
         to cut: a push-to-talk release disconnects on purpose, its final arrives after it (the commit grace)."""
-        if line is None or mode_state["mode"] != "free" or _holding():
-            return
+        if line is None or mode_state["mode"] != "free" or _holding() or mic["muted"]:
+            return  # (muted: there was no voice on the line to cut)
         mid = bool(speech["speaking"]) or (segs is not None and segs.active_at(at, 1.0))
         line.cut(at, mid)
         _vlog("line cut (%s, mid-speech=%s)", why, mid)
@@ -1713,7 +1717,7 @@ async def entrypoint(ctx: JobContext) -> None:
             t = time.monotonic()
             if now_open:
                 meter.opened(t)
-                if mode_state.get("speaking"):
+                if mode_state.get("speaking") and not mic["muted"]:  # (muted: the reply goes on, nothing to time)
                     meter.talk_over(t)  # his words over the playing reply: the phone pauses it, the clock runs
             else:
                 sent, dur = meter.closed(t)
@@ -1851,13 +1855,56 @@ async def entrypoint(ctx: JobContext) -> None:
     async def _phone_mode_rpc(data) -> str:
         presence.touch()
         try:
-            mode = json.loads(data.payload or "{}").get("mode")
+            d = json.loads(data.payload or "{}")
+            mode = d.get("mode")
         except Exception:  # noqa: BLE001
             return "bad-payload"
         if mode not in ("free", "text"):
             return "bad-payload"
         _set_mode(mode, "phone_mode")
+        _set_muted(mode == "free" and bool(d.get("muted")))
         return "ok"
+
+    # ---- the mute key (hands-free): the phone's mic goes off mid-word, so the silence that ends the last segment
+    # never comes — the owner would "speak" for ever and the last words never reach the STT. The agent brings that
+    # silence itself, once: words said before the tap are recognised and kept in the turn (only a tap on the bars or
+    # their own "over" sends them); a noise gives no words and the turn closes.
+    def _set_muted(on: bool) -> None:
+        if on == mic["muted"]:
+            return
+        mic["muted"] = on
+        logger.info("the phone's mic is %s", "muted by the owner" if on else "on again")
+        if on:
+            _duck(False, "his mic is muted")
+            if meter is not None:
+                meter.talk_over_at = 0.0  # the reply plays to its end: its end is no pause
+            asyncio.ensure_future(_end_segment())
+        else:
+            session.input.set_audio_enabled(True)  # a muted tap's flush may still hold the audio off
+
+    async def _end_segment() -> None:
+        for _ in range(6):
+            await asyncio.sleep(MUTE_SETTLE_S)  # the last packets are still on their way
+            if not mic["muted"]:
+                return
+            _push_silence(1.6)  # past the VAD's 0.9 s
+            await asyncio.sleep(MUTE_SETTLE_S)
+            if not speech["speaking"]:
+                return
+        if mic["muted"]:
+            logger.warning("muted, and the last segment does not end — the owner's turn no longer waits for it")
+            mode_state["user_speaking"] = False
+            _sync_turn_state()
+
+    def _push_silence(seconds: float) -> None:
+        # what livekit's own commit flush does (audio_recognition.py _commit_user_turn), without committing
+        activity = getattr(session, "_activity", None)
+        rate = getattr(getattr(activity, "_audio_recognition", None), "_sample_rate", None)
+        if not rate:
+            return  # no audio ever came in: there is no segment to end
+        frame = silence_frame(0.2, rate)
+        for _ in range(round(seconds / 0.2)):
+            activity.push_audio(frame)
 
     # ---- E1: one soft tick when the owner's turn is SENT (an "over" or a tap, with words). The agent says it, at the
     # commit itself — a backchannel, a junk word, an echo never reaches a commit, so never a tick. The tick is played by

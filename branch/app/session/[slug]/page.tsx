@@ -62,6 +62,7 @@ import {
 } from '@/lib/speech';
 import { noteMic, quietFor, quietWait, voiceAt, voiceWait } from '@/lib/quiet-gate';
 import { TONE_PAUSE_MS, slice2On, toneHoldMs } from '@/lib/slice2';
+import { saveMute, savedMute } from '@/lib/hf-mute';
 import { LineCue, cuesOn } from '@/lib/cues';
 import { playLineBack, playLineDrop, playTick, playTone } from '@/lib/tone';
 import { CONV_TOAST, type Conv, convLine, readConv, writeConv } from '@/lib/conv';
@@ -148,6 +149,7 @@ import {
 import { say, stopLine, unlockLines, useVoiceState, warmLines } from '@/lib/onboard-voice';
 import {
   ECHO_TAIL_MS,
+  SERVING,
   agentInRoom,
   releaseMicDevice,
   servingAgent,
@@ -729,6 +731,17 @@ export default function SessionView({
   const deckText = deckSpeaking ? earlyEchoRef.current() || lastSpoken().text : '';
   useEffect(() => tellDeckState(roomRef.current, deckSpeaking, deckText), [deckSpeaking, deckText]);
   const modeRef = useRef<Mode>('text');
+  // the mute key (lib/hf-mute.ts): his tap alone turns the mic off and on again inside hands-free. The ref
+  // is what every mic path reads (micShut); `micOpening` = unmuted, the device not live yet
+  const [micMuted, setMicMuted] = useState(false);
+  const micMutedRef = useRef(false);
+  const [micOpening, setMicOpening] = useState(false);
+  const micOpenSeqRef = useRef(0);
+  function setMute(on: boolean) {
+    micMutedRef.current = on;
+    setMicMuted(on);
+    saveMute(on);
+  }
   // E2 (lib/cues.ts): the line to the voice room lost for > 2 s → two notes down; back → the same two up. In hands-free only.
   const lineCueRef = useRef<LineCue | null>(null);
   if (!lineCueRef.current)
@@ -1883,6 +1896,7 @@ export default function SessionView({
             if (unmountedRef.current || modeRef.current !== 'text') break;
           }
           try {
+            setMute(savedMute()); // muted before the refresh = muted after it: mic(true) below opens nothing
             modeRef.current = 'free';
             setMode('free');
             setFreeCycle('listening');
@@ -1935,10 +1949,10 @@ export default function SessionView({
     const room = roomRef.current;
     // …and what the phone is saying right now (a switch's line starts before the new room is up):
     // its echo is not the owner's words
-    void tellPhoneMode(room, mode === 'free' ? 'free' : 'text').then(() => {
+    void tellPhoneMode(room, mode === 'free' ? 'free' : 'text', undefined, micMuted).then(() => {
       if (deckAudible()) tellDeckState(room, true, lastSpoken().text);
     });
-  }, [mode, voiceState]);
+  }, [mode, voiceState, micMuted]);
 
   // --- tts deck handlers ---
   const lastAssistant = useMemo(
@@ -2157,12 +2171,17 @@ export default function SessionView({
       room.on(RoomEvent.SignalConnected, lastEvt);
       room.on(RoomEvent.ParticipantConnected, lastEvt);
       // C5: an agent that joins (first dispatch, a re-arm, a replacement) learns the phone's mode
+      const tellAgent = () =>
+        void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text', undefined, micMutedRef.current).then(() => {
+          if (deckAudible()) tellDeckState(room, true, lastSpoken().text);
+          void tellConvMode(room, convRef.current); // the A/B chip: an agent that joins learns it too
+        });
       room.on(RoomEvent.ParticipantConnected, (p) => {
-        if (p.isAgent || p.identity.startsWith('agent-'))
-          void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text').then(() => {
-            if (deckAudible()) tellDeckState(room, true, lastSpoken().text);
-            void tellConvMode(room, convRef.current); // the A/B chip: an agent that joins learns it too
-          });
+        if (p.isAgent || p.identity.startsWith('agent-')) tellAgent();
+      });
+      // …and again once it says it serves: at its join the one it replaces may still be listed (and was told instead)
+      room.on(RoomEvent.ParticipantAttributesChanged, (changed, p) => {
+        if (changed[SERVING] === '1' && p !== room.localParticipant) tellAgent();
       });
       room.on(RoomEvent.ParticipantDisconnected, lastEvt);
       room.on(RoomEvent.ActiveSpeakersChanged, lastEvt);
@@ -2233,7 +2252,7 @@ export default function SessionView({
         try {
           const o = JSON.parse(data.payload);
           if (convRef.current !== 'new') return 'ignored';
-          duckSpeech(!!o.on);
+          duckSpeech(!!o.on && !micMutedRef.current); // (a push that crosses his mute lowers nothing)
           diagEvent('voice', convLine('new', `duck ${o.on ? 'on' : 'off'}`));
         } catch {
           return 'bad-payload';
@@ -2336,6 +2355,48 @@ export default function SessionView({
     diagEvent('voice', `${what}: voice unavailable here — type instead`);
   }
 
+  /** THE guard of the mute key: every way the page opens the mic goes through here. Muted → nothing is
+   *  asked of the phone, and whatever is (or was just being) captured is released. True = the mic is live. */
+  const micShut = () => modeRef.current === 'free' && micMutedRef.current;
+  async function openMic(room: Room): Promise<boolean> {
+    if (!micShut()) {
+      await room.localParticipant.setMicrophoneEnabled(true);
+      // the device takes ~half a second: he may have muted, or left hands-free, meanwhile
+      if (!micShut() && (modeRef.current === 'free' || pttWantRef.current)) return true;
+    }
+    releaseMicDevice(room);
+    return false;
+  }
+
+  /** the microphone key of the hands-free bar */
+  async function toggleMute() {
+    const n = ++micOpenSeqRef.current;
+    if (!micMutedRef.current) {
+      setMute(true);
+      setMicOpening(false);
+      echoHeldRef.current = false;
+      if (roomRef.current) releaseMicDevice(roomRef.current);
+      diagEvent('voice', 'muted by the owner — mic device released, hands-free stays on');
+      releaseHeldReply('muted'); // he is not talking now: replies come as usual, what he said stays unsent
+      duckSpeech(false); // …and a reply lowered under his voice is back at full volume
+      return;
+    }
+    setError('');
+    setMute(false);
+    setMicOpening(true); // the bars stay flat until the mic is really live
+    diagEvent('voice', 'unmuted by the owner — opening the mic');
+    try {
+      await openMic(await ensureVoice());
+    } catch (e) {
+      if (n === micOpenSeqRef.current && modeRef.current === 'free') {
+        setMute(true); // it did not open: say so, never look as if he is heard
+        setError(micErrorText(e));
+      }
+    } finally {
+      if (n === micOpenSeqRef.current) setMicOpening(false);
+    }
+  }
+
   async function mic(on: boolean, room: Room | null = roomRef.current) {
     // duplex 12-17 (R1): in hands-free ONLY the owner shuts the mic (the red ■, "over and out", leaving
     // the page — those leave free mode first, or release the device). A run, a report, a synthesis or
@@ -2351,7 +2412,9 @@ export default function SessionView({
       return;
     }
     if (!on) echoHeldRef.current = false;
-    await room?.localParticipant.setMicrophoneEnabled(on);
+    if (on) {
+      if (room) await openMic(room);
+    } else await room?.localParticipant.setMicrophoneEnabled(false);
   }
 
   // radio "out": the agent committed the final turn — release the capture
@@ -2360,6 +2423,7 @@ export default function SessionView({
   // the agent in it stay warm: a PTT hold right after "over and out" must
   // find the agent present, not race its re-dispatch (see switchMode).
   async function exitFree() {
+    setMute(false); // the next hands-free starts with the mic on
     modeRef.current = 'text';
     setMode('text');
     setFreeCycle('listening');
@@ -2395,6 +2459,7 @@ export default function SessionView({
       return;
     }
     setError('');
+    setMute(false); // his own start or end of hands-free: the mute never outlives it
     setMode(next); // optimistic — bottom UX must react immediately
     // sync the ref NOW: the disconnect below fires RoomEvent.Disconnected
     // asynchronously and the self-heal must already see the new mode, or it
@@ -2535,8 +2600,8 @@ export default function SessionView({
           })
           .catch(() => {});
       }
-      await room.localParticipant.setMicrophoneEnabled(true);
-      if (pttWantRef.current) {
+      const live = await openMic(room);
+      if (live && pttWantRef.current) {
         // capturing now: the cue turns "heard" + one haptic tick — the beat
         // a walkie-talkie chirp gives (the attack of the first word survives)
         setMicLive(true);
@@ -2793,7 +2858,7 @@ export default function SessionView({
       const want =
         pttWantRef.current || (modeRef.current === 'free' && freeCycleRef.current === 'listening');
       diagEvent('voice', `echo gate: the phone is quiet — mic ${want ? 'back' : 'stays off'}`);
-      if (want) void roomRef.current?.localParticipant.setMicrophoneEnabled(true);
+      if (want && roomRef.current) void openMic(roomRef.current);
     }, ECHO_TAIL_MS);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2848,7 +2913,7 @@ export default function SessionView({
       if (!freeSpokeMsgRef.current) freeSpokeMsgRef.current = Date.now();
       // a reply that has already been audible is never "held" between its units (replay R2, 12-25): his words over
       // the gap before its next unit pause it like any playing reply — the first unit alone is held for an open turn
-      const hold = turnOpenRef.current && earlyRef.current!.unitCount() === 0;
+      const hold = turnHolds() && earlyRef.current!.unitCount() === 0;
       const ok = startSpeech(u.text, slug, {
         hold,
         gated: true,
@@ -3105,6 +3170,8 @@ export default function SessionView({
   const [offer, setOffer] = useState<{ words: number } | null>(null);
   const talkPausedRef = useRef(false); // the deck is paused because the owner's words opened their turn
   const playNowRef = useRef(false); // the owner chose to hear it now (▶): their open turn does not pause it
+  /** his open turn holds a reply back — not while he is muted: he cannot be talking then */
+  const turnHolds = () => turnOpenRef.current && !micMutedRef.current;
   function releaseHeldReply(why: string, then?: 'answer' | 'resume') {
     const sp = getSpeech();
     if (talkPausedRef.current) {
@@ -3165,7 +3232,7 @@ export default function SessionView({
     setPlayGate(() => {
       // …nor at the first audio of a later unit of an early reply that was already playing: it starts and pauses
       const midReply = !!earlyRef.current?.busy() && earlyRef.current.unitCount() >= 2;
-      const hold = modeRef.current === 'free' && turnOpenRef.current && !playNowRef.current && !midReply;
+      const hold = modeRef.current === 'free' && turnHolds() && !playNowRef.current && !midReply;
       if (hold) diagEvent('voice', 'your turn opened while the reply was being made — held at its first audio');
       return hold;
     });
@@ -3185,11 +3252,11 @@ export default function SessionView({
   // D1: real words over a playing reply pause it (the agent opened the turn); the owner's own ▶ wins
   useEffect(() => {
     if (speech.phase === 'idle') playNowRef.current = false;
-    if (mode !== 'free' || !turnOpen || speech.phase !== 'playing' || playNowRef.current) return;
+    if (mode !== 'free' || !turnOpen || micMuted || speech.phase !== 'playing' || playNowRef.current) return;
     diagEvent('voice', 'your words over the reply — it pauses until you say over');
     talkPausedRef.current = true;
     pauseSpeech();
-  }, [turnOpen, speech.phase, mode]);
+  }, [turnOpen, speech.phase, mode, micMuted]);
   // a pushed "closed" that never arrived must not hold a reply for good: while one is held (or
   // paused under the owner's words) ask the agent every 3 s — the old turn_open query, fallback only
   useEffect(() => {
@@ -3467,8 +3534,8 @@ export default function SessionView({
         return;
       }
       // R2/R3: synthesis never waits, playback waits for the owner's turn to close
-      startSpeech(a.text, slug, { hold: turnOpenRef.current, gated: true });
-      if (turnOpenRef.current) diagEvent('voice', 'a reply is due while your turn is open — synthesized, held');
+      startSpeech(a.text, slug, { hold: turnHolds(), gated: true });
+      if (turnHolds()) diagEvent('voice', 'a reply is due while your turn is open — synthesized, held');
     } catch {
       freeMicGiveBack(); // TTS failed to start — don't leave the mic hostage
     }
@@ -4747,6 +4814,8 @@ export default function SessionView({
    *  hands-free; tapping again leaves it — and anything buffered mid-speech
    *  is discarded FIRST, so an exit never sends a half-said message. */
   function toggleHandsFree() {
+    // the docks swap under the finger: what lands there ignores the rest of this gesture (freeGhostGuardRef)
+    freeGhostGuardRef.current = Date.now() + 400;
     if (modeRef.current === 'free') {
       pttDiscardRpc(); // clear_user_turn agent-side: the buffer dies here
       void switchMode('text');
@@ -4763,7 +4832,6 @@ export default function SessionView({
     // tap diag. Log the gesture so a 'the tap did nothing' report is readable
     // in the log (2026-10-02 hands-free hunt)
     diagEvent('voice', 'mic tap — toggle hands-free');
-    freeGhostGuardRef.current = Date.now() + 400;
     toggleHandsFree();
   }
 
@@ -4805,6 +4873,8 @@ export default function SessionView({
     // mid-cycle the agent owns the turn — unless the owner has gone on talking (duplex 12-17: the mic
     // stayed open, their words are an open turn the bars may send)
     if (freeCycleRef.current !== 'listening' && !turnOpenRef.current) return;
+    // muted with nothing kept: there is nothing to send, and no run to wait for
+    if (micMutedRef.current && !turnOpenRef.current && !(await askTurnOpen())) return;
     stickRef.current = true;
     setBusy(true); // cleared when the run state settles (see poller)
     armRunWatch();
@@ -5346,7 +5416,7 @@ export default function SessionView({
             voice: {
               link: voiceState,
               mode,
-              turnOpen,
+              turnOpen: turnOpen && !micMuted, // muted = not listening
               holding,
               tone,
               badge: freeBadge,
@@ -5845,6 +5915,19 @@ export default function SessionView({
            tapping it commits the buffered turn, same as saying "over" —
            keyword and tap both stay. Amber bars: you are heard. */
         <div className="oz-dock -mx-3 px-3">
+          {/* the exit — always (duplex 12-17: the strip is the same in every state; only the owner
+              shuts the mic). The deck's red ■ still ends speech+work. "over and out" exits too. */}
+          <button
+            data-testid="free-exit"
+            aria-label="leave hands-free"
+            onClick={() => {
+              if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
+              toggleHandsFree();
+            }}
+            className="oz-k red"
+          >
+            <StopSquare size={12} />
+          </button>
           <button
             data-testid="free-strip"
             aria-label="send what you said"
@@ -5855,7 +5938,8 @@ export default function SessionView({
             }}
             data-turn={turnOpen ? 'open' : 'closed'}
             data-badge={freeBadge}
-            className={`oz-pill strip ${voiceState === 'ready' ? '' : 'wait'}`}
+            data-mic={micMuted ? 'off' : micOpening ? 'opening' : 'on'}
+            className={`oz-pill strip ${voiceState === 'ready' && !micOpening ? '' : 'wait'} ${micMuted ? 'muted' : ''}`}
             style={dockOn ? { position: 'relative', minHeight: DOCK_H } : undefined}
           >
             {/* skins (spec §5): MAIN's stage sits in the dock's centre, behind the mic bars, which stay
@@ -5865,8 +5949,18 @@ export default function SessionView({
               <span className="oz-breathe" aria-label={stripWord}>
                 ○ ○ ○
               </span>
+            ) : micMuted || micOpening ? (
+              /* `on-stage`: a skin's stage fills the strip — "mic off" stands on top of it */
+              <span className={`oz-micoff ${dockOn ? 'on-stage' : ''}`}>
+                <span className="oz-bars flat" aria-hidden>
+                  {Array.from({ length: PTT_BARS }, (_, i) => (
+                    <i key={i} />
+                  ))}
+                </span>
+                {micMuted && <span>mic off</span>}
+              </span>
             ) : (
-              /* duplex 12-17 (R1): the mic is open from arming to the red ■ — the bars are live in
+              /* duplex 12-17 (R1): the mic is open from arming to the red ■ (or his mute key) — the bars are live in
                  every state (listening, working, synthesizing, speaking); the activity is the
                  working row and the deck card, the strip stays wordless */
               <span style={dockOn ? { opacity: 0 } : undefined}>
@@ -5897,18 +5991,19 @@ export default function SessionView({
           <span aria-label="hands-free duration" className="oz-htime sr-only">
             {Math.floor(freeSecs / 60)}:{String(freeSecs % 60).padStart(2, '0')}
           </span>
-          {/* the exit — always (duplex 12-17: the strip is the same in every state; only the owner
-              shuts the mic). The deck's red ■ still ends speech+work. "over and out" exits too. */}
+          {/* the mute key: the mic really off, hands-free and the replies go on (lib/hf-mute.ts) */}
           <button
-            data-testid="free-exit"
-            aria-label="leave hands-free"
+            type="button"
+            data-testid="free-mute"
+            aria-pressed={micMuted}
+            aria-label={micMuted ? 'unmute microphone' : 'mute microphone'}
             onClick={() => {
               if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
-              toggleHandsFree();
+              void toggleMute();
             }}
-            className="oz-k red"
+            className="oz-k mute"
           >
-            <StopSquare size={12} />
+            <LineIcon name={micMuted ? 'mic-off' : 'mic'} size={16} />
           </button>
         </div>
       ) : (
@@ -5941,7 +6036,10 @@ export default function SessionView({
                 the camera (package 2: files are files) */}
             <button
               aria-label="attach"
-              onClick={() => photoInputRef.current?.click()}
+              onClick={() => {
+                if (Date.now() < freeGhostGuardRef.current) return; // the tap that left hands-free — see freeGhostGuardRef
+                photoInputRef.current?.click();
+              }}
               className="oz-k"
             >
               <LineIcon name="attach" size={16} />

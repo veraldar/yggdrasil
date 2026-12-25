@@ -23,7 +23,7 @@ export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise
  *  commit fired while `remoteParticipants` is still empty reaches nobody
  *  and the hold is lost silently (req 09-29 'switching from hand free to
  *  keyboard and then using the push to talk is not working'). */
-const SERVING = 'bifrost.serving';
+export const SERVING = 'bifrost.serving';
 const WAITING = 'bifrost.waiting';
 
 /** The agent that serves this room. A new job is dispatched on every page load and hold; for a
@@ -95,11 +95,13 @@ export function tellDeckState(room: Room | null, speaking: boolean, text = ''): 
  *  in the room and on every hands-free on/off. The agent decides by it whether a whole utterance can
  *  be a command ("switch to thor", a bare "yes") — a fresh room (hands-free start, every switch's
  *  jump) knew nothing before ("text" until one "… over"). Waits up to `ms` for the agent; an old
- *  agent fails the RPC: harmless. Fire and forget. */
+ *  agent fails the RPC: harmless. Fire and forget. `muted` (hands-free, the mute key): his mic is off on
+ *  purpose — its silence is no lost line, and words still being recognised are finished and kept. */
 export async function tellPhoneMode(
   room: Room | null,
   mode: 'free' | 'text',
-  ms = 10_000
+  ms = 10_000,
+  muted = false
 ): Promise<void> {
   if (!room) return;
   const agent = await agentInRoom(room, ms).catch(() => null);
@@ -108,7 +110,7 @@ export async function tellPhoneMode(
     .performRpc({
       destinationIdentity: agent.identity,
       method: 'phone_mode',
-      payload: JSON.stringify({ mode }),
+      payload: JSON.stringify(mode === 'free' && muted ? { mode, muted } : { mode }),
       responseTimeout: 3_000,
     })
     .catch(() => {});
