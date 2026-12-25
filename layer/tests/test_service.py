@@ -180,7 +180,7 @@ def test_a_gap_in_reading_is_not_thirty_seconds_of_silence(fake, start, monkeypa
     run = start()
     until(lambda: run.root("elm")["reachable"])
     fake.roots[1].update(reachable=False, running=0)
-    time.sleep(0.4)
+    until(lambda: "elm" in run.layer.silent)  # heard silent once
     fake.home_null = True
     time.sleep(service.OFF_S + 0.5)
     fake.home_null = False
@@ -190,14 +190,15 @@ def test_a_gap_in_reading_is_not_thirty_seconds_of_silence(fake, start, monkeypa
 
 
 def test_after_a_sleep_nothing_read_before_it_is_shown_as_current(fake, start, monkeypatch):
+    real, slept = time.clock_gettime, [0]
+    # asleep, the boot-time clock runs on and the monotonic one does not
+    monkeypatch.setattr(service.time, "clock_gettime", lambda i: real(i) + (slept[0] if i == time.CLOCK_BOOTTIME else 0))
     fake.sessions["elm"] = [q("e1")]
     fake.tree = [q("s1")]
     run = start()
     until(lambda: run.root("elm")["questions_total"] == 1 and run.root("oak")["questions_total"] == 1)
     run.stop()
-    clock = service.clock
-    assert abs(clock() - time.clock_gettime(time.CLOCK_BOOTTIME)) < 1  # a clock that runs on while asleep
-    monkeypatch.setattr(service, "clock", lambda: clock() + 8 * 3600)
+    slept[0] = 8 * 3600
     snapshot, _ = run.layer.snapshot()
     totals = {r["id"]: r["questions_total"] for r in snapshot["roots"]}
     assert totals == {"oak": None, "ash": None, "elm": None}
