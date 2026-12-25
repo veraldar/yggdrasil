@@ -66,7 +66,7 @@ use sha2::{Digest, Sha256};
 use smoltcp::iface::{Config as IfaceConfig, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp;
-use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
+use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpProtocol, Ipv4Packet, TcpPacket};
 
 use crate::registry::Registry;
 use crate::switch::{self, HttpReply, HttpReq};
@@ -746,6 +746,29 @@ impl Device for VDev {
     }
 }
 
+/// What a packet off the tunnel does to a connection, before smoltcp sees it.
+enum Opens {
+    /// a SYN sent from this endpoint: a new connection, or a copy of the SYN of one we hold
+    Syn(IpEndpoint),
+    Rst,
+    Other,
+}
+
+fn opens(pkt: &[u8]) -> Opens {
+    let Ok(ip) = Ipv4Packet::new_checked(pkt) else { return Opens::Other };
+    if ip.next_header() != IpProtocol::Tcp {
+        return Opens::Other;
+    }
+    let Ok(tcp) = TcpPacket::new_checked(ip.payload()) else { return Opens::Other };
+    if tcp.rst() {
+        Opens::Rst
+    } else if tcp.syn() && !tcp.ack() {
+        Opens::Syn(IpEndpoint::new(IpAddress::Ipv4(ip.src_addr()), tcp.src_port()))
+    } else {
+        Opens::Other
+    }
+}
+
 struct Engine {
     secret: StaticSecret,
     public: PublicKey,
@@ -1264,8 +1287,50 @@ impl Engine {
         (Value::Array(peers), node)
     }
 
-    /// Listeners → inbound streams; stream bytes ↔ their threads; reaping.
-    fn service(&mut self) {
+    /// The packets off the tunnels → smoltcp, one at a time. smoltcp gives a packet to the first
+    /// socket (in slot order) that would take it, and a listening socket takes any SYN. So:
+    /// - a second copy of a SYN (sent again on a slow link or behind a handshake) could land on a
+    ///   fresh listener in a lower slot than the connection it opened. That half-open twin then
+    ///   got the connection's packets and answered them with a RST: the caller saw its connection
+    ///   close without a reply. A copy is dropped here; the connection's own socket ignores it too.
+    /// - a RST puts a half-open socket back to listening, still tied to the peer it was accepted
+    ///   for: the next caller's request would run as that peer's. Such a stream ends here.
+    fn ingress(&mut self) {
+        while let Some(pkt) = self.dev.rx.front() {
+            let what = opens(pkt);
+            if let Opens::Syn(from) = what {
+                let held = self.sockets.iter().any(|(_, s)| {
+                    let smoltcp::socket::Socket::Tcp(s) = s;
+                    s.state() != tcp::State::Closed && s.remote_endpoint() == Some(from)
+                });
+                if held {
+                    self.dev.rx.pop_front();
+                    continue;
+                }
+            }
+            let now = self.now();
+            self.iface.poll_ingress_single(now, &mut self.dev, &mut self.sockets);
+            if matches!(what, Opens::Rst) {
+                self.end_relistening();
+            }
+        }
+    }
+
+    fn end_relistening(&mut self) {
+        let sockets = &self.sockets;
+        let back: Vec<u64> =
+            self.streams.iter().filter(|(_, s)| sockets.get::<tcp::Socket>(s.handle).state() == tcp::State::Listen).map(|(id, _)| *id).collect();
+        for id in back {
+            if let Some(s) = self.streams.remove(&id) {
+                self.sockets.remove(s.handle);
+                let _ = s.events.send(Ev::Reset("the caller gave the connection up".into()));
+            }
+        }
+    }
+
+    /// New connections → their streams. Runs before their SYN-ACK leaves: one we do not take is
+    /// never told it is connected (its caller's TCP sends the SYN again).
+    fn take_inbound(&mut self) {
         // a listening socket that left Listen is an inbound connection now
         let mut i = 0;
         while i < self.listeners.len() {
@@ -1285,6 +1350,10 @@ impl Engine {
             }
             self.listeners.push(self.sockets.add(s));
         }
+    }
+
+    /// Stream bytes ↔ their threads; reaping.
+    fn service(&mut self) {
         let mut buf = vec![0u8; 65536];
         let mut reap = vec![];
         for (id, s) in self.streams.iter_mut() {
@@ -1386,6 +1455,8 @@ impl Engine {
 
     fn pump(&mut self) {
         for _ in 0..4 {
+            self.ingress();
+            self.take_inbound();
             let now = self.now();
             self.iface.poll(now, &mut self.dev, &mut self.sockets);
             self.service();
@@ -2157,6 +2228,13 @@ mod tests {
         let url = format!("http://{}", srv.server_addr().to_ip().unwrap());
         std::thread::spawn(move || {
             for mut rq in srv.incoming_requests() {
+                if rq.url() == "/slow" {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(4));
+                        let _ = rq.respond(tiny_http::Response::from_string("{}"));
+                    });
+                    continue;
+                }
                 let mut body = vec![];
                 let _ = rq.as_reader().read_to_end(&mut body);
                 let peer_hdr = rq.headers().iter().find(|h| h.field.equiv("x-ygg-peer")).map(|h| h.value.to_string());
@@ -2178,14 +2256,17 @@ mod tests {
 
     /// The bridge's part, in miniature: hub node A ("local") <-> joined nodes by link id.
     /// `mode`: 0 pass, 1 replay the next data frame, 2 tamper the next data frame.
+    /// `delay_ms`: how much later the joined nodes' frames reach the hub.
     struct FakeRelay {
         seen: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
         mode: Arc<std::sync::atomic::AtomicU8>,
+        delay_ms: Arc<std::sync::atomic::AtomicU64>,
     }
 
     fn fake_relay(a_udp: SocketAddr, links: Vec<(&'static str, UdpSocket, SocketAddr)>, a_side: UdpSocket) -> FakeRelay {
         let seen = Arc::new(std::sync::Mutex::new(vec![]));
         let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let a_side = Arc::new(a_side);
         let table: Arc<Vec<(&'static str, Arc<UdpSocket>, SocketAddr)>> =
             Arc::new(links.into_iter().map(|(id, s, n)| (id, Arc::new(s), n)).collect());
@@ -2208,6 +2289,14 @@ mod tests {
         // [other link][dgram] -> that link's node as [link id][dgram] (root -> root)
         for (id, s, _) in table.iter() {
             let (id, s, a_side, seen, mode, table) = (*id, s.clone(), a_side.clone(), seen.clone(), mode.clone(), table.clone());
+            let (slow, late) = mpsc::channel::<(Instant, Vec<u8>)>();
+            let (to_a, delay_ms) = (a_side.clone(), delay_ms.clone());
+            std::thread::spawn(move || {
+                for (at, f) in late {
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                    let _ = to_a.send_to(&f, a_udp);
+                }
+            });
             std::thread::spawn(move || {
                 let mut buf = vec![0u8; 65536];
                 loop {
@@ -2222,6 +2311,11 @@ mod tests {
                     }
                     let mut d = d.to_vec();
                     let m = mode.load(Ordering::SeqCst);
+                    let wait = delay_ms.load(Ordering::SeqCst);
+                    if wait != 0 {
+                        let _ = slow.send((Instant::now() + Duration::from_millis(wait), frame(id, &d)));
+                        continue;
+                    }
                     if m != 0 && wg_kind(&d) == Some(WgKind::Data) && d.len() > 64 {
                         mode.store(0, Ordering::SeqCst);
                         if m == 1 {
@@ -2235,7 +2329,7 @@ mod tests {
                 }
             });
         }
-        FakeRelay { seen, mode }
+        FakeRelay { seen, mode, delay_ms }
     }
 
     fn http(addr: SocketAddr, method: &str, path: &str, body: &[u8], extra: &str) -> (u16, Vec<u8>) {
@@ -2413,6 +2507,108 @@ mod tests {
         assert_eq!(st, 504, "a root whose approver was revoked still reaches the hub");
         let list: Value = serde_json::from_slice(&http(a.http, "GET", "/_wg", b"", "").1).unwrap();
         assert_eq!(list, json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hub ("A") and its joined roots, up and talking.
+    fn tree(names: &[&'static str]) -> (NodeHandle, Vec<NodeHandle>, FakeRelay, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("wg-tree-{}", OsRng.next_u32()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().to_string();
+        let public = |n: &str| B64.encode(load_or_create_key(&p(n)).unwrap().1.as_bytes());
+        let hub_pub = public("hub.key");
+        let roots: Vec<Value> = names.iter().enumerate()
+            .map(|(i, n)| json!({ "id": n, "dev": "dev_ok", "wg_pub": public(n), "wg_ip": format!("10.77.4.{}", i + 2) }))
+            .collect();
+        std::fs::write(p("roots.json"), json!({ "version": 1, "wg": { "net": "10.77.4.0/24" }, "roots": roots }).to_string()).unwrap();
+        let node = |key: &str, relay: &UdpSocket, brain: &'static str, address: Option<String>| {
+            let hub = address.is_none();
+            start(NodeConfig {
+                key_file: p(key),
+                udp: "127.0.0.1:0".into(),
+                relay: relay.local_addr().unwrap().to_string(),
+                http: "127.0.0.1:0".into(),
+                brain: Some(fake_brain(brain)),
+                address,
+                roots_file: hub.then(|| p("roots.json")),
+                devices_file: None,
+                peer: if hub { vec![] } else { vec![StaticPeer { id: "local".into(), public_key: hub_pub.clone(), ip: "10.77.4.1".into() }] },
+                trunk_state: None,
+                trunk_key: None,
+            })
+            .unwrap()
+        };
+        let a_side = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let a = node("hub.key", &a_side, "A", None);
+        let (mut joined, mut links) = (vec![], vec![]);
+        for (i, n) in names.iter().enumerate() {
+            let side = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let h = node(n, &side, n, Some(format!("10.77.4.{}/24", i + 2)));
+            links.push((*n, side, h.udp));
+            joined.push(h);
+        }
+        let relay = fake_relay(a.udp, links, a_side);
+        let t = Instant::now();
+        for h in &joined {
+            while http(h.http, "GET", "/_wg/local/root", b"", "").0 != 200 {
+                assert!(t.elapsed() < Duration::from_secs(30), "the tunnel never came up");
+            }
+        }
+        (a, joined, relay, dir)
+    }
+
+    /// On a slow link every SYN is sent again (after 700 ms) before its answer can be back. The
+    /// copy arrives when its connection is already accepted and earlier calls have ended: it must
+    /// not open a second connection on a fresh listener, whose RST ends the call.
+    #[test]
+    fn a_syn_sent_twice_opens_one_connection() {
+        let (_a, joined, relay, dir) = tree(&["b"]);
+        let from = joined[0].http;
+        relay.delay_ms.store(900, Ordering::SeqCst);
+        let calls: Vec<_> = (0..24u64)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(i * 100));
+                    let body = format!("call-{i}-").repeat(50).into_bytes();
+                    let (st, got) = http(from, "POST", "/_wg/local/echo", &body, "");
+                    (st != 200 || got != body).then(|| format!("call {i}: {st} {}", String::from_utf8_lossy(&got[..got.len().min(200)])))
+                })
+            })
+            .collect();
+        let bad: Vec<String> = calls.into_iter().filter_map(|h| h.join().unwrap()).collect();
+        assert!(bad.is_empty(), "{} of 24 calls lost: {bad:#?}", bad.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B's SYNs reach the hub after B gave the call up, and B resets what they opened. smoltcp puts
+    /// such a socket back to listening: it must not serve the next caller as if it were B.
+    #[test]
+    fn a_connection_its_caller_gave_up_never_serves_another_root() {
+        let (_a, joined, relay, dir) = tree(&["b", "d"]);
+        relay.delay_ms.store(CONNECT_WAIT.as_millis() as u64 + 500, Ordering::SeqCst);
+        assert_eq!(http(joined[0].http, "GET", "/_wg/local/root", b"", "").0, 504, "the call was to give up");
+        relay.delay_ms.store(0, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(900));
+        for _ in 0..4 {
+            let (st, body) = http(joined[1].http, "GET", "/_wg/local/root", b"", "");
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!((st, v["from"].as_str()), (200, Some("d")), "{v}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A node with all its streams taken leaves a new caller's SYN unanswered: the caller's TCP
+    /// sends it again and gets in when a stream is free. (Answered and then cut, the caller has
+    /// sent its request and cannot know whether it ran.)
+    #[test]
+    fn a_full_node_makes_the_caller_wait() {
+        let (a, joined, _relay, dir) = tree(&["b"]);
+        let (hub, from) = (a.http, joined[0].http);
+        let held: Vec<_> = (0..MAX_INBOUND * 2).map(|_| std::thread::spawn(move || http(hub, "GET", "/_wg/b/slow", b"", "").0)).collect();
+        std::thread::sleep(Duration::from_millis(2500));
+        let (st, body) = http(from, "GET", "/_wg/local/root", b"", "");
+        assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(held.into_iter().all(|h| h.join().unwrap() == 200), "a held call failed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
