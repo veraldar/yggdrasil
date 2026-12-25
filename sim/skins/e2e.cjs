@@ -4189,10 +4189,14 @@ async function groupZ(b) {
     }
     return false;
   };
+  // the default of a session header (lib/skin/header-default.ts HEADER_DEFAULT) as test ids
+  const DEF_HEAD = ['roots-key', 'artifacts-key', 'search-key', 'sessions-key-header'];
+  const DEF_BAR = ['head-toggle', 'ctx-key'];
+  const same_ = (a, b_) => JSON.stringify(a) === JSON.stringify(b_);
   const SESSION_ID = { roots: 'roots-key', artifacts: 'artifacts-key', sessions: 'sessions-key-header', requests: 'requests-key', refresh: 'refresh-key', search: 'search-key', log: 'head-toggle', context: 'ctx-key' };
   const wrapOf = (p, key) => p.locator(`.oz-hkw[data-hkey="${key}"]`);
   /** a drag with pointer events: down on the key, a few moves, (the slot is read mid-way), up at the target */
-  const dragTo = async (p, from, to, { slot = false, release = true } = {}) => {
+  const dragTo = async (p, from, to, { slot = false, release = true, back = false } = {}) => {
     const a = await from.boundingBox();
     const t = typeof to.boundingBox === 'function' ? await to.boundingBox() : to;
     const x0 = a.x + a.width / 2;
@@ -4205,6 +4209,7 @@ async function groupZ(b) {
     await p.mouse.move(x1, y1, { steps: 8 });
     await p.waitForTimeout(150);
     const mid = slot ? await p.locator('[data-testid="hslot"]').count() : null;
+    if (back) await p.mouse.move(x0, y0, { steps: 8 });
     if (release) await p.mouse.up();
     await p.waitForTimeout(250);
     return mid;
@@ -4304,7 +4309,7 @@ async function groupZ(b) {
     const p = await c.newPage();
     await gotoMain(p);
     let ids = await rowIds(p);
-    chk(`${S.set}: today's layout is the default — row 1 roots · artifacts · sessions, ⋮, bar log · context · search`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
+    chk(`${S.set}: the default layout is today's — row 1 roots · artifacts · search · sessions, ⋮, bar log · context`, same_(ids.head, DEF_HEAD) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
     // a short tap on ⋮ opens its bar and is no long press
     await p.getByTestId('more-key').click();
     await p.waitForTimeout(300);
@@ -4319,7 +4324,7 @@ async function groupZ(b) {
     chk(`${S.set}: a long press on a key enters edit mode (header and bar marked, ✓ shown, ⋮ gone)`, (await editing(p)) === 1 && (await p.getByTestId('hedit-done').count()) === 1 && (await p.getByTestId('more-key').count()) === 0 && (await p.locator('nav[aria-label="session keys"][data-hedit]').count()) === 1, `editing ${await editing(p)}`);
     if (!(await editing(p))) { await c.close(); continue; }
     const hx = await p.locator('.oz-hx').count();
-    chk(`${S.set}: an × badge on each of the 6 keys, a "+" slot at the end of each row (row 1 has room: 3 of 4)`, hx === 6 && (await p.getByTestId('hplus-1').count()) === 1 && (await p.getByTestId('hplus-2').count()) === 1, `× ${hx}`);
+    chk(`${S.set}: an × badge on each of the 6 keys; row 1 starts full, so only row 2 offers a "+" (C4)`, hx === 6 && (await p.getByTestId('hplus-1').count()) === 0 && (await p.getByTestId('hplus-2').count()) === 1, `× ${hx}`);
     chk(`${S.set}: keys do not navigate in edit mode, and the long press itself did not follow the key's link`, await (async () => { await p.getByTestId('artifacts-key').click({ force: true }).catch(() => {}); await p.getByTestId('roots-key').click({ force: true }).catch(() => {}); await p.waitForTimeout(500); return /\/session\/main$/.test(new URL(p.url()).pathname) && (await editing(p)) === 1; })(), new URL(p.url()).pathname);
     const geo = await p.evaluate(() => {
       const r = (e) => { const b = e.getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; };
@@ -4344,53 +4349,61 @@ async function groupZ(b) {
       const inHead = await p.locator('header.oz-head2 [data-testid="session-name-link"]').count();
       chk(`${S.set}: dragging the title moves nothing (it stays in row 1, the layout is not stored)`, inHead === 1 && Object.keys(await store(p)).length === 0 && /\/session\/main$/.test(new URL(p.url()).pathname), JSON.stringify(await store(p)));
     }
-    // arrange: search from row 2 to the end of row 1
-    const slotMid = await dragTo(p, wrapOf(p, 'search'), p.getByTestId('hplus-1'), { slot: true, release: RED !== 'nodrag' });
-    if (RED === 'nodrag') { await p.mouse.up(); await p.mouse.move(5, 5); }
-    chk(`${S.set}: while a key is dragged its drop slot shows live`, slotMid === 1, `slots ${slotMid}`);
-    ids = await rowIds(p);
-    chk(`${S.set}: dropped: search is the last key of row 1 and has left the bar`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']) && JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key']), JSON.stringify(ids));
-    chk(`${S.set}: row 1 is full (4 keys): its "+" is hidden`, (await p.getByTestId('hplus-1').count()) === 0);
-    // the limit: a 5th key in row 1
-    const before = JSON.stringify(await store(p));
-    const mid = await dragTo(p, wrapOf(p, 'context'), p.locator('header.oz-head2 .oz-hk, header.oz-head2 .oz-hkw[data-hkey="search"]').last(), { slot: true, release: false });
-    const badSlot = await p.locator('[data-testid="hslot"][data-bad]').count();
+    // C7: a drag onto a full row 1 opens no gap and the key goes back to where it came from
+    const headBoxes = () => p.evaluate(() => [...document.querySelectorAll('header.oz-head2 .oz-hkw')].map((w) => { const r = w.getBoundingClientRect(); return `${w.dataset.hkey}:${Math.round(r.x)},${Math.round(r.width)}`; }));
+    const emptyStore = JSON.stringify(await store(p));
+    const boxes0 = await headBoxes();
+    const overFull = await dragTo(p, wrapOf(p, 'log'), wrapOf(p, 'search'), { slot: true, release: false });
+    const boxes1 = await headBoxes();
     if (RED === 'limit') await p.mouse.move(5, 300, { steps: 3 }); // red: the drop lands nowhere near a full row
     await p.mouse.up();
     const shook = await p.waitForFunction(() => document.querySelector('header.oz-head2')?.classList.contains('oz-hshake'), null, { timeout: 1500 }).then(() => true, () => false);
-    ids = await rowIds(p);
-    chk(`${S.set}: a 5th key in row 1 is refused — the slot goes red, the row shakes, nothing changes`, badSlot === 1 && shook && ids.head.length === 4 && JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key']) && JSON.stringify(await store(p)) === before, JSON.stringify({ badSlot, shook, ids, mid }));
     await p.waitForTimeout(600);
+    ids = await rowIds(p);
+    const home = await wrapOf(p, 'log').evaluate((w) => ({ transform: w.style.transform, dragging: w.hasAttribute('data-dragging'), inBar: !!w.closest('nav') }));
+    chk(`${S.set}: C7 — over a full row 1 no gap opens (no drop slot, no header key moves)`, overFull === 0 && same_(boxes0, boxes1), JSON.stringify({ overFull, boxes0, boxes1 }));
+    chk(`${S.set}: C7 — released there, the row shakes and the key goes back to where it came from; nothing is stored`, shook && same_(ids.head, DEF_HEAD) && same_(ids.bar, DEF_BAR) && home.inBar && !home.transform && !home.dragging && JSON.stringify(await store(p)) === emptyStore, JSON.stringify({ shook, ids, home }));
+    // arrange: search from row 1 to the end of row 2
+    const slotMid = await dragTo(p, wrapOf(p, 'search'), p.getByTestId('hplus-2'), { slot: true, back: RED === 'nodrag' });
+    chk(`${S.set}: while a key is dragged its drop slot shows live`, slotMid === 1, `slots ${slotMid}`);
+    ids = await rowIds(p);
+    chk(`${S.set}: dropped: search has left row 1 and is the last key of the bar`, same_(ids.head, ['roots-key', 'artifacts-key', 'sessions-key-header']) && same_(ids.bar, ['head-toggle', 'ctx-key', 'search-key']), JSON.stringify(ids));
+    chk(`${S.set}: C4 — a key has left row 1: its "+" shows now`, (await p.getByTestId('hplus-1').count()) === 1);
+    await dragTo(p, wrapOf(p, 'context'), p.getByTestId('hplus-1'));
+    ids = await rowIds(p);
+    chk(`${S.set}: context dragged from the bar to the end of row 1; row 1 is full again (no "+")`, same_(ids.head, ['roots-key', 'artifacts-key', 'sessions-key-header', 'ctx-key']) && same_(ids.bar, ['head-toggle', 'search-key']) && (await p.getByTestId('hplus-1').count()) === 0, JSON.stringify(ids));
     // × and the tray
-    await p.getByTestId('hx-context').click();
+    await p.getByTestId('hx-log').click();
     await p.waitForTimeout(200);
     ids = await rowIds(p);
-    chk(`${S.set}: × takes the key out of the header`, JSON.stringify(ids.bar) === JSON.stringify(['head-toggle']), JSON.stringify(ids));
+    chk(`${S.set}: × takes the key out of the header`, same_(ids.bar, ['search-key']), JSON.stringify(ids));
     if (RED !== 'notray') await p.getByTestId('hplus-2').click();
     await p.waitForTimeout(250);
     const tray = await p.getByTestId('hedit-tray').count();
     const trayKeys = await p.locator('[data-testid^="htray-"]').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')));
-    chk(`${S.set}: "+" opens the tray: the keys not shown (context, requests, refresh) and "back to the skin's layout"`, tray === 1 && ['htray-context', 'htray-requests', 'htray-refresh', 'htray-reset'].every((t) => trayKeys.includes(t)) && !trayKeys.includes('htray-log') && !trayKeys.includes('htray-search') && !trayKeys.includes('htray-sessions'), JSON.stringify(trayKeys));
-    await p.getByTestId('htray-context').click({ timeout: 4000 }).catch(() => {});
+    chk(`${S.set}: "+" opens the tray: the keys not shown (log, requests, refresh) and "back to the skin's layout"`, tray === 1 && ['htray-log', 'htray-requests', 'htray-refresh', 'htray-reset'].every((t) => trayKeys.includes(t)) && ['htray-roots', 'htray-artifacts', 'htray-sessions', 'htray-context', 'htray-search'].every((t) => !trayKeys.includes(t)), JSON.stringify(trayKeys));
+    await p.getByTestId('htray-log').click({ timeout: 4000 }).catch(() => {});
     await p.waitForTimeout(250);
     ids = await rowIds(p);
-    chk(`${S.set}: a tap on a tray key puts it at the end of that row (context is back)`, JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key']) && (await p.getByTestId('hedit-tray').count()) === 0, JSON.stringify(ids));
+    chk(`${S.set}: a tap on a tray key puts it at the end of that row (log is back)`, same_(ids.bar, ['search-key', 'head-toggle']) && (await p.getByTestId('hedit-tray').count()) === 0, JSON.stringify(ids));
     // ✓ saves, a reload keeps it
     await p.getByTestId('hedit-done').click();
     await p.waitForTimeout(300);
     const st = await store(p);
     const stKey = `ygg.hdr.${own || 'none'}.session`;
     const stored = st[stKey] ? JSON.parse(st[stKey]) : null;
-    chk(`${S.set}: ✓ leaves edit mode and the layout is saved under ${stKey}`, (await editing(p)) === 0 && !!stored && stored.v === 1 && JSON.stringify(stored.row1) === JSON.stringify(['roots', 'artifacts', 'sessions', 'search']) && JSON.stringify(stored.row2) === JSON.stringify(['log', 'context']), JSON.stringify(st));
+    const MOVED_HEAD = ['roots-key', 'artifacts-key', 'sessions-key-header', 'ctx-key'];
+    const MOVED_BAR = ['search-key', 'head-toggle'];
+    chk(`${S.set}: ✓ leaves edit mode and the layout is saved under ${stKey}`, (await editing(p)) === 0 && !!stored && stored.v === 1 && same_(stored.row1, ['roots', 'artifacts', 'sessions', 'context']) && same_(stored.row2, ['search', 'log']), JSON.stringify({ st, stKey }));
     if (RED === 'persist') await p.evaluate(() => localStorage.clear()); // red: the phone forgot the layout
     await reload(p);
-    await until(async () => JSON.stringify((await rowIds(p)).head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']), RED === 'persist' ? 2500 : 25000);
+    await until(async () => same_((await rowIds(p)).head, MOVED_HEAD), RED === 'persist' ? 2500 : 25000);
     ids = await rowIds(p);
-    chk(`${S.set}: after a reload the layout persists (search in the header, the bar holds log · context)`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
+    chk(`${S.set}: after a reload the layout persists (context in the header, search out of it)`, same_(ids.head, MOVED_HEAD) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
     await p.getByTestId('more-key').click();
     await p.waitForTimeout(250);
     ids = await rowIds(p);
-    chk(`${S.set}: …and ⋮ opens that bar: log · context`, JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key']), JSON.stringify(ids));
+    chk(`${S.set}: …and ⋮ opens that bar: search · log`, same_(ids.bar, MOVED_BAR), JSON.stringify(ids));
     await p.getByTestId('more-key').click();
     // another skin keeps its own layout (the plain run wears softface for a moment)
     if (S.set === 'plain') {
@@ -4402,7 +4415,7 @@ async function groupZ(b) {
         seen = (await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'soft';
       }
       ids = await rowIds(p);
-      chk(`${S.set}: another skin (softface) starts from its own layout — search is still in the bar`, seen && JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']), JSON.stringify({ seen, ids }));
+      chk(`${S.set}: another skin (softface) starts from its own layout — the default, search in row 1`, seen && same_(ids.head, DEF_HEAD), JSON.stringify({ seen, ids }));
       await setSkin(null);
       seen = false;
       for (let i = 0; i < 40 && !seen; i++) {
@@ -4411,7 +4424,7 @@ async function groupZ(b) {
         seen = !(await p.evaluate(() => document.documentElement.getAttribute('data-ui')));
       }
       ids = await rowIds(p);
-      chk(`${S.set}: …and back on no skin the first layout is still there`, seen && ids.head.includes('search-key'), JSON.stringify({ seen, ids }));
+      chk(`${S.set}: …and back on no skin the first layout is still there`, seen && same_(ids.head, MOVED_HEAD), JSON.stringify({ seen, ids }));
     }
     // reset: "back to the skin's layout"
     await hold(p, p.getByTestId('roots-key'));
@@ -4421,7 +4434,7 @@ async function groupZ(b) {
     }
     await p.waitForTimeout(300);
     ids = await rowIds(p);
-    chk(`${S.set}: "back to the skin's layout" returns the default and deletes the storage entry`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']) && JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key', 'search-key']) && !(stKey in (await store(p))), JSON.stringify({ ids, st: await store(p) }));
+    chk(`${S.set}: "back to the skin's layout" returns the default and deletes the storage entry`, same_(ids.head, DEF_HEAD) && same_(ids.bar, DEF_BAR) && !(stKey in (await store(p))), JSON.stringify({ ids, st: await store(p) }));
     // phone back leaves edit mode and not the page
     const pathBefore = new URL(p.url()).pathname;
     if (RED !== 'noback') await p.goBack().catch(() => {});
@@ -4442,20 +4455,21 @@ async function groupZ(b) {
     await hold(p, p.getByTestId('roots-key'));
     await dragTo(p, wrapOf(p, 'roots'), p.locator('nav[aria-label="session keys"] .oz-hkw').last());
     await dragTo(p, wrapOf(p, 'artifacts'), p.locator('nav[aria-label="session keys"] .oz-hkw').last());
+    await dragTo(p, wrapOf(p, 'search'), p.locator('nav[aria-label="session keys"] .oz-hkw').last());
     await p.getByTestId('hplus-2').click();
     await p.getByTestId('htray-requests').click();
     await p.waitForTimeout(250);
     ids = await rowIds(p);
-    chk(`${S.set}: row 2 filled to 6 keys (two dragged down, one added from the tray): its "+" is hidden`, ids.bar.length === 6 && (await p.getByTestId('hplus-2').count()) === 0, JSON.stringify(ids));
+    chk(`${S.set}: row 2 filled to 6 keys (three dragged down, one added from the tray): its "+" is hidden`, ids.bar.length === 6 && (await p.getByTestId('hplus-2').count()) === 0, JSON.stringify(ids));
     const st6 = JSON.stringify(await store(p));
-    await dragTo(p, wrapOf(p, 'sessions'), p.locator('nav[aria-label="session keys"] .oz-hkw').last());
+    const over2 = await dragTo(p, wrapOf(p, 'sessions'), p.locator('nav[aria-label="session keys"] .oz-hkw').last(), { slot: true });
     const shook2 = await p.waitForFunction(() => document.querySelector('nav[aria-label="session keys"]')?.classList.contains('oz-hshake'), null, { timeout: 1500 }).then(() => true, () => false);
     ids = await rowIds(p);
-    chk(`${S.set}: a 7th key in row 2 is refused with a shake and no change`, shook2 && ids.bar.length === 6 && ids.head.length === 1 && JSON.stringify(await store(p)) === st6, JSON.stringify({ shook2, ids }));
+    chk(`${S.set}: a 7th key in row 2 is refused with a shake, no gap and no change`, over2 === 0 && shook2 && ids.bar.length === 6 && ids.head.length === 1 && JSON.stringify(await store(p)) === st6, JSON.stringify({ over2, shook2, ids }));
     await p.getByTestId('hplus-1').click();
     await p.getByTestId('htray-reset').click();
     await p.waitForTimeout(250);
-    for (const k of ['log', 'context', 'search']) await p.getByTestId(`hx-${k}`).click();
+    for (const k of ['log', 'context']) await p.getByTestId(`hx-${k}`).click();
     await p.waitForTimeout(250);
     chk(`${S.set}: with row 2 emptied the bar still shows in edit mode (a "+" and no key)`, (await p.locator('nav[aria-label="session keys"] .oz-hkw').count()) === 0 && (await p.getByTestId('hplus-2').count()) === 1);
     await p.getByTestId('hedit-done').click();
@@ -4499,27 +4513,27 @@ async function groupZ(b) {
 
     // ── an entry with ids from a later build (mod:x), a corrupt entry ──
     {
-      const seed = JSON.stringify({ v: 1, row1: ['roots', 'mod:x', 'artifacts', 'sessions'], row2: ['log', 'context', 'search', 'mod:y'] });
+      const seed = JSON.stringify({ v: 1, row1: ['roots', 'mod:x', 'artifacts', 'search', 'sessions'], row2: ['log', 'context', 'mod:y'] });
       const c3 = await zphone(b);
-      await c3.addInitScript(([k, v]) => { if (!localStorage.getItem(k)) localStorage.setItem(k, v); }, [`ygg.hdr.${own || 'none'}.session`, RED === 'mod' ? JSON.stringify({ v: 1, row1: ['roots', 'artifacts', 'sessions'], row2: ['log', 'context', 'search'] }) : seed]);
+      await c3.addInitScript(([k, v]) => { if (!localStorage.getItem(k)) localStorage.setItem(k, v); }, [`ygg.hdr.${own || 'none'}.session`, RED === 'mod' ? JSON.stringify({ v: 1, row1: ['roots', 'artifacts', 'search', 'sessions'], row2: ['log', 'context'] }) : seed]);
       const q = await c3.newPage();
       await gotoMain(q);
       ids = await rowIds(q);
       const extra = await q.evaluate(() => document.querySelectorAll('header.oz-head2 .oz-k').length);
-      chk(`${S.set}: an unknown id (mod:x, mod:y) in the stored layout renders nothing — the header is today's`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']) && extra === 4, JSON.stringify({ ids, extra }));
+      chk(`${S.set}: an unknown id (mod:x, mod:y) in the stored layout renders nothing — the header is today's`, same_(ids.head, DEF_HEAD) && extra === 5, JSON.stringify({ ids, extra }));
       await hold(q, q.getByTestId('roots-key'));
       await q.getByTestId('hx-search').click();
       await q.getByTestId('hedit-done').click();
       await q.waitForTimeout(300);
       const after = JSON.parse((await store(q))[`ygg.hdr.${own || 'none'}.session`] || 'null');
-      chk(`${S.set}: mod:x and mod:y survive load → edit → save (the layout was changed: search is out)`, !!after && after.row1.includes('mod:x') && after.row2.includes('mod:y') && !after.row2.includes('search'), JSON.stringify(after));
+      chk(`${S.set}: mod:x and mod:y survive load → edit → save (the layout was changed: search is out)`, !!after && after.row1.includes('mod:x') && after.row2.includes('mod:y') && !after.row1.includes('search') && !after.row2.includes('search'), JSON.stringify(after));
       await c3.close();
       const c4 = await zphone(b);
       await c4.addInitScript(([k, v]) => localStorage.setItem(k, v), [`ygg.hdr.${own || 'none'}.session`, RED === 'corrupt' ? JSON.stringify({ v: 1, row1: ['roots'], row2: [] }) : '{not json']);
       const q4 = await c4.newPage();
       await gotoMain(q4);
       ids = await rowIds(q4);
-      chk(`${S.set}: a corrupt stored layout falls back to the default`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']) && (await q4.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
+      chk(`${S.set}: a corrupt stored layout falls back to the default`, same_(ids.head, DEF_HEAD) && (await q4.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
       await hold(q4, q4.getByTestId('roots-key'));
       chk(`${S.set}: …and edit mode works from it`, (await editing(q4)) === 1);
       await c4.close();
@@ -4531,7 +4545,7 @@ async function groupZ(b) {
     const S = { set: 'soft', pack: 'softface', look: 'plain' };
     await wear(S);
     const own = skinIdOf(S);
-    const entry = JSON.stringify({ v: 1, row1: ['roots', 'artifacts', 'sessions', 'search'], row2: ['log', 'context'] });
+    const entry = JSON.stringify({ v: 1, row1: ['roots', 'artifacts', 'sessions', 'context'], row2: ['log', 'search'] });
     const arm = async (label, q, init) => {
       const cx = await zphone(b);
       await cx.addInitScript(([k, v, off]) => { localStorage.setItem(k, v); if (off) localStorage.setItem('oz-skin', 'off'); }, [`ygg.hdr.${own}.session`, entry, init === 'key']);
@@ -4544,10 +4558,10 @@ async function groupZ(b) {
       return out;
     };
     const ctl = await arm('control', '', 'none');
-    chk('off: control — a device that has not turned skins off honours the stored layout (search in the header) and a long press edits', ctl.head.includes('search-key') && ctl.editing === 1, JSON.stringify(ctl));
+    chk('off: control — a device that has not turned skins off honours the stored layout (context in the header) and a long press edits', ctl.head.includes('ctx-key') && ctl.editing === 1, JSON.stringify(ctl));
     const q1 = await arm('query', RED === 'off' ? '' : '?skin=off', 'none');
     const k1 = await arm('key', '', RED === 'off' ? 'none' : 'key');
-    for (const [name, o] of [['?skin=off', q1], ['device key oz-skin=off', k1]]) chk(`off: ${name} — no edit mode, no × anywhere, the stored layout is ignored (today's header)`, o.editing === 0 && o.hx === 0 && !o.ui && !o.head.includes('search-key') && JSON.stringify(o.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']), JSON.stringify(o));
+    for (const [name, o] of [['?skin=off', q1], ['device key oz-skin=off', k1]]) chk(`off: ${name} — no edit mode, no × anywhere, the stored layout is ignored (today's header)`, o.editing === 0 && o.hx === 0 && !o.ui && !o.head.includes('ctx-key') && same_(o.head, DEF_HEAD), JSON.stringify(o));
   }
 
   // ─────────── B: the counts band ───────────
