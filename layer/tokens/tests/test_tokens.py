@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -282,3 +283,33 @@ def test_omarchys_sync_folder_is_used(world):
   shell.parent.mkdir(parents=True)
   shell.write_text(json.dumps({"bar": {"right": [{"id": "omarchy.agents", "syncDir": "~/shared"}]}}))
   assert tokens.sync_dir({}) == world.tmp / "here" / "shared"
+
+
+def test_opencode_and_antigravity_go_to_their_folder(world):
+  here = world.tmp / "here"
+  now_ms = int(time.time() * 1000)
+  data = world.tmp / "data" / "opencode"
+  data.mkdir(parents=True)
+  db = sqlite3.connect(data / "opencode.db")
+  db.execute("CREATE TABLE session (id TEXT, parent_id TEXT, directory TEXT, time_updated INTEGER)")
+  db.execute("CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+  db.execute("INSERT INTO session VALUES ('o1', NULL, ?, ?)", (str(here / "oak"), now_ms))
+  message = {"role": "assistant", "providerID": "zai-coding-plan", "modelID": "glm-x", "time": {"created": now_ms},
+             "tokens": {"input": 4, "output": 3, "reasoning": 0, "cache": {"read": 2, "write": 0}}}
+  db.execute("INSERT INTO message VALUES ('m1', 'o1', ?, ?, ?)", (now_ms, now_ms, json.dumps(message)))
+  db.commit()
+  db.close()
+
+  app = here / ".gemini" / "antigravity-cli"
+  jsonl(app / "brain" / "c1" / ".system_generated" / "logs" / "transcript.jsonl",
+        {"created_at": at(), "model": "gemini-x", "input_tokens": 50, "output_tokens": 5})
+  db = sqlite3.connect(app / "conversation_summaries.db")
+  db.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, last_modified_time TEXT, workspace_uris TEXT)")
+  db.execute("INSERT INTO conversation_summaries VALUES ('c1', ?, ?)", (at(), json.dumps([f"file://{here / 'oak'}"])))
+  db.commit()
+  db.close()
+
+  result = tokens.run({"sync_dir": str(world.tmp / "sync"), "computers": world.config["computers"][:1]})
+  adds_up(result)
+  assert by_id(result, "roots")["oak"]["today"] == 700 + 9 + 55
+  assert {"glm-x", "gemini-x"} <= {m["name"] for m in result["models"]}

@@ -140,7 +140,7 @@ def opencode(C, rows, cache):
       agent = "ollama" if C.cloud_model(r.model) else "local"
     else:
       agent = PROVIDERS.get(r.provider, "local")
-    rows.add(agent, r.day, r.session, r.model, folders.get(r.session),
+    rows.add(agent, r.day, r.session, r.model, folders.get(r.session.removeprefix("opencode:")),
              (r.input_tokens, r.output_tokens, r.cache_read, r.cache_write, r.prompts))
   return complete
 
