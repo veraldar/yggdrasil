@@ -14500,10 +14500,27 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let bin = tmp.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         // SAFETY: serialized by harness::TEST_PATH_LOCK
-        // this root's PATH: the empty bin, plus the host's folders that have no engine program (sh, sleep… stay)
-        let bare: Vec<PathBuf> = std::iter::once(bin.clone())
-            .chain(std::env::split_paths(&orig_path).filter(|d| !d.join("agy").exists() && !d.join("claude").exists() && !d.join("codex").exists()))
-            .collect();
+        // this root's PATH: the empty bin, plus the host's programs without the engines. A folder that holds
+        // an engine is stood in for by links to its other programs: /usr/bin may hold `claude`, and dropping
+        // it whole took `sh`, `git` and `sleep` from every test running beside this one.
+        const ENGINES: [&str; 3] = ["agy", "claude", "codex"];
+        let host = tmp.join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        let mut bare = vec![bin.clone()];
+        for d in std::env::split_paths(&orig_path) {
+            if !ENGINES.iter().any(|e| d.join(e).exists()) {
+                bare.push(d);
+                continue;
+            }
+            for f in std::fs::read_dir(&d).unwrap().flatten().filter(|f| !ENGINES.iter().any(|e| f.file_name() == *e)) {
+                // the first folder on the PATH wins, as in a lookup
+                let _ = std::os::unix::fs::symlink(f.path(), host.join(f.file_name()));
+            }
+        }
+        bare.push(host);
+        let has = |p: &str| bare.iter().any(|d| d.join(p).exists());
+        assert!(has("sh") && has("git") && has("sleep"), "the tests beside this one keep their programs");
+        assert!(!ENGINES.iter().any(|e| has(e)), "no engine is installed here");
         let bare_path = std::env::join_paths(&bare).unwrap();
         unsafe { std::env::set_var("PATH", &bare_path) };
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
