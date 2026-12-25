@@ -1149,8 +1149,26 @@ fn sanitize_for_speech(s: &str, max_words: usize) -> String {
     out
 }
 
+/// A written pointer at the end of a spoken reply (`… it's on its way. → Notes app lead`: the coordinator's prompt and
+/// the tool results ask for it) whose name the reply already said: the shaping below takes the arrow out and the bare
+/// name was read aloud after the last sentence (12-25). A name not said before stays.
+fn drop_said_pointers(t: &str) -> &str {
+    let mut t = t.trim_end();
+    while let Some(at) = t.rfind('→') {
+        let name = t[at + '→'.len_utf8()..].trim_matches(|c: char| !c.is_alphanumeric());
+        let head = t[..at].trim_end_matches(|c: char| c.is_whitespace() || "(,;:—–-*`".contains(c));
+        let one_name = !name.is_empty() && name.split_whitespace().count() <= 8 && !name.contains(['.', '!', '?', '\n']);
+        if !one_name || !head.to_lowercase().contains(&name.to_lowercase()) {
+            break;
+        }
+        t = head;
+    }
+    t
+}
+
 /// The speech shaping of the words (`tags` placeholder tokens are not counted as words).
 fn sanitize_words(s: &str, max_words: usize, tags: usize) -> String {
+    let s = drop_said_pointers(s);
     let mut t = String::with_capacity(s.len());
     let mut in_fence = false;
     for line in s.lines() {
@@ -10740,6 +10758,19 @@ mod voice_turn_tests {
             assert_eq!(add(t, &none, Some("happy")), t);
         }
         assert_eq!(add(line, &none, None), line);
+    }
+
+    #[test]
+    fn a_pointer_to_a_session_already_named_is_not_read_aloud() {
+        let say = |t: &str| sanitize_for_speech(t, 300);
+        let plan = "\n\n<feel>\ncalm\n</feel>";
+        assert_eq!(say(&format!("Told the notes app lead, and it's on its way. → Notes app lead{plan}")), format!("Told the notes app lead, and it's on its way.{plan}"));
+        assert_eq!(say("Asked the photo backup, it's on its way (→ Photo backup)."), "Asked the photo backup, it's on its way");
+        assert_eq!(say("Told the notes lead and the photo backup. → Notes lead, → Photo backup"), "Told the notes lead and the photo backup.");
+        // a name not said yet is news: it stays, as before
+        assert_eq!(say("It's on its way. → Notes app lead"), "It's on its way. Notes app lead");
+        assert_eq!(say("The notes lead has it → next is the photo backup."), "The notes lead has it next is the photo backup.");
+        assert_eq!(say("Notes lead first. → Notes lead. Then the rest."), "Notes lead first. Notes lead. Then the rest.");
     }
 
     #[test]
