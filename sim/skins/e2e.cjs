@@ -2543,7 +2543,7 @@ async function groupX(b) {
           vars: cs.filter((c) => c.dataset.skin !== 'yggdrasil' && c.dataset.themeId !== 'wear').every((c) => /--oz-bg/.test(c.getAttribute('style') || '')), // a pack with no themes has one `wear` card and no tokens to draw
         };
       });
-      const lisA = [...document.querySelectorAll('[data-testid="skin-builtin"], [data-testid="skin-item"]')]; return { rows, lis: lisA.length, allPrev: lisA.filter((l) => l.querySelector('[data-testid="skin-row-preview"]')).length, firstWorn: lisA[0]?.hasAttribute('data-worn') === true, worn: lisA.filter((l) => l.hasAttribute('data-worn')).length };
+      const lisA = [...document.querySelectorAll('[data-testid="skin-builtin"], [data-testid="skin-item"]')].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top); /* the order on the screen, not in the markup */ return { rows, lis: lisA.length, allPrev: lisA.filter((l) => l.querySelector('[data-testid="skin-row-preview"]')).length, firstWorn: lisA[0]?.hasAttribute('data-worn') === true, worn: lisA.filter((l) => l.hasAttribute('data-worn')).length };
     });
     const ygg = k3.rows.find((r) => r.skin === 'yggdrasil');
     chk(`(r10, ${tag}) one row per installed skin (${k3.lis} rows), each with its small preview, a card row under every skin that has themes (${k3.rows.length}), and the worn skin's row first (one row is \`worn\`)`, k3.lis >= 2 && k3.allPrev === k3.lis && k3.rows.length >= 2 && k3.firstWorn && k3.worn === 1, JSON.stringify(k3.rows.map((r) => [r.skin, r.n, r.preview])));
@@ -3075,9 +3075,15 @@ async function groupX(b) {
 // No skin chosen. Per page (root list, MAIN, session list, a session, artifacts, session settings) the candidate is set against the
 // branch point (BASE): (1) pixels identical OUTSIDE the header's own bounding box (measured per page, in both builds, never a fixed number);
 // (2) the header's keys per page (H1); (3) ⋮ closed by default, opened it holds exactly the three keys. Control: skins on still differs.
-// Allowed differences (named; everything else is pixel-identical, 2-level tolerance): the header box on every page (rev 2.7: the one header, no back key; rev 3.0 item 7: MAIN's
-//   header names its root — inside that box), the root list's tile list (rev 2.8), and the ONE new row at the bottom of MAIN's session settings, "<root> · settings ›"
-//   (rev 3.0 item 7: [data-testid="main-root-block"], measured per build, in the 'session settings' page's `regions`).
+// Allowed differences (named; everything else is pixel-identical, 2-level tolerance), by page:
+//   every page with a header (root list, a root's list, MAIN, a session, /roots, session settings): the header's own box (measured per page, in both builds) —
+//     the owner's changes inside it: the home title is the home root's name (rev 3.1 item 2), no back key anywhere (item 6), MAIN's name is the root's name (item 1),
+//     settings headers are the title only (item 7);
+//   /roots: the tile list (rev 2.8);
+//   a session's settings: the live "reachable N ms" readout (a declared hole, named in its line);
+//   /settings, /roots/<root>/settings: NOT a whole-page compare (the new blocks shift everything under them): the blocks both builds share (about, rows,
+//     this host, remove) are compared element by element, snapped to whole pixels; the named differences are the skin block (heading `skin`, replaces `theme`),
+//     the MAIN block (new, last) and a header with no key — one arm names them and nothing else.
 // Test-side red flags: E2E_BAND_PAD=40 (the band widened past the header box → the band-is-the-box arm fails),
 //   E2E_HEADER_RED=outside (a session key drawn outside ⋮ → (3) fails; same flag as group x),
 //   E2E_FLAGOFF_RED=chip (the old bare `.oz-chip` rule back in the candidate → the pixel arm fails where the app's own chips are: MAIN's listen chip, the transcript's file chip),
