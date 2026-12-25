@@ -308,6 +308,26 @@ test('(p) a reply that was heard, or stopped, says nothing about the channel: th
   expect(await swLines(page)).toEqual([]);
 });
 
+test('(v) a worn look\'s voice and speed reach the speech server on the pinned copy and on the edge copy', async ({ page }) => {
+  // no skin pack in this rig: the two fields join the page's request where a worn look puts them
+  // (that the page's own code passes them on: lib/voice-tts.test.mjs)
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = (u, o) =>
+      u === '/api/tts/stream' && o?.method === 'POST'
+        ? real(u, { ...o, body: JSON.stringify({ ...JSON.parse(o.body as string), voice: 'am_onyx', speed: 0.95 }) })
+        : real(u, o);
+  });
+  await phone(page);
+  door.firstByteMs = 8_000;
+  await speak(page, 'A look with its own voice says this one.');
+  await page.waitForTimeout(1_000);
+  box.stall();
+  await expect.poll(() => heard(page), { timeout: 19_000 }).toBeGreaterThan(0);
+  expect(via(asks())).toEqual(['pinned', 'edge']);
+  expect(door.gens.map((g) => [g.voice, g.speed])).toEqual([['am_onyx', 0.95], ['am_onyx', 0.95]]);
+});
+
 test.describe('hands-free', () => {
   test.skip(!LK, 'needs the private LiveKit (SV_LK_URL/KEY/SECRET — sim/acceptance/tts-twice-e2e.sh)');
   test.use({ hasTouch: true, permissions: ['microphone'] });
