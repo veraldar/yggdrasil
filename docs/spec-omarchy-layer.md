@@ -61,7 +61,7 @@ approves anything or changes a root. No part of it holds an owner credential.
 
 - The home root: every 5 s, and at once after an event on the brain's event stream. Other roots: every 15 s, in
   parallel, 6 s timeout each; one slow root never delays the rest.
-- Back off to 60 s for a root that is off. The service stays under 1 % of one core and 60 MB on average.
+- A root the brain calls off is not asked again until the brain says it answers. The service stays under 1 % of one core and 60 MB on average.
 
 ## 4. Bar mark and panel
 
@@ -100,7 +100,7 @@ listens on loopback only and refuses a `Host` that is not loopback or the config
 - **Notification:** one per new question, never at start-up for questions that already waited, never twice for the
   same question, at most 3 at once and then one summary. A click opens that session. Text goes as an argument, never
   through a shell.
-- **Agents total:** Omarchy's own `syncMode`/`syncDir`. The service adds one snapshot per OTHER computer. This
+- **Agents total:** Omarchy's own `syncMode`/`syncDir`. The token collector (section 7) adds one snapshot per OTHER computer. This
   computer's snapshot is Omarchy's own. No Yggdrasil line in that panel.
 
 ## 7. Tokens
