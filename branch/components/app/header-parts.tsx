@@ -2,13 +2,15 @@
 
 /** The header's own keys (addendum 15, rev 2.7), one drawing for MAIN, the session list and a session, in every UI set:
  *    RootsKey      the trunk drawing → the root list, first on the left
- *    SessionsIcon  the bulleted-list icon with the asks badge (MAIN only; the labelled pill is gone)
- *    MoreKey       ⋮ — the key; SessionBar is the bar it opens under the header (icon keys, no text; rev 3.0: log · context · search)
+ *    SessionsIcon  the bulleted-list icon with the asks badge (MAIN and every session; the labelled pill is gone)
+ *    SearchKey     the magnifier: the transcript search, in the row (addendum 22 C1)
+ *    MoreKey       ⋮ — the key; SessionBar is the bar it opens under the header (icon keys, no text: HEADER_DEFAULT.row2)
  *  The sets only restyle these (styles/brand.css, `html[data-ui]`); the structure is the same everywhere. */
 import { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { LineIcon } from '@/components/line-icon';
 import { ROOTS_PATH } from '@/lib/home-path-of';
+import { type BarKey, HEADER_DEFAULT } from '@/lib/skin/header-default';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
 
 export function RootsKey({
@@ -85,25 +87,38 @@ export function MoreKey({ open, onToggle }: { open: boolean; onToggle: () => voi
   );
 }
 
+/** the transcript search, in the header row since addendum 22 C1: a toggle, `on` while the search box is up */
+export function SearchKey({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="search transcript"
+      aria-pressed={open}
+      data-testid="search-key"
+      className={`oz-k sm ${open ? 'on' : ''}`}
+      onClick={onToggle}
+    >
+      <LineIcon name="search" size={15} />
+    </button>
+  );
+}
+
 export const SESSION_BAR_ID = 'session-bar';
 
-/** the three keys, in this order in every set (rev 3.0: no settings key — the session's name is the way into its settings): what each opens is the page's (handlers), the look is the set's (brand.css `.oz-bar`) */
+/** the bar's keys, in the default layout's row-2 order in every set (rev 3.0: no settings key — the session's name is the way into its
+ *  settings): what each opens is the page's (handlers), the look is the set's (brand.css `.oz-bar`) */
 export function SessionBar({
   open,
   onClose,
   headOpen,
-  searchOpen,
   onDetails,
   onContext,
-  onSearch,
 }: {
   open: boolean;
   onClose: () => void;
   headOpen: boolean;
-  searchOpen: boolean;
   onDetails: () => void;
   onContext: () => void;
-  onSearch: () => void;
 }) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -123,15 +138,10 @@ export function SessionBar({
     onClose();
     fn();
   };
-  return (
-    <nav
-      id={SESSION_BAR_ID}
-      className="oz-bar"
-      aria-label="session keys"
-      data-testid="session-bar"
-      data-skin-fade=""
-    >
+  const keys: Record<BarKey, React.ReactNode> = {
+    log: (
       <button
+        key="log"
         type="button"
         aria-label={headOpen ? 'hide details' : 'show details'}
         aria-expanded={headOpen}
@@ -141,7 +151,10 @@ export function SessionBar({
       >
         <LineIcon name="log" size={15} />
       </button>
+    ),
+    context: (
       <button
+        key="context"
         type="button"
         aria-label="what this session knows"
         data-testid="ctx-key"
@@ -150,16 +163,17 @@ export function SessionBar({
       >
         <LineIcon name="context" size={15} />
       </button>
-      <button
-        type="button"
-        aria-label="search transcript"
-        aria-pressed={searchOpen}
-        data-testid="search-key"
-        className={`oz-k sm ${searchOpen ? 'on' : ''}`}
-        onClick={act(onSearch)}
-      >
-        <LineIcon name="search" size={15} />
-      </button>
+    ),
+  };
+  return (
+    <nav
+      id={SESSION_BAR_ID}
+      className="oz-bar"
+      aria-label="session keys"
+      data-testid="session-bar"
+      data-skin-fade=""
+    >
+      {HEADER_DEFAULT.row2.map((id) => keys[id])}
     </nav>
   );
 }

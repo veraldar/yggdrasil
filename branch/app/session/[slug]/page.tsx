@@ -19,7 +19,8 @@ import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { SpeechCaption } from '@/components/speech-caption';
 import { ArtifactsKey } from '@/components/app/home-parts';
-import { MoreKey, RootsKey, SessionBar } from '@/components/app/header-parts';
+import { MoreKey, RootsKey, SearchKey, SessionBar } from '@/components/app/header-parts';
+import { HEADER_DEFAULT } from '@/lib/skin/header-default';
 import { useRootAsks } from '@/lib/needs-count';
 import { headKeys, useNewHeader } from '@/lib/skin/header';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
@@ -466,27 +467,6 @@ export default function SessionView({
   const wordSynth = useWord('synthesizing', 'synthesizing');
   const wordSynthHeld = useWord('synthesizing_held', 'synthesizing · you keep talking');
   const wordDelete = useWord('delete', 'delete');
-  useEffect(() => {
-    if (!onMain) return;
-    let live = true;
-    const load = () =>
-      fetch('/api/artifact', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
-        .then((r) => r.json())
-        .then((arts) => {
-          if (!live || !Array.isArray(arts)) return;
-          seenInit(arts);
-          setUnseenArts(countUnseen(arts));
-        })
-        .catch(() => {});
-    void load();
-    const t = setInterval(() => {
-      if (!document.hidden) void load();
-    }, 10_000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, [onMain]);
   // tts deck store (speak-last-reply dock) + seek-bar drag state
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
   // recede: a skin that claims the full page gets the screen while a reply is spoken (spec §5)
@@ -1118,8 +1098,10 @@ export default function SessionView({
   const sessionRoot = me?.card?.root && me.card.root !== homeRoot ? me.card.root : null;
   const sessionRootRef = useRef<string | null>(null);
   sessionRootRef.current = sessionRoot;
-  // `sessions` on MAIN: this root's own list (home: its screen; another computer: its page)
-  const listHref = sessionRoot ? `/roots/${encodeURIComponent(sessionRoot)}` : homePathOf(homeRoot);
+  // the root the header's keys lead into: the tree's word, and until it has answered the one this phone last heard the session on
+  const keyRoot = sessionRoot ?? (!me && slug ? cachedSessionRoot(routeSlug) : null);
+  // `sessions`: this root's own list (home: its screen; another computer: its page)
+  const listHref = keyRoot ? `/roots/${encodeURIComponent(keyRoot)}` : homePathOf(homeRoot);
   // rev 2.7 header (addendum 15): which keys this page has, the ⋮ menu, and the asks count that is the sessions icon's badge
   const newHead = useNewHeader();
   const hk = headKeys(skinMain ? 'main' : 'session');
@@ -1139,7 +1121,7 @@ export default function SessionView({
   useOverlayEntry(headOpen, () => setHeadOpen(false));
   useOverlayEntry(searchOpen, () => setSearchOpen(false));
   useOverlayEntry(ctxOpen, () => setCtxOpen(false));
-  const asks = useRootAsks(sessionRoot, newHead && skinMain);
+  const asks = useRootAsks(keyRoot, newHead);
   const asksN = asks ?? skinSnap?.counts.needs ?? 0;
   // the skin this page wears is its root's: home's for MAIN and home's sessions; before the tree has
   // answered, the root this phone last heard the session on (lib/worlds.ts)
@@ -1186,22 +1168,22 @@ export default function SessionView({
     };
   }, [sessionRoot]);
   useScopedTheme(remoteWorld);
-  // a session that lives on another root carries THAT root's artifacts key (12-01: the header of
-  // main-omarchy-lab had none — only home's MAIN had one): its files, its unseen count
-  // (lib/artifact-read forRoot), back from there returns here
+  // the artifacts key's unseen count. MAIN and a home session count the app's gallery; a session that lives on another root carries
+  // THAT root's (12-01: the header of main-omarchy-lab had none — only home's MAIN had one): its files, its watermarks
+  // (lib/artifact-read forRoot)
   useEffect(() => {
-    if (!sessionRoot || isMainSlug(slug)) return;
+    if (!slug) return;
+    const from = isMainSlug(slug) ? null : keyRoot;
     let live = true;
-    const enc = encodeURIComponent(sessionRoot);
+    const url = from ? `/api/roots/${encodeURIComponent(from)}/artifacts` : '/api/artifact';
+    type Files = { name: string; mtime: number }[];
     const load = () =>
-      fetch(`/api/roots/${enc}/artifacts`, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(10_000),
-      })
+      fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
         .then((r) => (r.ok ? r.json() : null))
-        .then((a: { home?: boolean; artifacts?: { name: string; mtime: number }[] } | null) => {
-          if (!live || !a || !Array.isArray(a.artifacts)) return;
-          const seen = forRoot(a.home === true ? null : sessionRoot, a.artifacts);
+        .then((a: Files | { home?: boolean; artifacts?: Files } | null) => {
+          const files = Array.isArray(a) ? a : a?.artifacts;
+          if (!live || !a || !Array.isArray(files)) return;
+          const seen = forRoot(Array.isArray(a) || a.home === true ? null : from, files);
           seenInit(seen);
           setUnseenArts(countUnseen(seen));
         })
@@ -1214,12 +1196,13 @@ export default function SessionView({
       live = false;
       clearInterval(t);
     };
-  }, [sessionRoot, slug]);
+  }, [keyRoot, slug]);
+  // every session page carries the key (addendum 22 C1): a home session's is the app's gallery, back to that session
   const artifactsHref = isMainSlug(slug)
     ? '/artifacts?from=main'
-    : sessionRoot
-      ? `/roots/${encodeURIComponent(sessionRoot)}/artifacts?from=${encodeURIComponent(slug)}`
-      : null;
+    : keyRoot
+      ? `/roots/${encodeURIComponent(keyRoot)}/artifacts?from=${encodeURIComponent(slug)}`
+      : `/artifacts?from=${encodeURIComponent(slug)}`;
   const routes = useMemo(
     () => (isMainSlug(slug) ? tree.map((r) => ({ id: r.id, title: r.title || '' })) : undefined),
     [slug, tree]
@@ -4338,6 +4321,26 @@ export default function SessionView({
     (seekFrac ?? Math.min(1, speech.positionSec / Math.max(speech.totalEstSec, 0.5))) * 100;
   // the not-yet-synthesized tail of the reply, striped on the seek track
   const readyPos = Math.min(100, (speech.receivedSec / Math.max(speech.totalEstSec, 0.5)) * 100);
+  // one key of the header row, by its id in the default layout (lib/skin/header-default.ts)
+  const headKey = (id: (typeof HEADER_DEFAULT.row1)[number]) => {
+    switch (id) {
+      case 'roots':
+        return <RootsKey key={id} />;
+      case 'artifacts':
+        // owner 12-03: "the button to access artifacts on MAIN is gone from the header" — it stays in the row
+        return artifactsHref ? (
+          <ArtifactsKey key={id} href={artifactsHref} unseen={unseenArts} />
+        ) : null;
+      case 'search':
+        return (
+          <SearchKey key={id} open={searchOpen} onToggle={() => setSearchOpen((o) => !o)} />
+        );
+      case 'sessions':
+        return hk.sessions ? (
+          <SessionsKey key={id} needs={asksN} where="header" href={listHref} fromMain={skinMain} />
+        ) : null;
+    }
+  };
 
   return (
     <main
@@ -4360,12 +4363,10 @@ export default function SessionView({
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
       {newHead ? (
-        /* rev 2.7 (addendum 15): [roots] title … [artifacts] [sessions] [⋮] — no back key anywhere (rev 2.8, owner 12-23: back is the phone's); a
-           session has no sessions key (the list is one phone-back away); the four session keys live behind ⋮ */
+        /* addendum 22 C1 (owner 12-25): [roots] title … [artifacts] [search] [sessions] [⋮] on MAIN and every session page — no back key
+           anywhere (rev 2.8, owner 12-23: back is the phone's); log and context live behind ⋮ */
         <header className="oz-head oz-head2" data-skin-fade="" data-testid="session-head">
-          <div className="oz-hl">
-            <RootsKey />
-          </div>
+          <div className="oz-hl">{HEADER_DEFAULT.row1.slice(0, 1).map(headKey)}</div>
           <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
             {/* rev 3.0 (owner 12-24): the name is the way into this session's settings, as it always was; on a MAIN page it is its root's name */}
             <Link
@@ -4383,7 +4384,16 @@ export default function SessionView({
             )}
           </h1>
           {worn && skinMain && skinSnap?.kbd && (
-            <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
+            <SkinFigure
+              worn={worn}
+              snap={skinSnap}
+              size={36}
+              style={{
+                marginInline: 4,
+                width: 'var(--oz-head-face, 36px)',
+                height: 'var(--oz-head-face, 36px)',
+              }}
+            />
           )}
           {voiceTest && (
             <button
@@ -4399,9 +4409,7 @@ export default function SessionView({
             </button>
           )}
           <div className="oz-hk">
-            {/* artifacts stays in the row (owner 12-03: "the button to access artifacts on MAIN is gone from the header") */}
-            {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
-            {hk.sessions && <SessionsKey needs={asksN} where="header" href={listHref} />}
+            {HEADER_DEFAULT.row1.slice(1).map(headKey)}
             {hk.more && <MoreKey open={moreOpen} onToggle={() => setMoreOpen((o) => !o)} />}
           </div>
         </header>
@@ -4480,16 +4488,14 @@ export default function SessionView({
           </button>
         </header>
       )}
-      {/* rev 3.0: ⋮ opens this bar (log · context · search), the header row's next sibling, in the flow; icons only, closed on every load */}
+      {/* rev 3.0: ⋮ opens this bar (the default layout's row 2: log · context), the header row's next sibling, in the flow; icons only, closed on every load */}
       {newHead && hk.more && (
         <SessionBar
           open={moreOpen}
           onClose={() => setMoreOpen(false)}
           headOpen={headOpen}
-          searchOpen={searchOpen}
           onDetails={() => setHeadOpen((o) => !o)}
           onContext={() => setCtxOpen(true)}
-          onSearch={() => setSearchOpen((o) => !o)}
         />
       )}
 

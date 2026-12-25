@@ -25,7 +25,7 @@ import {
   useSnapshot,
 } from '@/lib/skin/feed';
 import { micLevel } from '@/lib/skin/levels';
-import { markListFromMain } from '@/lib/skin/nav';
+import { clearListFromMain, markListFromMain } from '@/lib/skin/nav';
 import { hasSlot, stagePath } from '@/lib/skin/pack';
 import { runSignals, subscribeRunSignals } from '@/lib/skin/run-lines';
 import {
@@ -738,9 +738,12 @@ export function SessionsKey({
   needs,
   where,
   href = '/',
+  fromMain = true,
 }: {
   needs: number;
   where: 'header' | 'deck';
+  /** tapped on a MAIN page: the list's MAIN bar may then go back (lib/skin/nav.ts). From another session the entry before the list is that session, not MAIN */
+  fromMain?: boolean;
   /** this root's session list (the home screen `/<home root>`); `/` forwards to the root list */
   href?: string;
 }) {
@@ -750,7 +753,7 @@ export function SessionsKey({
       needs={needs}
       href={href}
       testId={`sessions-key-${where}`}
-      onClick={markListFromMain}
+      onClick={fromMain ? markListFromMain : clearListFromMain}
     />
   );
 }

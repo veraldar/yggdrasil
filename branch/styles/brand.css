@@ -916,9 +916,20 @@ html[data-ui='soft'] .oz-ic[data-soft] { stroke-linecap: round; stroke-linejoin:
 html[data-ui='soft'] .oz-head2 { height: 56px; }
 html[data-ui='soft'] .oz-head2 > .oz-slug { font-family: var(--oz-round); font-weight: 800; font-size: 15px; }
 html[data-ui='edge'] .oz-head2 > .oz-slug { font-size: 12px; letter-spacing: .2em; text-transform: uppercase; }
+/* soft's header keys (addendum 22 C5, frame M7): 34 px wide, 28 px under 350 px (the face too), so a root's name stays whole beside
+   five keys on a 320 px phone. The tap area is the header's full height and takes the 6 px gap on the key's left: no dead space between
+   keys, and nothing reaches past the last one (that would scroll a 320 px header sideways). */
+html[data-ui='soft'] .oz-head2 .oz-hl > .oz-k.sm, html[data-ui='soft'] .oz-head2 .oz-hk > .oz-k.sm { width: 34px; min-width: 0; padding: 0; }
+html[data-ui='soft'] [data-testid='session-head'] .oz-hl > .oz-k.sm::before, html[data-ui='soft'] [data-testid='session-head'] .oz-hk > .oz-k.sm::before {
+  content: ''; position: absolute; left: -7px; right: -1px; top: calc((var(--oz-line) - 56px) / 2 - 1px); bottom: calc((var(--oz-line) - 56px) / 2 - 1px);
+}
+@media (max-width: 349px) {
+  html[data-ui='soft'] .oz-head2 .oz-hl > .oz-k.sm, html[data-ui='soft'] .oz-head2 .oz-hk > .oz-k.sm { width: 28px; }
+  html[data-ui='soft'] [data-testid='session-head'] { --oz-head-face: 28px; }
+}
 /* ⋮ (rev 2.9, addendum 17 B1–B6): the session bar — icon keys only, the header row's next sibling, in the flow (never absolute / fixed),
    closed by default. plain: square line keys, right-aligned, a rule under it. soft: round keys on a tinted pill tray, centred. edge: a
-   4 × 1fr grid of cut-corner keys with a 3 px info edge. The functions are the same in every set; only the set draws. */
+   2 × 1fr grid of cut-corner keys with a 3 px info edge. The functions are the same in every set; only the set draws. */
 .oz-bar {
   position: relative; display: flex; flex: none; justify-content: flex-end; align-items: center; gap: 6px;
   padding: 0 0 8px; border-bottom: 1px solid var(--oz-border);
@@ -935,7 +946,7 @@ html[data-ui='soft'] .oz-bar .oz-k {
 }
 html[data-ui='soft'] .oz-bar .oz-k.on { background: color-mix(in srgb, var(--oz-info) 18%, var(--oz-surface)); }
 html[data-ui='soft'] .oz-bar .oz-ic { stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-html[data-ui='edge'] .oz-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 0 0 8px; border-bottom: 0; }
+html[data-ui='edge'] .oz-bar { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; padding: 0 0 8px; border-bottom: 0; }
 html[data-ui='edge'] .oz-bar::before { content: ''; position: absolute; left: 0; top: 0; bottom: 8px; width: 3px; background: var(--oz-info); z-index: 1; }
 html[data-ui='edge'] .oz-bar .oz-k { width: 100%; padding: 0; background: color-mix(in srgb, var(--oz-surface) 88%, transparent); }
 html[data-ui='edge'] .oz-bar .oz-ic { stroke-width: 1.25; }
