@@ -41,7 +41,8 @@
     "roots",
     "answering",
     "working",
-    "asking"
+    "asking",
+    "asking_unknown"
    ],
    "properties": {
     "roots": {
@@ -64,9 +65,21 @@
      ]
     },
     "asking": {
+     "description": "roots with at least one open question, not the number of questions; null when none is known to ask and some answering root's questions are not known",
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "asking_unknown": {
      "type": "integer",
      "minimum": 0,
-     "description": "roots with at least one open question, not the number of questions"
+     "description": "answering roots whose questions are not known"
     }
    }
   },

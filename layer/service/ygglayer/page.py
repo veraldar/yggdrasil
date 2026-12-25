@@ -156,6 +156,9 @@ class Page:
             return "no roots known"
         answering = "all answering" if n["answering"] == n["roots"] else f"{n['answering']} answering"
         asking = f" · {plural(n['asking'], 'root')} {'has' if n['asking'] == 1 else 'have'} a question for you" if n["asking"] else ""
+        unknown = n.get("asking_unknown")
+        if unknown:
+            asking += f" · questions of {plural(unknown, 'root')} not known"
         return f"{plural(n['roots'], 'root')}, {answering}{asking}"
 
     def roots_view(self):

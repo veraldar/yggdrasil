@@ -128,14 +128,23 @@ def peer_questions(rows, titles, door, root_url):
     return out
 
 
+def listed(value):
+    """A list, whatever a config or an answer put there."""
+    return value if isinstance(value, list) else []
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
 def computer_of(cfg, root_id, host):
     """The config's computer a root runs on: named by `roots` or `hosts`, else this computer's `here`
     entry, else the entry whose tokens are counted for that root (the collector's `root`, `accounts`)."""
-    entries = [c for c in cfg["computers"] if isinstance(c, dict) and ok_id(c.get("id"))]
+    entries = [c for c in listed(cfg["computers"]) if isinstance(c, dict) and ok_id(c.get("id"))]
     for match in (
-        lambda c: root_id in c.get("roots", []) or (host and host in c.get("hosts", [])),
+        lambda c: root_id in listed(c.get("roots")) or (host and host in listed(c.get("hosts"))),
         lambda c: c.get("here") and host == cfg["hostname"],
-        lambda c: root_id in [a.get("root") for a in [c, *c.get("accounts", [])] if isinstance(a, dict)],
+        lambda c: root_id in [a.get("root") for a in [c, *listed(c.get("accounts"))] if isinstance(a, dict)],
     ):
         found = next((c for c in entries if match(c)), None)
         if found:
@@ -148,11 +157,11 @@ def computer_of(cfg, root_id, host):
 
 def limits_of(usage):
     out, seen = [], set()
-    for engine, entry in (usage or {}).items():
+    for engine, entry in mapping(usage).items():
         if not isinstance(entry, dict):
             continue
         label = ENGINES.get(engine.split(":")[0], engine)
-        windows = entry.get("windows") or [{"label": entry.get("window"), "pct": entry.get("pct"), "resets_at": entry.get("resets_at")}]
+        windows = listed(entry.get("windows")) or [{"label": entry.get("window"), "pct": entry.get("pct"), "resets_at": entry.get("resets_at")}]
         for w in windows:
             if not isinstance(w, dict) or not isinstance(w.get("pct"), (int, float)):
                 continue
@@ -204,12 +213,12 @@ def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, 
     peers = peers or {}
     home = overview["home"]
     home_id = home["name"]
-    others = [r for r in overview.get("roots") or [] if isinstance(r, dict) and ok_id(r.get("id")) and r["id"] != home_id]
+    others = [r for r in listed(overview.get("roots")) if isinstance(r, dict) and ok_id(r.get("id")) and r["id"] != home_id]
     others = others[:63]
     raw = [dict(home, id=home_id, host=cfg["hostname"], reachable=True, seen=at)] + others
-    names = {r["id"]: r.get("name") or r["id"] for r in raw}
-    titles = {r["id"]: r.get("title") for r in tree or [] if isinstance(r, dict) and isinstance(r.get("id"), str)}
-    build_of_home = (home_self or {}).get("build") or {}
+    names = {r["id"]: clean(r.get("name"), 200) or r["id"] for r in raw}
+    titles = {r["id"]: r.get("title") for r in listed(tree) if isinstance(r, dict) and isinstance(r.get("id"), str)}
+    build_of_home = mapping(mapping(home_self).get("build"))
 
     roots, asks, computers = [], {}, {}
     for r in raw:
@@ -225,9 +234,10 @@ def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, 
             found.sort(key=lambda q: (q["asked_at"] or 0, q["session"]))
             asks[rid] = found
         working = count(r.get("running")) if reachable else None
-        cid, conf = computer_of(cfg, rid, r.get("host") or "")
-        here = bool(is_home or conf.get("here") or (r.get("host") == cfg["hostname"]))
-        comp = computers.setdefault(cid, {"id": cid, "conf": conf, "here": False, "host": r.get("host") or "", "roots": []})
+        host = clean(r.get("host"), 200)
+        cid, conf = computer_of(cfg, rid, host)
+        here = bool(is_home or conf.get("here") or (host == cfg["hostname"]))
+        comp = computers.setdefault(cid, {"id": cid, "conf": conf, "here": False, "host": host, "roots": []})
         comp["here"] = comp["here"] or here
         comp["roots"].append(r)
 
@@ -237,7 +247,7 @@ def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, 
         elif ok_id(r.get("main_proxy")):
             proxy = r["main_proxy"]
             main = f"{door}/session/{slugify(MAIN_TITLE + ' ' + names[rid])}?id={proxy}"
-        stamp = build_of_home if is_home else (r.get("build") or {})
+        stamp = build_of_home if is_home else mapping(r.get("build"))
         fp = clean(r.get("wg_fp"), 40)
         if is_home:
             network = "home"
@@ -290,6 +300,8 @@ def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, 
         })
 
     worked = [r["working"] for r in roots if r["working"] is not None]
+    asking = sum(bool(r["questions_total"]) for r in roots)
+    unknown = sum(r["reachable"] and r["questions_total"] is None for r in roots)
     snapshot = {
         "contract": CONTRACT,
         "at": at,
@@ -298,7 +310,9 @@ def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, 
             "roots": len(roots),
             "answering": sum(r["reachable"] for r in roots),
             "working": sum(worked) if worked else None,
-            "asking": sum(bool(r["questions_total"]) for r in roots),
+            # truth rule 6: with no root known to ask and some not known, "nobody" cannot be said
+            "asking": None if unknown and not asking else asking,
+            "asking_unknown": unknown,
         },
         "computers": comps[:32],
         "roots": roots,

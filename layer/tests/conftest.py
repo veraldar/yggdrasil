@@ -114,7 +114,8 @@ class Running:
 def quick(monkeypatch):
     """The service's clocks, a hundred times faster."""
     for name, value in (("HOME_S", 0.15), ("PEER_S", 0.3), ("SLOW_S", 0.3), ("EVENT_GAP_S", 0.1),
-                        ("HOLD_S", 1.5), ("TIMEOUT_S", 1.0), ("WRITE_S", 0.4), ("FIRST_S", 2.0)):
+                        ("HOLD_S", 1.5), ("TIMEOUT_S", 1.0), ("WRITE_S", 0.4), ("FIRST_S", 2.0),
+                        ("OFF_S", 1.5), ("DOWN_GAP_S", 3.0)):
         monkeypatch.setattr(service, name, value)
 
 

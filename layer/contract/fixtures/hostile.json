@@ -8,7 +8,8 @@
   "roots": 2,
   "answering": 2,
   "working": 0,
-  "asking": 1
+  "asking": 1,
+  "asking_unknown": 0
  },
  "computers": [
   {

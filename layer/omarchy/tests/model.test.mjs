@@ -100,6 +100,28 @@ test('unknown fields are ignored, null is "not known", never zero', () => {
   assert.equal(M.healthLine(p.doc, NOW, tr).text, 'layer fresh under 1 s · ?/5 checks');
 });
 
+test('questions that are not known are never "nobody asks"', () => {
+  const unknown = (asking) => parse('calm', (d) => {
+    d.roots[1].questions_total = null;
+    d.roots[2].questions_total = null;
+    Object.assign(d.counts, { asking, asking_unknown: 2 });
+    return d;
+  });
+  const p = unknown(null);
+  assert.equal(p.status, 'ok');
+  assert.deepEqual(plain(M.bar(p, NOW)), { warn: false, text: '3/3', dot: false, dim: false });
+  assert.ok(M.tooltip(p, NOW, tr).includes('questions of 2 roots not known'));
+  assert.ok(!M.tooltip(p, NOW, tr).includes('ask you'));
+  const row = p.doc.roots[1];
+  assert.ok(M.line(row, NOW, tr).includes('questions not known'), M.line(row, NOW, tr));
+  assert.ok(!M.asks(row));
+  // one root is known to ask: the dot, and still the line about the others
+  assert.deepEqual(plain(M.bar(unknown(1), NOW)), { warn: false, text: '3/3', dot: true, dim: false });
+  assert.ok(M.tooltip(unknown(1), NOW, tr).includes('1 root asks you\nquestions of 2 roots not known'));
+  // a root that is off says so, not that its questions are unknown
+  assert.ok(!M.line(rootOf(parse('off'), 'elm'), NOW, tr).includes('questions'));
+});
+
 test('a root that is off stays, with last seen and the reason', () => {
   const p = parse('off');
   const elm = rootOf(p, 'elm');

@@ -98,7 +98,7 @@ def test_rule5_off_keeps_the_row_and_never_guesses_why():
     assert (elm["state"], elm["off_reason"], elm["seen_at"]) == ("off", "no reason given", NOW - 3600_000)
     assert (ash["off_reason"], ash["seen_at"]) == ("link closed: no answer to 3 pings", None)
     assert (elm["working"], elm["questions"], elm["questions_total"]) == (None, [], None) and "elm" not in asks
-    assert snapshot["counts"] == {"roots": 3, "answering": 1, "working": 0, "asking": 0}
+    assert snapshot["counts"] == {"roots": 3, "answering": 1, "working": 0, "asking": 0, "asking_unknown": 0}
 
 
 def test_rule6_not_read_is_null_never_zero():
@@ -109,6 +109,53 @@ def test_rule6_not_read_is_null_never_zero():
         assert (r["questions_total"], r["oldest_question_at"], r["release"]) == (None, None, None) and rid not in asks
     assert snapshot["tokens"] is None and snapshot["limits"] == [] and the(snapshot, "oak")["behind"] is None
     assert [c["mem_gb"] for c in build([root("ash", host="studio", mem_gb=0)])[0]["computers"]] == [30, None]
+
+
+@pytest.mark.parametrize("peers, asking, unknown", [
+    ({"ash": [], "elm": []}, 0, 0),
+    ({"ash": [], "elm": None}, None, 1),  # "nobody asks" cannot be said
+    ({"ash": [q()], "elm": None}, 1, 1),  # one is known to ask, whatever the other does
+    ({"ash": None, "elm": None}, None, 2),
+])
+def test_rule6_unknown_questions_are_not_nobody_asks(peers, asking, unknown):
+    snapshot, _ = build([root("ash"), root("elm")], peers=peers)
+    assert (snapshot["counts"]["asking"], snapshot["counts"]["asking_unknown"]) == (asking, unknown)
+
+
+ODD = [None, 5, -1, 2.5, True, "", "x", [], [None], [5], {}, {"a": None}]
+
+
+def odd_overviews():
+    """One field at a time replaced by something it should never be."""
+    for key in ("name", "host", "os", "arch", "cpus", "mem_gb", "running", "theme", "models", "build", "behind",
+                "reachable", "seen", "off_reason", "why", "wg_fp", "main_proxy"):
+        for value in ODD:
+            yield {"home": HOME, "roots": [dict(root("ash"), **{key: value})]}, {}
+            if key not in ("name", "reachable"):
+                yield {"home": dict(HOME, **{key: value}), "roots": [root("ash")]}, {}
+    for value in ODD:
+        yield {"home": HOME, "roots": value}, {}
+        yield {"home": HOME, "roots": [value]}, {}
+        yield {"home": HOME, "roots": [root("ash")]}, {"home_self": value}
+        yield {"home": HOME, "roots": [root("ash")]}, {"home_self": {"build": value}}
+        yield {"home": HOME, "roots": [root("ash")]}, {"tree": value}
+        yield {"home": HOME, "roots": [root("ash")]}, {"tree": [value]}
+        yield {"home": HOME, "roots": [root("ash")]}, {"usage": {"claude": {"windows": value}}}
+        yield {"home": HOME, "roots": [root("ash")]}, {"usage": value}
+        yield {"home": HOME, "roots": [root("ash")]}, {"tokens": value}
+        for key in ("id", "name", "hosts", "roots", "accounts", "here", "link"):
+            cfg = dict(CFG, computers=[{"id": "studio", key: value}, {"id": "pis", "accounts": [value]}, value])
+            yield {"home": HOME, "roots": [root("ash", host="pi")]}, {"cfg": cfg}
+
+
+def test_no_odd_answer_or_config_stops_the_snapshot():
+    for overview, more in odd_overviews():
+        more = dict(more)
+        cfg = more.pop("cfg", CFG)
+        try:
+            validate(model.build(cfg, NOW, overview, **more)[0])
+        except Exception as error:
+            raise AssertionError(f"{overview} {more} {cfg['computers']}: {type(error).__name__}: {error}") from None
 
 
 def test_links_use_the_id_and_the_name_the_app_uses():

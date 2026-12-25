@@ -79,7 +79,7 @@ function clean(raw) {
     at: int(raw.at),
     counts: {
       roots: int(counts.roots), answering: int(counts.answering),
-      working: int(counts.working), asking: int(counts.asking)
+      working: int(counts.working), asking: int(counts.asking), askingUnknown: int(counts.asking_unknown)
     },
     computers: list(raw.computers, 32).map(computer),
     roots: list(raw.roots, 64).map(root).filter(function(r) { return r.id !== "" }),
@@ -137,7 +137,8 @@ function bar(parsed, now) {
     warn: false,
     text: c.answering + "/" + c.roots + (c.working > 0 ? " · " + c.working : ""),
     dot: asking,
-    dim: !asking && c.working === 0 && c.answering === c.roots
+    // calm only when nothing asks and nothing is unknown
+    dim: c.asking === 0 && c.askingUnknown === 0 && c.working === 0 && c.answering === c.roots
   }
 }
 
@@ -182,6 +183,7 @@ function tooltip(parsed, now, tr) {
   var lines = [head, fill(tr.t("tip.roots"), tr.num(c.answering, 0), tr.num(c.roots, 0))]
   lines.push(c.working === null ? tr.t("tip.working.unknown") : count(tr, "tip.working", c.working))
   if (c.asking > 0) lines.push(count(tr, "tip.asking", c.asking))
+  if (c.askingUnknown > 0) lines.push(count(tr, "tip.asking.unknown", c.askingUnknown))
   return lines.join("\n")
 }
 
@@ -264,7 +266,8 @@ function line(r, now, tr) {
   var parts = []
   if (r.home) parts.push(tr.t("line.home"))
   else if (r.behind === true) parts.push(tr.t("line.behind"))
-  if (r.questions === 1) parts.push(fill(tr.t("line.ask.one"), since(r.oldestAt, now, tr)))
+  if (r.questions === null) parts.push(tr.t("line.ask.unknown"))
+  else if (r.questions === 1) parts.push(fill(tr.t("line.ask.one"), since(r.oldestAt, now, tr)))
   else if (r.questions > 1) parts.push(count(tr, "line.ask.many", r.questions, since(r.oldestAt, now, tr)))
   if (parts.length === 0) parts.push(tr.t(r.behind === false ? "line.current" : "line.release.unknown"))
   return parts.join(" · ")

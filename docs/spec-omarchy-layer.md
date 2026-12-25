@@ -37,9 +37,12 @@ approves anything or changes a root. No part of it holds an owner credential.
   service then writes both files until every reader has moved.
 - A reader that meets another `contract` number shows the `⚠ v1` state and draws no list.
 - Every string is plain text, cut to the schema's length, control and
-  bidirectional override characters removed. `counts.asking` counts roots that ask, not questions. Readers must never treat
+  bidirectional override characters removed. Readers must never treat
   one as markup, a path or a command. Ids match `^[A-Za-z0-9._-]{1,80}$`; links are built by the service from the
   configured door and an id, never copied from data.
+- `counts.asking` counts the roots known to ask, not questions. It is `null` when no root is known to ask and some
+  answering root's questions are not known; `counts.asking_unknown` counts those roots. While anything is unknown the
+  mark is never dim and gets no amber dot for it; tooltip, row, browser page and menu say "questions not known".
 - Written when the content changes, and at least every 15 s so a reader can tell "quiet" from "service gone".
   Older than 45 s = stale: readers grey the list and say how old it is.
 
@@ -52,10 +55,12 @@ approves anything or changes a root. No part of it holds an owner credential.
    from titles or headlines.
 3. A question keeps its age. The root row shows the oldest age; nothing hides because it is old.
 4. An error text in a session is never shown as a report and never changes a root's state.
-5. **Off** = the brain says not reachable. The row stays, greyed, with `last seen` and the reason the brain gives
-   (`off_reason`); no reason known = the words "no reason given", never a guess.
+5. **Off** = the brain has said not reachable for 30 s without a break (a root on a bad line stays in its last known
+   state that long); a root not heard answering since the service started is off at once. The row stays, greyed, with
+   the true `last seen` time and the reason the brain gives (`off_reason`); no reason known = the words "no reason
+   given", never a guess.
 6. When the service cannot read something, the field is `null` and the reader says "not known". No zero, no old
-   value without its age.
+   value without its age. A list that was read is held for 45 s, the home root's too; a sleep of the computer counts.
 
 ### Reading
 

@@ -47,7 +47,10 @@ def main():
             print("nothing read yet")
             return 1
         n = snapshot["counts"]
-        print(f"{n['answering']}/{n['roots']} roots answer, {n['working']} working, {n['asking']} with a question")
+        asking = "questions not known" if n["asking"] is None else f"{n['asking']} with a question"
+        if n["asking"] is not None and n.get("asking_unknown"):
+            asking += f", {n['asking_unknown']} not known"
+        print(f"{n['answering']}/{n['roots']} roots answer, {n['working']} working, {asking}")
     return 0
 
 

@@ -144,11 +144,15 @@ def rows_for(snapshot, page):
         if r["home"] and r["main_url"]:
             rows.append(("yggdrasil.main", entry(f"{r['name']} — open MAIN", r["main_url"])))
     for r in roots:
-        n = r["questions_total"]
+        n, url = r["questions_total"], r["url"]
         if n:
-            url = r["questions"][0]["url"] if n == 1 and r["questions"] else r["url"]
+            url = r["questions"][0]["url"] if n == 1 and r["questions"] else url
             label = f"{r['name']} — {n} question{'s' if n > 1 else ''} waiting"
-            rows.append(("yggdrasil.ask-" + r["id"].replace(".", "-"), entry(label, url, "")))
+        elif n is None and r.get("reachable"):
+            label = f"{r['name']} — questions not known"
+        else:
+            continue
+        rows.append(("yggdrasil.ask-" + r["id"].replace(".", "-"), entry(label, url, "")))
     links = (snapshot or {}).get("links") or {}
     rows.append(("yggdrasil.page", entry("Browser layer page", page)))
     if links.get("trunk"):

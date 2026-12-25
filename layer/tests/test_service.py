@@ -115,6 +115,94 @@ def test_a_read_that_keeps_failing_becomes_not_known(fake, start):
     assert run.root("elm")["questions"] == [] and run.root("elm")["reachable"]
 
 
+def test_the_home_list_is_held_like_the_others_and_then_not_known(fake, start):
+    fake.tree = [q("s1")]
+    fake.sessions = {"ash": [], "elm": []}
+    run = start()
+    until(lambda: run.root("oak")["questions_total"] == 1 and run.snapshot()["counts"]["asking"] == 1)
+    fake.fail.add("/tree")
+    time.sleep(0.7)  # one failed read, and several more: the list is still young
+    assert run.root("oak")["questions_total"] == 1 and "oak — 1 question waiting" in run.paths.menu.read_text()
+    snap = until(lambda: run.root("oak")["questions_total"] is None and run.snapshot())
+    assert (snap["counts"]["asking"], snap["counts"]["asking_unknown"]) == (None, 1)
+    until(lambda: "oak — questions not known" in run.paths.menu.read_text())
+    out = get(start.port, "/layer")[1].decode()
+    assert "questions not known" in out and "questions of 1 root not known" in out
+    fake.fail.clear()
+    until(lambda: run.root("oak")["questions_total"] == 1)
+    assert start.notes() == []
+
+
+# ---------------------------------------------------------------- truth rule 5: a root on a bad line
+
+def test_a_short_silence_does_not_turn_a_root_off(fake, start):
+    fake.sessions["elm"] = [q("e1")]
+    fake.roots[1].update(running=2)
+    run = start()
+    until(lambda: run.root("elm")["questions_total"] == 1)
+    began = time.monotonic()
+    fake.roots[1].update(reachable=False, running=0)
+    seen = []
+    while time.monotonic() - began < service.OFF_S * 0.6:
+        seen.append((run.root("elm")["state"], run.root("elm")["working"], run.snapshot()["counts"]["answering"]))
+        time.sleep(0.05)
+    assert set(seen) == {("working", 2, 3)}
+    # back, and silent again: the time starts over
+    fake.roots[1].update(reachable=True, running=2)
+    time.sleep(0.7)
+    fake.roots[1].update(reachable=False, running=0)
+    time.sleep(service.OFF_S * 0.6)
+    assert run.root("elm")["state"] == "working"
+
+
+def test_a_long_silence_turns_it_off_with_the_time_it_was_last_seen(fake, start):
+    run = start()
+    until(lambda: run.root("elm")["reachable"])
+    last_seen = int(time.time() * 1000) - 5000
+    began = time.monotonic()
+    fake.roots[1].update(reachable=False, running=0, seen=last_seen)
+    elm = until(lambda: run.root("elm")["state"] == "off" and run.root("elm"))
+    assert time.monotonic() - began >= service.OFF_S * 0.9
+    assert (elm["seen_at"], elm["working"], elm["questions_total"]) == (last_seen, None, None)
+
+
+def test_a_root_never_seen_answering_is_off_at_once(fake, start):
+    fake.roots[1].update(reachable=False, running=0)
+    began = time.monotonic()
+    run = start()
+    until(lambda: run.root("elm")["state"] == "off")
+    assert time.monotonic() - began < service.OFF_S
+
+
+def test_a_gap_in_reading_is_not_thirty_seconds_of_silence(fake, start, monkeypatch):
+    """While the app cannot be asked nothing is known: the silence is counted again from the next answer."""
+    monkeypatch.setattr(service, "DOWN_GAP_S", 1.0)
+    run = start()
+    until(lambda: run.root("elm")["reachable"])
+    fake.roots[1].update(reachable=False, running=0)
+    time.sleep(0.4)
+    fake.home_null = True
+    time.sleep(service.OFF_S + 0.5)
+    fake.home_null = False
+    time.sleep(0.3)
+    assert run.root("elm")["state"] == "quiet"
+    until(lambda: run.root("elm")["state"] == "off")
+
+
+def test_after_a_sleep_nothing_read_before_it_is_shown_as_current(fake, start, monkeypatch):
+    fake.sessions["elm"] = [q("e1")]
+    fake.tree = [q("s1")]
+    run = start()
+    until(lambda: run.root("elm")["questions_total"] == 1 and run.root("oak")["questions_total"] == 1)
+    run.stop()
+    clock = service.clock
+    assert abs(clock() - time.clock_gettime(time.CLOCK_BOOTTIME)) < 1  # a clock that runs on while asleep
+    monkeypatch.setattr(service, "clock", lambda: clock() + 8 * 3600)
+    snapshot, _ = run.layer.snapshot()
+    totals = {r["id"]: r["questions_total"] for r in snapshot["roots"]}
+    assert totals == {"oak": None, "ash": None, "elm": None}
+
+
 def test_brain_restart_goes_stale_and_comes_back(fake, start):
     fake.tree = [q("s1")]
     fake.home["running"] = 4
