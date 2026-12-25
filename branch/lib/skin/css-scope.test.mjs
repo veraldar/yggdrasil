@@ -15,8 +15,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..'); // branch/
 const MARKER = '/* § skins (ygg-skin/1 §5)';
-// sha256 of brand.css up to the marker (= the file at d816ce74, before skins)
-const BASE_SHA = '240579b4cbc44eef49f10c5269da6dab461fd0e01fc9a7ca6e6207cc8e6c2378';
+// sha256 of brand.css up to the marker (= the file at d816ce74, before skins, plus the six model-tag lines of tree-next dd45b1cc)
+const BASE_SHA = '9ce147be633fc982f0e3d39494319aceb27695d21ee5537e8e35ba30a44f90cb';
 
 /** a selector is scoped when it can only match under a skin / UI-set root or inside a tile's own body */
 const SCOPE = [
