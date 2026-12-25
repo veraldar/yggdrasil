@@ -26,7 +26,6 @@ import {
   type SkinChoice,
   type TreeLike,
   skinInTree,
-  walkOn,
 } from '@/lib/skin/choice';
 import { currentSkinOff } from '@/lib/skin/flag';
 import { manifestOf } from '@/lib/skin/manifest';
@@ -62,15 +61,12 @@ type Ctx = {
   worn: Worn | null;
   /** the UI set this page wears (addendum 14, P): the worn skin's `ui`, plain when none is worn */
   ui: UiSet;
-  /** the one walk is on (addendum 14, Q): skins are on and a skin is chosen somewhere in the tree */
-  walk: boolean;
   setScope: (s: string | null | undefined) => void;
 };
-const SkinCtx = createContext<Ctx>({ worn: null, ui: 'plain', walk: false, setScope: () => {} });
+const SkinCtx = createContext<Ctx>({ worn: null, ui: 'plain', setScope: () => {} });
 
 export const useWornSkin = (): Worn | null => useContext(SkinCtx).worn;
 export const useUiSet = (): UiSet => useContext(SkinCtx).ui;
-export const useWalk = (): boolean => useContext(SkinCtx).walk;
 
 /** the page is about this root's skin (null: home; undefined: not known yet — no skin is worn). A skin dresses every
  *  page of its root, MAIN's included (addendum 14, ruling Q: `flow` is retired). */
@@ -269,7 +265,6 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sha, wordsFile, worn?.look]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const walk = !off && walkOn(tree, off);
-  const ctx = useMemo(() => ({ worn, ui, walk, setScope }), [worn, ui, walk, setScope]);
+  const ctx = useMemo(() => ({ worn, ui, setScope }), [worn, ui, setScope]);
   return <SkinCtx.Provider value={ctx}>{children}</SkinCtx.Provider>;
 }

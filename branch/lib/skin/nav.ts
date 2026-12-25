@@ -1,7 +1,6 @@
-/** The one walk (addendum 14, ruling Q): a tap on a root opens its MAIN (when skins are in use, `walkOn` in lib/skin/choice.ts);
+/** The one walk (addendum 14, ruling Q): a tap on a root opens its MAIN, whatever skin it wears, none included;
  *  `sessions` on MAIN pushes the list; the MAIN bar on that list goes BACK when MAIN is the entry before it, else it
- *  pushes — so back, back, back from a session is: list, MAIN, root list. With the walk off a root tap opens its list, as
- *  it always did. */
+ *  pushes — so back, back, back from a session is: list, MAIN, root list. */
 
 const KEY = 'oz-list-from-main';
 const set = (v: string | null) => {
@@ -27,3 +26,23 @@ export function takeListFromMain(): boolean {
     return false;
   }
 }
+
+// another root's MAIN page only learns that it is one when the tree has answered (up to seconds); the page that opened it knew.
+// Kept per tab, by slug, so its `sessions` key is a MAIN's key from the first moment.
+const MAINS = 'oz-main-pages';
+const mains = (): string[] => {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(MAINS) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+export function openedAsMain(slug: string) {
+  try {
+    sessionStorage.setItem(MAINS, JSON.stringify([slug, ...mains().filter((x) => x !== slug)].slice(0, 20)));
+  } catch {
+    /* private mode: the tree's answer decides, as before */
+  }
+}
+export const wasOpenedAsMain = (slug: string): boolean => !!slug && mains().includes(slug);
