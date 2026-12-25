@@ -1183,20 +1183,21 @@ test('DX-27c: a steady noise under his voice level does not starve the reply', a
   expect(first.t - (asked + 3_000), 'after the first wait, as before').toBeLessThan(1_500);
 });
 
-test('DX-27d: a sound over his voice level that never stops — the reply starts at the cap, and no 20 s stall watch kills it', async ({ page }) => {
+test('DX-27d: a sound over his voice level that never stops — the reply starts at the cap, and no stall watch kills it', async ({ page }) => {
   const id = 'DX-27d';
-  const said = await gateRig(page, 'classic', 6, 8_000); // 8 s of synthesis + 15 s of waiting is past both 20 s watches
+  const LATE = 32_000;
+  const said = await gateRig(page, 'classic', 6, LATE); // synthesis + 15 s of waiting is past both FIRST_AUDIO_MS (45 s) watches
   const q = brain.ask(`${id} owner turn one`);
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
   brain.endTurn(brain.startTurn('', q), `${id} the answer to what you said.`);
   await expect.poll(() => times(said, `${id} the answer`), { timeout: 45_000, intervals: [50] }).toBe(1);
   const asked = Date.now();
-  await talks(page, 40_000, 2.0);
-  await expect.poll(async () => (await starts(page)).filter((s) => s.t > asked).length, { timeout: 35_000, message: 'it starts in the end' }).toBeGreaterThan(0);
+  await talks(page, LATE + 32_000, 2.0);
+  await expect.poll(async () => (await starts(page)).filter((s) => s.t > asked).length, { timeout: LATE + 27_000, message: 'it starts in the end' }).toBeGreaterThan(0);
   const first = (await starts(page)).filter((s) => s.t > asked)[0];
-  expect(first.t - (asked + 8_000), 'not before the cap').toBeGreaterThan(14_000);
-  expect(first.t - (asked + 8_000), 'at the cap').toBeLessThan(17_000);
+  expect(first.t - (asked + LATE), 'not before the cap').toBeGreaterThan(14_000);
+  expect(first.t - (asked + LATE), 'at the cap').toBeLessThan(17_000);
   await expect(speaking(page)).toBeVisible({ timeout: 3_000 });
 });
 
