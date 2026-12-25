@@ -126,7 +126,8 @@ def test_the_whole_chain(fake, monkeypatch):
         d.key("Return")
         assert d.opened_urls() == [f"1|{DOOR}/roots/oak"]
         d.ipc("yggdrasil.roots", "close")
-        assert d.page()[0] == 200 and "Which room?" not in d.page()[1] and "Printer setup" in d.page()[1]
+        status, page = d.page()  # through the door it says how many wait, never what
+        assert status == 200 and "1, oldest " in page and "Which room?" not in page and "Printer setup" not in page
 
         # --- an Omarchy update changes what a panel must be: only the panel pauses
         broken = script(d.dir / "bin/omarchy-plugin-validate", 'echo "schema changed" >&2\nexit 1\n')
