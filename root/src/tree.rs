@@ -916,7 +916,99 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
         Some(at) => format!("It was already put to the user at {} — don't ask again; send their own words, in quotes, once they answer.", crate::usage::short_time(at)),
         None => "Put the question to the user; send their own words, in quotes, once they answer.".to_string(),
     };
-    would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). {next} A new order of his goes as his message (the owner's message of <time>, as written: “…”), never as an answer."))
+    if !would_keep(st, caller, target, message) {
+        return None;
+    }
+    // R1225-11 (12-24 13:51 #8785: "quote his whole message" when he WAS quoted whole, and a one-header template MAIN
+    // filled with his 13:48 message under "13:51"): the reason this send settles nothing, and the way that works
+    let why = {
+        let sessions = st.sessions.lock().unwrap();
+        match (sessions.get(caller), sessions.get(target)) {
+            (Some(door), Some(t)) => {
+                let card = &t.info["card"];
+                unsettled_reason(&door.messages, message, card["needs_at"].as_u64().or(card["updated"].as_u64()).unwrap_or(0), card["needs"].as_str().unwrap_or_default())
+            }
+            _ => String::new(),
+        }
+    };
+    Some(format!(
+        "{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open: {why}. {next} A new order of his goes as his own message, never as an answer: each message of his in its own quote, under its own time; when he answers by number, give the item of your list he named, marked as your words, beside his quote."
+    ))
+}
+
+/// Why the quotes of `message` settle no question asked at `since` (R1225-11): no words of his since then, his
+/// words only ask, or what they say is about something else — naming his message by its time.
+fn unsettled_reason(door_messages: &[Value], message: &str, since: u64, question: &str) -> String {
+    let at_time = |at: usize| door_messages.get(at).and_then(|m| m["info"]["time"]["created"].as_u64()).map(crate::usage::short_time).unwrap_or_default();
+    let said = |at: usize| clip(&strip_links(&message_text(&door_messages[at])), 70);
+    let answers = quote_hit_spans(door_messages, message, since, true);
+    if let Some((at, hit, _)) = answers.first() {
+        return match hit {
+            QuoteHit::Item { n, .. } => format!("your quote is item {n} of his message of {} (“{}”), and that item of your list was not this question", at_time(*at), said(*at)),
+            QuoteHit::Plain => format!("your quote is his message of {} (“{}”), and it is not about that question (“{}”)", at_time(*at), said(*at), clip(question, 90)),
+        };
+    }
+    if let Some((at, _, _)) = quote_hit_spans(door_messages, message, since, false).first() {
+        return format!("your quote is his message of {} (“{}”), and it asks a question: it answers none", at_time(*at), said(*at));
+    }
+    if owner_wrote(door_messages, message, 0) {
+        return format!("the words you quote are his from before the question was put ({}), so they cannot answer it", crate::usage::short_time(since));
+    }
+    format!("your message quotes no message of his written after the question was put ({})", crate::usage::short_time(since))
+}
+
+/// The head of the refusal for a quote put under the time of another message of his.
+pub(crate) const MISDATED_OWNER_QUOTE: &str = "not sent: the message puts one message of the owner's under the time of another:";
+
+/// R1225-11 (12-24 13:51 #8785, the 2nd send: "The owner's message of 13:51 CET, word for word, as written:" then his
+/// 13:48 message about leads and his 13:51 answer, twice — the voice lead got the leads rule as part of an answer):
+/// quotes of two different messages of his under ONE stated time ("13:51"), one of them not of that time, are refused.
+/// A quote takes the last `HH:MM` written before it; a single quote is never checked here.
+fn misdated_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    // the stated times, by position
+    let b = message.as_bytes();
+    let stamps: Vec<(usize, String)> = (0..b.len())
+        .filter(|&i| b[i] == b':' && i >= 1 && b[i - 1].is_ascii_digit() && b.get(i + 1).is_some_and(u8::is_ascii_digit) && b.get(i + 2).is_some_and(u8::is_ascii_digit))
+        .filter(|&i| !b.get(i + 3).is_some_and(|c| c.is_ascii_digit()))
+        .map(|i| {
+            let h0 = if i >= 2 && b[i - 2].is_ascii_digit() { i - 2 } else { i - 1 };
+            (h0, format!("{:0>2}:{}", &message[h0..i], &message[i + 1..i + 3]))
+        })
+        .filter(|(h0, _)| !(*h0 >= 1 && b[*h0 - 1].is_ascii_digit()))
+        .collect();
+    if stamps.is_empty() {
+        return None;
+    }
+    // each quote, by position, and the message of his it is
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
+        let mut from = 0;
+        while let Some(i) = message[from..].find(open) {
+            let start = from + i + open.len_utf8();
+            let Some(j) = message[start..].find(close) else { break };
+            let span = &message[start..start + j];
+            from = start + j + close.len_utf8();
+            let Some((_, stamp)) = stamps.iter().rev().find(|(p, _)| *p < start) else { continue };
+            let Some((at, _, _)) = quote_hit_spans(&door.messages, &format!("\"{}\"", span.replace('"', "")), 0, false).into_iter().next() else { continue };
+            match groups.iter_mut().find(|(s, _)| s == stamp) {
+                Some((_, ats)) if !ats.contains(&at) => ats.push(at),
+                Some(_) => {}
+                None => groups.push((stamp.clone(), vec![at])),
+            }
+        }
+    }
+    let hhmm = |at: usize| door.messages[at]["info"]["time"]["created"].as_u64().map(|t| crate::provider::local_time(t).get(11..16).unwrap_or_default().to_string()).unwrap_or_default();
+    let (stamp, at) = groups.iter().filter(|(_, ats)| ats.len() >= 2).find_map(|(stamp, ats)| ats.iter().find(|&&at| hhmm(at) != *stamp).map(|&at| (stamp.clone(), at)))?;
+    Some(format!(
+        "{MISDATED_OWNER_QUOTE} his message of {} (“{}”) is quoted under {stamp}, the time of another message of his. Quote each message of his under its own time — or only the one that answers.",
+        crate::usage::short_time(door.messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0)),
+        clip(&strip_links(&message_text(&door.messages[at])), 70)
+    ))
 }
 
 /// Words that name the owner (a quote after them is put on him) …
@@ -2560,6 +2652,10 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     }
     // R1220-15: so are quoted words put on him that he never wrote
     if let Some(no) = invented_owner_quote_refusal(st, caller, message) {
+        return err(no);
+    }
+    // R1225-11: and a message of his quoted under the time of another
+    if let Some(no) = misdated_owner_quote_refusal(st, caller, message) {
         return err(no);
     }
     // R1222-46: and so is an unquoted "the owner asked for …" that no message of his says

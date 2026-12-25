@@ -185,6 +185,48 @@ async fn r1225_10_an_answer_by_number_out_of_order_settles_its_items() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
+// ── R1225-11: the refusal says the real reason; a quote is never put under another message's time ──
+
+#[tokio::test]
+async fn r1225_11_the_refusal_names_the_real_reason_and_a_bundle_is_refused() {
+    let st = tree_state("w1225-11");
+    let asked = now_ms() - 6 * 24 * 60 * MIN;
+    let face = "Do you want a separate storyboard for \"the face listens to you\" (/api/artifact/voice-sense-answer.html), now that duplex is live? I suggest yes.";
+    let spoke = now_ms() - MIN;
+    setup(&st, vec![owner_msg("No, I'm speaking", spoke)], "Voice full-duplex lead", json!({ "status": "done", "needs": face, "needs_at": asked, "updated": asked, "asked_at": asked + 60 * MIN }));
+    let m = "The owner answered the open question. His own words, word for word: \"No, I'm speaking\" — don't build the storyboard.";
+    let out = send(&st, "main", &json!({ "id": "kid", "message": m }));
+    assert!(!out.ok && out.output.contains(OWNER_ANSWER_REFUSED), "{}", out.output);
+    // red before the fix: "quote his whole message" — he WAS quoted whole
+    assert!(!out.output.contains("quote his whole message"), "{}", out.output);
+    assert!(out.output.contains(&crate::usage::short_time(spoke)) && out.output.contains("not about"), "names his message and why: {}", out.output);
+    assert!(!out.output.contains("as written: “…”"), "no one-header template to paste several messages under: {}", out.output);
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+
+    // #8785's second send: his 13:48 message (about leads) and his 13:51 one, under one "13:51" header
+    let (st, _) = duplex_world("w1225-11b");
+    let (t48, t51) = {
+        let s = st.sessions.lock().unwrap();
+        (s["main"].messages[2]["info"]["time"]["created"].as_u64().unwrap(), s["main"].messages[3]["info"]["time"]["created"].as_u64().unwrap())
+    };
+    let bundle = M8785_2.replace("13:51 CET", &crate::usage::short_time(t51));
+    let out = send(&st, "main", &json!({ "id": "kid", "message": bundle }));
+    // red before the fix: SENT, and the lead got the leads rule labelled 13:51
+    assert!(!out.ok && out.output.contains(&crate::usage::short_time(t48)), "{}", out.output);
+    assert_eq!(delivered(&st), 0);
+    // each message under its own time goes through
+    let apart = format!(
+        "The owner's message of {}, as written: \"{}\"\n\nHis message of {}, as written: \"{}\"",
+        crate::usage::short_time(t48),
+        O8782,
+        crate::usage::short_time(t51),
+        O8784.trim_start_matches("https://ap.veraldar.org/api/artifact/duplex-architect-verdict.html ")
+    );
+    let out = send(&st, "main", &json!({ "id": "kid", "message": apart }));
+    assert!(out.ok, "{}", out.output);
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
 // ── R1225-13: his / their / your yes is a grant too ──────────────────────────────────────────────
 
 #[tokio::test]
