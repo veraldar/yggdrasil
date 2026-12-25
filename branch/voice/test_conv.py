@@ -245,6 +245,44 @@ async def t4_arm():
     st(s10, "listening")
     await emit(s10, "Also,")
     check("T4n over the playing reply: the same one word is junk — duck on then off, never a pause", ducks() == [True, False] and states() == [], (ducks(), states()))
+    # J3 (replay c04 12-25, the turn left OPEN in 3/8 runs of "new"): the same filler said into SILENCE — the reply has ended, nothing is
+    # being made. His onset opens the turn (the phone must hear him), the filler final must close it again; a fix, so in both modes
+    for w in ("M M.", "Um.", "嗯。", "The same."):
+        s11, rpc11 = await boot_as(MODE)
+        RPCS.clear()
+        st(s11, "speaking")
+        await settle()
+        st(s11, "listening")
+        await emit(s11, w)
+        await settle()
+        check(f"T4o J3 {w!r} said into silence — the turn the onset opened is closed again, the next reply is never held",
+              states() == [True, False] and json.loads(await call(rpc11, "turn_open"))["open"] is False, states())
+    # J3: his onset into silence and NO final at all (the recogniser answers nothing for a hum): the turn the onset opened closes
+    # again once the final's window is over — nothing holds the next reply
+    old_w = agent.PENDING_FINAL_S
+    agent.PENDING_FINAL_S = 0.2
+    s13, rpc13 = await boot_as(MODE)
+    RPCS.clear()
+    st(s13, "speaking")
+    await settle()
+    st(s13, "listening")
+    await asyncio.sleep(1.1)
+    check("T4r J3: onset, then no final at all — the turn closes after the final's window", states() == [True, False], states())
+    agent.PENDING_FINAL_S = old_w
+    # …and a real word there still opens a turn and keeps it
+    s12, rpc12 = await boot_as(MODE)
+    RPCS.clear()
+    st(s12, "speaking")
+    await settle()
+    st(s12, "listening")
+    await emit(s12, "Also, one more thing.")
+    check("T4p J3: real words into silence keep the turn open", states() == [True], states())
+    # a filler in front of real words: the filler is dropped, the words stay
+    st(s12, "speaking")
+    await settle()
+    st(s12, "listening")
+    await emit(s12, "Um.")
+    check("T4q J3: a filler after real words leaves their turn open", states() == [True], states())
     # a command: it is the deck's, the duck ends with the sound
     s7, rpc7 = await boot_as(MODE)
     await speak(rpc7, True)
