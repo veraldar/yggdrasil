@@ -26,7 +26,7 @@ approves anything or changes a root. No part of it holds an owner credential.
 | Contract | `layer/contract/v1.schema.json`, `fixtures/` | — | the shape both sides are tested against |
 | Omarchy plugin `yggdrasil.roots` | `layer/omarchy/plugin/` | the snapshot file only | bar mark and panel |
 | Token collector | `layer/tokens/` | usage logs of each computer, read-only | Omarchy sync snapshots, split per root |
-| App door | `branch/app/layer/`, `branch/app/api/layer/` | the service on loopback | `/layer` behind the app's normal sign-in |
+| App door | `branch/app/layer/` | the service on loopback | `/layer` behind the app's normal sign-in |
 | Installer | `layer/install.sh` | — | install, update, roll back, uninstall |
 
 ## 3. Contract v1
@@ -86,7 +86,10 @@ approves anything or changes a root. No part of it holds an owner credential.
 
 Four views as in the mockup: Roots, Network, Tokens, Trunk. Rendered by the service, complete without JavaScript.
 A script of at most 3 KB may refresh the numbers in place without closing an open row. Works from 320 px up,
-groups side by side from 700 px. The app passes it through at `/layer` behind its normal sign-in; the service itself
+groups side by side from 700 px. The app passes it through at `/layer` behind its normal sign-in.
+On the public door this page travels over ordinary TLS, which the relay ends, not over the phone's own pinned channel.
+So it carries no question text and no session title, only how many wait and since when. The full snapshot (`/v1.json`)
+never leaves loopback. The service itself
 listens on loopback only and refuses a `Host` that is not loopback or the configured one.
 
 ## 6. Menu, notifications, Agents total
