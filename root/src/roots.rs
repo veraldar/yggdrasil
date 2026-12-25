@@ -644,6 +644,8 @@ fn row(id: &str, info: &Value, busy: bool, proxy: Option<String>, messages: Opti
         "parentId": info["parentID"],
         "agent": info["agent"],
         "engine": engine_of_info(info),
+        // what effectively runs it, model tag included (a joined root's /session says it; home's below)
+        "runs": info["runs"],
         "harness": attached_harness_of(info),
         "card": if card.is_object() { card.clone() } else { Value::Null },
         "archived": info["archived"] == true,
@@ -681,7 +683,12 @@ pub async fn sessions(st: &AppState, name: &str) -> Value {
         let rows = sessions
             .iter()
             .filter(|(id, s)| listed(&s.info) && Some(*id) != main.as_ref())
-            .map(|(id, s)| row(id, &s.info, running.contains_key(id), Some(id.clone()), Some(&s.messages)))
+            .map(|(id, s)| {
+                let busy = running.contains_key(id);
+                let mut r = row(id, &s.info, busy, Some(id.clone()), Some(&s.messages));
+                r["runs"] = crate::runs_view(st, s, busy);
+                r
+            })
             .collect();
         let main = main.map(|m| {
             let s = &sessions[&m];

@@ -41,7 +41,7 @@ const mkRole = (n) => ({
 });
 
 const HARNESS_META = {
-  claude: { label: 'Claude Code', account: 'Claude account', hint: 'claude → /login', models: ['fable', 'opus', 'sonnet', 'haiku', 'opus-think-high', 'sonnet-think-high'] },
+  claude: { label: 'Claude Code', account: 'Claude account', hint: 'claude → /login', models: ['fable', 'opus', 'sonnet', 'haiku', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'opus-think-high', 'sonnet-think-high'] },
   antigravity: { label: 'Antigravity', account: 'Google account', hint: 'agy login', models: ['gemini-4-neon-medium', 'gemini-4-neon-high'] },
   codex: { label: 'Codex', account: 'ChatGPT account', hint: 'codex login', models: ['gpt-6.3-astra'] },
   opencode: { label: 'opencode', account: 'its own keys', hint: null, models: ['default'] },
@@ -309,6 +309,7 @@ export function startBrain(port) {
           sign_in_hint: s.installed ? mm.hint : null,
           models: s.installed ? mm.models : [],
           default_model: s.model, may_use: s.may_use,
+          runs: h === 'claude' && [null, 'opus'].includes(s.model) ? 'claude-opus-5-6' : s.model,
           roles: Object.keys(root.roles).filter((n) => root.roles[n].harness === h),
           host: s.installed ? root.host : null, providers: null,
         });

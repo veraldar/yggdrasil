@@ -697,7 +697,7 @@ fn removable_builtin(name: &str) -> bool {
 
 /// The engine and model each built-in role starts with on a fresh root (owner 12-02), written there
 /// only when that root provides them — else the role's engine stays unset. Every role but the
-/// coordinator on Claude Code (owner policy 11-29: `opus` = claude-opus-5-5, Antigravity neon its
+/// coordinator on Claude Code (owner policy 11-29: `opus` = claude-opus-5-6, Antigravity neon its
 /// fallback). The coordinator runs on this root's own model, always there: nothing to write.
 const FRESH_ROLE_ENGINES: &[(&str, &str, &str)] = &[
     ("lead", "claude", "opus"),

@@ -15,6 +15,7 @@ import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import { displaced } from '@/lib/voice-duplicate';
 import { offlineAge, offlineAgo } from '@/lib/peer-error';
 import Link from 'next/link';
+import { ModelTag } from '@/components/model-tag';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { SpeechCaption } from '@/components/speech-caption';
@@ -4674,6 +4675,7 @@ export default function SessionView({
                 </span>
               )}
             </span>
+            <ModelTag row={me} />
             {card.needs?.trim() && (
               <span>
                 <i className="oz-asks">asks:</i> {card.needs.trim()}

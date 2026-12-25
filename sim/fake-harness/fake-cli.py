@@ -138,7 +138,10 @@ def main():
         print(json.dumps({"event": "result", "result": {"conversation_id": "agy-fake-1", "status": "SUCCESS", "response": reply}}), flush=True)
     else:
         sid = "cc-fake-" + str(abs(hash(text)) % 10**8)
-        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
+        # like the real CLI, init names the exact model: a full id as is, an alias as its latest
+        asked = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv[:-1] else "opus"
+        model = asked if asked.startswith("claude-") else f"claude-{asked}-5-6"
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": model}), flush=True)
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}), flush=True)
 
 
