@@ -3012,6 +3012,18 @@ fn transcript(messages: &[Value], with_internal: bool) -> Vec<Value> {
     messages.iter().filter(|m| with_internal || !is_internal(m)).cloned().collect()
 }
 
+/// How many messages of the transcript stand before the answer's first one (`?from=`): a reader that
+/// keeps a copy (branch/lib/transcript-tail.ts) sees by it that something was written into or taken
+/// out of the part it did not ask for (a roll-up inserts its summary there).
+const AT_HEADER: &str = "x-transcript-at";
+
+/// `?from=<message id>`: that message and the ones after it, of what the caller may see. A message
+/// that is not there: the whole transcript.
+fn tail_from<'a>(messages: &'a [Value], from: Option<&String>, with_internal: bool) -> (usize, &'a [Value]) {
+    let at = from.and_then(|f| messages.iter().position(|m| m["info"]["id"] == f.as_str())).unwrap_or(0);
+    (messages[..at].iter().filter(|m| with_internal || !is_internal(m)).count(), &messages[at..])
+}
+
 /// Owner-facing transcript: internal turns are dropped unless `?internal=1` (debug/e2e).
 async fn list_messages(
     State(st): State<AppState>,
@@ -3027,9 +3039,11 @@ async fn list_messages(
         // deadline: a stalled line answers 504 at once, never a 10–20 s hang that ends in a 500
         return match transcript_pull::read(&st, &root, &rid, with_internal).await {
             Ok(read) => {
-                let mut v = Value::Array(read.msgs);
+                let (at, tail) = tail_from(&read.msgs, q.get("from"), with_internal);
+                let mut v = Value::Array(tail.to_vec());
                 point_links(&mut v, &root, &rid);
                 let mut resp = Json(v).into_response();
+                resp.headers_mut().insert(AT_HEADER, axum::http::HeaderValue::from(at));
                 // the root cannot be reached: this is its last known transcript, and says so
                 if let Some(ms) = read.stale_ms {
                     resp.headers_mut().insert(transcript_pull::OFFLINE_HEADER, axum::http::HeaderValue::from(ms));
@@ -3044,9 +3058,9 @@ async fn list_messages(
     }
     match st.sessions.lock().unwrap().get(&id) {
         Some(s) => {
-            // `?from=<message id>`: that message and the ones after it (a root following a turn)
-            let at = q.get("from").and_then(|f| s.messages.iter().position(|m| m["info"]["id"] == f.as_str())).unwrap_or(0);
-            Json(Value::Array(transcript(&s.messages[at..], with_internal))).into_response()
+            // `?from=`: a root following a turn, the app's poll of a session it has a copy of
+            let (at, tail) = tail_from(&s.messages, q.get("from"), with_internal);
+            ([(AT_HEADER, at.to_string())], Json(Value::Array(transcript(tail, with_internal)))).into_response()
         }
         None => not_found(&id),
     }
@@ -6657,6 +6671,9 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                 run.msg["info"]["time"]["first_delta"] = json!(ms);
             }
             run.finish("interrupted");
+            if prof.name == "coordinator" {
+                door_asks::shape_reply(st, id, turn_id, &mut run.msg);
+            }
             run.lat_log("ok");
             if auto_turn {
                 run.msg["info"]["meta"] = json!({ "autoReply": true });
@@ -7053,6 +7070,7 @@ async fn agent_loop(
     let door = prof.name == "coordinator";
     let mut sent_this_turn = false;
     let mut claim_nudged = false;
+    let mut re_ask_nudged = false;
     let mut owed_nudged = false;
     let mut owed = OwedStarts::default();
     let mut line_rule = LineRule::default();
@@ -7164,7 +7182,22 @@ async fn agent_loop(
             eprintln!("TREE refused-start-open session={id} — still not started: marked");
             run.text = owed.mark(&run.text);
         }
-        if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
+        // 12-25: a wake's reply that asks the owner again what he was already given gets ONE retry when nothing else
+        // is left, or when the same line holds other news; else that line is just dropped when the reply is stored
+        // (`door_asks::shape_reply`)
+        let turn = run.msg["info"]["parentID"].as_str().unwrap_or_default().to_string();
+        if calls.is_empty() && door && !re_ask_nudged && !run.voice_note {
+            if let Some(again) = door_asks::re_asked(st, id, &turn, &run.text).filter(|r| r.mixed || r.left.is_empty()) {
+                re_ask_nudged = true;
+                eprintln!("TREE asked-again session={id} — retrying once");
+                let said = std::mem::take(&mut run.text);
+                convo.push(json!({ "role": "assistant", "content": said }));
+                convo.push(json!({ "role": "user", "content": door_asks::re_asked_note(&again.lines) }));
+                continue;
+            }
+        }
+        // (a question's own turn ends in the brain's line, whatever the draft claims)
+        if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() && !door_asks::is_ask_turn(st, id, &turn) {
             let claim = if sent_this_turn { None } else { claims::dispatch_claim_with(&run.text, ledger::has_open_work(st, id)) };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
@@ -16113,6 +16146,47 @@ mod transcript_poll_tests {
             assert!(!q.is_empty(), "an incremental read names its cursor: {reads:?}");
             assert!(*bytes < first.1 / 10, "an incremental read is a fraction of the whole: {bytes} vs {}", first.1);
         }
+        pr.srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The app's poll (branch/lib/transcript-tail.ts) asks for the tail of the copy it keeps: it gets
+    /// that message and the ones after it, and how many stand before them — of a session here and of
+    /// another root's. 12-25: MAIN's whole transcript, 27.8 MB, went to the app on every poll.
+    #[tokio::test]
+    async fn a_tail_says_how_many_messages_stand_before_it() {
+        async fn ask(st: &AppState, id: &str, q: &[(&str, &str)]) -> (Vec<String>, String) {
+            let q = q.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let r = list_messages(State(st.clone()), Path(id.into()), Query(q)).await;
+            assert_eq!(r.status(), StatusCode::OK);
+            let at = r.headers()["x-transcript-at"].to_str().unwrap().to_string();
+            let b = axum::body::to_bytes(r.into_body(), 50_000_000).await.unwrap();
+            let v: Vec<Value> = serde_json::from_slice(&b).unwrap();
+            (v.iter().map(|m| m["info"]["id"].as_str().unwrap().to_string()).collect(), at)
+        }
+        let pr = peer(200).await;
+        let (st, dir) = home(&pr);
+        let mut own: Vec<Value> = (0..10).map(|i| msg(&format!("m{i}"), "user", "x")).collect();
+        own[2]["info"]["meta"] = json!({ "internal": true });
+        let info = json!({ "id": "own", "title": "[MAIN]" });
+        st.sessions.lock().unwrap().insert("own".into(), Session { info, messages: own, todo: Vec::new(), inbox: Vec::new() });
+
+        let (ids, at) = ask(&st, "own", &[]).await;
+        assert_eq!((ids.len(), at.as_str()), (9, "0"), "the whole, without the internal turn");
+        // counted as the caller sees them: without the internal turn, or with it
+        assert_eq!(ask(&st, "own", &[("from", "m8")]).await, (vec!["m8".into(), "m9".into()], "7".into()));
+        assert_eq!(ask(&st, "own", &[("from", "m8"), ("internal", "1")]).await.1, "8");
+        // a cursor that is gone: the whole again, and it says so
+        let (ids, at) = ask(&st, "own", &[("from", "gone")]).await;
+        assert_eq!((ids.len(), at.as_str()), (9, "0"));
+        // something written into the middle: the same tail, another count
+        with_session(&st, "own", |s| s.messages.insert(4, msg("rolled", "assistant", "summary")));
+        assert_eq!(ask(&st, "own", &[("from", "m8")]).await, (vec!["m8".into(), "m9".into()], "8".into()));
+
+        // another root's session: the whole used to come back whatever `from` said
+        assert_eq!(ask(&st, "p", &[]).await.0.len(), 200);
+        let (ids, at) = ask(&st, "p", &[("from", "msg_0197")]).await;
+        assert_eq!((ids, at.as_str()), (vec!["msg_0197".into(), "msg_0198".into(), "msg_0199".into()], "197"));
         pr.srv.abort();
         let _ = std::fs::remove_dir_all(dir);
     }
