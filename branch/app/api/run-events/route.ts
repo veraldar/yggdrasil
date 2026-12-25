@@ -7,8 +7,8 @@
  * to one poll interval behind the completed reply).
  */
 import { resolveId } from '@/lib/oc';
-import { onRunDone, onRunError } from '@/lib/run-events';
 import { ensureWatchdog } from '@/lib/oc-watchdog';
+import { onRunDone, onRunError, onRunLine } from '@/lib/run-events';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -41,6 +41,10 @@ export async function GET(req: Request) {
           push(`data: error|${message.replace(/\s+/g, ' ')}\n\n`);
         }
       });
+      // the brain's own lines (skins, root/src/run_lines.rs): tree|…, file|in|…, file|out|…, error|…
+      const offLine = onRunLine((lineSid, line) => {
+        if (lineSid === sid) push(`data: ${line}\n\n`);
+      });
       // heartbeat as a REAL message (comments are invisible to
       // EventSource.onmessage): the hands-free page reads any traffic as
       // proof the stream is alive and only escapes on true silence
@@ -49,6 +53,7 @@ export async function GET(req: Request) {
         clearInterval(hb);
         off();
         offErr();
+        offLine();
         try {
           controller.close();
         } catch {

@@ -1,6 +1,7 @@
 import { OC } from './brain';
 import { type Page, devices, expect, test } from '@playwright/test';
 import { gotoHome } from './home';
+import { tapMore } from './more-menu';
 
 /** The context sheet (phase 1, plan G1) on the twin (e2e/GUARD.md: the brain is
  *  E2E_OC_URL): the 4 tabs render on a real session, Sent's totals.bytes equals
@@ -18,7 +19,7 @@ async function brainSession(id: string): Promise<{ time?: { updated?: number }; 
 }
 
 async function openSheet(page: Page) {
-  await page.getByRole('button', { name: 'what this session knows' }).tap();
+  await tapMore(page, 'ctx-key'); // rev 2.7: the key is behind ⋮
   await expect(page.getByTestId('ctx-sheet')).toBeVisible();
 }
 

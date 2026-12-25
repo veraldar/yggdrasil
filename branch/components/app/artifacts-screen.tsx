@@ -15,12 +15,9 @@
  *  — the same page, its list from GET /api/roots/<name>/artifacts, its files fetched from that
  *  computer (`?root=`), back to that computer's own page. A computer that is off keeps its
  *  last known list, greyed: nothing opens. */
-import { useHomeHref } from '@/lib/home-path';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { goBackTo } from '@/lib/back-nav';
 import { Streamdown } from 'streamdown';
+import { ColdSeed } from '@/components/cold-seed';
 import { LineIcon } from '@/components/line-icon';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { glyphOf, kindOf } from '@/lib/artifact-kind';
@@ -33,8 +30,10 @@ import {
   seenInit,
 } from '@/lib/artifact-read';
 import { openLabel } from '@/lib/artifact-refs';
-import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useCopyLink } from '@/lib/copy-link';
+import { useHomeHref } from '@/lib/home-path';
+import { useOverlayEntry } from '@/lib/use-overlay-entry';
+import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useRootWorld } from '@/lib/worlds';
 
 /** a row of the gallery: the home list's ArtifactEntry, or what another computer lists */
@@ -226,12 +225,13 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
   // opened from a session header's key (`?from=main`, `?from=<a session's slug>` — a session on
   // another root, 12-01): back returns to that session, not to the home screen or the root's page
   const [fromSession, setFromSession] = useState('');
+  const [fromRead, setFromRead] = useState(false);
   useEffect(() => {
     const f = new URLSearchParams(window.location.search).get('from') || '';
     setFromSession(/^[a-z0-9_-]{1,60}$/.test(f) ? f : '');
+    setFromRead(true);
   }, []);
   const homeHref = useHomeHref();
-  const router = useRouter();
   const cacheKey = root ? `${CACHE_KEY}:${root}` : CACHE_KEY;
   const [files, setFiles] = useState<Entry[]>(() => {
     try {
@@ -252,6 +252,8 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
   // off right now: the last known list, greyed — nothing opens (never true for the home root)
   const [off, setOff] = useState(false);
   const [open, setOpen] = useState<Entry | null>(null);
+  // the viewer is an overlay: it owns one history entry, the phone's back closes it (ADDENDUM-16 c)
+  useOverlayEntry(!!open, () => setOpen(null));
   // html-only gallery is the default — that's what agents make for you;
   // "all" reveals everything else (md, png, wav, diffs…)
   const [filter, setFilter] = useState<'html' | 'all'>('html');
@@ -347,28 +349,18 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
       data-root={root || undefined}
       data-reachable={off ? 'off' : 'on'}
     >
+      {/* cold entry: the gallery walks back to where it was opened from (ADDENDUM-16 c) */}
+      <ColdSeed parent={backHref} ready={fromRead} />
       <header className="oz-head">
-        <Link
-          href={backHref}
-          // a back arrow walks the history: pushing the page the phone came from left the gallery
-          // (and the artifact opened from it) one back-press below the list (owner 11-28)
-          onClick={(e) => {
-            if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-            e.preventDefault();
-            goBackTo(backHref, (h) => router.replace(h));
-          }}
-          className="flex min-w-0 items-center gap-2.5"
-          aria-label="back to sessions"
-          data-testid="artifacts-back"
-        >
-          <span className="oz-k sm">
-            <LineIcon name="back" size={13} />
-          </span>
-          <h1 className="truncate text-[13px]">
-            artifacts
-            {root && <span className="text-[var(--oz-dim)]"> · {name || root}</span>}
-          </h1>
-        </Link>
+        <h1 className="min-w-0 truncate text-[13px]">
+          artifacts
+          {root && (
+            <span className="text-[var(--oz-dim)]">
+              {' '}
+              · <span className="uppercase">{name || root}</span>
+            </span>
+          )}
+        </h1>
         {unread > 0 && (
           <button
             onClick={() => {
@@ -400,10 +392,7 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
       </div>
 
       {open ? (
-        <div className="flex flex-col gap-2">
-          <button onClick={() => setOpen(null)} className="oz-k sm w-fit">
-            <LineIcon name="back" size={11} /> back to list
-          </button>
+        <div className="flex flex-col gap-2" data-testid="artifact-viewer">
           <div className="truncate px-0.5 text-xs text-[var(--oz-dim)]">
             {open.name} · {fmtTime(open.mtime)} · {fmtSize(open.size)}
           </div>

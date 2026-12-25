@@ -50,3 +50,6 @@ next-env.d.ts
 .devices.json.*.tmp
 # which sessions may notify the phone (lib/notify-sessions.ts)
 .notify-sessions.json
+
+# skins phase 0: the stage pages are the owner's (private skin packs) — never in this public repo
+/skins/

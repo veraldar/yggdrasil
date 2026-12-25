@@ -33,7 +33,7 @@ const back = async (page: import('@playwright/test').Page) => {
   return pathOf(page.url());
 };
 
-test('list → main → artifacts → artifact; back, arrow, back: ends on the list, never the artifact', async ({
+test('list → main → artifacts → artifact; back ×3 walks artifact → gallery → MAIN → roots (no back key)', async ({
   page,
 }) => {
   await page.goto('/roots');
@@ -45,24 +45,19 @@ test('list → main → artifacts → artifact; back, arrow, back: ends on the l
   await page.getByRole('button', { name: NAME, exact: true }).click();
   await page.waitForURL(/\/api\/artifact\//);
 
-  // 1st back: the gallery the artifact was opened from
+  // the gallery has no arrow: each back is one entry, never the artifact again
   expect(await back(page)).toBe('/artifacts');
-  // its arrow ("back to sessions") goes BACK, it does not push MAIN again
-  await page.getByTestId('artifacts-back').click();
-  await page.waitForURL(/\/session\/main/);
-  // 2nd back: the sessions list — not the gallery, not the artifact
+  expect(await back(page)).toBe('/session/main');
   expect(await back(page)).toBe('/roots');
 });
 
-test('cold open of the gallery: the arrow replaces itself, back leaves the app screen once', async ({
+test('cold open of the gallery: back walks to the session it was opened from (a seeded parent)', async ({
   page,
 }) => {
   await page.goto('/artifacts?from=main');
-  await page.getByTestId('artifacts-back').click();
-  await page.waitForURL(/\/session\/main/);
-  // the gallery is not left behind the session
-  const entries = await page.evaluate(() => (window as any).navigation.entries().map((e: any) => new URL(e.url).pathname));
-  expect(entries.filter((p: string) => p === '/artifacts')).toEqual([]);
+  await page.waitForFunction(() => (window as any).__ozSeed?.seed === 'seeded', null, { timeout: 15_000 });
+  expect(await back(page)).toBe('/session/main');
+  await expect(page.getByTestId('artifacts-back')).toHaveCount(0);
 });
 
 const toMain = async (page: import('@playwright/test').Page) => {

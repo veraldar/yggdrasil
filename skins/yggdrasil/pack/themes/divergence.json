@@ -1,0 +1,20 @@
+{
+  "id": "divergence",
+  "desc": "the fork · dashed rules",
+  "scheme": "dark",
+  "tone": "curious, inventive",
+  "tokens": {
+    "bg": "#071a33",
+    "surface": "#0b2242",
+    "surface-hover": "#112c52",
+    "border": "rgba(120,190,255,.20)",
+    "text": "#e2f0ff",
+    "dim": "#8aa6c8",
+    "success": "#8ad67e",
+    "active": "#ecc05a",
+    "danger": "#f27f72",
+    "info": "#62c2f2",
+    "rule": "dashed",
+    "tick": 0
+  }
+}

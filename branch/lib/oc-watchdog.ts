@@ -22,7 +22,8 @@ import { OC, ocFetch } from './oc';
 import { isOrphanRun, isRunLive, liveSids, liveSince } from './oc-live';
 import { queuedItems, queuedSids } from './oc-queue';
 import { runEnded } from './oc-forward';
-import { emitRunDone, emitRunError } from './run-events';
+import { emitRunDone, emitRunError, emitRunLine } from './run-events';
+import { runLineOfEvent } from './skin/run-lines';
 import { bustCache } from './oc-cache';
 import { STALL_MS, stallLimitMs } from './oc-stall-limit';
 
@@ -225,6 +226,12 @@ function connect() {
         while ((idx = buf.indexOf('\n\n')) !== -1) {
           const block = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
+          // the brain's own lines for a session's run-events stream (skins: tree|, file|…, error|)
+          if (block.includes('"run.line"')) {
+            const rl = runLineOfEvent(block);
+            if (rl) emitRunLine(rl.sid, rl.line);
+            continue;
+          }
           // regex the raw block instead of JSON.parse: version-proof against
           // event envelope changes, and cheap at stream volume
           const m = /"sessionID":"(ses_[A-Za-z0-9]+)"/.exec(block);

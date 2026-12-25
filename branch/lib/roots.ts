@@ -55,6 +55,15 @@ import { addDeviceRoot, allowlistedRoots, listDevices } from '@/lib/devices';
 import { OC } from '@/lib/oc';
 import { clientKey } from '@/lib/region';
 import { resolveRoot } from '@/lib/root-names';
+import {
+  type RootCaps,
+  type SkinChoice,
+  type SkinThemes,
+  readCounts,
+  readRootCaps,
+  readSkinChoice,
+  readSkinThemes,
+} from '@/lib/skin/choice';
 
 const run = promisify(execFile);
 
@@ -992,6 +1001,14 @@ export type HomeRoot = {
   models?: string[];
   theme?: string | null;
   theme_rev?: number;
+  /** the skin it wears and the brain's caps (skins, lib/skin/choice.ts); absent = an older brain */
+  skin?: SkinChoice | null;
+  skin_rev?: number;
+  /** the theme each skin keeps on this root (`{ "<skin id>": "<theme id>" | null }`; yggdrasil's is `theme`, the world) */
+  skin_themes?: SkinThemes;
+  caps?: RootCaps | null;
+  /** GET /root `counts`: MAIN's id and the sub-sessions working / cards asking now (a skin's first read) */
+  counts?: { main: string | null; subs: number; needs: number } | null;
   /** its own [MAIN] id (null: none yet) */
   main: string | null;
 };
@@ -1005,6 +1022,10 @@ export type RootLive = {
   models: string[];
   theme?: string | null;
   theme_rev?: number;
+  skin?: SkinChoice | null;
+  skin_rev?: number;
+  skin_themes?: SkinThemes;
+  caps?: RootCaps | null;
   /** its MAIN's id there, and the local proxy of it */
   main: string | null;
   main_proxy: string | null;
@@ -1069,6 +1090,10 @@ function brainRoot(v: unknown): BrainRoot | null {
       .filter(Boolean),
     theme: strN(o.theme),
     theme_rev: num0(o.theme_rev) ?? 0,
+    skin: readSkinChoice(o.skin),
+    skin_rev: num0(o.skin_rev) ?? 0,
+    skin_themes: readSkinThemes(o.skin_themes),
+    caps: readRootCaps(o.caps),
     main: strN(o.main),
     main_proxy: strN(o.main_proxy),
     build: rootBuild(o.build),
@@ -1097,6 +1122,11 @@ export async function brainTree(): Promise<{ home: HomeRoot | null; roots: Brain
           .filter(Boolean),
         theme: strN(d.theme),
         theme_rev: num0(d.theme_rev) ?? 0,
+        skin: readSkinChoice(d.skin),
+        skin_rev: num0(d.skin_rev) ?? 0,
+        skin_themes: readSkinThemes(d.skin_themes),
+        caps: readRootCaps(d.caps),
+        counts: readCounts(d.counts),
         main: strN(d.main),
       },
       roots: (Array.isArray(d.roots) ? d.roots : [])
@@ -1144,6 +1174,10 @@ export async function rootsOverview() {
     models: b.models,
     theme: b.theme,
     theme_rev: b.theme_rev,
+    skin: b.skin,
+    skin_rev: b.skin_rev,
+    skin_themes: b.skin_themes,
+    caps: b.caps,
     main: b.main,
     main_proxy: b.main_proxy,
     arch: b.arch,
