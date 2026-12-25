@@ -633,6 +633,50 @@ test('DX-23: the reply names a message the page does not have — not taken on i
   await expect.poll(() => times(said, `${id} rest of it`), { timeout: 30_000, message: 'said whole after the wait' }).toBe(1);
 });
 
+// ── DX-24 (lead 12-25): his waits are long, so a second message goes out BEFORE the first reply's first sentence.
+// The brain queues it; run 1 ends (its reply names message 1), goes idle, run 2 starts at once and answers message 2.
+for (const [arm, inText, next] of [
+  ['a', '', ''], // the reply being written has no text in the list yet
+  ['b', 'DX-24b first reply starts here.', ''], // …or already shows some (words before a tool)
+] as const)
+test(`DX-24${arm}: message 2 lands before reply 1's first sentence — reply 1 whole, once, at once, then reply 2`, async ({ page }) => {
+  test.setTimeout(120_000);
+  const id = `DX-24${arm}`;
+  const said = await recordSpeech(page, 2, 300);
+  let endAsked = 0;
+  page.on('request', (r) => {
+    if (!endAsked && r.url().includes('/api/tts/stream') && (r.postData() || '').includes(`${id} first reply ends`)) endAsked = Date.now();
+  });
+  await enterHandsFree(page);
+  await allHeard(page);
+  const q1 = brain.ask(`${id} owner message one`);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run1 = brain.startTurn(inText, q1);
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  await agent!.pushTurn(true);
+  const q2 = brain.ask(`${id} owner message two`);
+  await agent!.pushTurn(false);
+  await expect(page.locator(`[data-mid="${q2}"]`)).toBeVisible({ timeout: 15_000 }); // the poll has it
+  const took = await agent!.early(`T${id}`, 1, `${id} first reply starts here.`);
+  await page.waitForTimeout(1_000);
+  const t0 = Date.now();
+  brain.endTurn(run1, `${id} first reply starts here. And the ${id} first reply ends here.`);
+  const run2 = brain.startTurn(next, q2);
+  await expect.poll(() => times(said, `${id} first reply ends`), { timeout: 30_000, message: 'reply 1 is said while run 2 still works' }).toBe(1);
+  console.log(`  [${id}] early: ${took}; reply 1 asked for ${endAsked - t0} ms after its run ended`);
+  expect(endAsked - t0, 'not held for reply 2 or the 8 s wait').toBeLessThan(5_000);
+  await page.waitForTimeout(5_000);
+  brain.endTurn(run2, `${id} second reply answers message two.`);
+  await expect.poll(() => times(said, `${id} second reply`), { timeout: 30_000, message: 'then reply 2' }).toBe(1);
+  await page.waitForTimeout(4_000);
+  expect(times(said, `${id} first reply starts`), 'reply 1, its start: once').toBe(1);
+  expect(times(said, `${id} first reply ends`), 'reply 1, its end: once').toBe(1);
+  expect(times(said, `${id} second reply`), 'reply 2 once').toBe(1);
+  const order = (await agent!.deckStates()).filter((d) => d.speaking && d.text).map((d) => d.text!);
+  expect(order.findIndex((t) => t.includes(`${id} first reply`)), 'in order').toBeLessThan(order.findIndex((t) => t.includes(`${id} second reply`)));
+});
+
 // ---- the audible cues (owner 12-24: "can try 2"): E1 the tick, E2 the line notes — lib/cues.ts, lib/tone.ts -------------------
 const notes = (page: Page) => page.evaluate(() => (window as unknown as { __notes: number[] }).__notes.length);
 /** the line to the voice room, cut and given back the way the SDK reports it (the room the page hands the rig) */

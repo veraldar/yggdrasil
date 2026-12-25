@@ -2862,6 +2862,17 @@ export default function SessionView({
         return false;
       }
     }
+    // the reply being written answers a message of his OLDER than his newest (his waits are long: a second message
+    // goes out before the first sentence): these sentences may be from either run, and a reply that already shows some
+    // text reads as "answered" to the count below — full text, the classic way (DX-24)
+    if (!earlyRef.current!.active() || earlyRef.current!.complete()) {
+      const writing = [...msgs].reverse().find((m) => m.role === 'assistant' && m.done === false);
+      const q = writing?.parent ? msgs.find((m) => m.id === writing.parent) : undefined;
+      if (q && isHis(q) && q.time < hisNewest(msgs)) {
+        if (seq === 1) diagEvent('voice', `early speech: his newer message waits behind the reply being written — turn ${turn} waits for its full text`);
+        return false;
+      }
+    }
     // an older turn of the owner's is still unanswered (its run goes on behind this one): its reply lands later
     // and must not be spoken after this one — this turn waits for its full text, the line keeps its order
     if (!earlyRef.current!.active()) {
