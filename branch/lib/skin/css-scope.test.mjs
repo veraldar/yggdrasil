@@ -54,6 +54,10 @@ const GLOBAL = {
   '.oz-row.oz-sq .oz-sq-mid': 'plain root tile: name block',
   '.oz-row.oz-sq > .oz-r2': 'plain root tile: os · running · skin word',
   '.oz-sq .oz-tile-face > .oz-skin-stage': 'root tile face frame (tile markup only)',
+  // ── the hands-free A/B switch (duplex): class only on that chip, the same in every set
+  '.oz-conv': 'classic | new chip on the hands-free dock: class only on that button',
+  ".oz-conv [data-on='true']": 'the chip: the active word lit',
+  '.oz-conv .bar': 'the chip: the divider between the two words',
   // ── custom properties only: drawing nothing by themselves
   ':root':
     'declares --oz-round / --oz-cut-* (custom properties; nothing draws until a scoped rule reads them)',
