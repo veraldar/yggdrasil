@@ -372,6 +372,11 @@ export function placeCues(speech: string, lines: PlanLine[]): { cues: Cue[]; dro
     const at = chain.length > 1 ? sharePoints(speech, span[0], span[1], chain.length) : [span[0]];
     chain.forEach((f, k) => (k < at.length ? put(at[k], f, where) : dropped.push(`${where}: no room for feeling ${k + 1}`)));
   }
+  // every quote missed and no line named the start: the plan's first feeling opens the reply (never a blank card)
+  if (!cues.length && speech) {
+    const f = lines.find((l) => l.emo);
+    if (f) put(0, { emo: f.emo, stance: f.stance }, 'the start');
+  }
   return { cues: dedupe(cues), dropped };
 }
 

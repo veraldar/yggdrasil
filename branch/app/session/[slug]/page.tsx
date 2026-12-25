@@ -35,6 +35,7 @@ import { type Anchor, anchorShift, arrivedAtTail, atBottom, lastKey, msgKey, pic
 import { isSessionActivity, shownTurns } from '@/lib/session-activity';
 import { ErrorBox } from '@/components/app/error-box';
 import {
+  FIRST_AUDIO_MS,
   deckAudible,
   releaseSpeech,
   getSpeech,
@@ -3175,7 +3176,7 @@ export default function SessionView({
         diagEvent('voice', `hands-free: deck stuck in ${stuck} — mic back`);
         stopSpeech();
         freeMicGiveBack();
-      }, stuck === 'paused' ? 30_000 : 20_000);
+      }, stuck === 'paused' ? 30_000 : FIRST_AUDIO_MS); // armed after the deck's own limit: that one says it failed
       return () => clearTimeout(t);
     }
     // an early reply between two of its units, or still waiting for its run to end: not over

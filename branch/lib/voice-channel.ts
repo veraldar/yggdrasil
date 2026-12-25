@@ -12,12 +12,22 @@
  *  (a stall nobody has noticed yet still says "pinned"). An answer that says no (a refused
  *  upgrade, a bad token) on a channel that stayed up is voice's own and fails at once, as before.
  *
+ *  A channel can also be slow without ever being lost. Live 12-25 14:39:30: the phone's link
+ *  brought LiveKit's 101 and then nothing more of it. LiveKit gave up by itself after 5 s ("timed
+ *  out while waiting for the first message"), which counted as an answer that says no, and voice
+ *  stayed off although the channel's answers came in 4 s later. So LiveKit's
+ *  own timeout is silence too, and on a channel that stays "pinned" one small request tells when
+ *  it answers again.
+ *
  *  No imports (livekit stays out): it runs on the phone and under `node --test`. */
 
 /** the pinned channel's state and its changes (lib/pinned.ts `pinSource`) */
 export type PinSource = {
   state: () => string;
   on: (f: (s: string) => void) => () => void;
+  /** one small request over the channel: true once it is answered, false when nothing came
+   *  within `ms` (or the channel went) */
+  answers?: (ms: number) => Promise<boolean>;
 };
 
 /** the signal rides the channel (or waits for it on its way: first open, or back after a
@@ -46,6 +56,14 @@ export class SignalFailed extends Error {
   }
 }
 
+/** LiveKit's own timeout: ConnectionErrorReason.Timeout. Its Room copies the cause's `reason` onto
+ *  the error it throws but keeps that error's name for it (`reasonName`), so the number is read. */
+const LK_TIMEOUT = 5;
+const timedOut = (e: unknown) =>
+  e instanceof Error &&
+  e.name === 'ConnectionError' &&
+  (e as { reason?: unknown }).reason === LK_TIMEOUT;
+
 type Joinable = {
   connect: (url: string, token: string) => Promise<unknown>;
   disconnect: () => Promise<unknown>;
@@ -63,7 +81,7 @@ export async function signal(room: Joinable, url: string, token: string, ms = SI
     await Promise.race([room.connect(url, token), timeout]);
   } catch (e) {
     room.disconnect().catch(() => {});
-    throw e instanceof SignalFailed ? e : new SignalFailed(e, false);
+    throw e instanceof SignalFailed ? e : new SignalFailed(e, timedOut(e));
   } finally {
     clearTimeout(timer);
   }
@@ -79,15 +97,25 @@ export function watchChannel(pin: PinSource) {
   });
   return {
     /** the signal failed (a SignalFailed): was it the channel's? Resolves true once the channel
-     *  is pinned again after a loss; the caller then connects once more. Resolves false when
-     *  the failure is voice's own, when no loss shows within `stallMs`, or when the channel is
-     *  not back within `awayMs`. */
+     *  is pinned again after a loss, or once a channel that was never lost answers again after
+     *  a silence; the caller then connects once more. Resolves false when the failure is
+     *  voice's own, when neither shows within `stallMs`, or when a lost channel is not back
+     *  within `awayMs`. */
     async back(e: unknown, stallMs = STALL_MS, awayMs = AWAY_MS): Promise<boolean> {
       try {
         if (!(e instanceof SignalFailed) || !rides(pin.state())) return false;
         if (!lost && !e.silent) return false;
         const failedAt = Date.now();
-        while (!(lost && pin.state() === 'pinned')) {
+        let answered = false;
+        if (!lost && pin.state() === 'pinned')
+          void pin.answers?.(stallMs).then(
+            (ok) => {
+              answered = ok;
+              if (ok) wake?.();
+            },
+            () => {}
+          );
+        while (!(pin.state() === 'pinned' && (lost || answered))) {
           const left = failedAt + (lost ? awayMs : stallMs) - Date.now();
           if (left <= 0 || !rides(pin.state())) return false;
           await new Promise<void>((done) => {

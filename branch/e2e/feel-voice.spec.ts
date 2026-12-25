@@ -367,7 +367,9 @@ test('a voice turn on the root engine: the plan survives the brain, is never sho
   // 1. the voice turn, through the app as the phone's voice path sends it
   const b64 = Buffer.from(REPLY, 'utf8').toString('base64');
   const r = await request.post(`/api/session/${SID}/messages`, {
-    data: { text: MODE === 'model' ? process.env.FV_PROMPT || '' : `reply b64: ${b64}`, ...(TURN === 'voice' ? { modality: 'voice' } : {}) },
+    data: { text: MODE === 'model' ? process.env.FV_PROMPT || '' : `reply b64: ${b64}`, ...(TURN === 'voice' ? { modality: 'voice' } : {}),
+      // the phone's send key: without it the brain files a typed post as a probe and hides it
+      key: `feelvoice${Date.now()}`.padEnd(32, '0') },
     timeout: MODE === 'model' ? 360_000 : 180_000,
   });
   expect(r.ok(), await r.text()).toBe(true);

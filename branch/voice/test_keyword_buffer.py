@@ -14,6 +14,9 @@ buffer, a held/tapped turn).
   K7  a tap while words are still in recognition: the late final the flush forces rides the tap's
       commit — the turn closes (turn_state push), turn_text stays empty, the next "over" sends only
       its own words; a segment that STARTS after the tap stays open (live 12-23 21:16:29).
+  K8  a commit that overtakes one still waiting for its final (the owner taps, talks on, taps again:
+      live 12-25 15:44:57Z room main): both answer the phone "ok" and ONE turn carries all the words.
+      It runs livekit's own _commit_user_turn, which cancels the older commit.
   K6  a commit waits for a final only while words are still in recognition (simulator voice-tail
       12-15: a hold kept ≥ ~1.4 s past the last word waited the whole 8 s for a final that never came)."""
 import asyncio
@@ -357,8 +360,101 @@ async def k7():
     check("K7e …and ride the next over, without the tapped turn's words", s2.commits[-1] == "second turn words and that is all over", s2.commits)
 
 
+class LiveCommitSession(FakeSession):
+    """FakeSession whose commit is livekit's own AudioRecognition._commit_user_turn: it waits for the
+    final, and a newer commit cancels the older one's future."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        import livekit.agents.voice.audio_recognition as ar
+
+        self._real = ar.AudioRecognition._commit_user_turn
+        self.final_in = asyncio.Event()
+        self.rec = types.SimpleNamespace(
+            _stt=object(), _closing=asyncio.Event(), _last_final_transcript_time=None, _sample_rate=None,
+            _final_transcript_received=self.final_in, _audio_interim_transcript="", _audio_transcript="",
+            _commit_user_turn_atask=None, _user_turn_committed=False,
+            _hooks=types.SimpleNamespace(retrieve_chat_ctx=lambda: types.SimpleNamespace(copy=lambda: None)),
+            _run_eou_detection=self._sent,
+        )
+
+    def _sent(self, *_a, **_k):
+        if self.buffer.strip():  # livekit hands the LLM the whole buffer, once
+            self.pairs.append((self.buffer.strip(), self.llm.curated))
+            self.buffer = ""
+            self.llm.runs += 1
+        self.llm.curated = None
+
+    def commit_user_turn(self, *, transcript_timeout, stt_flush_duration):
+        self.waits.append(transcript_timeout)
+        return self._real(self.rec, audio_detached=False, transcript_timeout=transcript_timeout, stt_flush_duration=stt_flush_duration)
+
+
+async def k8():
+    """K8 a second commit while the first still waits for its final."""
+    global FakeSession
+    plain, FakeSession = FakeSession, LiveCommitSession
+    confirm, agent.COMMIT_CONFIRM_S = agent.COMMIT_CONFIRM_S, 0.4
+    data = types.SimpleNamespace(payload="{}", caller_identity="user_main")
+
+    def answer(task):
+        return "CancelledError (the phone gets an application error)" if task.cancelled() else task.exception() or task.result()
+
+    async def room():
+        s, rpc = await boot()
+        return s, rpc, lambda st: s.emit("user_state_changed", types.SimpleNamespace(new_state=st))
+
+    async def final(s, text):
+        await emit(s, text)
+        s.final_in.set()
+        await settle()
+
+    try:
+        # 12-25 15:44:52 → :57: words said, one segment still in recognition, tap; he talks on, taps again
+        s, rpc, state = await room()
+        await emit(s, "The synthesis didn't work again.")
+        state("speaking"); state("listening")
+        first = asyncio.ensure_future(rpc["commit_turn"](data))
+        await settle()
+        state("speaking")
+        second = asyncio.ensure_future(rpc["commit_turn"](data))
+        await asyncio.sleep(1.0)  # past the lost-commit confirm of the first tap
+        check("K8a the overtaken tap answers ok", first.done() and answer(first) == "ok", first.done() and answer(first))
+        check("K8b its lost-commit confirm leaves the newer commit alone", not second.done() and len(s.waits) == 2, s.waits)
+        state("listening")
+        await final(s, "I pushed the listen button.")
+        await asyncio.wait([second], timeout=2)
+        check("K8c the newer tap answers ok", second.done() and answer(second) == "ok", second.done() and answer(second))
+        await asyncio.sleep(1.0)
+        check("K8d one turn, all the words, nothing twice",
+              s.pairs == [("The synthesis didn't work again. I pushed the listen button.", None)], s.pairs)
+
+        # tap, then he ends the next words with "over" while the tap still waits
+        s, rpc, state = await room()
+        state("speaking"); state("listening")
+        tap = asyncio.ensure_future(rpc["commit_turn"](data))
+        await settle()
+        await emit(s, "first words")  # the tap's own final
+        state("speaking"); state("listening")
+        await final(s, "second words over")
+        await asyncio.wait([tap], timeout=2)
+        check("K8e a tap overtaken by an over answers ok", tap.done() and answer(tap) == "ok", tap.done() and answer(tap))
+
+        # control: the phone's own deadline still cancels the handler
+        s, rpc, state = await room()
+        state("speaking")
+        tap = asyncio.ensure_future(rpc["commit_turn"](data))
+        await settle()
+        tap.cancel()
+        await asyncio.wait([tap], timeout=2)
+        check("K8f control: a cancelled handler stays cancelled", tap.cancelled())
+    finally:
+        FakeSession = plain
+        agent.COMMIT_CONFIRM_S = confirm
+
+
 async def main():
-    for part in (k1, k2, k3, k4, k5, k6, k7):
+    for part in (k1, k2, k3, k4, k5, k6, k7, k8):
         try:
             await part()
         except Exception as e:  # noqa: BLE001

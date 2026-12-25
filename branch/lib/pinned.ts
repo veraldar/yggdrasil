@@ -24,7 +24,8 @@
  * TLS carries the app, as before) · reconnecting (this page HAD the channel and
  * lost it — the box restarting, the network blinking: requests wait, then get a
  * 503, and the channel is opened again with backoff; nothing goes to the
- * trunk's TLS — fallback is a first-contact answer only) · refused (the box key
+ * trunk's TLS — fallback is a first-contact answer only; the spoken reply alone does not wait, it
+ * takes the trunk's TLS at once: public/sw.js speak) · refused (the box key
  * did not match: a man in the middle — nothing is sent, nothing falls back).
  */
 import { useSyncExternalStore } from 'react';
@@ -176,6 +177,9 @@ class Link {
   private waiting = new Map<number, number>();
   /** the last time the channel showed life: a byte in, or our send queue draining */
   private moved = Date.now();
+  /** the last byte that came IN: the only proof the box is there (our queue drains into a dead
+   *  radio too, which can hold the stall watch back for 10 s and more: rig 12-25) */
+  heard = Date.now();
   private buffered = 0;
   /** when the probe went out (0: none in flight) */
   private probedAt = 0;
@@ -189,7 +193,7 @@ class Link {
   ) {
     dc.binaryType = 'arraybuffer';
     dc.onmessage = (e) => {
-      this.moved = Date.now();
+      this.moved = this.heard = Date.now();
       const b = new Uint8Array(e.data as ArrayBuffer);
       if (b.length < 5) return;
       const id = new DataView(b.buffer, b.byteOffset).getUint32(1);
@@ -411,7 +415,30 @@ export function onPinState(f: (s: PinState, why: string) => void): () => void {
   return () => listeners.delete(f);
 }
 /** the channel as voice watches it through a connect (lib/voice-channel.ts) */
-export const pinSource = { state: () => state as string, on: (f: (s: string) => void) => onPinState(f) };
+export const pinSource = {
+  state: () => state as string,
+  on: (f: (s: string) => void) => onPinState(f),
+  answers,
+};
+
+/** does the channel answer? One PROBE_PATH request: true with its answer, false after `ms` */
+async function answers(ms: number): Promise<boolean> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const silence = new Promise<never>((_, fail) => {
+      timer = setTimeout(() => fail(new Error('no answer')), ms);
+    });
+    const r = tunnelFetch({ method: 'GET', url: PROBE_PATH, headers: [], body: null }, ac.signal);
+    await Promise.race([r, silence]);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    ac.abort(); // the answer's body is nobody's
+  }
+}
 
 const subscribePin = (cb: () => void) => {
   const off = onPinState(() => cb());
@@ -607,6 +634,8 @@ export type TunnelRequest = {
   url: string; // path + query
   headers: Array<[string, string]>;
   body: ArrayBuffer | null;
+  /** the worker waits for this answer as long as the channel lives, and wants proof that it does */
+  beats?: boolean;
 };
 
 const SKIP = new Set([
@@ -800,7 +829,18 @@ export function tunnelFetch(r: TunnelRequest, signal?: AbortSignal): Promise<Res
       },
     });
     if (r.body && r.body.byteLength) s.write(new Uint8Array(r.body));
-    signal?.addEventListener('abort', () => s.abort(), { once: true });
+    const drop = () => {
+      s.abort();
+      const e = new DOMException('aborted', 'AbortError');
+      reject(e); // nothing more comes on this stream: who waits for its head is told
+      try {
+        ctl?.error(e);
+      } catch {
+        /* already closed */
+      }
+    };
+    if (signal?.aborted) drop();
+    else signal?.addEventListener('abort', drop, { once: true });
   });
 }
 
@@ -1015,18 +1055,50 @@ export class TunnelWebSocket extends EventTarget {
 
 // ---- boot ------------------------------------------------------------------------------------
 
-/** the page's half of the service worker's tunnel: carry one request, stream the answer back */
+/** While the spoken reply is waited for: tell the worker the channel LIVES — a byte came in within
+ *  BEAT_MS; when none did, ask for one (the probe). No word means no proof: the worker then takes
+ *  its other road (public/sw.js CARRIER_MS). Ends with the link, the first sound, or PULSE_MAX_MS. */
+const BEAT_MS = 1_000;
+const PULSE_MAX_MS = 120_000;
+function pulse(l: Link, port: MessagePort): () => void {
+  const t0 = Date.now();
+  let asking = false;
+  const t = setInterval(() => {
+    if (link !== l || Date.now() - t0 > PULSE_MAX_MS) return clearInterval(t);
+    if (Date.now() - l.heard < BEAT_MS) return port.postMessage({ beat: true });
+    if (asking) return;
+    asking = true;
+    tunnelFetch({ method: 'GET', url: PROBE_PATH, headers: [], body: null })
+      .then((r) => r.body?.cancel())
+      .catch(() => {})
+      .finally(() => (asking = false));
+  }, BEAT_MS / 2);
+  return () => clearInterval(t);
+}
+
+/** the page's half of the service worker's tunnel: carry one request, stream the answer back.
+ *  On the same port the worker cancels it (`bifrostTunnelDrop`, before or after the head) and says
+ *  it needs no more beats (`bifrostTunnelHeard`). */
 async function carry(e: MessageEvent) {
   const req = (e.data as { bifrostTunnel?: TunnelRequest }).bifrostTunnel;
   const port = e.ports[0];
   if (!req || !port) return;
-  await settled();
+  const ac = new AbortController();
+  let still = () => {};
+  port.onmessage = (m) => {
+    const d = m.data as { bifrostTunnelDrop?: boolean; bifrostTunnelHeard?: boolean } | null;
+    if (d?.bifrostTunnelDrop || d?.bifrostTunnelHeard) still();
+    if (d?.bifrostTunnelDrop) ac.abort();
+  };
+  // a speech does not wait for a lost channel: the worker has another road for it (public/sw.js)
+  if (!req.beats) await settled();
   if (state !== 'pinned' || !link) {
     port.postMessage({ state });
     return;
   }
+  if (req.beats) still = pulse(link, port);
   try {
-    const res = await tunnelFetch(req);
+    const res = await tunnelFetch(req, ac.signal);
     const headers: Array<[string, string]> = [];
     res.headers.forEach((v, k) => headers.push([k, v]));
     const body = res.body;
@@ -1035,6 +1107,7 @@ async function carry(e: MessageEvent) {
       body ? [body as unknown as Transferable] : []
     );
   } catch (err) {
+    still();
     port.postMessage({ state, error: String(err) });
   }
 }

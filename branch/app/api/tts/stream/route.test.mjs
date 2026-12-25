@@ -32,6 +32,30 @@ const FRAMED = Buffer.concat([
   frame(1, PCM.subarray(2400)),
 ]);
 
+/** a generation that takes `door.slow` ms to its first byte; one at a time — a second one resets the
+ *  first, as the Mac's door does. gens: what became of each. */
+let gens = [];
+let running = null;
+async function slowGen(body, res) {
+  const g = { text: body.input, at: Date.now(), end: '' };
+  gens.push(g);
+  if (running) {
+    running.g.end = 'reset';
+    running.res.destroy();
+  }
+  running = { g, res };
+  res.on('close', () => {
+    g.end ||= res.writableFinished ? 'done' : 'aborted';
+    if (running?.g === g) running = null;
+  });
+  await new Promise((r) => setTimeout(r, door.slow));
+  if (g.end) return;
+  res.writeHead(200, { 'content-type': 'application/octet-stream', 'X-Sample-Rate': '24000' });
+  res.write(PCM);
+  await new Promise((r) => setTimeout(r, door.body || 0));
+  if (!g.end) res.end();
+}
+
 let seen = [];
 let door = { framed: true };
 const up = http.createServer(async (req, res) => {
@@ -39,6 +63,7 @@ const up = http.createServer(async (req, res) => {
   for await (const c of req) b += c;
   const body = JSON.parse(b);
   seen.push(body);
+  if (door.slow) return slowGen(body, res);
   const framed = door.framed && body.frames === true;
   const h = { 'content-type': 'application/octet-stream', 'X-Sample-Rate': '24000' };
   if (framed) h['X-Tts-Framing'] = 'v1';
@@ -56,7 +81,7 @@ process.env.SPEACHES_URL = `http://127.0.0.1:${up.address().port}`;
 const scratch = fs.mkdtempSync(path.join(os.homedir(), '.cache', 'tts-route-test-'));
 const cwd = process.cwd();
 process.chdir(scratch);
-const { POST } = await import('./route.ts');
+const { POST, DELETE } = await import('./route.ts');
 const call = (body) => POST(new Request('http://x/api/tts/stream', { method: 'POST', body: JSON.stringify(body) }));
 const SEGS = [
   { charStart: 0, emo: null, mood: null },
@@ -161,7 +186,153 @@ test('cut points from an older phone never reach the door (the Mac cuts its own 
   assert.equal(seen[0].feel, undefined);
 });
 
+// ---- one speech asked for twice (12-25 16:36): the phone's worker sends a second copy over the
+// trunk's TLS when its pinned channel is lost — same x-bifrost-idem, x-bifrost-try 2 ----------------
+const ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+function ask(text, { id, attempt } = {}) {
+  const ac = new AbortController();
+  const t0 = Date.now();
+  const headers = { ...(id ? { 'x-bifrost-idem': id } : {}), ...(attempt ? { 'x-bifrost-try': String(attempt) } : {}) };
+  const out = { ac, firstMs: 0, status: 0, bytes: 0, err: '' };
+  out.end = (async () => {
+    try {
+      const r = await POST(
+        new Request('http://x/api/tts/stream', { method: 'POST', headers, body: JSON.stringify({ text, lang: 'en' }), signal: ac.signal })
+      );
+      out.status = r.status;
+      for await (const c of r.body) {
+        out.firstMs ||= Date.now() - t0;
+        out.bytes += c.length;
+      }
+    } catch (e) {
+      out.err = String(e);
+    }
+    return out;
+  })();
+  return out;
+}
+const ms = (n) => new Promise((r) => setTimeout(r, n));
+const until = async (f) => {
+  for (let i = 0; i < 100 && !f(); i++) await ms(10);
+};
+const fresh = (d) => {
+  gens = [];
+  door = d;
+};
+const ends = () => gens.map((g) => [g.text, g.end]);
+
+test('(c) a second copy (same id) during the synthesis takes over: the first is aborted, it does not wait', async () => {
+  fresh({ slow: 500 });
+  const id = `${ID}1`;
+  const one = ask('twice', { id });
+  await ms(300);
+  const two = ask('twice', { id, attempt: 2 });
+  await Promise.all([one.end, two.end]);
+  await until(() => gens.every((g) => g.end));
+  assert.deepEqual(ends(), [['twice', 'aborted'], ['twice', 'done']]);
+  assert.equal(one.status, 409);
+  assert.equal(two.bytes, PCM.length);
+  assert.ok(two.firstMs < 700, `the second copy's first byte after ${two.firstMs} ms (its own 500)`);
+});
+
+test('(c) the first copy already streams its body: aborted too, the second starts at once', async () => {
+  fresh({ slow: 50, body: 2_000 });
+  const id = `${ID}2`;
+  const one = ask('streaming', { id });
+  await until(() => one.bytes > 0);
+  const two = ask('streaming', { id, attempt: 2 });
+  await until(() => two.bytes > 0);
+  assert.ok(two.firstMs < 300, `${two.firstMs} ms`);
+  assert.equal(gens[0].end, 'aborted');
+  await Promise.all([one.end, two.end]);
+  assert.equal(gens[1].end, 'done');
+});
+
+test('(c) a copy of a queued speech takes its place: the one ahead is not reset, the one behind stays behind', async () => {
+  fresh({ slow: 200 });
+  const id = `${ID}3`;
+  const x = ask('ahead');
+  await ms(20);
+  const one = ask('mine', { id });
+  await ms(20);
+  const y = ask('behind');
+  await ms(20);
+  const two = ask('mine', { id, attempt: 2 });
+  await Promise.all([x.end, one.end, y.end, two.end]);
+  await until(() => gens.every((g) => g.end));
+  assert.deepEqual(ends(), [['ahead', 'done'], ['mine', 'done'], ['behind', 'done']]);
+  assert.equal(one.status, 409);
+});
+
+test('(c) the first copy arrives late (it sat in a stalled channel): it does not take the speech back', async () => {
+  fresh({ slow: 200 });
+  const id = `${ID}4`;
+  const two = ask('late', { id, attempt: 2 });
+  await ms(50);
+  const one = ask('late', { id });
+  await Promise.all([one.end, two.end]);
+  const again = ask('late', { id }); // and not after the end either
+  await again.end;
+  assert.equal(one.status, 409);
+  assert.equal(again.status, 409);
+  assert.deepEqual(ends(), [['late', 'done']]);
+  assert.equal(two.bytes, PCM.length);
+});
+
+test('(c) different ids, and no id at all, still queue: one after the other, none reset', async () => {
+  fresh({ slow: 150 });
+  const all = [ask('A', { id: `${ID}5` }), ask('B', { id: `${ID}6`, attempt: 2 }), ask('C'), ask('C')];
+  await Promise.all(all.map((a) => a.end));
+  await until(() => gens.every((g) => g.end));
+  assert.deepEqual(ends(), [['A', 'done'], ['B', 'done'], ['C', 'done'], ['C', 'done']]);
+});
+
+test('(d) stop: a running copy frees the slot at once; a queued one lets nobody past the one ahead', async () => {
+  fresh({ slow: 400 });
+  const a = ask('A', { id: `${ID}7` });
+  await ms(50);
+  const b = ask('B', { id: `${ID}8` });
+  await ms(20);
+  const c = ask('C');
+  await ms(20);
+  b.ac.abort(); // queued: its place goes to C only when A is through
+  await a.end;
+  await ms(20);
+  c.ac.abort(); // running: the next one starts at once
+  const d = ask('D');
+  await d.end;
+  await until(() => gens.every((g) => g.end));
+  assert.deepEqual(ends(), [['A', 'done'], ['C', 'aborted'], ['D', 'done']]);
+  assert.ok(d.firstMs < 600, `${d.firstMs} ms`);
+});
+
+test('(d) given up by id (DELETE; the hang-up itself is not heard): running, queued, and still on its way', async () => {
+  const drop = (id) => DELETE(new Request('http://x/api/tts/stream', { method: 'DELETE', headers: { 'x-bifrost-idem': id } }));
+  fresh({ slow: 400 });
+  const a = ask('A', { id: `${ID}a` });
+  await ms(30);
+  const b = ask('B', { id: `${ID}b` });
+  await ms(30);
+  const c = ask('C', { id: `${ID}c` });
+  await ms(30);
+  assert.equal((await drop(`${ID}b`)).status, 204); // queued
+  const t0 = Date.now();
+  await drop(`${ID}a`); // running
+  await c.end;
+  assert.ok(Date.now() - t0 < 600, 'C starts at once');
+  await Promise.all([a.end, b.end]);
+  await drop(`${ID}d`); // its copy is still stuck in a channel
+  const d = ask('D', { id: `${ID}d`, attempt: 2 });
+  await d.end;
+  await until(() => gens.every((g) => g.end));
+  assert.deepEqual(ends(), [['A', 'aborted'], ['C', 'done']]);
+  assert.deepEqual([a.status, b.status, d.status], [409, 409, 409]);
+  await drop(`${ID}c`); // done already: nothing to do
+  assert.equal((await drop('')).status, 400);
+});
+
 test.after(() => {
+  up.closeAllConnections();
   up.close();
   console.log = log;
   process.chdir(cwd);
