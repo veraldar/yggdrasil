@@ -167,6 +167,24 @@ async fn r1225_9_the_title_in_a_quote_settles_no_question() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
+// ── R1225-10: an answer by number in any order, and one that ends "…, no?" ───────────────────────
+
+#[tokio::test]
+async fn r1225_10_an_answer_by_number_out_of_order_settles_its_items() {
+    let (st, asked) = duplex_world("w1225-10");
+    let door = st.sessions.lock().unwrap()["main"].messages.clone();
+    // red before the fix: "…simulate it no?" read as a question (no answer at all), and "2 … 1" was no list
+    assert!(owner_answers(&door, O8784), "a statement that ends in a tag question answers");
+    let whole = "The owner's own words: \"not too much sound noise will quickly be anoying bit can try 2, I guess 1. is possible. need to have agents <-> user (as an agent) simulate it no?\"";
+    assert!(settles_question(&door, whole, asked, Q8780, "Voice full-duplex lead", "kid"), "items 2 and 1 of MAIN's 13:38 list are this card's questions");
+    // with the URL the app put first, as MAIN quoted it whole
+    assert!(settles_question(&door, &format!("\"{O8784}\""), asked, Q8780, "Voice full-duplex lead", "kid"));
+    // the other arm: numbers that name items of a list about something else settle nothing
+    let face = "Do you want a separate storyboard for \"the face listens to you\", now that duplex is live? I suggest yes.";
+    assert!(!settles_question(&door, whole, asked, face, "Voice full-duplex lead", "kid"));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
 // ── R1225-13: his / their / your yes is a grant too ──────────────────────────────────────────────
 
 #[tokio::test]

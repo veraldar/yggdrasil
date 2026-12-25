@@ -762,7 +762,8 @@ fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, qu
     let Some(m) = door_messages.get(at) else { return false };
     let text = message_text(m);
     let o = plain_words(&text);
-    let quoted = plain_words(span);
+    // R1225-10: the link and the msg_ id the app puts in front of his words are not his answer's head
+    let quoted = plain_words(&strip_links(span));
     if quoted.contains(target) {
         return true;
     }
@@ -783,6 +784,12 @@ fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, qu
         if (1..=items.len()).any(|n| item_is_about(door_messages, at, n, question, title, target)) {
             return true;
         }
+    }
+    // R1225-10 (12-24 13:51 #8784 "…can try 2, I guess 1. is possible…" to MAIN's 13:38 list, 1 early-start speech, 2
+    // three sounds): an item named by its number, in any order, anywhere in the quote
+    let named: HashSet<usize> = quoted.split_whitespace().filter_map(|w| w.parse::<usize>().ok()).filter(|n| (1..=20).contains(n)).collect();
+    if named.into_iter().any(|n| item_is_about(door_messages, at, n, question, title, target)) {
+        return true;
     }
     // (d) an answer's head ("yes", "no", "ok", "not yet", "blue" to "Which colour?"), and nothing else, or a word
     // of the question after it ("ok re-pin it, keep the old file"; "not yet, first show me mochi …")
@@ -821,7 +828,8 @@ const TIE_STOP: &[&str] = &[
 
 /// Was item `n` of the numbered list MAIN put to the owner (the nearest message of MAIN's before his
 /// answer at `owner_at` that has an item `n`) about `question` / the session `title` / `target`?
-/// Two significant words in common (or the session's id, or its whole title) tie it.
+/// Two significant words in common with the question (or the session's id, or its whole title) tie it — R1225-10:
+/// not the title's words, which MAIN's items about a lead all carry ("The lead suggests yes", "lowers its voice").
 fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &str, title: &str, target: &str) -> bool {
     let item = door_messages[..owner_at.min(door_messages.len())]
         .iter()
@@ -839,8 +847,7 @@ fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &
     let sig = |t: &str| -> HashSet<String> {
         plain_words(t).split_whitespace().filter(|w| w.chars().count() >= 4 && !TIE_STOP.contains(w)).map(String::from).collect()
     };
-    let mine: HashSet<String> = sig(question).union(&sig(title)).cloned().collect();
-    sig(&item).intersection(&mine).count() >= 2
+    sig(&item).intersection(&sig(question)).count() >= 2
 }
 
 /// Phrases that say the owner ANSWERED (a subset of `credits_owner`'s: not "per the owner", which names a rule).
@@ -1593,7 +1600,8 @@ fn is_owner_question(t: &str) -> bool {
 }
 
 /// A statement that ends in a short tag question ("…antropic working is it?", "…it is good, isn't it?"):
-/// an auxiliary and a pronoun last, after a statement (the message does not open as a question).
+/// an auxiliary and a pronoun last, after a statement (the message does not open as a question). R1225-10 (12-24
+/// #8784 "…need to have agents <-> user (as an agent) simulate it no?"): or one tag word last — no, right, ok, yes.
 fn ends_in_tag_question(t: &str) -> bool {
     const AUX: &[&str] = &[
         "is", "isnt", "are", "arent", "was", "wasnt", "were", "werent", "do", "dont", "does", "doesnt", "did", "didnt", "can", "cant", "will", "wont", "would", "wouldnt", "should", "shouldnt", "has", "hasnt", "have", "havent",
@@ -1608,7 +1616,16 @@ fn ends_in_tag_question(t: &str) -> bool {
     let opens_as_question = w.iter().find(|x| !x.starts_with("http") && !x.starts_with("msg_")).is_some_and(|x| OPENERS.contains(&x.as_str()) || AUX.contains(&x.as_str()));
     // "…, what is it?" asks (a wh-word right before the pair); "…working is it?" tags
     let wh_before = OPENERS.contains(&w[n - 3].as_str());
-    AUX.contains(&w[n - 2].as_str()) && PRON.contains(&w[n - 1].as_str()) && !opens_as_question && !wh_before
+    // "…, ok?" / "…, yes?" ask for a go ("yes can you go ahead and ship it tonight, ok?" stays a question), and so
+    // does a request inside ("can you", "will you" …)
+    let asks_you = w.windows(2).any(|p| matches!(p[0].as_str(), "can" | "could" | "will" | "would" | "do" | "should" | "shall") && matches!(p[1].as_str(), "you" | "we" | "i"));
+    let tag_word = matches!(w[n - 1].as_str(), "no" | "right" | "correct" | "true" | "eh" | "huh") && !asks_you;
+    (tag_word || (AUX.contains(&w[n - 2].as_str()) && PRON.contains(&w[n - 1].as_str()))) && !opens_as_question && !wh_before
+}
+
+/// `t` without links (`https://…`) and message ids (`msg_…`): the app's, not his words.
+pub(crate) fn strip_links(t: &str) -> String {
+    t.split_whitespace().filter(|w| !w.contains("://") && !w.starts_with("www.") && !w.trim_start_matches(['(', '[']).starts_with("msg_")).collect::<Vec<_>>().join(" ")
 }
 
 /// The `msg_…` id (8+ hex digits) an owner message cites — the app puts the id of the message he replies
