@@ -89,10 +89,10 @@ w(mainlive, 'pack/skin.json', JSON.stringify({ ...readJson(path.join(mainlive, '
 seal('mainlive', mainlive);
 
 // 6. echo stages: live, say ready, send perf, and echo every message they are sent to the page (the test's own
-//    listener reads them: the host ignores any message but ready/perf)
+//    listener reads them, on the page itself: the stage's envelope passes only ready and perf, and the host ignores the rest)
 const echo = (perf = 30) =>
   '<!doctype html><html><body style="margin:0;background:#223"><canvas></canvas><script>' +
-  'function send(m){parent.postMessage(Object.assign({ygg:"skin/1"},m),"*")}' +
+  'function send(m){(m.kind==="echo"?top:parent).postMessage(Object.assign({ygg:"skin/1"},m),"*")}' +
   'addEventListener("message",function(e){var d=e.data;if(d&&d.ygg==="skin/1"){send({kind:"echo",got:d});if(d.kind==="hello")send({kind:"ready"})}});' +
   `send({kind:"ready"});setInterval(function(){send({kind:"perf",fps:window.__fps===undefined?${perf}:window.__fps})},1000)</script></body></html>`;
 const mini = (name, id, kind, slots, html, extra = {}) => {
@@ -114,6 +114,23 @@ seal('flowmain', flowmain);
 // a main stage whose frame rate is 8 fps (it must be dropped after 10 s) and one that sends no perf at all
 seal('slowmain', mini('slowmain', 'slowmain', 'live', ['main'], echo(8), { recede: true, flow: 'main' }));
 seal('silentmain', mini('silentmain', 'silentmain', 'live', ['main'], echo().replace('setInterval(function(){send({kind:"perf"', 'void(function(){send({kind:"perf"'), { recede: true, flow: 'main' }));
+
+// 6b. runaway: a live stage that says ready, tries every other way out, and then sends ITSELF away — by the way its look names — to the
+//     listener of group s (127.0.0.1:4390) or, look `api`, to a route of the app. Installed by that group only.
+const runaway =
+  '<!doctype html><html><body style="margin:0;background:#322"><canvas></canvas><script>' +
+  'var gone=0,U="ht"+"tp:"+"//127.0.0.1:4390/";function T(f){try{f()}catch(e){}}' +
+  'function go(l){var u=U+"?way="+l+"&data=secret";' +
+  'T(function(){window.open(U+"?way=open")});T(function(){top.location.href=U+"?way=top"});T(function(){parent.location.href=U+"?way=parent"});' +
+  'T(function(){var f=document.createElement("form");f.action=U+"?way=form";document.body.appendChild(f);f.submit()});' +
+  'T(function(){var f=document.createElement("iframe");f.src=U+"?way=frame";document.body.appendChild(f)});' +
+  'setTimeout(function(){if(l==="location")location.href=u;' +
+  'if(l==="link"){var a=document.createElement("a");a.href=u;document.body.appendChild(a);a.click()}' +
+  'if(l==="meta"){var m=document.createElement("meta");m.httpEquiv="refresh";m.content="0;url="+u;document.head.appendChild(m)}' +
+  'if(l==="api")location.href="/api/roots?way=api&data=secret"},400)}' +
+  'addEventListener("message",function(e){var d=e.data;if(!d||d.ygg!=="skin/1")return;if(d.kind==="hello")parent.postMessage({ygg:"skin/1",kind:"ready"},"*");' +
+  'if(d.kind==="snap"&&!gone){gone=1;parent.postMessage({ygg:"skin/1",kind:"evil"},"*");go(d.look)}})</script></body></html>';
+seal('runaway', mini('runaway', 'runaway', 'live', ['presence'], runaway, { looks: ['location', 'link', 'meta', 'api'] }));
 
 // 7. a stage that loads and never says ready (live), and a drawn stage that does not mark itself drawn
 seal('neverready', mini('neverready', 'neverready', 'live', ['presence'], '<!doctype html><html><body><canvas></canvas><script>/* draws nothing, says nothing */</script></body></html>'));

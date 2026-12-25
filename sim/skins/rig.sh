@@ -148,7 +148,7 @@ port = os.environ['RIG_PORT']
 lib = os.path.join(rig, 'data', 'skins')
 for p in json.load(open(os.path.join(packs, 'index.json'))):
     d = os.path.join(packs, p['name'])
-    if p['name'] == 'extra':
+    if p['name'] in ('extra', 'runaway'):  # runaway: group s installs it for itself
         continue
     if p['name'] == 'nokind':
         shutil.copytree(os.path.join(d, 'pack'), os.path.join(lib, p['sha']), dirs_exist_ok=True)

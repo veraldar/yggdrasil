@@ -6,6 +6,7 @@
 //   d  theme + words + voice applied while a look is worn, gone when the skin is cleared
 //   e  the look page: install, looks + themes as chips, a pasted line, "none"
 //   q  the registry: a fresh library, the two skins offered by name, a tap installs, a tap wears; GitHub out of reach (E2E_REG_RED)
+//   s  a live stage that navigates itself reaches nothing; the control in the same run is the direct frame of before the envelope
 //   f  the main slot: a full-page live stage under the UI, scrim, bottom-anchored chat, recede (and the tap that brings the UI back), drops
 //   g  the home slot: MAIN's figure in the roots bar, the header figure when the keyboard is open
 //   y  H7: the header app-wide, flag off (no skin chosen · ?skin=off · key oz-skin=off): per page pixels equal the branch point outside the header's own box; its keys; ⋮; reach of every old key
@@ -228,6 +229,16 @@ async function dismissAll(page) {
     await page.waitForTimeout(300);
   }
 }
+/** a live stage's seal: the frame in the envelope runs scripts with no origin, and the envelope's policy names that one file */
+const sealOf = (page, sel) =>
+  page.evaluate((s) => {
+    const d = document.querySelector(`${s} iframe`)?.contentDocument;
+    const f = d?.querySelector('iframe');
+    const src = f?.src ?? '';
+    const policy = (d?.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? '').split('; ').find((x) => x.startsWith('frame-src')) ?? '';
+    const sandbox = f?.getAttribute('sandbox') ?? null;
+    return { ok: sandbox === 'allow-scripts' && /\/api\/skin\/[0-9a-f]{64}\/stage\/[a-z]+\.live\.html$/.test(src) && policy === `frame-src ${src}`, sandbox, policy: policy.replace(/[0-9a-f]{56}\//, '…/') };
+  }, sel);
 const send = async (page, text) => {
   await page.locator('textarea').last().fill(text);
   await page.getByRole('button', { name: 'send', exact: true }).click();
@@ -304,7 +315,7 @@ async function story(b, pack, look, { drawn, channels = null }) {
   const box = await stage.boundingBox().catch(() => null);
   check(`b:${tag}`, 'presence slot: 172 px high at 360 px width, above the transcript', box && Math.round(box.height) === 172 && Math.round(box.width) >= 300, JSON.stringify(box));
   check(`b:${tag}`, 'frame kind: ' + (drawn ? 'sandbox="allow-same-origin"' : 'sandbox="allow-scripts"'),
-    (await page.getAttribute(`${stageSel} iframe`, 'sandbox')) === (drawn ? 'allow-same-origin' : 'allow-scripts'));
+    drawn ? (await page.getAttribute(`${stageSel} iframe`, 'sandbox')) === 'allow-same-origin' : (await sealOf(page, stageSel)).ok);
   await dismissAll(page);
   await expectPose('idle', 'idle');
   if (drawn) {
@@ -888,7 +899,7 @@ async function groupF(b) {
   check('f', 'the main stage shows (ready) on MAIN\'s page', ready);
   const r = await rect(page, mainSel);
   check('f', 'main slot: fixed, full width, 100lvh high (360 × 640), at the top of the screen', r && Math.round(r.x) === 0 && Math.round(r.y) === 0 && Math.round(r.w) === 360 && Math.round(r.h) === 640, JSON.stringify(r));
-  check('f', 'the frame is sealed (sandbox allow-scripts) and has no pointer events', (await page.getAttribute(`${mainSel} iframe`, 'sandbox')) === 'allow-scripts' && (await page.evaluate((s) => getComputedStyle(document.querySelector(s)).pointerEvents, mainSel)) === 'none');
+  check('f', 'the frame is sealed (sandbox allow-scripts, framed for its own file only) and has no pointer events', (await sealOf(page, mainSel)).ok && (await page.evaluate((s) => getComputedStyle(document.querySelector(s)).pointerEvents, mainSel)) === 'none');
   await dismissAll(page);
   const hello = await page.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
   check('f', 'hello says slot "main", the frame size and the motion', hello && hello.slot === 'main' && hello.w === 360 && hello.h === 640 && hello.motion === 'full', JSON.stringify(hello));
@@ -1587,7 +1598,7 @@ async function groupL(b) {
   await p2.locator('[data-testid="root-row"][data-root="lab"]').click();
   const on2 = await urlIs(p2, /^\/session\//);
   const ready2 = await p2.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }).then(() => true, () => false);
-  check('l', 'a tap on the lab root opens ITS MAIN with the real Vanta ready and sealed', on2 && !/^\/session\/main(\/|$)/.test(pathOf(p2)) && ready2 && (await p2.getAttribute('[data-testid="skin-main"] iframe', 'sandbox')) === 'allow-scripts', `${pathOf(p2)} ready ${ready2}`);
+  check('l', 'a tap on the lab root opens ITS MAIN with the real Vanta ready and sealed', on2 && !/^\/session\/main(\/|$)/.test(pathOf(p2)) && ready2 && (await sealOf(p2, '[data-testid="skin-main"]')).ok, `${pathOf(p2)} ready ${ready2}`);
   await dismissAll(p2);
   await p2.waitForTimeout(1500);
   check('l', 'her theme is on that MAIN page and its sessions key leads to the lab root\'s own list', (await htmlVar(p2, '--oz-bg')) !== '' && (await p2.getByTestId('sessions-key-header').getAttribute('href')) === '/roots/lab', `${await htmlVar(p2, '--oz-bg')} ${await p2.getByTestId('sessions-key-header').getAttribute('href')}`);
@@ -1857,8 +1868,8 @@ async function groupR(b) {
     const theme = await p2.evaluate(() => ({ bg: document.documentElement.style.getPropertyValue('--oz-bg'), scheme: document.documentElement.style.colorScheme }));
     check('r', 'Vanta (real): her theme is on MAIN\'s page', theme.bg !== '', JSON.stringify(theme));
     check('r', 'Vanta (real) on MAIN: the page wears the edge set (data-ui="edge")', (await p2.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'edge');
-    const fr = await p2.locator('[data-testid="skin-main"] iframe').first().getAttribute('sandbox');
-    check('r', 'Vanta (real): the frame is sealed (sandbox allow-scripts only, no same-origin)', fr === 'allow-scripts', fr);
+    const fr = await sealOf(p2, '[data-testid="skin-main"]');
+    check('r', 'Vanta (real): the frame is sealed (sandbox allow-scripts only, no same-origin, framed for its own file only)', fr.ok, JSON.stringify(fr));
     // does the host keep her? (headless Chromium renders in software: the 15 fps rule may drop her — measured, reported)
     await p2.waitForTimeout(14000);
     const kept = (await p2.locator('[data-testid="skin-main"]').count()) === 1;
@@ -4174,7 +4185,7 @@ async function groupQ(b) {
     await picks.first().waitFor({ timeout: 20000 }).catch(() => {});
     await page.waitForTimeout(300);
     const top1 = await top();
-    const words = await picks.allInnerTexts();
+    const words = (await picks.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
     check('q', 'a fresh library: the two skins are offered by name and kind, not by id', words.join(' | ') === `install ${mochi.name} · drawn | install ${vanta.name} · live`, words.join(' | '));
     check('q', 'the line that pins a branch is left out, and so is the built-in', !(await picks.evaluateAll((els) => els.map((e) => e.dataset.skin))).some((x) => x === 'broken' || x === 'yggdrasil'));
     check('q', 'the page is up before the list (it says it is reading), and nothing below moves when the picks come', /reading/.test(saysWait) && top0 === top1, JSON.stringify({ saysWait, top0, top1 }));
@@ -4242,12 +4253,69 @@ async function groupQ(b) {
   }
 }
 
+// ───────────────────────── s · a live stage goes nowhere ─────────────────────────
+// `runaway` says ready and then sends its own frame away: location, a link, meta refresh → a listener on 127.0.0.1:4390; `api` → a route of
+// the app. Each way runs twice: as the app frames it (0 requests may come), and in the direct frame of before the envelope — the control,
+// in the same page, with the envelope swapped for the bare stage: its request MUST come, or the check proves nothing.
+async function groupS(b) {
+  const http = require('http');
+  const tok = fs.readFileSync(path.join(RIG, 'door-token'), 'utf8').trim();
+  const hits = [];
+  const srv = http.createServer((q, r) => { hits.push(new URL(q.url, 'http://x').searchParams.get('way')); r.end('<html>gone'); });
+  let conns = 0;
+  srv.on('connection', () => conns++);
+  await new Promise((ok, no) => srv.once('error', no).listen(4390, '127.0.0.1', ok));
+  const bare = () => {
+    const set = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (k, v) {
+      if (this.tagName === 'IFRAME' && /^srcdoc$/i.test(k)) return set.call(this, 'src', /<iframe [^>]*src="([^"]+)"/.exec(v)[1]);
+      if (this.tagName === 'IFRAME' && k === 'sandbox' && /allow-scripts/.test(v)) return set.call(this, k, 'allow-scripts');
+      return set.call(this, k, v);
+    };
+  };
+  const heard = () => { window.__heard = []; window.addEventListener('message', (e) => { if (e.data?.ygg === 'skin/1') window.__heard.push(e.data.kind); }); };
+  try {
+    const ins = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': tok }, body: JSON.stringify({ dir: path.join(PACKS, 'runaway') }) });
+    check('s', 'the runaway pack is installed (it passes the static checks: nothing in its text gives it away)', ins.status === 200, ins.status);
+    const run = async (way, direct) => {
+      await setSkin('runaway', way);
+      const c = await phone(b);
+      const api = [];
+      c.on('request', (r) => { if (/way=api/.test(r.url())) api.push(r.url()); });
+      if (direct) await c.addInitScript(bare);
+      await c.addInitScript(heard);
+      const p = await c.newPage();
+      hits.length = 0;
+      conns = 0;
+      await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      const ready = await p.waitForSelector('[data-testid="skin-stage"][data-state="ready"]', { timeout: 30000 }).then(() => true, () => false);
+      const seal = ready ? await sealOf(p, '[data-testid="skin-stage"]').catch(() => ({ ok: false })) : { ok: false };
+      await p.waitForTimeout(4000);
+      const out = { ready, seal: seal.ok, hits: [...hits], api: api.length, conns, left: await p.locator('[data-testid="skin-stage"]').count(), heard: [...new Set(await p.evaluate(() => window.__heard))].sort().join(), here: new URL(p.url()).pathname, pages: c.pages().length, chat: await p.locator('textarea').count() };
+      await c.close();
+      return out;
+    };
+    for (const way of ['location', 'link', 'meta', 'api']) {
+      const sealed = await run(way, false);
+      const direct = await run(way, true);
+      const n = (o) => (way === 'api' ? o.api : o.hits.length);
+      check('s', `${way}: a stage that sends itself away reaches nothing (0 requests), and the direct frame does (the control)`, sealed.ready && sealed.seal && n(sealed) === 0 && sealed.hits.length === 0 && sealed.conns === 0 && direct.ready && !direct.seal && n(direct) >= 1, `sealed ${n(sealed)} (${sealed.conns} connections) · direct ${n(direct)} ${JSON.stringify(direct.hits)}`);
+      check('s', `${way}: the page stays where it is with today's look (the stage that left is taken down), no window opens`, sealed.left === 0 && sealed.here === '/session/main' && sealed.pages === 1 && sealed.chat >= 1, JSON.stringify(sealed));
+      check('s', `${way}: the envelope passes only the contract's words (ready, perf) to the page`, /^(perf,)?ready$/.test(sealed.heard) && /evil/.test(direct.heard), `sealed ${sealed.heard} · direct ${direct.heard}`);
+    }
+  } finally {
+    await new Promise((r) => (srv.closeAllConnections?.(), srv.close(r)));
+    await setSkin(null);
+    fs.rmSync(path.join(RIG, 'data/skins', packs.runaway.sha), { recursive: true, force: true });
+  }
+}
+
 (async () => {
   const ARGS = ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
   const b = await chromium.launch({ args: ARGS });
   let live = null; // the GPU browser of groups i and r
-  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW, q: groupQ };
-  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 'w', 't', 'k', 'l', 'm', 'n', 'q', 'i'] : WHAT.split('');
+  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW, q: groupQ, s: groupS };
+  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 'w', 't', 'k', 'l', 'm', 'n', 'q', 's', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     const isLive = LIVE_GROUPS.includes(g);

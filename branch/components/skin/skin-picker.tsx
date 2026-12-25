@@ -374,7 +374,9 @@ export function SkinPicker({
             reason: d.reason || '',
           })
         )
-        .catch(() => setRegistry({ available: true, lines: [], reason: 'the skin list did not load' }));
+        .catch(() =>
+          setRegistry({ available: true, lines: [], reason: 'the skin list did not load' })
+        );
   }, [isHome, loadSkins, loadCurrent]);
 
   /** one tap on a card of a pack skin: wear that skin in that theme (null = as the phone) on this root; only that skin's entry changes */
@@ -573,7 +575,13 @@ export function SkinPicker({
               {/* a line of its own height from the first paint: the list arrives later (the brain asks GitHub), and nothing below may move */}
               <div
                 data-testid="skin-picks"
-                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minHeight: 44 }}
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: 6,
+                  minHeight: 44,
+                }}
               >
                 {skins && picks.length > 0 ? (
                   picks.map((l) => (
@@ -607,7 +615,9 @@ export function SkinPicker({
                 </p>
               )}
               <details data-testid="skin-other">
-                <summary className="cursor-pointer text-[11px] text-[var(--oz-dim)]">other skin…</summary>
+                <summary className="cursor-pointer text-[11px] text-[var(--oz-dim)]">
+                  other skin…
+                </summary>
                 <textarea
                   value={line}
                   onChange={(e) => setLine(e.target.value)}

@@ -8,14 +8,16 @@
  *  stage in a frame the app does not trust and keep it fed:
  *    drawn → <iframe sandbox="allow-same-origin">, no script (CSP from app/api/skin/[sha]/[...path]); the app
  *            writes the §4.1 attributes on its <html>, --v/--m every frame, and §4.4 text.
- *    live  → <iframe sandbox="allow-scripts">, the sealed frame; fed by postMessage: §4.2 messages only, never
+ *    live  → <iframe sandbox="allow-scripts">, the sealed frame, inside an envelope of ours (lib/skin/envelope.ts: its
+ *            CSP lets that frame load this one file and go nowhere else); fed by postMessage: §4.2 messages only, never
  *            text. It says {kind:'ready'} when it draws and {kind:'perf', fps} once a second.
  *  Not loaded in 15 s, not drawn 3 s after load, under 15 fps for 10 s (a `main` stage that sends no perf for 10 s
  *  too), or any error → that place shows today's UI (the theme stays). pointer-events:none: taps stay the app's. */
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { SessionsIcon } from '@/components/app/header-parts';
 import { diagEvent } from '@/lib/diag';
 import { type RootCaps } from '@/lib/skin/choice';
+import { STAGE_FRAME_ID, stageEnvelope } from '@/lib/skin/envelope';
 import { errorSignal } from '@/lib/skin/error-signal';
 import {
   type Slot,
@@ -342,6 +344,14 @@ function SkinFrame({
   const kind = worn.manifest.kind;
   const file = stagePath(kind, FILE_SLOT(slot) as 'presence' | 'home' | 'main');
   const src = `/api/skin/${worn.sha}/${file}`;
+  // a live stage stands in its envelope: `frame` is then the envelope's window, which relays the ygg-skin/1 messages both ways
+  const envelope = useMemo(
+    () =>
+      kind === 'live' && typeof location !== 'undefined'
+        ? stageEnvelope(location.origin, src)
+        : undefined,
+    [kind, src]
+  );
   const motion = useMotion();
   const motionRef = useRef(motion);
   motionRef.current = motion;
@@ -367,6 +377,14 @@ function SkinFrame({
   snapRef.current = snap;
   const name = worn.manifest.name || worn.id;
 
+  /** the envelope takes the colour scheme the frame has here: with another one the browser would paint it an opaque ground */
+  const dress = () => {
+    const f = frame.current;
+    const root = f?.contentDocument?.documentElement;
+    const scheme = f ? getComputedStyle(f).colorScheme : '';
+    if (root && scheme && root.style.colorScheme !== scheme) root.style.colorScheme = scheme;
+  };
+
   const hello = () => {
     const w = wrap.current?.getBoundingClientRect();
     frame.current?.contentWindow?.postMessage(
@@ -390,8 +408,10 @@ function SkinFrame({
       if (kind !== 'live' || e.source !== frame.current?.contentWindow) return;
       const d = e.data;
       if (!d || d.ygg !== 'skin/1') return;
-      if (d.kind === 'ready') gate.ready();
-      else if (d.kind === 'perf' && typeof d.fps === 'number') {
+      if (d.kind === 'ready') {
+        dress();
+        gate.ready();
+      } else if (d.kind === 'perf' && typeof d.fps === 'number') {
         lastPerf = Date.now();
         if (coveredRef.current) {
           lowSince = null;
@@ -404,6 +424,10 @@ function SkinFrame({
       }
     };
     window.addEventListener('message', onMsg);
+    const themed = kind === 'live' ? new MutationObserver(dress) : null;
+    themed?.observe(document.documentElement, {
+      attributeFilter: ['style', 'class', 'data-theme'],
+    });
     // a `main` stage that sends no perf for 10 s is dropped too (spec §4.5)
     const watch =
       kind === 'live' && slot === 'main'
@@ -416,6 +440,7 @@ function SkinFrame({
     return () => {
       gate.stop();
       if (watch) clearInterval(watch);
+      themed?.disconnect();
       window.removeEventListener('message', onMsg);
     };
   }, [src]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -434,6 +459,11 @@ function SkinFrame({
     );
     if (kind === 'live') {
       gate.within(READY_MS, `not ready ${READY_MS} ms after load`);
+      dress();
+      // the stage's frame loads once: a second load is a stage that went somewhere else (the envelope let it reach nothing)
+      f.contentDocument
+        ?.getElementById(STAGE_FRAME_ID)
+        ?.addEventListener('load', () => gate.fail('the stage left its page'));
       hello();
       return;
     }
@@ -598,8 +628,9 @@ function SkinFrame({
       <iframe
         ref={frame}
         title={`${name} skin`}
-        src={src}
-        sandbox={kind === 'live' ? 'allow-scripts' : 'allow-same-origin'}
+        src={kind === 'live' ? undefined : src}
+        srcDoc={envelope}
+        sandbox={kind === 'live' ? 'allow-scripts allow-same-origin' : 'allow-same-origin'}
         onLoad={onLoad}
         onError={() => gate.fail('frame error')}
         tabIndex={-1}
