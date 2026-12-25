@@ -4324,6 +4324,29 @@ async function groupZ(b) {
     chk(`${S.set}: a long press on a key enters edit mode (header and bar marked, ✓ shown, ⋮ gone)`, (await editing(p)) === 1 && (await p.getByTestId('hedit-done').count()) === 1 && (await p.getByTestId('more-key').count()) === 0 && (await p.locator('nav[aria-label="session keys"][data-hedit]').count()) === 1, `editing ${await editing(p)}`);
     if (!(await editing(p))) { await c.close(); continue; }
     await p.screenshot({ path: path.join(OUT, `z-${S.set}-edit.png`) }); // to be looked at beside the frames YE1–YE4
+    {
+      // the look, as frame YE1 draws it (wireframes E_CSS): tilted keys, a light × badge, a filled ✓, no rule between the rows, the page under them dimmed
+      const look = await p.evaluate(() => {
+        const col = (v) => { const e = document.createElement('i'); e.style.color = v; document.querySelector('header.oz-head2').appendChild(e); const c = getComputedStyle(e).color; e.remove(); return c; };
+        const tilt = (scope) => [...document.querySelectorAll(`${scope} .oz-hkw > .oz-k`)].map((k) => { const m = getComputedStyle(k).transform; return m === 'none' ? 0 : Math.round(Math.asin(parseFloat(m.split(',')[1])) * 180 / Math.PI); });
+        const seen = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity); return Math.round(o * 100) / 100; };
+        const x = getComputedStyle(document.querySelector('.oz-hx'));
+        const done = getComputedStyle(document.querySelector('[data-testid="hedit-done"]'));
+        return {
+          tilt: tilt('header.oz-head2').concat(tilt('nav[aria-label="session keys"]')),
+          badge: x.backgroundColor === col('var(--oz-text)') && x.color === col('var(--oz-bg)'),
+          done: done.backgroundColor === col('var(--oz-success)'),
+          rule: getComputedStyle(document.querySelector('header.oz-head2')).boxShadow,
+          below: seen(document.querySelector('textarea')),
+          keys: seen(document.querySelector('header.oz-head2 .oz-k')),
+        };
+      });
+      chk(`${S.set}: YE1 — the keys tilt (±4°), the × is a light badge, ✓ is filled, no rule between the rows, the page under them is dimmed`, look.tilt.length === 6 && look.tilt.every((d) => Math.abs(d) === 4) && new Set(look.tilt).size === 2 && look.badge && look.done && look.rule === 'none' && look.below === 0.45 && look.keys === 1, JSON.stringify(look));
+      if (S.set === 'edge') {
+        const bar = await p.evaluate(() => { const n = document.querySelector('nav[aria-label="session keys"]'); const w = [...n.children].map((c) => c.getBoundingClientRect()); return { display: getComputedStyle(n).display, w: w.map((r) => Math.round(r.width)), lines: new Set(w.map((r) => Math.round(r.top + r.height / 2))).size, span: Math.round(Math.max(...w.map((r) => r.right)) - Math.min(...w.map((r) => r.left))), room: Math.round(n.clientWidth) }; });
+        chk(`edge: YE1 — row 2 keeps its grid in edit mode (keys and "+" share the width, one line)`, bar.display === 'grid' && bar.lines === 1 && Math.max(...bar.w) - Math.min(...bar.w) <= 2 && bar.span >= bar.room - 40, JSON.stringify(bar));
+      }
+    }
     const hx = await p.locator('.oz-hx').count();
     chk(`${S.set}: an × badge on each of the 6 keys; row 1 starts full, so only row 2 offers a "+" (C4)`, hx === 6 && (await p.getByTestId('hplus-1').count()) === 0 && (await p.getByTestId('hplus-2').count()) === 1, `× ${hx}`);
     chk(`${S.set}: keys do not navigate in edit mode, and the long press itself did not follow the key's link`, await (async () => { await p.getByTestId('artifacts-key').click({ force: true }).catch(() => {}); await p.getByTestId('roots-key').click({ force: true }).catch(() => {}); await p.waitForTimeout(500); return /\/session\/main$/.test(new URL(p.url()).pathname) && (await editing(p)) === 1; })(), new URL(p.url()).pathname);
@@ -4331,8 +4354,7 @@ async function groupZ(b) {
       const r = (e) => { const b = e.getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; };
       const h = document.querySelector('header.oz-head2');
       const x = document.querySelector('.oz-hx');
-      const k = x.parentElement.querySelector('.oz-k');
-      const kb = k.getBoundingClientRect(); const xb = x.getBoundingClientRect();
+      const kb = x.parentElement.getBoundingClientRect(); /* the key's untilted box: the key inside tilts */ const xb = x.getBoundingClientRect();
       return { header: r(h), x: [Math.round(xb.left - kb.left), Math.round(xb.top - kb.top), Math.round(xb.width), Math.round(xb.height)], bar: r(document.querySelector('nav[aria-label="session keys"]')) };
     });
     chk(`${S.set}: × badge is 15×15 at the key's top-left (−6, −6) (wireframe YE1–YE4)`, geo.x[2] === 15 && geo.x[3] === 15 && geo.x[0] === -6 && geo.x[1] === -6, JSON.stringify(geo));
@@ -4363,16 +4385,32 @@ async function groupZ(b) {
       await p.mouse.move(x0, y0);
       await p.mouse.down();
       const off = [];
+      const slots = [];
+      const others = () => p.evaluate(() => [...document.querySelectorAll('header.oz-head2 .oz-hkw:not([data-hkey="search"])')].map((w) => `${w.dataset.hkey}:${Math.round(w.getBoundingClientRect().x)}`).join(' '));
+      const atStart = await others();
+      let atHome = null;
+      let drawn = null;
       for (const x of [x0 + 12, x1, x1 + 1, x0 - 14, x1]) {
         await p.mouse.move(x, y0, { steps: 6 });
         await p.waitForTimeout(150);
         const w = await wrapOf(p, 'search').boundingBox();
         off.push(Math.round(Math.abs(w.x + w.width / 2 - x)));
+        slots.push(await p.locator('[data-testid="hslot"]').count());
+        if (x === x0 - 14) atHome = await others();
+        if (x === x1 && !drawn)
+          drawn = await p.evaluate(() => {
+            const w = document.querySelector('.oz-hkw[data-hkey="search"]');
+            const slot = document.querySelector('[data-testid="hslot"]');
+            const b = getComputedStyle(w, '::before');
+            const k = getComputedStyle(w.querySelector('.oz-k'));
+            const e = document.createElement('i'); e.style.color = 'var(--oz-success)'; w.parentElement.appendChild(e); const ok = getComputedStyle(e).color; e.remove();
+            return { hole: b.borderTopStyle, gap: !!slot && getComputedStyle(slot).borderTopColor === ok, lifted: k.transform !== 'none' && Math.abs(Math.hypot(...k.transform.slice(7).split(',').slice(0, 2).map(Number)) - 1.18) < 0.02 };
+          });
       }
-      const t1 = await titleRight();
       await p.screenshot({ path: path.join(OUT, `z-${S.set}-drag.png`) }); // to be looked at beside the frames YE1–YE4
       chk(`${S.set}: a dragged key stays under the finger (≤ 2 px) while the drop slot moves the others`, off.every((d) => d <= 2), `off by ${off.join(', ')} px`);
-      chk(`${S.set}: a drag within the row opens one gap, not two (the title keeps its width)`, Math.abs(t1 - t0) <= 6 && (await p.locator('[data-testid="hslot"]').count()) === 1, JSON.stringify({ t0, t1 }));
+      chk(`${S.set}: at its own place no gap opens (the other keys stand where they stood); past a neighbour one opens where it will land`, same_(slots, [0, 1, 1, 0, 1]) && atHome === atStart, JSON.stringify({ slots, atStart, atHome }));
+      chk(`${S.set}: YE2 — the old place stays empty (dotted), the gap is drawn where it lands, the key rides lifted`, !!drawn && drawn.hole === 'dotted' && drawn.gap && drawn.lifted, JSON.stringify(drawn));
       await p.mouse.move(x0, y0, { steps: 8 });
       await p.waitForTimeout(150);
       await p.mouse.up();
@@ -4412,6 +4450,14 @@ async function groupZ(b) {
     await p.waitForTimeout(250);
     await p.screenshot({ path: path.join(OUT, `z-${S.set}-tray.png`) }); // to be looked at beside the frames YE1–YE4
     const tray = await p.getByTestId('hedit-tray').count();
+    if (tray) {
+      const t = await p.evaluate(() => {
+        const box = document.querySelector('[data-testid="hedit-tray"]');
+        const rows = [...box.querySelectorAll('.oz-htray-key')].map((k) => { const r = k.getBoundingClientRect(); const ic = k.querySelector('.oz-htray-ic')?.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), icon: ic ? Math.round(ic.width) : 0, name: k.textContent.trim() }; });
+        return { rows, width: Math.round(box.clientWidth), grab: !!box.querySelector('.oz-htray-grab'), scrim: getComputedStyle(box).boxShadow.includes('rgba(0, 0, 0, 0.45)') };
+      });
+      chk(`${S.set}: YE3 — the tray is a list: one row per key (icon in its box, then its name as the frame names it), a handle, the page behind it dimmed`, t.grab && t.scrim && t.rows.length === 3 && new Set(t.rows.map((r) => r.x)).size === 1 && new Set(t.rows.map((r) => r.y)).size === 3 && t.rows.every((r) => r.w >= t.width - 40 && r.icon >= 28) && same_(t.rows.map((r) => r.name), ['requests · what went out', 'refresh', 'show details']), JSON.stringify(t));
+    }
     const trayKeys = await p.locator('[data-testid^="htray-"]').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')));
     chk(`${S.set}: "+" opens the tray: the keys not shown (log, requests, refresh) and "back to the skin's layout"`, tray === 1 && ['htray-log', 'htray-requests', 'htray-refresh', 'htray-reset'].every((t) => trayKeys.includes(t)) && ['htray-roots', 'htray-artifacts', 'htray-sessions', 'htray-context', 'htray-search'].every((t) => !trayKeys.includes(t)), JSON.stringify(trayKeys));
     await p.getByTestId('htray-log').click({ timeout: 4000 }).catch(() => {});

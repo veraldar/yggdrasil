@@ -109,16 +109,17 @@ function useStoredLayout(kind: HeadKind, enabled: boolean) {
   return { layout, commit, reset, base };
 }
 
-type Drag = { id: KeyId; dx: number; dy: number; row: 1 | 2; at: number; ok: boolean };
+/** `still`: over its own place, where the key's empty old place IS the gap */
+type Drag = { id: KeyId; dx: number; dy: number; row: 1 | 2; at: number; ok: boolean; still: boolean };
 /** what a drag keeps from its first move, before the drop slot has moved anything: the dragged wrapper, its place and size,
- *  its row's gap, and the centres of the other keys of each row */
+ *  the row and index it came from, and the centres of the other keys of each row */
 type Grip = {
   el: HTMLElement;
   left: number;
   top: number;
   w: number;
-  gap: number;
   home: 1 | 2;
+  own: number;
   rows: Record<1 | 2, { x: number; y: number }[]>;
 };
 
@@ -305,14 +306,17 @@ export function HeadRows({
           const r = w.getBoundingClientRect();
           return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         });
+    const home = barRef.current?.contains(el) ? 2 : 1;
+    const rows = { 1: centres(headRef.current), 2: centres(barRef.current) };
+    const r = el.getBoundingClientRect();
     return {
       el,
       left: el.offsetLeft,
       top: el.offsetTop,
       w: el.offsetWidth,
-      gap: parseFloat(getComputedStyle(el.parentElement as HTMLElement).columnGap) || 0,
-      home: barRef.current?.contains(el) ? 2 : 1,
-      rows: { 1: centres(headRef.current), 2: centres(barRef.current) },
+      home,
+      own: dropIndex(rows[home], r.left + r.width / 2, r.top + r.height / 2),
+      rows,
     };
   };
   /** where the pointer is over: the row, and how many of that row's other keys come before it */
@@ -321,15 +325,20 @@ export function HeadRows({
     const row: 1 | 2 = bar && y >= bar.top ? 2 : 1;
     return { row, at: dropIndex(grip.rows[row], x, y) };
   };
-  // the dragged key stays under the finger while the slot (and its own closed gap) move it about in the row
+  // the dragged key stays under the finger while the slot moves it about in the row; `--hx/--hy` carry the shift back to its old place,
+  // where the empty (dotted) box stays until the drop (frame YE2)
   useLayoutEffect(() => {
     const grip = dragRef.current?.grip;
     if (!drag || !grip) return;
     const x = drag.dx - (grip.el.offsetLeft - grip.left);
     const y = drag.dy - (grip.el.offsetTop - grip.top);
     grip.el.style.transform = `translate(${x}px, ${y}px)`;
+    grip.el.style.setProperty('--hx', `${-x}px`);
+    grip.el.style.setProperty('--hy', `${-y}px`);
     return () => {
       grip.el.style.transform = '';
+      grip.el.style.removeProperty('--hx');
+      grip.el.style.removeProperty('--hy');
     };
   }, [drag]);
   const wrapProps = (id: KeyId) => ({
@@ -351,7 +360,8 @@ export function HeadRows({
       if (!d.grip && Math.hypot(dx, dy) < DRAG_SLOP) return;
       d.grip ??= gripOf(e.currentTarget, id);
       const { row, at } = hit(e.clientX, e.clientY, d.grip);
-      setDrag({ id, dx, dy, row, at, ok: moveKey(layout, avail, id, row, at).ok });
+      const still = row === d.grip.home && at === d.grip.own;
+      setDrag({ id, dx, dy, row, at, ok: moveKey(layout, avail, id, row, at).ok, still });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       const d = dragRef.current;
@@ -380,16 +390,13 @@ export function HeadRows({
    *  without a DOM node being moved — a captured pointer is lost when its node is re-inserted. */
   const wrapped = (id: KeyId, where: KeyWhere, order: number): ReactNode => {
     const dragging = drag?.id === id;
-    const grip = dragging ? dragRef.current?.grip : null;
-    // the slot opened in the key's own row: its old place closes, so the row shows one gap, not two
-    const closed = grip && drag?.ok && drag.row === grip.home;
     return (
       <span
         key={id}
         className="oz-hkw"
         data-hkey={id}
         data-dragging={dragging ? '' : undefined}
-        style={{ order, ...(closed ? { marginRight: -(grip.w + grip.gap) } : {}) }}
+        style={{ order }}
         {...wrapProps(id)}
       >
         {drawKey(id, where)}
@@ -425,7 +432,7 @@ export function HeadRows({
     if (!edit) return ids.map((id) => <KeyFrag key={id}>{drawKey(id, where)}</KeyFrag>);
     const out: ReactNode[] = ids.map((id, i) => wrapped(id, where, 2 * i));
     // addendum 22 C7: a drop the row refuses (full) opens no gap; the key goes back to where it came from
-    if (drag && drag.ok && drag.row === row) {
+    if (drag && drag.ok && !drag.still && drag.row === row) {
       const before = dropBefore(all);
       const at = before ? ids.indexOf(before) : -1;
       const slot = (order: number) => (
@@ -521,6 +528,7 @@ export function HeadRows({
           data-testid="hedit-tray"
           data-hzone=""
         >
+          <span className="oz-htray-grab" aria-hidden="true" />
           <h2 className="oz-htray-h">add a key · to row {tray}</h2>
           {tk.length === 0 && <p className="oz-htray-none">every key is in the header</p>}
           <div className="oz-htray-list">
@@ -541,7 +549,9 @@ export function HeadRows({
                   }
                 }}
               >
-                <LineIcon name={TRAY_ICON[id]} size={15} />
+                <span className="oz-htray-ic">
+                  <LineIcon name={TRAY_ICON[id]} size={15} />
+                </span>
                 <span>{KEY_LABEL[id]}</span>
               </button>
             ))}

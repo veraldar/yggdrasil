@@ -972,15 +972,22 @@ html[data-ui='edge'] .oz-bar .oz-ic { stroke-width: 1.25; }
 /* slice H — edit the header. Nothing here applies until a long press has put `data-hedit` on the header and the bar (the keys are not wrapped,
    badged or restyled before that). A key in edit mode sits in `.oz-hkw` with an × badge; each row ends in a dashed "+"; ✓ stands where ⋮ was. */
 .oz-hkw { position: relative; display: inline-flex; flex: none; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
-.oz-hkw[data-dragging] { z-index: 5; cursor: grabbing; opacity: .85; }
+.oz-hkw[data-dragging] { z-index: 5; cursor: grabbing; }
+/* the keys tilt a little: they can move (frames YE1, ME1, VE1) */
+.oz-hkw:nth-child(odd) > .oz-k { transform: rotate(-4deg); }
+.oz-hkw:nth-child(even) > .oz-k { transform: rotate(4deg); }
+/* YE2: the dragged key rides lifted under the finger; its old place stays, empty and dotted, until the drop */
+.oz-hkw[data-dragging] > .oz-k { transform: rotate(-9deg) scale(1.18); filter: drop-shadow(0 6px 8px rgba(0, 0, 0, .5)); color: var(--oz-text); border-color: var(--oz-success); }
+.oz-hkw[data-dragging]::before { content: ''; position: absolute; inset: 0; border: 1px dotted var(--oz-dim); opacity: .6; pointer-events: none; transform: translate(var(--hx, 0px), var(--hy, 0px)); }
+html[data-ui='soft'] .oz-hkw[data-dragging]::before { border-radius: 999px; }
 .oz-hkw > .oz-k { pointer-events: none; }
 /* soft's 34 / 28 px header keys (addendum 22 C5) keep their width in the edit wrapper: nothing jumps when edit mode opens */
 html[data-ui='soft'] .oz-head2 .oz-hkw > .oz-k.sm { width: 34px; min-width: 0; padding: 0; }
 @media (max-width: 349px) { html[data-ui='soft'] .oz-head2 .oz-hkw > .oz-k.sm { width: 28px; } }
 .oz-hx {
   position: absolute; left: -6px; top: -6px; z-index: 3; display: inline-flex; align-items: center; justify-content: center;
-  width: 15px; height: 15px; padding: 0; border-radius: 50%; border: 1px solid var(--oz-border);
-  background: var(--oz-surface); color: var(--oz-text); font-size: 11px; line-height: 1; cursor: pointer;
+  width: 15px; height: 15px; padding: 0; border-radius: 50%; border: 0;
+  background: var(--oz-text); color: var(--oz-bg); font-size: 11px; font-weight: 700; line-height: 1; cursor: pointer;
 }
 .oz-hx::after { content: ''; position: absolute; inset: -5px; }
 .oz-hplus {
@@ -988,32 +995,39 @@ html[data-ui='soft'] .oz-head2 .oz-hkw > .oz-k.sm { width: 34px; min-width: 0; p
   border: 1.5px dashed var(--oz-dim); background: transparent; color: var(--oz-dim); cursor: pointer;
 }
 html[data-ui='soft'] .oz-hplus { border-radius: 999px; }
-.oz-hslot { flex: none; width: 33px; height: 28px; border: 1.5px dashed var(--oz-info); }
+.oz-hslot { flex: none; box-sizing: border-box; width: 33px; height: 28px; border: 1.5px dashed var(--oz-success); background: color-mix(in srgb, var(--oz-success) 14%, transparent); }
 html[data-ui='soft'] .oz-hslot { border-radius: 999px; }
-.oz-bar[data-hedit] { min-height: 41px; align-items: center; }
-html[data-ui='edge'] .oz-bar[data-hedit] { display: flex; flex-wrap: wrap; justify-content: flex-start; }
+.oz-bar[data-hedit] { min-height: 41px; align-items: center; background: color-mix(in srgb, var(--oz-info) 7%, transparent); }
+html[data-ui='edge'] .oz-bar[data-hedit] { grid-auto-flow: column; grid-auto-columns: 1fr; grid-template-columns: none; gap: 6px; background: none; }
 html[data-ui='edge'] .oz-bar[data-hedit]::before { display: none; }
 .oz-bar[data-hedit] .oz-k { width: auto; }
-.oz-head[data-hedit] { box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--oz-info) 55%, transparent); }
+html[data-ui='edge'] .oz-bar[data-hedit] .oz-hkw > .oz-k { width: 100%; }
+html[data-ui='edge'] .oz-bar[data-hedit] > :is(.oz-hplus, .oz-hslot) { width: auto !important; }
+.oz-head[data-hedit] .oz-k.oz-hdone { color: var(--oz-bg); background: var(--oz-success); border-color: var(--oz-success); }
+/* while editing, the page under the two rows steps back (YE1) */
+.oz-head[data-hedit] ~ :not(.oz-bar):not(.oz-htray) { opacity: .45; }
 @keyframes oz-hshake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
 .oz-hshake { animation: oz-hshake .4s ease-in-out; }
 .oz-htray {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; box-sizing: border-box; max-width: 28rem; margin: 0 auto;
-  padding: 14px 16px calc(14px + env(safe-area-inset-bottom)); background: var(--oz-surface); color: var(--oz-text);
-  border-top: 1px solid var(--oz-border); box-shadow: 0 -8px 24px rgba(0, 0, 0, .25);
+  padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); background: var(--oz-surface); color: var(--oz-text);
+  border-top: 1px solid var(--oz-border); border-radius: 16px 16px 0 0; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .45);
 }
-html[data-ui='soft'] .oz-htray { border-radius: 20px 20px 0 0; font-family: var(--oz-round); }
-.oz-htray-h { margin: 0 34px 10px 0; font-size: 12px; font-weight: 600; color: var(--oz-dim); }
+html[data-ui='soft'] .oz-htray { border-radius: 26px 26px 0 0; font-family: var(--oz-round); }
+html[data-ui='edge'] .oz-htray { border-radius: 0; border-left: 3px solid var(--oz-info); }
+.oz-htray-grab { display: block; width: 36px; height: 4px; margin: 0 auto 10px; border-radius: 2px; background: var(--oz-border); }
+.oz-htray-h { margin: 0 34px 6px 0; font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--oz-dim); }
 .oz-htray-none { margin: 0 0 10px; font-size: 12px; color: var(--oz-dim); }
-.oz-htray-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.oz-htray-list { display: flex; flex-direction: column; }
 .oz-htray-key {
-  display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border: 1px solid var(--oz-border);
-  background: var(--oz-bg); color: var(--oz-text); font-size: 12px; cursor: pointer;
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 0; border: 0; border-bottom: 1px solid var(--oz-border);
+  background: transparent; color: var(--oz-text); font-size: 12.5px; text-align: left; cursor: pointer;
 }
-html[data-ui='soft'] .oz-htray-key { border-radius: 999px; }
-.oz-htray-reset { height: 30px; padding: 0 2px; border: 0; background: transparent; color: var(--oz-info); font-size: 12px; cursor: pointer; text-decoration: underline; }
-.oz-htray-reset:disabled { opacity: .45; cursor: default; text-decoration: none; }
-.oz-htray-close { position: absolute; top: 8px; right: 10px; width: 30px; height: 30px; padding: 0; border: 0; background: transparent; color: var(--oz-dim); display: inline-flex; align-items: center; justify-content: center; }
+.oz-htray-ic { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 33px; height: 28px; border: 1px solid var(--oz-border); color: var(--oz-dim); }
+html[data-ui='soft'] .oz-htray-ic { border-radius: 999px; }
+.oz-htray-reset { height: 30px; margin-top: 8px; padding: 0; border: 0; background: transparent; color: var(--oz-info); font-size: 12.5px; cursor: pointer; }
+.oz-htray-reset:disabled { opacity: .45; cursor: default; }
+.oz-htray-close { position: absolute; top: 12px; right: 10px; width: 30px; height: 30px; padding: 0; border: 0; background: transparent; color: var(--oz-dim); display: inline-flex; align-items: center; justify-content: center; }
 
 /* B (slice H): the counts band under a soft / edge list's header. The counts line moved here from the header; the motif is one unit per
    working session (≤ 5, then "+N"), drawn from the theme's tokens and moved by transform / opacity only: no cycle under 2 s, nothing

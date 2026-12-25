@@ -30,16 +30,16 @@ export const maxOf = (row: 1 | 2): number => (row === 1 ? MAX_ROW1 : MAX_ROW2);
 export const isKeyId = (id: unknown): id is KeyId =>
   typeof id === 'string' && (KEY_IDS as readonly string[]).includes(id);
 
-/** the key's name, for the tray and the aria label of its slot */
+/** the key's name as the frames write it (YE1, YE3): the tray's rows and the × badge's aria label */
 export const KEY_LABEL: Record<KeyId, string> = {
-  roots: 'roots',
+  roots: 'the root list',
   artifacts: 'artifacts',
   sessions: 'sessions',
-  requests: 'requests',
+  requests: 'requests · what went out',
   refresh: 'refresh',
-  search: 'search',
-  log: 'log',
-  context: 'context',
+  search: 'search the transcript',
+  log: 'show details',
+  context: 'what this session knows',
 };
 
 /** the default layout of a header: the constants the app starts from (every UI set draws the same keys; only the set's CSS differs) */
