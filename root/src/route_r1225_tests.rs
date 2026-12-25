@@ -11,7 +11,7 @@
 //! - R1225-19: the owner's 09:58 words (#8716) answered R1224-1 in meaning, but no word rule could link
 //!   them and MAIN had no tool to record his answer (friction-asked-not-waiting).
 
-use super::claim_guard_tests::{Scripted, scripted};
+use super::claim_guard_tests::{Scripted, calls, says, scripted};
 use super::*;
 use crate::ledger::{self, Item};
 
@@ -143,6 +143,69 @@ async fn the_route_open_line_keeps_each_items_kind_ending() {
     let (p, f) = (label(&pitch.id), label(&fix.id));
     assert!(p.contains('…') && p.ends_with("— a review pitch)"), "the pitch's label keeps its ending: {p}");
     assert!(f.contains('…') && f.ends_with("— one fix session)"), "{f}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R1225-17. #8709's shape: the turn OPENS with a tool call (no line first), then ends on plain text
+/// while route items are still owed. BASE: two upstream calls, no nudge — the owed check ran only on
+/// the "line, then hand-off" fast end. BRANCH: the end of the turn is checked too: one more step,
+/// whose nudge names what is owed, and the reply asks the Owner's call.
+#[tokio::test]
+async fn a_turn_that_opens_with_a_tool_call_is_still_checked_for_owed_items_at_its_end() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Coordinator evaluation 2026-12-24", "review", Some(&main));
+    let ev = report(&eval, &format!("ROUTE — what MAIN should pass on:\n1. Owner's call — {CALL} — the owner, asked once\n2. Broken — {BROKEN} — one fix session\n\nThe rest."));
+    with_session(&m.st, &main, |s| s.inbox.push(ev.clone()));
+    ledger::on_report(&m.st, &main, &ev);
+    let lead = m.session("Claims fixes", "build", Some(&main));
+    let (fix, call) = (by_kind(&m, &main, "Broken"), by_kind(&m, &main, "Owner's call"));
+    m.set(vec![
+        calls("session_send", json!({ "id": lead, "message": format!("Fix {}: the go guard drops commas", fix.id) })),
+        says("Everything else routed itself."),
+        says("One call is yours: a deploy of new work you already said yes to — does it need a second yes from you, or ship on your build go?"),
+    ]);
+    tree::schedule_wake(&m.st, &main, 10);
+    let mut reply = Value::Null;
+    for _ in 0..200 {
+        let got = m.st.sessions.lock().unwrap().get(&main).and_then(|s| s.messages.iter().rev().find(|x| x["info"]["role"] == "assistant" && x["info"]["time"]["completed"].is_number()).cloned());
+        if let Some(g) = got {
+            reply = g;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!reply.is_null(), "MAIN's reply never finished");
+    assert_eq!(m.n(), 3, "the turn's end is checked for owed items, not only a line-then-send end (base: 2 calls)");
+    let nudge = m.last_user(2);
+    assert!(nudge.contains("still owes") && nudge.contains(&call.id), "{nudge}");
+    assert!(!nudge.contains(&fix.id), "{} was sent: not owed: {nudge}", fix.id);
+    let text = message_text(&reply);
+    assert!(text.contains("routed itself") && text.contains("second yes"), "{text}");
+    assert_eq!(item(&m, &main, &call.id).closed_by.map(|c| c.how), Some("asked".to_string()), "the reply asked it");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R1225-17: the end-of-turn check never pushes a turn into its step cap — a session capped at 2 calls whose
+/// second call ends on plain text with items owed ends there, as before, not "stopped at the step cap".
+#[tokio::test]
+async fn the_end_of_turn_check_never_runs_a_turn_into_its_step_cap() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let eval = m.session("Coordinator evaluation 2026-12-24", "review", Some(&main));
+    let ev = report(&eval, &format!("ROUTE — what MAIN should pass on:\n1. Owner's call — {CALL} — the owner, asked once\n2. Broken — {BROKEN} — one fix session\n\nThe rest."));
+    with_session(&m.st, &main, |s| {
+        s.inbox.push(ev.clone());
+        s.info["steps"] = json!(2);
+    });
+    ledger::on_report(&m.st, &main, &ev);
+    let lead = m.session("Claims fixes", "build", Some(&main));
+    let fix = by_kind(&m, &main, "Broken");
+    m.set(vec![calls("session_send", json!({ "id": lead, "message": format!("Fix {}", fix.id) })), says("Sent the fix.")]);
+    let reply = m.turn(&main, "go on").await;
+    assert_eq!(m.n(), 2);
+    let text = message_text(&reply);
+    assert!(text.contains("Sent the fix.") && !text.contains("step cap"), "{text}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
