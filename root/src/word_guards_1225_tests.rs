@@ -60,6 +60,31 @@ const Q25: &str = "May I turn on early-start speech, so the phone starts speakin
 const Q8780: &str = "Once the replay test is green, may hands-free start speaking sooner and lower its voice the instant you talk, as the default, with a chip to go back to classic? I suggest yes.\n\nQUESTION: May I add three sounds for hands-free: a short tick when your turn is sent, a sound when the line drops or comes back, and a spoken \"send?\" when it seems to be waiting for your \"over\"? I suggest yes.";
 const Q8826: &str = "Mods — keys and pages in their own repos, installed like skins, sealed, only the permissions you grant; build it? I suggest yes, as its own step after header editing ships.\nQUESTION: Voice per root — thor's replies in thor's voice, an unset root uses home's; build it? I suggest yes, as a separate step after skin and theme, tested on test copies only.";
 
+// ── R1225-4: "a call that is the owner's, say so" is no grant ────────────────────────────────────
+
+#[tokio::test]
+async fn r1225_4_a_comma_stops_the_possessive_grant() {
+    let st = tree_state("w1225-4");
+    setup(&st, vec![owner_msg(O8716, now_ms() - 8 * MIN)], "Voice full-duplex lead", json!({ "status": "working" }));
+    // red before the fix: "owner's, say so" became "owner s sayso", a grant noun, after "is"
+    for (name, m) in [("#8717 send 1", M8717_1), ("#8717 send 4", M8717_4), ("#8719 send 1", M8719_1)] {
+        assert!(crate::go_guard::interpretive_grant(&m.to_lowercase()).is_none(), "{name}: \"say so\" after a comma is MAIN's own verb");
+    }
+    // #8719's first send: refused only by its closing line (send 1 of #8717 also says "the owner wants it improved")
+    let out = send(&st, "main", &json!({ "id": "kid", "message": M8719_1 }));
+    assert!(out.ok && out.output.starts_with("SENT"), "{}", out.output);
+    assert_eq!(delivered(&st), 1);
+    // the grant itself, written whole, is still one
+    for g in ["That is the owner's say-so: ship it.", "With the owner's say-so, ship it.", "It has the owner's say so, deploy it.", "That is the owner's go: release it."] {
+        assert!(crate::go_guard::interpretive_grant(&g.to_lowercase()).is_some(), "a grant: {g}");
+    }
+    // punctuation between the possessive and the noun stops it, whatever the mark
+    for n in ["Where it needs a call that is the owner's, say so in the report.", "That part is the owner's (go back to him with it).", "That one is the owner's — go and ask him."] {
+        assert!(crate::go_guard::interpretive_grant(&n.to_lowercase()).is_none(), "no grant: {n}");
+    }
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
 // ── R1225-5: the refusal names the words that matched ────────────────────────────────────────────
 
 #[tokio::test]

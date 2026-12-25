@@ -102,6 +102,10 @@ pub(crate) fn interpretive_grant(m: &str) -> Option<String> {
 /// owner's go I'll release") and not asked ("has the owner's yes come in?"). And "no second / further / other
 /// yes / approval / go", "no more pitches": a skip of the owner's yes is a grant too.
 ///
+/// R1225-4 (12-24 #8717: "Where the conditions need a call that is the owner's, say so in the write-up" was refused
+/// four times as "the owner's go" — the comma was dropped and "say so" joined into "sayso"): punctuation is a stop.
+/// `,` `(` `)` `—` `–` are tokens of their own, like `:`: no pair joins across one, and neither the noun after the
+/// possessive nor the words before it are looked for past one.
 /// Returns the words that matched, as written (R1225-5).
 fn possessive_grant(m: &str) -> Option<String> {
     const NOUNS: &[&str] = &["go", "yes", "approval", "ok", "okay", "greenlight", "blessing", "nod", "consent", "goahead", "signoff", "sayso"];
@@ -144,7 +148,7 @@ fn possessive_grant(m: &str) -> Option<String> {
         if sent.trim_end().ends_with('?') {
             continue;
         }
-        // words ("owner's" = owner s) and ':' as a token of its own, with their byte range in `m`
+        // words ("owner's" = owner s) and ':' ',' '(' ')' '—' '–' as tokens of their own, with their byte range in `m`
         let mut raw: Vec<(String, usize, usize)> = Vec::new();
         let mut cur: Option<usize> = None;
         for (k, c) in sent.char_indices().chain(std::iter::once((sent.len(), ' '))) {
@@ -155,11 +159,11 @@ fn possessive_grant(m: &str) -> Option<String> {
             if let Some(f) = cur.take() {
                 raw.push((sent[f..k].to_lowercase(), base + f, base + k));
             }
-            if c == ':' {
+            if matches!(c, ':' | ',' | '(' | ')' | '—' | '–') {
                 raw.push((c.to_string(), base + k, base + k + c.len_utf8()));
             }
         }
-        let stop = |x: &str| x == ":";
+        let stop = |x: &str| matches!(x, ":" | "," | "(" | ")" | "—" | "–");
         // two-word nouns are one: go-ahead, sign-off, green light, say-so; "go-between" and "yes/no" are no grant
         let mut t: Vec<(String, usize, usize)> = Vec::new();
         let mut k = 0;
@@ -194,7 +198,8 @@ fn possessive_grant(m: &str) -> Option<String> {
                 _ => None,
             };
             if let Some(first) = first {
-                let lo = i.saturating_sub(4);
+                // the words before it, back to the last stop (R1225-4)
+                let lo = (i.saturating_sub(4)..i).rev().find(|&b| stop(tw(b))).map_or(i.saturating_sub(4), |b| b + 1);
                 let before: Vec<(usize, &str)> = (lo..i).map(|b| (b, tw(b))).filter(|(_, w)| *w != "the").collect();
                 if before.iter().any(|(_, w)| HEDGES.contains(w)) {
                     continue;
