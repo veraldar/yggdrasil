@@ -783,6 +783,7 @@ export default function SessionView({
     convRef.current = next; // the very next turn uses it, mid-conversation too
     setConv(next);
     writeConv(next);
+    duckSpeech(false); // the agent forgets a reply it had lowered at a flip: full volume again
     showNote({ glyph: '→', text: CONV_TOAST[next] }, 2_400);
     diagEvent('voice', convLine(next, 'chip flipped'));
     void tellConvMode(roomRef.current, next);

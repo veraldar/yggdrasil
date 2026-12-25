@@ -12,6 +12,7 @@ import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touch
  *   CV-1 the chip: always on the hands-free dock, `classic` by default, one tap flips it (a one-line toast), it persists on
  *        this device, the agent is told on every flip and with every room
  *   CV-1b flipping mid-reply does not touch the reply
+ *   CV-3b flipping the chip while a reply is lowered puts it back to full volume (the agent sends no "off" for it)
  *   CV-2 an agent from before the switch (no conv_mode): flipping is harmless — hands-free goes on, no error
  *   CV-3 T4 the duck: the agent's `duck` lowers the playing reply to 30 % within 0.3 s, off puts it back; real words pause it
  *        (CV_MODE=classic runs the arm against a classic phone: it must go RED — the phone ignores the duck)
@@ -212,3 +213,17 @@ test('CV-3: T4 — the agent\'s duck lowers the playing reply to 30 % within 0.3
   expect(await volume(page), 'the resumed reply is at full volume').toBe(1);
 });
 
+test('CV-3b: flipping the chip while a reply is lowered puts it back to full volume', async ({ page }) => {
+  await phoneOn(page, 'new');
+  const said = await rig(page, 40);
+  await enterHandsFree(page);
+  brain.reply('CV-3b reply: a long one, lowered when the chip is flipped.');
+  await expect.poll(() => said.filter((t) => t.includes('CV-3b')).length, { timeout: 25_000 }).toBe(1);
+  await expect(speaking(page)).toBeVisible({ timeout: 10_000 });
+  expect(await agent!.call('duck', { on: true, seq: 1 })).toBe('ok');
+  await expect.poll(() => volume(page), { timeout: 1_000 }).toBeCloseTo(0.3, 1);
+  await touchTap(page, page.getByTestId('conv-chip'));
+  await expect(page.getByTestId('conv-chip')).toHaveAttribute('data-conv', 'classic');
+  await expect.poll(() => volume(page), { timeout: 1_000, message: 'classic: full volume' }).toBe(1);
+  await expect(speaking(page), 'and it plays on').toBeVisible();
+});
