@@ -84,10 +84,33 @@ const clickMore = async (p, id) => {
   await p.getByTestId(id).click();
 };
 
-const { TAP_DELAY, FADE_MS, tapInit, armTap, readTap, tapAnswer, tapFade } = require('./tap-probe.cjs');
+const { TAP_DELAY, FADE_MS, tapInit, armTap, readTap, tapAnswer, tapFade, armRecede, readRecede, recedeFade } = require('./tap-probe.cjs');
+// E2E_GPU=1 (default off): groups i and r — the ones that wear the real live pack — run in a browser of their own that draws WebGL on the
+// machine's GPU. Headless Chromium draws it on the CPU otherwise, and a busy machine then takes her under the host's 15 fps rule. Every
+// other group keeps the plain browser (their pixel compares must not change).
+const GPU = process.env.E2E_GPU === '1';
+const GPU_ARGS = ['--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'];
+const LIVE_GROUPS = 'ir';
+let fpsLog = null; // [{ skin, fps, page }] while a live group runs
+let fpsPage = 0;
+const watchFps = async (ctx) => {
+  const page = ++fpsPage;
+  await ctx.exposeBinding('__e2eFps', (_s, skin, fps) => { fpsLog?.push({ page, skin, fps }); });
+  await ctx.addInitScript(() => {
+    if (window.top !== window) return;
+    window.addEventListener('message', (e) => { const d = e.data; if (d && d.ygg === 'skin/1' && d.kind === 'perf' && typeof d.fps === 'number') window.__e2eFps(document.querySelector('[data-testid="skin-main"]')?.dataset.skin || '?', d.fps); });
+  });
+};
+const webglOf = async (b) => {
+  const p = await b.newPage();
+  const r = await p.evaluate(() => { const g = document.createElement('canvas').getContext('webgl'); const x = g && g.getExtension('WEBGL_debug_renderer_info'); return g ? String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER)) : 'no webgl'; });
+  await p.close();
+  return r;
+};
 const phone = async (b, extra = {}) => {
   const ctx = await b.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 640 }, screen: { width: 360, height: 640 }, deviceScaleFactor: 1, serviceWorkers: 'block', ...extra });
   await ctx.addInitScript(tapInit, { delay: TAP_DELAY, fade: FADE_MS });
+  if (fpsLog) await watchFps(ctx);
   return ctx;
 };
 
@@ -1803,11 +1826,12 @@ async function groupR(b) {
       await send(p2, `reply b64: ${Buffer.from('[mood:happy] The real Vanta hears this reply while the app steps back.').toString('base64')}`);
       await p2.getByTestId('listen-chip').last().waitFor({ timeout: 30000 });
       await p2.waitForTimeout(800);
+      await armRecede(p2);
       await p2.getByTestId('listen-chip').last().click();
       const rec = await p2.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).then(() => true, () => false);
-      await p2.waitForTimeout(500);
+      const fI = recedeFade(await readRecede(p2));
       const rc = { head: await opacityOf(p2, '.oz-head'), stop: await p2.getByRole('button', { name: 'stop speaking' }).isVisible().catch(() => false) };
-      check('r', 'Vanta (real): while a reply is spoken the UI steps back (header faded out) and ■ stop stays', rec && rc.head === 0 && rc.stop, JSON.stringify(rc));
+      check('r', 'Vanta (real): while a reply is spoken the UI steps back (header faded out within 250 ms + one frame, in the page) and ■ stop stays', rec && fI.ok && rc.head === 0 && rc.stop, `${fI.text}; ${JSON.stringify(rc)}`);
       await armTap(p2);
       await p2.touchscreen.tap(180, 200);
       const tapR = await readTap(p2);
@@ -1901,10 +1925,11 @@ async function iArm(b, label, wear) {
   chk('hands-free is on (the dock strip exists, LiveKit connected)', strip);
   chk('she stays full screen in hands-free (the main stage is ready), the dock sits on an opaque card', (await page.locator('[data-testid="skin-main"]').count()) === 1 && (await page.evaluate(() => { const c = getComputedStyle(document.querySelector('.oz-dock')); return c.backgroundColor !== 'rgba(0, 0, 0, 0)' && c.backgroundColor !== 'transparent'; })));
   const sends = () => page.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => /tap-to-send/.test(e.msg)).length);
+  await armRecede(page);
   await page.evaluate((t) => window.__ozSpeak(t), REPLY3);
   await page.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
-  await page.waitForTimeout(500); // the fade
-  chk('the reply is spoken: the UI steps back (header, list fade out) while the dock stays', (await page.locator('main[data-recede="1"]').count()) === 1 && (await opacityOf(page, '.oz-head')) === 0 && (await page.locator('[data-testid="free-strip"]').isVisible()));
+  const fI = recedeFade(await readRecede(page)); // the fade, measured in the page
+  chk('the reply is spoken: the UI steps back (header, list fade out within 250 ms + one frame, in the page) while the dock stays', fI.ok && (await page.locator('main[data-recede="1"]').count()) === 1 && (await opacityOf(page, '.oz-head')) === 0 && (await page.locator('[data-testid="free-strip"]').isVisible()), fI.text);
   // tap on HER (the screen above the dock): the UI is back, the voice goes on
   await armTap(page);
   await page.touchscreen.tap(180, 150);
@@ -3801,17 +3826,43 @@ async function groupT(b) {
 }
 
 (async () => {
-  const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+  const ARGS = ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
+  const b = await chromium.launch({ args: ARGS });
+  let live = null; // the GPU browser of groups i and r
   const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW };
   const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 'w', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
+    const isLive = LIVE_GROUPS.includes(g);
     try {
-      await run[g](b);
+      let bg = b;
+      if (isLive) {
+        if (GPU) bg = live ??= await chromium.launch({ args: [...ARGS, ...GPU_ARGS] });
+        const gl = await webglOf(bg);
+        console.log(`  webgl (${GPU ? 'E2E_GPU=1' : 'cpu'}): ${gl}`);
+        if (GPU && /swiftshader|llvmpipe|softpipe|software|no webgl/i.test(gl)) {
+          console.error(`E2E_GPU=1, but WebGL is not drawn on a GPU here (${gl}): stopping`);
+          await live.close();
+          await b.close();
+          process.exit(3);
+        }
+        fpsLog = [];
+      }
+      await run[g](bg);
     } catch (e) {
       check(g, 'group ran to the end', false, e.stack || e);
     }
+    if (isLive) {
+      const per = new Map();
+      for (const x of fpsLog || []) per.set(`${x.skin} page ${x.page}`, [...(per.get(`${x.skin} page ${x.page}`) || []), x.fps]);
+      for (const [k, v] of per) {
+        v.sort((x, y) => x - y);
+        console.log(`  fps ${k}: n ${v.length}, min ${v[0]}, median ${v[v.length >> 1]}, max ${v[v.length - 1]}, under 15: ${v.filter((x) => x < 15).length}`);
+      }
+      fpsLog = null;
+    }
   }
+  await live?.close();
   await b.close();
   const bad = results.filter((r) => !r.ok);
   fs.writeFileSync(path.join(OUT, `results-${WHAT}.json`), JSON.stringify(results, null, 1));
