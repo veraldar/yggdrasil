@@ -131,6 +131,14 @@ def playing_until(spans, onset, gap_ms=1500):
     return end
 
 
+def still(sn, since, quiet_ms, pending_ms=40000):
+    """the phone has nothing more coming: nothing playing, no sentence still being synthesised, quiet for quiet_ms"""
+    if sn["playing"] or any(x.get("status") is None and sn["now"] - x["t"] < pending_ms for x in sn["tts"]):
+        return False
+    last = max([x["b"] for x in sn["reply"]] + [x.get("tHead") or x["t"] for x in sn["tts"]] + [since])
+    return sn["now"] - last > quiet_ms
+
+
 def rms_env(samples, rate, hop_s=0.1):
     """RMS of each hop_s window of an int16 mono recording"""
     h = max(1, int(hop_s * rate))
@@ -304,10 +312,23 @@ def reply_heard(case, tr):
     if tr.get("heard") is None:
         return None
     out = []
-    for rep in case.get("replies") or []:
+    calls = [c["t"] for c in tr.get("brain") or []]
+    for k, rep in enumerate(case.get("replies") or []):
         ss = sents(re.sub(r"^\s*\[[a-z]+\]\s*", "", rep["text"]))
-        out.append((ss, heard_sentences(ss, tr["heard"])))
+        # replies in turn order: reply k cannot sound before the k-th model call (an earlier reply opening with the same words
+        # is not this one); a report's reply lands on its own, so no floor there
+        lo = calls[k] if not case.get("any_order") and 0 < k < len(calls) else None
+        out.append((ss, heard_sentences(ss, [h for h in tr["heard"] if lo is None or h.get("b", h["a"]) >= lo])))
     return out
+
+
+def talked_over(case, tr, k):
+    """he spoke a real message over reply k while it sounded: it began, and its rest is dropped on purpose"""
+    if not any(st.get("tag") == "talkover" and (st.get("anchor") or {}).get("on") == "reply_onset" and st["anchor"].get("reply", 0) == k
+               for st in case.get("steps") or []):
+        return False
+    on = reply_onset(case, tr, k)
+    return on is not None and any(s.get("tag") == "talkover" and s["t1"] > on for s in tr["steps"])
 
 
 def reply_status(case, tr, tts_idx):
@@ -334,7 +355,7 @@ def reply_status(case, tr, tts_idx):
             elif any(times):
                 out.append("cut")
             else:
-                out.append("counted-only" if counted else "unspoken")
+                out.append("counted-only" if counted else "cut" if talked_over(case, tr, k) else "unspoken")
             continue
         n = tts_idx[k]
         if n is None:

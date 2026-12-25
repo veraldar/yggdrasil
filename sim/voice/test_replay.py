@@ -346,3 +346,49 @@ def test_a_report_cut_in_its_first_sentence_still_counts_as_playing():
     assert rs.answer_during_report(case, tr, "classic") == (False, 4532)  # classic waits for the whole answer: it came after
     st = rs.reply_status(case, tr, rs.tts_assign(case, tr["tts"]))
     assert rs.report_rule(case, tr, st)["verdict"] == "red: neither said nor kept (it was cut before one whole sentence)"
+
+
+def _two_replies(heard, brain, talkover=True):
+    """the second reply's first sentence is also the first reply's first word — an invented pair of that shape"""
+    case = {"replies": [{"text": "Understood: the second ferry is cancelled and the harbour office has the answer."},
+                        {"text": "Understood. I will go on with that instead."}],
+            "steps": [{"tag": "talkover", "anchor": {"on": "reply_onset", "reply": 0, "dt_s": 3.0}}] if talkover else []}
+    steps = [{"do": "say", "tag": "owner", "content": True, "t0": T0, "t1": T0 + 3000}]
+    if talkover:
+        steps.append({"do": "say", "tag": "talkover", "content": True, "t0": T0 + 9000, "t1": T0 + 12000})
+    tts = [{"t": T0 + 4000, "text": case["replies"][0]["text"]}, {"t": T0 + 15000, "text": "Understood."}]
+    tr = {"t_end": T0 + 30000, "steps": steps, "spans": [{"a": T0 + 5000, "b": T0 + 8500}], "tts": tts, "badge": [], "agent": [],
+          "brain": [{"t": T0 + b, "heard": "x"} for b in brain], "done": [T0 + 4500, T0 + 16000], "waits": [], "env": None,
+          "heard": [{"a": T0 + a, "b": T0 + b, "text": x} for a, b, x in heard]}
+    return rs.score(case, tr)
+
+
+def test_a_cut_reply_is_not_taken_for_the_next_one_that_opens_the_same():
+    """12-25, case c05: "Understood." opens both replies — the cut first one must not count as the second, nor as said twice"""
+    cut = (5000, 8500, "Understood, the second ferry is")
+    lost = _two_replies([cut], [3500, 13000])
+    assert lost["reply_status"][1] == "unspoken" and lost["heard_max_times"][1] == 0
+    good = _two_replies([cut, (16000, 19000, "Understood. I will go on with that instead.")], [3500, 13000])
+    assert good["reply_status"][1] == "said" and good["heard_max_times"][1] == 1
+    twice = _two_replies([cut, (16000, 19000, "Understood. I will go on with that instead."), (22000, 25000, "I will go on with that instead.")], [3500, 13000])
+    assert twice["heard_max_times"][1] == 2
+
+
+def test_the_reply_he_talked_over_is_cut_not_unspoken():
+    """its rest is dropped on purpose: he heard it begin. One that never sounded stays unspoken"""
+    heard = [(5000, 8500, "Understood, the second ferry is"), (16000, 19000, "Understood. I will go on with that instead.")]
+    assert _two_replies(heard, [3500, 13000])["reply_status"] == ["cut", "said"]
+    assert _two_replies(heard, [3500, 13000])["unspoken"] == 0
+    assert _two_replies(heard, [3500, 13000], talkover=False)["reply_status"][0] == "unspoken"
+
+
+def test_the_play_does_not_end_while_a_sentence_is_still_being_synthesised():
+    """12-25, final pass: at load 22 the third sentence's first audio took 4.7 s; the recording was taken before it played — a false "cut\""""
+    sn = {"playing": False, "now": T0 + 60000, "reply": [{"a": T0 + 49000, "b": T0 + 55600}], "tts": [{"t": T0 + 53700, "text": "x", "status": None}]}
+    assert not rs.still(sn, T0, 4000)  # asked of the voice, nothing back yet
+    sn["tts"][0].update(status=200, tHead=T0 + 58400)
+    assert not rs.still(sn, T0, 4000)  # the audio has only just started to arrive
+    assert rs.still(dict(sn, now=T0 + 63000), T0, 4000)
+    assert not rs.still(dict(sn, now=T0 + 63000, playing=True), T0, 4000)
+    lost = dict(sn, now=T0 + 120000, tts=[{"t": T0 + 53700, "text": "x", "status": None}])
+    assert rs.still(lost, T0, 4000)  # a request that never answers does not hold the play for ever

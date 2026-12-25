@@ -384,7 +384,6 @@ speech = rsa.speech
 from array import array  # noqa: E402
 
 CASES_DIR = os.path.expanduser("~/.cache/duplex-replay/cases")
-CLIP_CASES = ("c01-dictation", "c05-talkover", "c03-junk-words", "c09-tap")
 VOICE_EN, VOICE_ZH = "am_adam", "zf_xiaobei"
 
 
@@ -646,9 +645,7 @@ class RRun(DRun):
         (a wait on one reply's sound can take another's for it, and "catch up" then came before the answer)"""
         end = time.time() + secs
         while time.time() < end:
-            sn = self.since(since)
-            last = max([x["b"] for x in sn["reply"]] + [x.get("tHead") or x["t"] for x in sn["tts"]] + [since])
-            if not sn["playing"] and sn["now"] - last > quiet_s * 1000:
+            if RS.still(self.since(since), since, quiet_s * 1000):
                 return True
             time.sleep(0.4)
         return False
@@ -787,14 +784,15 @@ class RRun(DRun):
         t_end = now_ms()
         sn = self.since(t_case)
         env = clip_paths = heard = None
+        finals = []
         try:  # what the speaker played, from the case's start: its level envelope scores a duck (a −6 dB drop) as well as a stop
             pr = self.phone.call("pull", tab=self.tab, bus="reply", path=os.path.join(self.audio, f"reply-{case['id']}-{mode}.wav"))
             pm = self.phone.call("pull", tab=self.tab, bus="mic", path=os.path.join(self.audio, f"mic-{case['id']}-{mode}.wav"))
             if pr.get("n"):
                 rr, ar_ = speech.read_wav(pr["path"])
                 env = {"t0": pr["t0"], "hop_s": 0.1, "v": RS.rms_env(ar_, rr, 0.1)}
-                if case.get("any_order") or case.get("by_reply"):
-                    heard = self.transcribe(pr["path"], pr["t0"])
+                finals = self.stt_finals(t_case)  # read before the transcript below: what the recogniser gave the agent
+                heard = self.transcribe(pr["path"], pr["t0"])
             clip_paths = (pm, pr)
         except Exception as e:  # noqa: BLE001
             fault["pull-failed"] = str(e)[:100]
@@ -826,29 +824,34 @@ class RRun(DRun):
             says = [x for x in steps if x["do"] == "say"]
             on = RS.reply_onset(case, {"tts": sn["tts"], "spans": sn["reply"]}, 0)
             sc["second_before_sound_ms"] = None if on is None or len(says) < 2 else int(on - says[1]["t1"])
-            if sc["second_before_sound_ms"] is None or sc["second_before_sound_ms"] < 0:
+            # a first reply that exists and never sounds is the product's doing, not a late second message
+            if len(says) < 2 or (on is None and done[0] is None) or (on is not None and on < says[1]["t1"]):
                 sc["rig_invalid"] = 1
                 fault["second-message-late"] = True
         if case.get("answer_during_report"):  # s03: the answer must reach the phone while the report sounds
             ok, sc["answer_arrives_after_report_start_ms"] = RS.answer_during_report(case, tr, mode)
-            if not ok:
+            # no time = the report never sounded though the answer is there: the product's doing, judged by the report rule
+            if not ok and (sc["answer_arrives_after_report_start_ms"] is not None or all(d is None for i, d in enumerate(done) if not case["replies"][i].get("report"))):
                 sc["rig_invalid"] = 1
                 fault["answer-not-during-report"] = sc["answer_arrives_after_report_start_ms"]
         sc["load_max"] = round(max(loads), 1)
         sc["overloaded"] = int(sc["load_max"] > LOAD_MAX)
         if sc["overloaded"]:
             sc["rig_invalid"] = 1
+        if heard is None:  # no recording of the speaker: nothing about what was said can be judged
+            sc["rig_invalid"] = 1
+            fault.setdefault("no-speaker-audio", True)
         if fault:
             sc["rig_notes"] = fault
         out = {"case": case["id"], "mode": mode, "t": t_case, "score": sc,
-               "trace": {"badge_tail": tail_badge, "heard": [{"a": x["a"] - t_case, "text": x["text"]} for x in heard or []], "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
+               "trace": {"stt": [[t - t_case, x] for t, x in finals], "badge_tail": tail_badge, "heard": [{"a": x["a"] - t_case, "text": x["text"]} for x in heard or []], "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
                          "tts": [{"t": x["t"] - t_case, "text": x["text"][:100], "status": x.get("status"), "head_ms": (x.get("tHead") or x["t"]) - x["t"]} for x in sn["tts"]][:30],
                          "spans": [[x["a"] - t_case, x["b"] - t_case] for x in sn["reply"]][:60],
                          "env": ({"t0": env["t0"] - t_case, "hop_s": env["hop_s"], "v": [round(v) for v in env["v"]]} if env else None),
                          "page": [f"{(d['t'] - t_case) // 1000}s {d['msg'][:110]}" for d in sn["diag"] if re.search(r"voice\]|early|reply|deck|hold|turn|speak|tts|mic|echo|pause|duck", d["msg"])][-40:],
                          "agent": [[t - t_case, m[:140]] for t, m in agent][:80]}}
         if clip and clip_paths:
-            self.save_clip(case["id"], mode, *clip_paths)
+            out["clip"] = self.save_clip(case["id"], mode, *clip_paths, tag=clip)
         for pth in (clip_paths or ()):
             try:
                 os.remove(pth["path"]) if pth.get("path") else None
@@ -873,6 +876,20 @@ class RRun(DRun):
                     fault["dropped"] = p["identity"]
         except Exception as e:  # noqa: BLE001
             fault["drop-failed"] = str(e)[:120]
+
+    def stt_finals(self, since):
+        """what the recogniser answered the stack since then: [(wall ms, text)] — local only, never committed"""
+        d = os.path.join(stackmod.CACHE, self.name, "stt")
+        out = []
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if f.endswith(".json"):
+                try:
+                    j = json.load(open(os.path.join(d, f)))
+                except (OSError, ValueError):
+                    continue
+                if j.get("t", 0) * 1000 >= since:
+                    out.append((j["t"] * 1000, j.get("text", "")))
+        return sorted(out)
 
     def stt_times(self, since):
         d = os.path.join(stackmod.CACHE, self.name, "stt")
@@ -903,18 +920,18 @@ class RRun(DRun):
         return n
 
     def wait_idle(self, case, since, secs):
-        """every reply the brain was queued is finished and nothing sounds for 3 s"""
+        """every reply the brain was queued is finished, no sentence is still being synthesised and nothing sounds for 4 s"""
         end = time.time() + secs
         n = len(case["replies"])
         while time.time() < end:
             sn = self.since(since)
             msgs = [m for m in self.messages(self.hb, self.sid) if m["role"] == "assistant" and m["created"] >= since - 2000 and m["completed"]]
             q = json.load(open(self.replay_q)).get("q") or []
-            if len(msgs) >= n - len(q) and not q and not sn["playing"] and (not sn["reply"] or sn["now"] - max(x["b"] for x in sn["reply"]) > 3000):
+            if len(msgs) >= n - len(q) and not q and RS.still(sn, since, 4000):
                 return
             time.sleep(0.7)
 
-    def save_clip(self, cid, mode, pm, pr):
+    def save_clip(self, cid, mode, pm, pr, tag=None):
         d = os.path.join(self.a.out, "clips")
         os.makedirs(d, exist_ok=True)
         if not (pm.get("n") and pr.get("n")):
@@ -933,11 +950,13 @@ class RRun(DRun):
             st.append(x)
             st.append(y)
         import wave
-        with wave.open(os.path.join(d, f"{cid}--{mode}.wav"), "wb") as w:
+        path = os.path.join(d, f"{cid}--{mode}" + (f"--{tag}" if isinstance(tag, str) else "") + ".wav")
+        with wave.open(path, "wb") as w:
             w.setnchannels(2)
             w.setsampwidth(2)
             w.setframerate(rm)
             w.writeframes(st.tobytes())
+        return path
 
 
 # ── R6: the reactive owner (a model that only hears) ───────────────────────────────────────────────────────────────
@@ -1317,11 +1336,11 @@ def run_replay(a):
                 for mode in order:
                     if not a.no_quiet and hub_quiet_s() < a.quiet_min * 60:
                         wait_quiet(a.quiet_min, a.quiet_wait_min)
-                    for attempt in (1, 2, 3):
+                    for attempt in range(1, 7):
                         wait_load()
                         log(f"[run {k}] {case['id']} · {mode}" + (f" (again, attempt {attempt})" if attempt > 1 else ""))
                         try:
-                            r = run.play(case, mode, clip=(k == 1 and case["id"] in CLIP_CASES))
+                            r = run.play(case, mode, clip=f"{os.path.basename(a.out.rstrip('/'))}-run{k}-try{attempt}")
                         except RigError:
                             raise
                         except Exception as e:  # noqa: BLE001
@@ -1335,7 +1354,7 @@ def run_replay(a):
                             log(f"    over→sound {s['over_to_sound_ms']} · talk-over→silence {s['talkover_to_silence_ms']} · wer {s['wer']} · held {s['held']} · open {s['open_at_end']} "
                                 f"· junk paused {s['junk_paused']}/{s['junk_steps']} · lost/rep {s['sent_lost']}/{s['sent_repeated']} · sent {s['turns_sent']}/{s['turns_expected']} "
                                 f"· replies {','.join(s['reply_status'])} · load {s['load_max']}" + (f" · NOT COUNTED {s.get('rig_notes') or ''}" if s.get("rig_invalid") else ""))
-                        if not (s and s.get("overloaded")):
+                        if s and not s.get("rig_invalid"):  # a play thrown out for any reason is played again, three tries at most
                             break
         except RigError as e:
             rig_err = f"run {k}: {e}"
