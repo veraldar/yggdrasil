@@ -48,6 +48,9 @@ const mux = (kind: number, id: number, b: Buffer = Buffer.alloc(0)) => {
 
 export type Gen = {
   text: string;
+  /** a worn skin look's voice, as the route passed it on */
+  voice?: string;
+  speed?: number;
   at: number;
   firstAt: number;
   endedAt: number;
@@ -61,7 +64,8 @@ export async function speechDoor() {
   const srv = http.createServer(async (req, res) => {
     let b = '';
     for await (const c of req) b += c;
-    const g: Gen = { text: JSON.parse(b).input, at: Date.now(), firstAt: 0, endedAt: 0, end: '' };
+    const { input, voice, speed } = JSON.parse(b);
+    const g: Gen = { text: input, voice, speed, at: Date.now(), firstAt: 0, endedAt: 0, end: '' };
     door.gens.push(g);
     const end = (how: Gen['end']) => {
       if (g.end) return;
