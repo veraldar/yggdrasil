@@ -1,7 +1,8 @@
 """Health (spec section 8): a changed Omarchy pauses only the panel, and says so once."""
 import time
+import urllib.request
 
-from conftest import until, validate
+from conftest import script, until, validate
 from ygglayer import health, service
 
 
@@ -31,6 +32,19 @@ def test_a_broken_panel_pauses_only_the_panel(fake, start, tmp_path, monkeypatch
 
     (tmp_path / "plugin-broken").unlink()
     until(lambda: run.snapshot()["health"]["paused"] == [])
+
+
+def test_a_check_note_names_no_home_path(fake, start, tmp_path, monkeypatch):
+    monkeypatch.setattr(health, "EVERY", 0.5)
+    script(tmp_path / "bin/omarchy-plugin-validate", 'echo "cannot read $HOME/.config/omarchy/shell.json" >&2\nexit 1\n')
+    run = start()
+    run.paths.plugin.mkdir(parents=True)
+    until(lambda: checks(run)["panel"] is False)
+    note = next(c["note"] for c in run.snapshot()["health"]["checks"] if c["id"] == "panel")
+    assert note == "cannot read ~/.config/omarchy/shell.json"
+    with urllib.request.urlopen(f"http://127.0.0.1:{run.cfg['port']}/layer/trunk", timeout=5) as r:
+        page = r.read().decode()
+    assert "cannot read ~/" in page and str(run.paths.home) not in page
 
 
 def test_a_broken_menu_is_left_alone_and_reported(fake, start, monkeypatch):

@@ -75,7 +75,8 @@ def run(paths, cfg):
         "page": check_page(cfg),
     }
     now = int(time.time() * 1000)
-    checks = [{"id": i, "ok": results[i][0], "at": now, "note": clean(results[i][1], 200)} for i in CHECKS]
+    # a note is also shown on the page, through the public door: no home path, it names the account
+    checks = [{"id": i, "ok": results[i][0], "at": now, "note": clean(results[i][1].replace(str(paths.home), "~"), 200)} for i in CHECKS]
     health = {
         "ok": sum(c["ok"] is True for c in checks),
         "total": len(checks),
