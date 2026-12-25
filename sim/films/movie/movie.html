@@ -288,9 +288,10 @@ function pillsCards(t) {
 // ------------------------------------------------------------------------------------- the end card
 const endEl = document.getElementById('end');
 endEl.innerHTML = `
- <svg class="abs" id="eMark" style="left:390px;top:470px" width="300" height="300" viewBox="0 0 512 512">
-   <g stroke="#e8e8f0" stroke-width="30" fill="none" stroke-linecap="square"><path id="e1" d="M256 116 L96 384"/><path id="e2" d="M256 116 L416 384"/><path id="e3" d="M96 384 H416"/></g>
-   <rect class="ed" x="233" y="93" width="46" height="46" fill="${C.amber}"/><rect class="ed" x="73" y="361" width="46" height="46" fill="#e8e8f0"/><rect class="ed" x="393" y="361" width="46" height="46" fill="${C.green}"/></svg>
+ <svg class="abs" id="eMark" style="left:390px;top:470px" width="300" height="300" viewBox="0 0 64 64">
+   <clipPath id="ecA"><rect id="eA" x="0" y="0" width="64" height="64"/></clipPath>
+   <g clip-path="url(#ecA)"><path fill="#EEF1EA" d="M26 62V40L46 20V2h12v23L38 45v17z"/></g>
+   <path id="eB" fill="#9BE15D" d="M6 10h12v10l12 12-8.5 8.5L6 25z"/></svg>
  <div class="abs head" id="eWord" style="left:0;right:0;top:820px;text-align:center;font-size:150px">yggdrasil</div>
  <div class="abs sub" id="eSub" style="left:0;right:0;top:1000px;text-align:center;font-size:56px;color:#fff">your own AI</div>
  <div class="abs" id="eTags" style="left:0;right:0;top:1120px;text-align:center;font:500 34px/1 mono;letter-spacing:.12em;color:${C.dim}">FREE · OPEN SOURCE · AGPL-3.0</div>
@@ -300,8 +301,10 @@ function endCard(t) {
   const a = span(t, E.at, 0.3);
   endEl.style.opacity = a;
   if (!a) return;
-  ['e1', 'e2', 'e3'].forEach((id, i) => { const p = document.getElementById(id), L = p.getTotalLength(); p.style.strokeDasharray = L; p.style.strokeDashoffset = L * (1 - eo(span(t, E.at + 0.1 + i * 0.12, 0.45))); });
-  endEl.querySelectorAll('.ed').forEach((r, i) => { const u = back(span(t, E.at + 0.45 + i * 0.08, 0.35)); r.style.transformBox = 'fill-box'; r.style.transformOrigin = 'center'; r.style.transform = `scale(${u})`; });
+  // the Fork mark: the trunk grows from the ground up, then the new branch springs out of it
+  const g = 64 * eo(span(t, E.at + 0.1, 0.6)), A = document.getElementById('eA'), B = document.getElementById('eB');
+  A.setAttribute('y', 64 - g); A.setAttribute('height', g);
+  B.setAttribute('transform', `translate(25.8 36.2) scale(${Math.max(0, back(span(t, E.at + 0.5, 0.4)))}) translate(-25.8 -36.2)`);
   const up = (id, at) => { const e = document.getElementById(id), u = span(t, at, 0.45); e.style.opacity = clamp(u * 2); e.style.transform = `translateY(${(1 - back(u)) * 60}px)`; };
   up('eWord', E.at + 0.25); up('eSub', E.at + 0.6); up('eTags', E.at + 0.85); up('eUrl', E.at + 1.1);
 }
