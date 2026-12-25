@@ -9358,6 +9358,7 @@ async fn main() {
         .route("/root/theme", axum::routing::put(roots::put_self_theme))
         .route("/root/{name}/theme", axum::routing::put(roots::put_peer_theme))
         .route("/skins", get(skins::get_skins))
+        .route("/skins/registry", get(skins::get_registry))
         .route("/skins/install", post(skins::post_install))
         .route("/skin/{sha}/{*path}", get(skins::get_skin_file))
         .route("/root/skin", axum::routing::put(skins::put_self_skin))

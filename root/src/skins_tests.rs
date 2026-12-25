@@ -623,6 +623,142 @@ async fn a_pinned_commit_is_fetched_with_git_and_only_pack_files_are_kept() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+// ── the registry ─────────────────────────────────────────────────────────────
+
+fn reg_line(id: &str, n: char) -> Value {
+    json!({ "id": id, "repo": format!("acme/skin-{id}"), "commit": n.to_string().repeat(40), "sha256": n.to_string().repeat(64), "version": "1.0.0", "kind": "drawn", "interface": ">=1.0 <2" })
+}
+
+#[test]
+fn a_registry_line_that_could_not_be_installed_is_dropped() {
+    let read = |v: &Value| registry_lines(v.to_string().as_bytes()).unwrap();
+    let mut named = reg_line("hearth", 'a');
+    named["name"] = json!("  Hearth  ");
+    let (lines, dropped) = read(&json!([named, reg_line("yggdrasil", 'b'), reg_line("moss", 'c')]));
+    assert_eq!(dropped, 0, "the built-in is left out, it is not a bad line");
+    assert_eq!(lines[0], json!({ "id": "hearth", "repo": "acme/skin-hearth", "commit": "a".repeat(40), "sha256": "a".repeat(64), "kind": "drawn", "version": "1.0.0", "name": "Hearth" }));
+    assert_eq!(lines[1]["id"], "moss");
+    assert!(lines[1].get("name").is_none(), "no name: the app falls back to the id");
+    assert_eq!(lines.len(), 2);
+    let bad: Vec<(&str, Value)> = vec![
+        ("id", json!("../x")),
+        ("id", json!("Hearth")),
+        ("id", Value::Null),
+        ("repo", json!("acme")),
+        ("repo", json!("acme/../x")),
+        ("repo", json!("--upload-pack=x/y")),
+        ("commit", json!("main")),
+        ("commit", json!("a".repeat(39))),
+        ("commit", json!("A".repeat(40))),
+        ("sha256", json!("a".repeat(63))),
+        ("sha256", json!("g".repeat(64))),
+        ("sha256", Value::Null),
+        ("kind", json!("script")),
+        ("kind", Value::Null),
+    ];
+    for (key, value) in bad {
+        let mut l = reg_line("hearth", 'a');
+        l[key] = value.clone();
+        let (lines, dropped) = read(&json!([l, reg_line("moss", 'c')]));
+        assert_eq!((lines.len(), dropped), (1, 1), "{key} = {value}: that line goes, the other stays");
+        assert_eq!(lines[0]["id"], "moss");
+    }
+    // a name or a version nobody could read costs the word, not the line
+    for name in [json!(""), json!("x".repeat(41)), json!("a\nb"), json!(7)] {
+        let mut l = reg_line("hearth", 'a');
+        l["name"] = name.clone();
+        l["version"] = json!("<b>1</b>");
+        let (lines, dropped) = read(&json!([l]));
+        assert_eq!((lines.len(), dropped), (1, 0));
+        assert!(lines[0].get("name").is_none() && lines[0].get("version").is_none(), "{name}");
+    }
+    assert_eq!(read(&json!([reg_line("hearth", 'a'), "x", reg_line("hearth", 'a')])).1, 2, "a word and a second copy");
+    assert!(registry_lines(b"{}").is_none() && registry_lines(b"<html>").is_none(), "not a list");
+}
+
+#[tokio::test]
+async fn the_registry_is_read_from_main_and_the_last_good_copy_outlives_the_network() {
+    const MIN: u64 = 60_000;
+    let base = std::env::temp_dir().join(format!("ygg-skin-reg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(&base).args(["-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    let put = |text: &str| {
+        std::fs::write(base.join("registry.json"), text).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "list"]);
+    };
+    git(&["init", "-q", "-b", "main"]);
+    put(&json!([reg_line("hearth", 'a')]).to_string());
+    // what is checked out there does not matter: main is what is read
+    git(&["checkout", "-q", "-b", "draft"]);
+    put(&json!([reg_line("draft", 'd')]).to_string());
+    git(&["checkout", "-q", "main"]);
+    git(&["symbolic-ref", "HEAD", "refs/heads/draft"]);
+    let url = format!("file://{}", base.display());
+    let nowhere = format!("file://{}/gone", base.display());
+    let ids = |v: &Value| v["lines"].as_array().unwrap().iter().map(|l| l["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let (home, _) = home_with_routes("skin-reg").await;
+
+    // never read yet and no network: an empty list with a reason, no error
+    let t = 1_000_000_000;
+    let r = registry(&home, &nowhere, true, t).await;
+    assert_eq!((ids(&r), r["reason"].as_str()), (vec![], Some(REGISTRY_UNREACHED)));
+    // the net is asked again only after a pause
+    assert_eq!(ids(&registry(&home, &url, true, t + 29_000).await), Vec::<String>::new());
+    let r = registry(&home, &url, true, t + 31_000).await;
+    assert_eq!((ids(&r), &r["reason"], r["at"].as_u64()), (vec!["hearth".to_string()], &Value::Null, Some(t + 31_000)));
+
+    // main moves on: the kept copy for ten minutes, then the new list
+    let t = t + 31_000;
+    git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    put(&json!([reg_line("hearth", 'a'), reg_line("moss", 'c')]).to_string());
+    assert_eq!(ids(&registry(&home, &url, true, t + 9 * MIN).await), ["hearth"]);
+    assert_eq!(ids(&registry(&home, &url, true, t + 11 * MIN).await), ["hearth", "moss"]);
+
+    // no network later: the last good copy, and why it may be old
+    let t = t + 22 * MIN;
+    let r = registry(&home, &nowhere, true, t).await;
+    assert_eq!((ids(&r), r["reason"].as_str()), (vec!["hearth".to_string(), "moss".to_string()], Some(REGISTRY_UNREACHED)));
+    // a list nobody can read: the same, in its own words
+    put("not a list");
+    let r = registry(&home, &url, true, t + MIN).await;
+    assert_eq!((ids(&r).len(), r["reason"].as_str()), (2, Some(REGISTRY_INVALID)));
+    // it is back
+    put(&json!([reg_line("fern", 'e')]).to_string());
+    let r = registry(&home, &url, true, t + 2 * MIN).await;
+    assert_eq!((ids(&r), &r["reason"]), (vec!["fern".to_string()], &Value::Null));
+    let left: Vec<String> = std::fs::read_dir(home.data_dir.join("skins")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(left, ["registry.json"], "no scratch left behind");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn the_registry_is_for_the_home_roots_own_app() {
+    let (home, url) = home_with_routes("skin-reg-peer").await;
+    // a kept copy, so that no arm of this test asks the network
+    std::fs::create_dir_all(home.data_dir.join("skins")).unwrap();
+    std::fs::write(home.data_dir.join("skins/registry.json"), json!({ "lines": [reg_line("hearth", 'a')], "dropped": 0, "at": crate::now_ms(), "reason": null }).to_string()).unwrap();
+    let r = req("GET", &format!("{url}/skins/registry"), &[], None).await;
+    assert_eq!((r.0, &r.1["lines"][0]["id"]), (200, &json!("hearth")));
+    let r = req("GET", &format!("{url}/skins/registry"), &[("x-ygg-via", "wg"), ("x-ygg-peer", TOKEN)], None).await;
+    assert_eq!(r.0, 403, "{:?}", r.1);
+    assert!(r.1.get("lines").is_none(), "{:?}", r.1);
+    // a joined root keeps no library
+    let (l, lurl) = bind().await;
+    let mut lp = peers_of("lab", "", Some(TOKEN));
+    lp.home = Some("home".into());
+    let lab = state("skin-reg-lab", lp);
+    std::fs::create_dir_all(lab.data_dir.join("skins")).unwrap();
+    std::fs::copy(home.data_dir.join("skins/registry.json"), lab.data_dir.join("skins/registry.json")).unwrap();
+    serve(l, lab).await;
+    let r = req("GET", &format!("{lurl}/skins/registry"), &[], None).await;
+    assert_eq!(r.0, 403, "{:?}", r.1);
+}
+
 // ── the choice per root ──────────────────────────────────────────────────────
 
 async fn install_dir(url: &str, dir: &Path) -> String {

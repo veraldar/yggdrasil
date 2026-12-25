@@ -20,6 +20,7 @@ import {
 import type { UiSet } from '@/lib/skin/contract/snapshot';
 import { manifestOf } from '@/lib/skin/manifest';
 import { themeOf } from '@/lib/skin/pack';
+import { type RegistryLine, noPicks, pickName, picksOf } from '@/lib/skin/registry';
 import { usePackSchemes } from '@/lib/skin/schemes';
 import { chosenWorld } from '@/lib/worlds';
 
@@ -175,15 +176,6 @@ type Installed = {
   /** the pack's UI set, as the listing names it */
   ui?: string;
 };
-type RegistryLine = {
-  id?: string;
-  repo?: string;
-  commit?: string;
-  sha256?: string;
-  kind?: string;
-  looks?: string[];
-};
-
 /** one skin's row: preview, name, `kind · set`, and its themes as cards (rev 3.2: each skin its own themes). The pack's cards are its
  *  `themes` in order; a pack with a light and a dark theme gets `as the phone` first (stored null). `sel` is the card that is this skin's
  *  choice on the root: `current` in the worn row, `kept` in the others. */
@@ -324,7 +316,12 @@ export function SkinPicker({
   const [rootOld, setRootOld] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const [registry, setRegistry] = useState<RegistryLine[]>([]);
+  const [registry, setRegistry] = useState<{
+    available: boolean;
+    lines: RegistryLine[];
+    reason: string;
+  } | null>(null); // null: not read yet
+  const [installing, setInstalling] = useState(''); // the pack id of the pick being installed
   const [line, setLine] = useState('');
   const [note, setNote] = useState('');
 
@@ -370,8 +367,14 @@ export function SkinPicker({
     if (isHome)
       void fetch('/api/skins/registry', { cache: 'no-store' })
         .then((r) => r.json())
-        .then((d: { lines?: RegistryLine[] }) => setRegistry(Array.isArray(d.lines) ? d.lines : []))
-        .catch(() => {});
+        .then((d: { available?: boolean; lines?: RegistryLine[]; reason?: string | null }) =>
+          setRegistry({
+            available: d.available !== false,
+            lines: Array.isArray(d.lines) ? d.lines : [],
+            reason: d.reason || '',
+          })
+        )
+        .catch(() => setRegistry({ available: true, lines: [], reason: 'the skin list did not load' }));
   }, [isHome, loadSkins, loadCurrent]);
 
   /** one tap on a card of a pack skin: wear that skin in that theme (null = as the phone) on this root; only that skin's entry changes */
@@ -444,9 +447,10 @@ export function SkinPicker({
     }
   };
 
-  const install = async (l: unknown) => {
+  const install = async (l: unknown, pick?: RegistryLine) => {
     if (busy) return;
     setBusy(true);
+    setInstalling(pick?.sha256 ?? '');
     setErr('');
     setNote('');
     try {
@@ -459,15 +463,17 @@ export function SkinPicker({
       if (!r) setErr('the home computer did not answer');
       else if (!r.ok) setErr(d?.error || `install failed (${r.status})`);
       else {
-        setNote('installed');
+        setNote(pick ? `${pickName(pick)} is installed` : 'installed');
         setLine('');
         await loadSkins();
       }
     } finally {
       setBusy(false);
+      setInstalling('');
     }
   };
 
+  const picks = picksOf(registry?.lines ?? [], skins ?? []);
   const none = current === null;
   const off = busy || !reachable;
   // the rows: the worn skin first (`worn`), then the others in the library's order (yggdrasil, the built-in, leads them)
@@ -564,44 +570,64 @@ export function SkinPicker({
           )}
           {isHome && (
             <div data-testid="skin-install" style={{ marginTop: 10 }}>
-              {registry.length > 0 && (
-                <span style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-                  {registry
-                    .filter((l) => !(skins ?? []).some((s) => s.sha256 === l.sha256))
-                    .map((l) => (
-                      <button
-                        key={`${l.id}-${l.commit}`}
-                        type="button"
-                        className="oz-k sm"
-                        data-testid="skin-registry-pick"
-                        disabled={busy}
-                        onClick={() => void install(l)}
-                      >
-                        install {l.id}
-                      </button>
-                    ))}
-                </span>
-              )}
-              <textarea
-                value={line}
-                onChange={(e) => setLine(e.target.value)}
-                placeholder='a registry line: {"id":"…","repo":"…","commit":"…","sha256":"…"}'
-                aria-label="registry line"
-                data-testid="skin-line"
-                rows={2}
-                className="oz-ta"
-                style={{ width: '100%' }}
-              />
-              <button
-                type="button"
-                className="oz-k sm"
-                data-testid="skin-install-go"
-                disabled={busy || !line.trim()}
-                onClick={() => void install(line)}
+              {/* a line of its own height from the first paint: the list arrives later (the brain asks GitHub), and nothing below may move */}
+              <div
+                data-testid="skin-picks"
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minHeight: 44 }}
               >
-                install
-              </button>
-              {note && <span className="oz-dim"> {note}</span>}
+                {skins && picks.length > 0 ? (
+                  picks.map((l) => (
+                    <button
+                      key={l.sha256}
+                      type="button"
+                      className="oz-k sm"
+                      data-testid="skin-registry-pick"
+                      data-skin={l.id}
+                      disabled={busy}
+                      onClick={() => void install(l, l)}
+                    >
+                      {installing === l.sha256 ? 'installing' : 'install'} {pickName(l)}
+                      {l.kind ? <small style={{ opacity: 0.7 }}> · {l.kind}</small> : null}
+                    </button>
+                  ))
+                ) : (
+                  <span className="oz-dim" data-testid="skin-no-picks">
+                    {noPicks(skins ? registry : null)}
+                  </span>
+                )}
+              </div>
+              {picks.length > 0 && registry?.reason && (
+                <p className="oz-dim" data-testid="skin-registry-reason">
+                  {registry.reason}
+                </p>
+              )}
+              {note && (
+                <p className="oz-dim" role="status" data-testid="skin-note">
+                  {note}
+                </p>
+              )}
+              <details data-testid="skin-other">
+                <summary className="cursor-pointer text-[11px] text-[var(--oz-dim)]">other skin…</summary>
+                <textarea
+                  value={line}
+                  onChange={(e) => setLine(e.target.value)}
+                  placeholder='a registry line: {"id":"…","repo":"…","commit":"…","sha256":"…"}'
+                  aria-label="registry line"
+                  data-testid="skin-line"
+                  rows={2}
+                  className="oz-ta"
+                  style={{ width: '100%', marginTop: 6 }}
+                />
+                <button
+                  type="button"
+                  className="oz-k sm"
+                  data-testid="skin-install-go"
+                  disabled={busy || !line.trim()}
+                  onClick={() => void install(line)}
+                >
+                  install
+                </button>
+              </details>
             </div>
           )}
         </>

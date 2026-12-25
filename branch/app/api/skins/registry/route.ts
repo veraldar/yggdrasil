@@ -1,6 +1,7 @@
 /** GET /api/skins/registry → the home brain's `GET /skins/registry`: the lines of ygg-skin's registry.json
  *  (spec §7), fetched BY THE BRAIN — never by the phone. A brain without the route answers
- *  `{ available: false, lines: [] }` (200): the look page then offers only the "paste a line" field. */
+ *  `{ available: false, lines: [] }` (200): the look page then offers only the
+ *  "paste a line" field. `reason`: why the list is empty or may be old (GitHub not reachable), in the brain's plain words. */
 import { NextResponse } from 'next/server';
 import { ocRaw } from '@/lib/oc';
 import { NO_STORE } from '@/lib/pairing';
@@ -24,7 +25,9 @@ export async function GET(req: Request) {
       : Array.isArray((d as Record<string, unknown> | null)?.lines)
         ? (d as { lines: unknown[] }).lines
         : [];
-    return NextResponse.json({ available: true, lines }, { headers: NO_STORE });
+    const why = Array.isArray(d) ? null : (d as { reason?: unknown } | null)?.reason;
+    const reason = typeof why === 'string' && why ? why.slice(0, 200) : null;
+    return NextResponse.json({ available: true, lines, reason }, { headers: NO_STORE });
   } catch {
     return NextResponse.json({ available: false, lines: [] }, { headers: NO_STORE });
   }

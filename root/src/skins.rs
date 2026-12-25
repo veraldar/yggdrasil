@@ -1008,6 +1008,125 @@ async fn finish_blocking(st: &AppState, pack: Pack, sha: Option<String>, id: Opt
         .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "the install task died"))?
 }
 
+// ── the registry ─────────────────────────────────────────────────────────────
+
+/// The repo whose `registry.json` (on its main branch) lists the released skins (spec §7).
+const REGISTRY_REPO: &str = "dweeb-xyz/ygg-skin";
+/// A good copy is served this long before the list is read again.
+const REGISTRY_KEEP_MS: u64 = 10 * 60_000;
+/// After a failed read, the next one waits this long (a page opened again and again does not hammer the net).
+const REGISTRY_RETRY_MS: u64 = 30_000;
+/// The whole read, git included: a settings page is waiting for the picks.
+const REGISTRY_READ: std::time::Duration = std::time::Duration::from_secs(10);
+const MAX_REGISTRY_LINES: usize = 60;
+pub const REGISTRY_UNREACHED: &str = "the skin list on GitHub could not be read just now";
+pub const REGISTRY_INVALID: &str = "the skin list on GitHub is not valid";
+
+/// One reader at a time: the pages that ask meanwhile get what it brought.
+static REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// One line of the registry with only the fields that are used, or None when it could not be installed
+/// anyway (a bad id, repo, commit, pack id or kind) or is the built-in skin. `name` and `version` are
+/// words for the pick: one that is not usable is left out, the line stays.
+fn registry_line(l: &Value) -> Option<Value> {
+    let id = l["id"].as_str().filter(|i| valid_skin_id(i) && *i != BUILTIN)?;
+    let repo = l["repo"].as_str().filter(|r| valid_repo(r))?;
+    let commit = l["commit"].as_str().filter(|c| valid_commit(c))?;
+    let sha = l["sha256"].as_str().filter(|s| valid_sha(s))?;
+    let kind = l["kind"].as_str().filter(|k| matches!(*k, "plain" | "drawn" | "live"))?;
+    let mut out = json!({ "id": id, "repo": repo, "commit": commit, "sha256": sha, "kind": kind });
+    if let Some(n) = l["name"].as_str().map(str::trim).filter(|n| !n.is_empty() && n.chars().count() <= 40 && !n.chars().any(char::is_control)) {
+        out["name"] = json!(n);
+    }
+    if let Some(v) = l["version"].as_str().filter(|v| !v.is_empty() && v.len() <= 40 && v.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'+'))) {
+        out["version"] = json!(v);
+    }
+    Some(out)
+}
+
+/// The usable lines of a `registry.json`, each pack once, and how many were dropped (the built-in is
+/// left out, not dropped). None: not a list at all.
+pub fn registry_lines(raw: &[u8]) -> Option<(Vec<Value>, usize)> {
+    let all = serde_json::from_slice::<Value>(raw).ok()?;
+    let all = all.as_array()?;
+    let mut out: Vec<Value> = Vec::new();
+    let mut dropped = 0;
+    for l in all.iter().filter(|l| l["id"] != BUILTIN) {
+        match registry_line(l) {
+            Some(l) if out.len() < MAX_REGISTRY_LINES && !out.iter().any(|o| o["sha256"] == l["sha256"]) => out.push(l),
+            _ => dropped += 1,
+        }
+    }
+    Some((out, dropped))
+}
+
+/// `registry.json` of `url`'s main branch, with the same git as an install (its credentials, no
+/// checkout). Err: words for the page; git's own words go to the log.
+async fn read_registry(tmp: &FsPath, url: &str, allow_file: bool) -> Result<Vec<u8>, &'static str> {
+    let read = async {
+        std::fs::create_dir_all(tmp).map_err(|e| format!("no scratch dir: {e}"))?;
+        git(tmp, &["init", "-q"], allow_file).await?;
+        git(tmp, &["fetch", "-q", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--", url, "refs/heads/main"], allow_file).await?;
+        let size = git(tmp, &["cat-file", "-s", "FETCH_HEAD:registry.json"], allow_file).await?;
+        if String::from_utf8_lossy(&size).trim().parse::<usize>().unwrap_or(usize::MAX) > MAX_SMALL_JSON {
+            return Err("registry.json is too big".to_string());
+        }
+        git(tmp, &["cat-file", "blob", "FETCH_HEAD:registry.json"], allow_file).await
+    };
+    let r = tokio::time::timeout(REGISTRY_READ, read).await.unwrap_or_else(|_| Err(format!("no answer in {} s", REGISTRY_READ.as_secs())));
+    let _ = std::fs::remove_dir_all(tmp);
+    r.map_err(|e| {
+        eprintln!("skins: the registry was not read: {e}");
+        REGISTRY_UNREACHED
+    })
+}
+
+/// The registry as the look page gets it: `{lines, dropped, at, reason}`. A good copy is kept for ten
+/// minutes in `data/skins/registry.json`; when the next read fails, the last good copy is served with
+/// the reason, and with no copy yet the list is empty.
+pub async fn registry(st: &AppState, url: &str, allow_file: bool, now: u64) -> Value {
+    let _g = REGISTRY_LOCK.lock().await;
+    let file = skins_dir(st).join("registry.json");
+    let mut kept = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(|v| v["lines"].is_array()).unwrap_or_else(|| json!({ "lines": [], "dropped": 0, "at": null, "reason": null }));
+    let within = |t: &Value, ms: u64| t.as_u64().is_some_and(|t| now.saturating_sub(t) < ms);
+    if !within(&kept["at"], REGISTRY_KEEP_MS) && !within(&kept["failed"], REGISTRY_RETRY_MS) {
+        let tmp = skins_dir(st).join(format!(".registry-{}", uuid::Uuid::new_v4().simple()));
+        let got = read_registry(&tmp, url, allow_file).await.and_then(|raw| registry_lines(&raw).ok_or(REGISTRY_INVALID));
+        match got {
+            Ok((lines, dropped)) => {
+                if dropped > 0 {
+                    eprintln!("skins: {dropped} line(s) of the registry are not usable and were left out");
+                }
+                kept = json!({ "lines": lines, "dropped": dropped, "at": now, "reason": null });
+            }
+            Err(reason) => {
+                kept["reason"] = json!(reason);
+                kept["failed"] = json!(now);
+            }
+        }
+        let _ = std::fs::create_dir_all(skins_dir(st)).and_then(|_| atomic_write(&file, kept.to_string().as_bytes()));
+    }
+    json!({ "lines": kept["lines"], "dropped": kept["dropped"], "at": kept["at"], "reason": kept["reason"] })
+}
+
+/// `GET /skins/registry` → the released skins the home root can install, read by this brain from
+/// GitHub (the phone never fetches them). Home root and its own app only. Always 200 with a list; a
+/// read that failed is `reason`, in plain words. Installing one is `POST /skins/install {line}`.
+pub async fn get_registry(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if peers::from_peer(&headers) {
+        return err(StatusCode::FORBIDDEN, "only this root's own app reads the skin registry");
+    }
+    if let Some(home) = &st.config.peers.home {
+        return err(StatusCode::FORBIDDEN, &format!("only the home root ({home}) keeps the skin library"));
+    }
+    let (url, allow_file) = git_url(REGISTRY_REPO);
+    // a task of its own: a page that goes away meanwhile does not cut the read (and leave its scratch)
+    match tokio::spawn(async move { registry(&st, &url, allow_file, now_ms()).await }).await {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "reading the skin registry died"),
+    }
+}
+
 // ── the choice per root ──────────────────────────────────────────────────────
 
 /// Today's look is a skin of its own, with no stage and the eight worlds as its themes. The app

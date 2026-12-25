@@ -1874,6 +1874,7 @@ pub(crate) mod tests {
             .route("/root/{name}/skin", axum::routing::put(crate::skins::put_peer_skin))
             .route("/roots/{name}/skin", axum::routing::put(crate::skins::put_peer_skin))
             .route("/skins", get(crate::skins::get_skins))
+            .route("/skins/registry", get(crate::skins::get_registry))
             .route("/skins/install", post(crate::skins::post_install))
             .route("/skin/{sha}/{*path}", get(crate::skins::get_skin_file))
             .route("/root/{name}/settings", get(get_settings))
