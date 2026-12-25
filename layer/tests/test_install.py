@@ -1,0 +1,484 @@
+"""Install, update, roll back, uninstall in a scratch home, compared byte for byte."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import LAYER, free_port, until, validate
+from ygglayer import install as installer
+from ygglayer.config import Paths
+
+YGG = LAYER.parent / "branch/components/ygg.tsx"
+
+SHELL = """{
+    "version": 1,
+    "bar": {"position": "top", "layout": {
+        "left": [{"id": "omarchy.menu"}],
+        "right": [ {"id":"omarchy.tray"}, {"id":"omarchy.agents"},   {"id":"omarchy.audio"} ]
+    }},
+    "plugins": [{"id": "someone.else"}]
+}
+"""
+MENU = '{\n  // mine\n  "personal": {"label":"Personal"}\n}\n'
+
+
+@pytest.fixture
+def source(tmp_path):
+    """A copy of layer/ with a stand-in panel plugin (the real one is its own part)."""
+    tree = tmp_path / "source"
+    shutil.copytree(LAYER, tree / "layer", ignore=shutil.ignore_patterns("tests", "__pycache__", "omarchy"))
+    plugin = tree / "layer/omarchy/plugin"
+    plugin.mkdir(parents=True)
+    (plugin / "manifest.json").write_text('{"schemaVersion": 1, "id": "yggdrasil.roots", "version": "1"}')
+    (plugin / "Panel.qml").write_text("// one\n")
+    (tree / "branch/components").mkdir(parents=True)
+    shutil.copy(YGG, tree / "branch/components/ygg.tsx")
+    (tree / "brand").mkdir()
+    (tree / "brand/fork-16-mono.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    return tree
+
+
+def files(home):
+    """Everything in the home: bytes, mode, link target, folders. The dated backups stay by design."""
+    out = {}
+    for folder, dirs, names in os.walk(home):
+        for name in dirs + names:
+            path = Path(folder) / name
+            rel = str(path.relative_to(home))
+            if rel.startswith(".local/state/yggdrasil/layer-backups") or rel in (".local", ".local/state", ".local/state/yggdrasil"):
+                continue
+            if path.is_symlink():
+                out[rel] = ("link", os.readlink(path))
+            elif path.is_dir():
+                out[rel] = ("dir",)
+            else:
+                out[rel] = (path.read_bytes(), path.stat().st_mode & 0o777)
+    return out
+
+
+def user_home(home, shell=SHELL, menu=MENU, config=None):
+    config_home = home / ".config/omarchy"
+    for rel, text in (("shell.json", shell), ("extensions/omarchy-menu.jsonc", menu),
+                      ("hooks/post-update.d/theirs", "echo theirs\n"), ("plugins/someone.else/manifest.json", "{}")):
+        if text is not None:
+            (config_home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (config_home / rel).write_text(text)
+    (home / ".local/share/yggdrasil/hub").mkdir(parents=True)
+    (home / ".local/share/yggdrasil/hub/keep").write_text("a root's own data")
+    if config is not None:
+        (home / ".config/yggdrasil").mkdir(parents=True)
+        (home / ".config/yggdrasil/layer.json").write_text(config)
+
+
+def install(source, home, *args, ok=True):
+    out = subprocess.run([str(source / "layer/install.sh"), *args, "--root", str(home)], capture_output=True, text=True, timeout=60)
+    assert (out.returncode == 0) is ok, out.stdout + out.stderr
+    return out.stdout + out.stderr
+
+
+def bar(home):
+    data = json.loads((home / ".config/omarchy/shell.json").read_text())
+    return data["bar"]["layout"]["right"], data
+
+
+def test_install_update_rollback_uninstall(source, isolated, desktop_calls):
+    user_home(isolated)
+    before = files(isolated)
+    install(source, isolated, "install", "--brand", str(source / "brand"), "--door", "https://home.example")
+    data, state, config = isolated / ".local/share/yggdrasil/layer", isolated / ".local/state/yggdrasil/layer", isolated / ".config/yggdrasil/layer.json"
+    first = os.readlink(data / "current")
+    right, whole = bar(isolated)
+    assert [e["id"] for e in right] == ["omarchy.tray", "omarchy.agents", "yggdrasil.roots", "omarchy.audio"]
+    assert right[1] == {"id": "omarchy.agents", "syncMode": "On", "syncDir": str(state / "agents-sync")}
+    assert right[2]["snapshotPath"] == str(state / "v1.json") and Path(right[2]["markPath"]).read_text().startswith("<svg")
+    assert whole["plugins"] == [{"id": "someone.else"}]
+    assert config.stat().st_mode & 0o777 == 0o600 and json.loads(config.read_text())["desktop"] is True
+    assert (isolated / ".config/omarchy/plugins/yggdrasil.roots/Panel.qml").read_text() == "// one\n"
+    assert "Browser layer page" in (isolated / ".config/omarchy/extensions/omarchy-menu.jsonc").read_text()
+    assert "<path" in (data / "current/tree.svg").read_text()
+    assert str(data / "current/service/ygg-layer") in (isolated / ".config/systemd/user/ygg-layer.service").read_text()
+    saved = sorted(p.name for p in (isolated / ".local/state/yggdrasil/layer-backups").rglob("*") if p.is_file())
+    assert saved == ["omarchy-menu.jsonc", "shell.json"]
+
+    shell_installed = (isolated / ".config/omarchy/shell.json").read_bytes()
+    (source / "layer/omarchy/plugin/Panel.qml").write_text("// two\n")
+    install(source, isolated, "install")
+    second = os.readlink(data / "current")
+    assert second != first and os.readlink(data / "previous") == first
+    assert (isolated / ".config/omarchy/plugins/yggdrasil.roots/Panel.qml").read_text() == "// two\n"
+    assert (isolated / ".config/omarchy/shell.json").read_bytes() == shell_installed  # one widget, not two
+    assert (data / "current/mark.svg").is_file()
+
+    install(source, isolated, "rollback")
+    assert os.readlink(data / "current") == first and os.readlink(data / "previous") == second
+    assert (isolated / ".config/omarchy/plugins/yggdrasil.roots/Panel.qml").read_text() == "// one\n"
+
+    install(source, isolated, "uninstall")
+    assert files(isolated) == before
+    assert desktop_calls() == ""  # a scratch home never reaches systemd or the shell
+
+
+def test_uninstall_keeps_what_the_user_changed_since(source, isolated):
+    user_home(isolated)
+    install(source, isolated, "install")
+    right, whole = bar(isolated)
+    right.append({"id": "omarchy.weather"})
+    (isolated / ".config/omarchy/shell.json").write_text(json.dumps(whole))
+    menu = isolated / ".config/omarchy/extensions/omarchy-menu.jsonc"
+    menu.write_text(menu.read_text().replace('"personal"', '// newer\n  "later": {"label":"Later"},\n  "personal"'))
+    install(source, isolated, "uninstall")
+    right, _ = bar(isolated)
+    assert [e["id"] for e in right] == ["omarchy.tray", "omarchy.agents", "omarchy.audio", "omarchy.weather"]
+    assert right[1] == {"id": "omarchy.agents"}
+    assert menu.read_text() == MENU.replace('"personal"', '// newer\n  "later": {"label":"Later"},\n  "personal"')
+
+
+def test_nothing_there_before(source, isolated, monkeypatch, tmp_path):
+    defaults = tmp_path / "omarchy-path/config/omarchy"
+    defaults.mkdir(parents=True)
+    (defaults / "shell.json").write_text('{"version":1,"bar":{"layout":{"right":[{"id":"omarchy.agents"},{"id":"omarchy.audio"}]}}}')
+    monkeypatch.setenv("OMARCHY_PATH", str(tmp_path / "omarchy-path"))
+    before = files(isolated)
+    install(source, isolated, "install")
+    assert [e["id"] for e in bar(isolated)[0]] == ["omarchy.agents", "yggdrasil.roots", "omarchy.audio"]
+    install(source, isolated, "uninstall")
+    assert files(isolated) == before == {}
+
+
+def test_an_own_config_and_own_sync_folder_stay(source, isolated):
+    shell = SHELL.replace('{"id":"omarchy.agents"}', '{"id":"omarchy.agents","syncMode":"On","syncDir":"~/Sync/agents"}')
+    user_home(isolated, shell=shell, config='{"door": "https://mine.example"}\n')
+    before = files(isolated)
+    install(source, isolated, "install")
+    config = json.loads((isolated / ".config/yggdrasil/layer.json").read_text())
+    assert config == {"door": "https://mine.example", "desktop": True}
+    assert bar(isolated)[0][1]["syncDir"] == "~/Sync/agents"
+    (isolated / "Sync/agents").mkdir(parents=True)
+    (isolated / "Sync/agents/yggdrasil-studio.json").write_text('{"deviceId": "yggdrasil-studio", "providers":{}}')
+    install(source, isolated, "uninstall")
+    after = files(isolated)
+    after.pop("Sync"), after.pop("Sync/agents")
+    assert after == before
+
+
+def test_sync_that_was_off_is_turned_on_and_put_back(source, isolated):
+    shell = SHELL.replace('{"id":"omarchy.agents"}', '{"id":"omarchy.agents","syncMode":"Off","syncDir":"~/Sync/agents"}')
+    user_home(isolated, shell=shell)
+    install(source, isolated, "install", "--no-panel")  # the total does not need the panel
+    assert bar(isolated)[0][1] == {"id": "omarchy.agents", "syncMode": "On", "syncDir": "~/Sync/agents"}
+    (isolated / "Sync/agents").mkdir(parents=True)
+    for name in ("yggdrasil-studio.json", "my-desk.json"):
+        (isolated / "Sync/agents" / name).write_text('{"deviceId": "%s", "providers":{}}' % name[:-5])
+    install(source, isolated, "uninstall")
+    assert (isolated / ".config/omarchy/shell.json").read_text() == shell
+    assert [p.name for p in (isolated / "Sync/agents").iterdir()] == ["my-desk.json"]
+
+
+def test_the_release_ships_the_token_collector(source, isolated):
+    user_home(isolated)
+    install(source, isolated, "install")
+    release = isolated / ".local/share/yggdrasil/layer/current"
+    assert (release / "tokens/tokens.py").is_file() and (release / "tokens/scan.py").is_file()
+    assert not (release / "tokens/tests").exists()
+
+
+def test_a_broken_menu_and_a_failing_plugin(source, isolated, tmp_path):
+    broken = '{ "a": // no\n'
+    user_home(isolated, menu=broken)
+    before = files(isolated)
+    (tmp_path / "plugin-broken").touch()
+    assert "plugin check" in install(source, isolated, "install", ok=False)
+    assert files(isolated) == before  # refused before anything was touched
+    (tmp_path / "plugin-broken").unlink()
+    assert "left alone" in install(source, isolated, "install")
+    menu = isolated / ".config/omarchy/extensions/omarchy-menu.jsonc"
+    assert menu.read_text() == broken
+    install(source, isolated, "uninstall")
+    assert files(isolated) == before
+
+
+def test_without_a_panel_source_it_says_so(source, isolated):
+    shutil.rmtree(source / "layer/omarchy")
+    assert "--no-panel" in install(source, isolated, "install", ok=False)
+    user_home(isolated)
+    install(source, isolated, "install", "--no-panel")
+    assert [e["id"] for e in bar(isolated)[0]] == ["omarchy.tray", "omarchy.agents", "omarchy.audio"]  # no widget
+    assert not (isolated / ".config/omarchy/plugins/yggdrasil.roots").exists()
+
+
+def test_the_installed_release_runs_and_its_hook_checks(source, isolated, fake, tmp_path):
+    user_home(isolated)
+    port = free_port()
+    (isolated / ".config/yggdrasil").mkdir(parents=True)
+    (isolated / ".config/yggdrasil/layer.json").write_text(json.dumps({"brain": fake.url, "app": fake.url, "port": port}))
+    install(source, isolated, "install")
+    state = isolated / ".local/state/yggdrasil/layer"
+    program = isolated / ".local/share/yggdrasil/layer/current/service/ygg-layer"
+    env = dict(os.environ, HOME=str(isolated), PYTHONDONTWRITEBYTECODE="1")
+    proc = subprocess.Popen([sys.executable, str(program), "serve"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        validate(until(lambda: json.loads((state / "v1.json").read_text()), 15))
+        until(lambda: json.loads((state / "health.json").read_text())["ok"] == 5, 15)  # the install turned sync on, so Agents is checked too
+        hook = subprocess.run(["bash", str(isolated / ".config/omarchy/hooks/post-update.d/ygg-layer")], env=env, capture_output=True, text=True, timeout=60)
+        assert "page     ok" in hook.stdout and "panel    ok" in hook.stdout and hook.returncode == 0, hook.stdout + hook.stderr
+        status = subprocess.run([sys.executable, str(program), "status"], env=env, capture_output=True, text=True, timeout=30)
+        assert status.stdout.startswith("3/3 roots answer, 2 working")
+    finally:
+        proc.terminate()
+        output = proc.communicate(timeout=20)[0]
+    assert proc.returncode == 0 and "Traceback" not in output, output
+    stopped = subprocess.run(["bash", str(isolated / ".config/omarchy/hooks/post-update.d/ygg-layer")], env=env, capture_output=True, text=True, timeout=60)
+    assert "page     FAILED" in stopped.stdout and stopped.returncode == 0  # a hook never stops an update
+
+
+# ---------------------------------------------------------------- uninstall never loses a later change
+
+def shell_data(home):
+    return json.loads((home / ".config/omarchy/shell.json").read_text())
+
+
+def edit_shell(home, sync=None):
+    """The user: our widget off the bar, another one on, the bar moved; maybe the Agents sync changed."""
+    data = shell_data(home)
+    data["bar"]["position"] = "bottom"
+    right = [e for e in data["bar"]["layout"]["right"] if e.get("id") != "yggdrasil.roots"]
+    if sync:
+        next(e for e in right if e["id"] == "omarchy.agents").update(sync)
+    data["bar"]["layout"]["right"] = right + [{"id": "omarchy.weather"}]
+    (home / ".config/omarchy/shell.json").write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("sync", [None, {"syncMode": "Off"}, {"syncDir": "~/elsewhere"}])
+def test_update_then_uninstall_keeps_the_users_later_changes(source, isolated, sync):
+    user_home(isolated)
+    install(source, isolated, "install")
+    edit_shell(isolated, sync)
+    install(source, isolated, "install")  # the update puts our widget back on their bar
+    install(source, isolated, "uninstall")
+    data = shell_data(isolated)
+    assert data["bar"]["position"] == "bottom"
+    assert [e["id"] for e in data["bar"]["layout"]["right"]] == ["omarchy.tray", "omarchy.agents", "omarchy.audio", "omarchy.weather"]
+    agents = data["bar"]["layout"]["right"][1]
+    mine = {"syncMode": "Off"} if sync == {"syncMode": "Off"} else {"syncDir": "~/elsewhere", "syncMode": "On"} if sync else {}
+    assert agents == {"id": "omarchy.agents", **mine}
+
+
+def test_the_users_later_config_stays_and_ours_goes(source, isolated):
+    user_home(isolated, config='{"door": "https://mine.example"}\n')
+    config = isolated / ".config/yggdrasil/layer.json"
+    install(source, isolated, "install", "--door", "https://home.example", "--brand", str(source / "brand"))
+    config.write_text(json.dumps(dict(json.loads(config.read_text()), computers=[{"id": "desk", "here": True}])))
+    install(source, isolated, "install")
+    install(source, isolated, "uninstall")
+    assert json.loads(config.read_text()) == {"door": "https://mine.example", "computers": [{"id": "desk", "here": True}]}
+
+
+def test_a_config_that_was_not_there_and_was_edited_stays(source, isolated):
+    user_home(isolated)
+    config = isolated / ".config/yggdrasil/layer.json"
+    install(source, isolated, "install")
+    config.write_text('{"desktop": true, "hosts": ["box.example"]}')
+    install(source, isolated, "uninstall")
+    assert json.loads(config.read_text()) == {"hosts": ["box.example"]}
+
+
+def own_plugin(home, kind):
+    plugin = home / ".config/omarchy/plugins/yggdrasil.roots"
+    target = home / "dev/roots-panel" if kind == "link" else plugin
+    target.mkdir(parents=True)
+    (target / "manifest.json").write_text('{"id": "yggdrasil.roots", "mine": true}')
+    (target / "Mine.qml").write_text("// my own\n")
+    if kind == "link":
+        plugin.symlink_to("../../../dev/roots-panel")
+
+
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_the_users_own_plugin_is_kept(source, isolated, kind):
+    user_home(isolated)
+    own_plugin(isolated, kind)
+    before = files(isolated)
+    install(source, isolated, "install")
+    plugin = isolated / ".config/omarchy/plugins/yggdrasil.roots"
+    assert not plugin.is_symlink() and (plugin / "Panel.qml").is_file()
+    install(source, isolated, "uninstall")
+    assert files(isolated) == before
+
+
+@pytest.mark.parametrize("kind", ["folder", "link"])
+def test_a_plugin_the_user_put_there_later_is_kept(source, isolated, kind):
+    user_home(isolated)
+    before = files(isolated)
+    plugin = isolated / ".config/omarchy/plugins/yggdrasil.roots"
+    install(source, isolated, "install")
+    shutil.rmtree(plugin)
+    own_plugin(isolated, kind)
+    mine = files(isolated)
+    install(source, isolated, "install")
+    install(source, isolated, "uninstall")
+    after = files(isolated)
+    assert {k: v for k, v in after.items() if k.startswith(("dev", ".config/omarchy/plugins/yggdrasil"))} == \
+        {k: v for k, v in mine.items() if k.startswith(("dev", ".config/omarchy/plugins/yggdrasil"))}
+    assert {k: v for k, v in after.items() if not k.startswith(("dev", ".config/omarchy/plugins/yggdrasil"))} == before
+
+
+@pytest.mark.parametrize("bad", ['{"door": "https://mine.example",}\n', "[1]\n", ""])
+def test_a_bad_config_stops_the_install_before_anything(source, isolated, bad):
+    user_home(isolated, config=bad)
+    before = files(isolated)
+    out = install(source, isolated, "install", ok=False)
+    assert "layer.json" in out and "Nothing was changed" in out and "Traceback" not in out, out
+    assert files(isolated) == before
+
+
+def test_a_file_where_the_plugin_folder_goes_stops_the_install_before_anything(source, isolated):
+    user_home(isolated)
+    (isolated / ".config/omarchy/plugins/yggdrasil.roots").write_text("a file")
+    before = files(isolated)
+    out = install(source, isolated, "install", ok=False)
+    assert "Nothing was changed" in out and "Traceback" not in out, out
+    assert files(isolated) == before
+
+
+class Interrupted(BaseException):
+    """Ctrl-C, as far as the installer can tell: nothing catches it."""
+
+
+STEPS = [(os, n) for n in ("mkdir", "replace", "rename", "symlink", "unlink", "rmdir", "chmod")] + [
+    (shutil, "copy2"), (shutil, "copyfile"), (shutil, "copytree")]
+
+
+def interrupted(monkeypatch, step, action):
+    """Run `action`, broken off right after its `step`th change to the disk. False: it has fewer steps."""
+    done = [0]
+
+    def counting(real):
+        def call(*a, **kw):
+            out = real(*a, **kw)
+            done[0] += 1
+            if done[0] == step:
+                raise Interrupted
+            return out
+        return call
+
+    with monkeypatch.context() as m:
+        for module, name in STEPS:
+            m.setattr(module, name, counting(getattr(module, name)))
+        try:
+            action()
+        except Interrupted:
+            return True
+    return False
+
+
+SCENARIOS = {
+    "a plain home": {},
+    "own config and own sync folder": {"config": '{"door": "https://mine.example"}\n',
+                                       "shell": SHELL.replace('{"id":"omarchy.agents"}', '{"id":"omarchy.agents","syncMode":"Off","syncDir":"~/Sync/agents"}')},
+    "own plugin folder": {"plugin": "folder"},
+    "own plugin link": {"plugin": "link"},
+    "no omarchy files yet": {"shell": None, "menu": None},
+    "an update": {"installed": True},
+}
+
+
+@pytest.mark.parametrize("edits", [False, True])
+@pytest.mark.parametrize("scenario", list(SCENARIOS))
+def test_an_install_broken_off_after_any_step_is_fully_undone(source, tmp_path, monkeypatch, capsys, scenario, edits):
+    case = dict(SCENARIOS[scenario])
+    plugin, installed = case.pop("plugin", None), case.pop("installed", False)
+    monkeypatch.setattr(installer, "LAYER", source / "layer")
+    options = {"door": "https://home.example", "page": None, "brand": str(source / "brand")}
+    if edits and case.get("shell", SHELL) is None:
+        pytest.skip("no bar to edit before we make one")
+    step = 0
+    while True:
+        step += 1
+        home = tmp_path / f"h{step}"
+        home.mkdir()
+        user_home(home, **case)
+        if plugin:
+            own_plugin(home, plugin)
+        before = files(home)
+        run = installer.Installer(Paths(str(home)), real=False)
+        if installed:
+            run.install(options, True)
+        if not interrupted(monkeypatch, step, lambda: installer.Installer(Paths(str(home)), real=False).install(options, True)):
+            break
+        where = f"{scenario}, broken off after step {step}"
+        if edits:
+            edit_shell(home)
+            menu = home / ".config/omarchy/extensions/omarchy-menu.jsonc"
+            menu.write_text(menu.read_text().replace('"personal"', '"later": {"label":"Later"},\n  "personal"'))
+            config = home / ".config/yggdrasil/layer.json"
+            mine = json.loads(config.read_text()) if config.exists() else {}
+            config.parent.mkdir(parents=True, exist_ok=True)
+            config.write_text(json.dumps(dict(mine, hosts=["box.example"])))
+        installer.Installer(Paths(str(home)), real=False).install(options, True)
+        installer.Installer(Paths(str(home)), real=False).uninstall()
+        after = files(home)
+        if not edits:
+            assert after == before, where
+            continue
+        data = shell_data(home)
+        assert data["bar"]["position"] == "bottom", where
+        right = data["bar"]["layout"]["right"]
+        original = json.loads(case.get("shell", SHELL))["bar"]["layout"]["right"]
+        assert right == original + [{"id": "omarchy.weather"}], where
+        assert (home / ".config/omarchy/extensions/omarchy-menu.jsonc").read_text() == MENU.replace('"personal"', '"later": {"label":"Later"},\n  "personal"'), where
+        kept = json.loads((home / ".config/yggdrasil/layer.json").read_text())
+        assert kept == dict(json.loads(case.get("config", "{}")), hosts=["box.example"]), where
+        assert {k: v for k, v in after.items() if "plugins/" in k or k.startswith("dev")} == \
+            {k: v for k, v in before.items() if "plugins/" in k or k.startswith("dev")}, where
+        assert not any("systemd" in k or "ygg-layer" in k or ".local/share/yggdrasil/layer" in k for k in after), where
+    assert step > 20, step  # the interrupter did see the steps
+
+
+def test_an_uninstall_broken_off_after_any_step_can_be_run_again(source, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "LAYER", source / "layer")
+    options = {"door": "https://home.example", "page": None, "brand": None}
+    step = 0
+    while True:
+        step += 1
+        home = tmp_path / f"h{step}"
+        home.mkdir()
+        user_home(home, config='{"door": "https://mine.example"}\n')
+        own_plugin(home, "folder")
+        before = files(home)
+        installer.Installer(Paths(str(home)), real=False).install(options, True)
+        if not interrupted(monkeypatch, step, lambda: installer.Installer(Paths(str(home)), real=False).uninstall()):
+            break
+        try:
+            installer.Installer(Paths(str(home)), real=False).uninstall()
+        except SystemExit as gone:  # the last step: only our own empty folders can be left
+            assert "nothing installed" in str(gone)
+        left = {k: v for k, v in files(home).items() if not (v == ("dir",) and k not in before)}
+        assert left == before, f"broken off after step {step}"
+    assert step > 10, step
+
+
+def test_only_our_snapshots_are_removed(source, isolated):
+    shell = SHELL.replace('{"id":"omarchy.agents"}', '{"id":"omarchy.agents","syncMode":"On","syncDir":"~/Sync/agents"}')
+    user_home(isolated, shell=shell)
+    install(source, isolated, "install")
+    folder = isolated / "Sync/agents"
+    folder.mkdir(parents=True)
+    (folder / "yggdrasil-studio.json").write_text('{"deviceId": "yggdrasil-studio", "providers": {}}')
+    (folder / "yggdrasil-mine.json").write_text('{"deviceId": "my-laptop", "providers": {}}')
+    (folder / "yggdrasil-half.json").write_text('{"deviceId": ')
+    install(source, isolated, "uninstall")
+    assert sorted(p.name for p in folder.iterdir()) == ["yggdrasil-half.json", "yggdrasil-mine.json"]
+
+
+def test_old_releases_are_removed(source, isolated):
+    user_home(isolated)
+    for _ in range(installer.KEEP_RELEASES + 3):
+        install(source, isolated, "install")
+    data = isolated / ".local/share/yggdrasil/layer"
+    releases = sorted(p.name for p in (data / "releases").iterdir())
+    assert len(releases) == installer.KEEP_RELEASES
+    assert os.path.basename(os.readlink(data / "current")) in releases
+    assert os.path.basename(os.readlink(data / "previous")) in releases

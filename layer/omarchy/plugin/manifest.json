@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "yggdrasil.roots",
+  "name": "Yggdrasil roots",
+  "version": "1.0.0",
+  "author": "Yggdrasil",
+  "description": "Your Yggdrasil roots in the bar: how many answer, what is working, what asks you.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Panel.qml" },
+  "barWidget": {
+    "displayName": "Yggdrasil roots",
+    "description": "Your Yggdrasil roots: answering, working, asking",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": { "snapshotPath": "", "markPath": "" },
+    "schema": [
+      { "key": "snapshotPath", "type": "string", "label": "Snapshot file (empty: the layer's own)", "defaultValue": "" },
+      { "key": "markPath", "type": "string", "label": "Brand mark, an SVG file (empty: text)", "defaultValue": "" }
+    ]
+  }
+}

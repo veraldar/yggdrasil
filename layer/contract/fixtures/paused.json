@@ -1,0 +1,194 @@
+{
+ "contract": 1,
+ "at": 1798200000000,
+ "layer": {
+  "version": "1.0.0"
+ },
+ "counts": {
+  "roots": 2,
+  "answering": 2,
+  "working": 0,
+  "asking": 0,
+  "asking_unknown": 0
+ },
+ "computers": [
+  {
+   "id": "desk",
+   "name": "This computer",
+   "here": true,
+   "os": "linux",
+   "arch": "x86_64",
+   "cpus": 16,
+   "mem_gb": 30,
+   "link": null
+  },
+  {
+   "id": "studio",
+   "name": "Studio",
+   "here": false,
+   "os": "macos",
+   "arch": "aarch64",
+   "cpus": 28,
+   "mem_gb": null,
+   "link": "WireGuard"
+  },
+  {
+   "id": "shelf",
+   "name": "Shelf",
+   "here": false,
+   "os": "linux",
+   "arch": "aarch64",
+   "cpus": 4,
+   "mem_gb": 3,
+   "link": "WireGuard"
+  }
+ ],
+ "roots": [
+  {
+   "id": "oak",
+   "name": "oak",
+   "home": true,
+   "computer": "desk",
+   "state": "quiet",
+   "reachable": true,
+   "seen_at": 1798200000000,
+   "off_reason": null,
+   "working": 0,
+   "questions": [],
+   "questions_total": 0,
+   "oldest_question_at": null,
+   "release": "rel-1",
+   "behind": false,
+   "network": "home",
+   "world": "control",
+   "models": 2,
+   "url": "https://home.example/roots/oak",
+   "main_url": "https://home.example/session/ses_main"
+  },
+  {
+   "id": "ash",
+   "name": "ash",
+   "home": false,
+   "computer": "studio",
+   "state": "quiet",
+   "reachable": true,
+   "seen_at": 1798200000000,
+   "off_reason": null,
+   "working": 0,
+   "questions": [],
+   "questions_total": 0,
+   "oldest_question_at": null,
+   "release": "v1.2.1-10",
+   "behind": true,
+   "network": "WireGuard a1b2-c3d4",
+   "world": "control",
+   "models": 2,
+   "url": "https://home.example/roots/ash",
+   "main_url": null
+  }
+ ],
+ "tokens": {
+  "at": 1798200000000,
+  "today": 1500,
+  "week": 9000,
+  "computers": [
+   {
+    "id": "desk",
+    "today": 1000,
+    "week": 7000,
+    "at": 1798200000000
+   },
+   {
+    "id": "studio",
+    "today": 500,
+    "week": 2000,
+    "at": 1798200000000
+   },
+   {
+    "id": "shelf",
+    "today": null,
+    "week": null,
+    "at": null
+   }
+  ],
+  "roots": [
+   {
+    "id": "oak",
+    "today": 700,
+    "week": 5000
+   },
+   {
+    "id": "other:desk",
+    "today": 300,
+    "week": 2000
+   },
+   {
+    "id": "ash",
+    "today": 500,
+    "week": 2000
+   }
+  ],
+  "models": [
+   {
+    "name": "big-model",
+    "week": 9000
+   }
+  ],
+  "not_counted": [
+   "own-engine turns on elm"
+  ]
+ },
+ "limits": [
+  {
+   "name": "Claude, week",
+   "percent": 38,
+   "resets_at": 1798286400000
+  }
+ ],
+ "links": {
+  "page": "https://home.example/layer",
+  "trunk": "https://home.example/trunk",
+  "relay": null
+ },
+ "health": {
+  "ok": 4,
+  "total": 5,
+  "checks": [
+   {
+    "id": "roots",
+    "ok": true,
+    "at": 1798200000000,
+    "note": ""
+   },
+   {
+    "id": "panel",
+    "ok": false,
+    "at": 1798200000000,
+    "note": "schema changed"
+   },
+   {
+    "id": "menu",
+    "ok": true,
+    "at": 1798200000000,
+    "note": ""
+   },
+   {
+    "id": "agents",
+    "ok": true,
+    "at": 1798200000000,
+    "note": ""
+   },
+   {
+    "id": "page",
+    "ok": true,
+    "at": 1798200000000,
+    "note": ""
+   }
+  ],
+  "paused": [
+   "panel"
+  ],
+  "omarchy": "4.6.1",
+  "home_release": "rel-1"
+ }
+}
