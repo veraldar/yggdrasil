@@ -4065,8 +4065,9 @@ async function groupZ(b) {
     const stKey = `ygg.hdr.${own || 'none'}.session`;
     const stored = st[stKey] ? JSON.parse(st[stKey]) : null;
     chk(`${S.set}: ✓ leaves edit mode and the layout is saved under ${stKey}`, (await editing(p)) === 0 && !!stored && stored.v === 1 && JSON.stringify(stored.row1) === JSON.stringify(['roots', 'artifacts', 'sessions', 'search']) && JSON.stringify(stored.row2) === JSON.stringify(['log', 'context']), JSON.stringify(st));
+    if (RED === 'persist') await p.evaluate(() => localStorage.clear()); // red: the phone forgot the layout
     await reload(p);
-    await until(async () => JSON.stringify((await rowIds(p)).head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']), RED === 'persist' ? 1500 : 25000);
+    await until(async () => JSON.stringify((await rowIds(p)).head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']), RED === 'persist' ? 2500 : 25000);
     ids = await rowIds(p);
     chk(`${S.set}: after a reload the layout persists (search in the header, the bar holds log · context)`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
     await p.getByTestId('more-key').click();
