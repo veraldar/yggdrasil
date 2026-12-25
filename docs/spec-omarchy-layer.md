@@ -36,7 +36,8 @@ approves anything or changes a root. No part of it holds an owner credential.
 - `contract` is the integer 1. New optional fields may be added. Removing or changing a field makes v2, and the
   service then writes both files until every reader has moved.
 - A reader that meets another `contract` number shows the `⚠ v1` state and draws no list.
-- Every string is plain text, cut to the schema's length, control characters removed. Readers must never treat
+- Every string is plain text, cut to the schema's length, control and
+  bidirectional override characters removed. `counts.asking` counts roots that ask, not questions. Readers must never treat
   one as markup, a path or a command. Ids match `^[A-Za-z0-9._-]{1,80}$`; links are built by the service from the
   configured door and an id, never copied from data.
 - Written when the content changes, and at least every 15 s so a reader can tell "quiet" from "service gone".
@@ -76,8 +77,10 @@ approves anything or changes a root. No part of it holds an owner credential.
 - Footer: tokens today for all computers, `layer fresh n s · x/y checks`, and two links: browser page, trunk.
 - Keys: arrows and j/k move, Space details, Enter opens in the browser, 1–9 picks a root, r refreshes, Tab goes to
   the next panel, Esc closes. IPC: open, close, toggle, refresh, as Omarchy's own panels have.
-- Colours, fonts, motion and language come from the Omarchy theme. All text is PlainText. No timer and no process
-  runs while the panel is closed, except the file watch.
+- Colours, fonts, motion and language come from the Omarchy theme. All text is PlainText. While the
+  panel is closed nothing runs but the file watch and one single-shot timer that turns the mark stale; only while there
+  is no fresh data does the plugin read the file again every 5 s. Amber falls back to a fixed colour when the theme's
+  own yellow is not one.
 
 ## 5. Browser page `/layer`
 
@@ -100,8 +103,8 @@ listens on loopback only and refuses a `Host` that is not loopback or the config
 ## 7. Tokens
 
 - Tokens count on the computer where the session ran, never also at the model server.
-- Collectors read only usage fields (counts, model, time, working folder). Never prompts, replies, names of files or
-  keys. Nothing is installed on another computer: the collector runs over the existing ssh access and ends.
+- Only counts leave a computer: day, model, tokens, root. Never prompts, replies, file names or keys. The reading rule
+  is Omarchy's own (`collectors.py`), so both totals agree. Nothing is installed on another computer: the collector runs over the existing ssh access and ends.
 - Per root: by the root's data folder or user. What cannot be tied to a root is shown as "other on <computer>".
 - What a root does not record today (its own engine's turns) is shown as "not counted yet", never as 0.
 - The totals of the split add up to the total shown, and one session is counted once.
