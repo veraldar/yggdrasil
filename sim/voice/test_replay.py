@@ -415,3 +415,11 @@ def test_a_play_is_judged_by_what_the_rig_felt_not_by_the_load():
     rs.play_checks(first, fine, [5600], False)
     rs.play_checks(again, fine, [5600], True)  # already played again for it: kept, and marked
     assert first["rig_invalid"] and not again["rig_invalid"] and again["rig_notes"]["tts-slow"] == [5600]
+
+
+def test_a_reply_does_not_start_with_the_sound_already_playing_when_it_was_asked():
+    """12-25 s01: the report was still sounding when the answer was asked of the voice — its start was taken for the answer's (over→sound 1.5 s instead of 4.3)"""
+    case = {"replies": [{"text": "Understood."}]}
+    tr = {"tts": [{"t": T0 + 20700, "text": "Understood."}], "spans": [{"a": T0 + 19200, "b": T0 + 20750}, {"a": T0 + 22000, "b": T0 + 22700}]}
+    assert rs.reply_onset(case, tr, 0) == T0 + 22000
+    assert rs.reply_onset(case, dict(tr, spans=tr["spans"][:1]), 0) == T0 + 19200  # one unbroken stretch: all there is to go by

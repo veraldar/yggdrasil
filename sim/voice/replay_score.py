@@ -117,7 +117,8 @@ def reply_onset(case, tr, k):
         return None
     t = tr["tts"][n]["t"]
     sp = [s for s in tr["spans"] if s["b"] >= t - 50]
-    return min(s["a"] for s in sp) if sp else None
+    began = [s for s in sp if s["a"] >= t - 50]  # sound that was already going when this reply was asked for is not its start
+    return min(s["a"] for s in began or sp) if sp else None
 
 
 def playing_until(spans, onset, gap_ms=1500):
