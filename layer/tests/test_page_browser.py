@@ -9,12 +9,15 @@ import pwd
 import shutil
 import socket
 import subprocess
+import threading
 import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from conftest import free_port, until, validate
+from conftest import free_port, until
 from fake_brain import root, session
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -113,7 +116,8 @@ def test_click_through(layer, browser, start, width, scripts, fake):
 
     elm = page.locator("details[data-k=elm]")
     assert elm.locator("a.ob").get_attribute("href") == "/roots/elm"
-    assert elm.locator(".qs a").first.get_attribute("href").startswith("/session/")
+    assert "7, oldest 30 h" in elm.inner_text() and elm.locator("a").count() == 1  # only the root's link
+    assert LONG[:30] not in page.content() and "Folder access" not in page.content()
     assert page.locator("details[data-k='rt_Qw3rTy-AbCd_9'] a.ob").get_attribute("href") == "/roots/ivy"
     assert "off" in page.locator("details[data-k=ash] .ls").inner_text()
 
@@ -201,11 +205,118 @@ def test_through_the_app_door(layer, door, browser, fake):
         page.get_by_role("link", name=view, exact=True).click()
         assert page.url.startswith(f"{door}/layer") and page.locator("nav a[aria-current]").inner_text() == view
     assert errors == []
-    validate(page.request.get(f"{door}/api/layer").json())
     layer.stop()
     page.clock.run_for(11_000)
     sync_api.expect(page.locator("#live.lost")).to_have_count(1)
     assert "not running" in page.request.get(f"{door}/layer").text()
+    page.close()
+
+
+class Front:
+    """Stands where the sign-in stands: passes everything to the service, but while `mode` is set it
+    answers the page script's background requests (never a page load) the way a door would."""
+
+    def __init__(self, port):
+        self.mode, self.loads = None, 0
+        self.hold = threading.Event()  # cleared: a page load hangs, as on a slow line
+        self.hold.set()
+        front = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, status, body, **headers):
+                self.send_response(status)
+                for name, value in {"Content-Type": "text/html; charset=utf-8", "Content-Length": str(len(body)), **headers}.items():
+                    self.send_header(name.replace("_", "-"), value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                load = self.headers.get("Sec-Fetch-Mode") == "navigate"
+                if self.path == "/favicon.ico":
+                    return self.reply(204, b"")
+                front.loads += load
+                if load:
+                    front.hold.wait(20)
+                if not load and front.mode == "redirect":  # trunk sign-in: 302 to the login page
+                    return self.reply(302, b"", Location="/login?next=/layer")
+                if not load and front.mode == "sign-in page":  # devices sign-in: the pair page, in place
+                    return self.reply(200, b"<!doctype html><p>sign in</p>")
+                if not load and front.mode == "not running":  # the door when the service is down
+                    return self.reply(503, b"<!doctype html><p>The layer is not running on this computer</p>")
+                if not load and front.mode == "no answer":
+                    self.close_connection = True
+                    return
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{self.path}", timeout=5) as r:
+                    self.reply(200, r.read(), Content_Security_Policy=r.headers["Content-Security-Policy"])
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/layer"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def front(layer, start):
+    f = Front(start.port)
+    yield f
+    f.hold.set()
+    f.server.shutdown()
+    f.server.server_close()
+
+
+def pass_time(page, seconds):
+    for _ in range(seconds // 10):
+        page.clock.run_for(10_000)
+        time.sleep(0.15)  # the request and, maybe, the reload are real
+
+
+@pytest.mark.parametrize("mode", ["redirect", "sign-in page"])
+def test_an_ended_sign_in_reloads_the_page_at_most_once_a_minute(front, browser, mode):
+    page = browser.new_page()
+    page.clock.install()
+    page.goto(front.url)
+    front.mode = mode
+    reloads = []  # the step (10 s each) in which each reload came
+    for step in range(1, 21):  # over three minutes signed out
+        pass_time(page, 10)
+        if front.loads > 1 + len(reloads):
+            reloads.append(step)
+        if step == 5:  # a young page only says that its numbers are old
+            assert front.loads == 1 and page.locator("#live.lost").count() == 1
+    assert len(reloads) >= 2 and front.loads == 1 + len(reloads)
+    assert all(b - a >= 5 for a, b in zip([0, *reloads], reloads)), reloads  # a minute apart, no loop
+    front.mode = None
+    pass_time(page, 20)
+    assert page.locator("#live.lost").count() == 0
+    page.close()
+
+
+def test_a_slow_reload_is_not_started_again(front, browser):
+    page = browser.new_page()
+    page.clock.install()
+    page.goto(front.url)
+    front.mode = "sign-in page"
+    front.hold.clear()
+    pass_time(page, 100)  # the reload comes after a minute and hangs; five more ticks find it still loading
+    until(lambda: front.loads >= 2)
+    assert front.loads == 2
+    front.mode = None
+    front.hold.set()
+    page.close()
+
+
+@pytest.mark.parametrize("mode", ["not running", "no answer"])
+def test_a_service_that_is_down_never_reloads_the_page(front, browser, mode):
+    page = browser.new_page()
+    page.clock.install()
+    page.goto(front.url)
+    page.evaluate("window.marker = 1")
+    front.mode = mode
+    pass_time(page, 200)
+    assert front.loads == 1 and page.evaluate("window.marker") == 1
+    assert page.locator("#live.lost").count() == 1 and page.locator("details.lr").count() == 7
     page.close()
 
 

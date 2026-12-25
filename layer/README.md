@@ -86,7 +86,10 @@ Writes, under `~/.local/state/yggdrasil/layer/`: `v1.json` (the snapshot, also `
 `health.json`, `notified.json`.
 
 The page is `/layer`, `/layer/network`, `/layer/tokens` and `/layer/trunk` on `127.0.0.1:4330`. The app passes
-it through behind its sign-in.
+it through behind its sign-in. On a public door the relay could read it, so it carries **no question text and no
+session title**: per root only how many wait, since when, and the link to the root. Texts stay in the snapshot, which
+never leaves this computer, and in the panel, menu and notifications. The page refreshes by fetching itself; when the
+sign-in has ended it reloads, at most once a minute.
 
 ## Limits
 

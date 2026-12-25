@@ -5,11 +5,12 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from html import unescape
 from html.parser import HTMLParser
 
 from conftest import CONTRACT, script, until, validate
 from fake_brain import root, session
-from ygglayer import menu, page, reader, service
+from ygglayer import menu, model, page, reader, service
 
 
 def q(sid, needs="Which room? I suggest the office.", **kw):
@@ -342,6 +343,43 @@ def test_every_fixture_renders_and_stays_on_the_door():
             assert "Not fresh" not in out and "https://home.example" not in out.replace("https://example.invalid", "")
     old = page.render(snapshot, "", "https://home.example", now=snapshot["at"] + 46_000)
     assert "Not fresh: these numbers are 46 s old." in old and 'class="grey"' in old
+
+
+def leaks(out, asked):
+    """Question texts and titles found in a page: as written, escaped, or as the slug of a session link."""
+    out = unescape(out)
+    words = {w for q in asked for v in (q["title"], q["text"]) for w in (v, v[:24], model.slugify(v)) if len(w) > 3}
+    return sorted(w for w in words if w in out) + (["/session/"] if "/session/" in out else [])
+
+
+def test_no_question_text_or_title_is_in_any_view_of_any_fixture():
+    seen = 0
+    for path in sorted((CONTRACT / "fixtures").glob("*.json")):
+        snapshot = json.loads(path.read_text())
+        asked = [q for r in snapshot["roots"] for q in r["questions"]]
+        for i, x in enumerate(asked):  # and once more with words that can be nothing else
+            x.update(title=f"Zebra crossing {i}", text=f"Walrus or penguin {i}?")
+        original = [q for r in json.loads(path.read_text())["roots"] for q in r["questions"]]
+        for view in page.VIEWS:
+            for data in (json.loads(path.read_text()), snapshot):
+                assert leaks(page.render(data, view, "https://home.example", now=data["at"]), original + asked) == [], (path.name, view)
+        seen += len(asked)
+    assert seen  # the fixtures do ask something
+
+
+def test_the_served_page_carries_no_texts_and_the_snapshot_does(fake, start):
+    fake.tree = [q("s1", needs="Walrus or penguin? I suggest the walrus.")]
+    fake.sessions["elm"] = [q("e1", needs="Zebra crossing or bridge?", proxy="ses_here")]
+    start()
+    until(lambda: b"Zebra crossing" in get(start.port)[1] and b"Walrus" in get(start.port)[1])  # /v1.json
+    snapshot = json.loads(get(start.port)[1])
+    asked = [x for r in snapshot["roots"] for x in r["questions"]]
+    assert [x["title"] for x in asked] == ["Task s1", "Task e1"]
+    for view in page.VIEWS:  # what a browser gets, and what the page's script fetches: its own address
+        out = get(start.port, "/layer" + (f"/{view}" if view else ""))[1].decode()
+        assert leaks(out, asked) == [], view
+    roots = get(start.port, "/layer")[1].decode()
+    assert roots.count("1, oldest ") == 2 and 'href="/roots/elm"' in roots
 
 
 def test_script_is_small():

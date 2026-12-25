@@ -1,4 +1,6 @@
 """The browser page /layer: four views, rendered here, complete without JavaScript.
+It travels through the public door, so it carries no question text and no session title (not even in a
+link): per root only how many wait, since when, and the link to the root.
 Every string from a root goes through `e` (HTML escape); every address through `href`."""
 import base64
 import hashlib
@@ -137,18 +139,11 @@ class Page:
         waiting = "not known" if n is None else "none" if not n else str(n) + (f", oldest {age(self.now - oldest)}" if oldest else "")
         facts.append(("Questions", waiting))
         dl = "".join(f"<div><dt>{k}</dt><dd>{e(v)}</dd></div>" for k, v in facts)
-        asks = "".join(
-            f'<li><a href="{self.href(q["url"])}">{e(q["title"] or "a session")}</a>'
-            + (f" <span>{age(self.now - q['asked_at'])}</span>" if q["asked_at"] else "") + "</li>"
-            for q in r["questions"]
-        )
-        if asks and n > len(r["questions"]):
-            asks += f"<li><span>and {n - len(r['questions'])} more</span></li>"
         return (
             f'<details class="lr {kind}" data-k="{e(r["id"])}"><summary><b>{e(r["name"])}{dot}</b>'
             f'<span class="ls">{self.state_word(r)}</span><small>{e(" · ".join(line))}</small></summary>'
-            f'<dl class="pk">{dl}</dl>' + (f'<ul class="qs">{asks}</ul>' if asks else "")
-            + f'<a class="ob" href="{self.href(r["url"])}">open {e(r["name"])} in browser ↗</a></details>'
+            f'<dl class="pk">{dl}</dl>'
+            f'<a class="ob" href="{self.href(r["url"])}">open {e(r["name"])} in browser ↗</a></details>'
         )
 
     def hardware(self, c):
@@ -271,9 +266,13 @@ class Page:
         )
 
 
-SCRIPT = """(function(){var live=document.getElementById('live');setInterval(function(){if(document.hidden)return;
-fetch(location.href,{cache:'no-store',redirect:'manual'}).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(t){
-var next=new DOMParser().parseFromString(t,'text/html').getElementById('live');if(!next)throw 0;
+# The door answers an ended sign-in with a redirect or with its sign-in page: a reload signs in again. Only a
+# page open for a minute reloads, and waits a minute before it asks again (a slow reload is not restarted),
+# so it can never loop. A service that is down answers an error: no reload.
+SCRIPT = """(function(){var live=document.getElementById('live'),born=performance.now();function signin(){if(performance.now()-born>6e4){born=performance.now();location.reload()}throw 0}
+setInterval(function(){if(document.hidden)return;
+fetch(location.href,{cache:'no-store',redirect:'manual'}).then(function(r){if(r.type==='opaqueredirect')signin();if(!r.ok)throw 0;return r.text()}).then(function(t){
+var next=new DOMParser().parseFromString(t,'text/html').getElementById('live');if(!next)signin();
 var open={},on=[],a=document.activeElement,d=a&&live.contains(a)&&a.closest('details'),key=d&&d.dataset.k,href=a&&a.getAttribute('href'),id=a&&a.id;
 live.querySelectorAll('details').forEach(function(x){open[x.dataset.k]=x.open});
 live.querySelectorAll('input:checked').forEach(function(x){on.push(x.id)});
@@ -338,7 +337,6 @@ nav a[aria-current]{background:var(--ok);border-color:var(--ok);color:var(--sf)}
 .pk{margin:0;padding:6px 9px 8px;border-top:1px solid var(--bd);font-size:12px}
 .pk div{display:grid;grid-template-columns:76px minmax(0,1fr);gap:8px;padding:2px 0}
 dt{color:var(--dm)}dd{margin:0}
-.qs{padding:0 9px 8px;font-size:12px}.qs li{padding:3px 0}.qs a{display:inline-block;min-height:24px}.qs span{color:var(--dm)}
 .ob{display:flex;align-items:center;justify-content:center;text-align:center;min-height:46px;margin:2px 9px 9px;padding:6px 9px;border:1px solid var(--ok);color:var(--ok);font-size:12.5px;font-weight:700;text-decoration:none}
 .ob:hover{background:var(--hv)}
 .lvft{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:11px;color:var(--dm);margin:0}

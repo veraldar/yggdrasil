@@ -7,7 +7,7 @@ from . import page
 from .config import page_url, read_json
 
 LOOPBACK = ("127.0.0.1", "localhost", "[::1]")
-DOOR_PATHS = ("/roots/", "/session/", "/trunk")
+DOOR_PATHS = ("/roots/", "/trunk")
 
 
 def host_ok(header, cfg):
