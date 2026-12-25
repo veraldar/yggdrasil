@@ -21,6 +21,9 @@ export const RESERVED = new Set([
   'offer', 'rtc', 'branch', 'identity',
 ]);
 
+/** localStorage: the home root's name (the list's computer tag leaves it out) */
+export const HOME_ROOT_KEY = 'oz-home-root';
+
 /** the home screen's path for a home root called `name` (null name → `/`, which forwards) */
 export function homePathOf(name?: string | null): string {
   if (!name) return '/';

@@ -75,7 +75,7 @@ function Roles({ rootId }: { rootId: string }) {
       data-testid="roles-page"
       data-root={rootId}
     >
-      <SvHead href={`/roots/${hs}/settings`} back="settings" what="roles" root={rootName} />
+      <SvHead what="roles" root={rootName} />
 
       {!b.settings && (
         <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">

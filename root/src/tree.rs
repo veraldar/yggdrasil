@@ -53,21 +53,23 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
         }})
     }
     let s = |d: &str| json!({ "type": "string", "description": d });
+    // 12-25: a model that says its line and then calls never came back to plan how the line is meant
+    let feel = json!({ "type": "string", "enum": crate::FEELINGS, "description": "how the line you say to the user with this call is meant" });
     vec![
         f("sessions_find", "Find sessions by topic or project (ranked by relevance and recency) before starting a new one. Returns id, title, profile, status and the card headline. The owner's own terminal sessions on this box (Claude Code, Antigravity, opencode) are listed too, with ids term:…",
           json!({ "query": s("words describing the topic, project or task"), "limit": { "type": "integer", "description": "max results (default 8)" },
                   "archived": { "type": "boolean", "description": "include closed sessions" } }), &["query"]),
         f("session_start", "Start a new session under you with a self-contained brief. It works in the background and reports back to you; do not wait for it.",
           json!({ "title": s("short topic title, 2-6 words, unique"), "agent": s(&format!("the role, from the work — its settings pick the engine and model (the owner's), never you — {}", offer.join(" · "))),
-                  "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"),
+                  "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"), "feel": feel.clone(),
                   "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view. Only the home root's MAIN places work on another root: a joined root's MAIN is a read-only peer there (it reads that root's sessions and messages its MAIN, never starts or drives work on it)"),
                   "variant": s("optional thinking: high | low | off"),
                   "related_ok": { "type": "boolean", "description": "true = start anyway after a 'related work first' refusal, when this really is new work" },
                   "attach": { "type": "boolean", "description": "true = the files in the user's current message (screenshots, documents) go to this session, unedited" },
-                  "from": s("optional: start as a COPY of this conversation — a terminal session (term:…) or a session here on Claude Code/opencode/Antigravity — with its whole context; the original is never written (use it when the owner has it open in their terminal)") }), &["title", "agent", "brief"]),
+                  "from": s("optional: start as a COPY of this conversation — a terminal session (term:…) or a session here on Claude Code/opencode/Antigravity — with its whole context; the original is never written (use it when the owner has it open in their terminal)") }), &["title", "agent", "brief", "feel"]),
         f("session_send", "Send a message or follow-up instruction to an existing session (its context is kept). It reports back when done. A terminal session (term:…) gets it typed into the owner's terminal when that is possible, else it continues here under you.",
-          json!({ "id": s("session id (or exact title)"), "message": s("the message"),
-                  "attach": { "type": "boolean", "description": "true = the files in the user's current message go with it, unedited" } }), &["id", "message"]),
+          json!({ "id": s("session id (or exact title)"), "message": s("the message"), "feel": feel,
+                  "attach": { "type": "boolean", "description": "true = the files in the user's current message go with it, unedited" } }), &["id", "message", "feel"]),
         f("session_read", "Read a session's card, status, last request, last reply and sub-sessions.",
           json!({ "id": s("session id (or exact title)") }), &["id"]),
         f("switch_root", "Move the owner's phone to another root's MAIN conversation, or back home. Call it whenever the owner's message — spoken or typed, alone or inside a longer message — asks to switch / go / talk / move to another root (computer) or back to main/home: you assess the message and decide; never announce a switch in words without calling this. A spoken turn: the phone switches at once (its new root greets the owner) — then reply only (quiet). A typed turn: the phone cannot be moved from here — the answer says so.",
@@ -2183,7 +2185,7 @@ fn protected_why(st: &AppState, s: &Session) -> Option<&'static str> {
 }
 
 /// The card carries a question for the owner (the brain's own wake-budget note is no question).
-fn holds_question(s: &Session) -> bool {
+pub(crate) fn holds_question(s: &Session) -> bool {
     s.info["card"]["needs"].as_str().is_some_and(|n| !n.trim().is_empty() && n != WAKE_BUDGET_NEEDS)
 }
 

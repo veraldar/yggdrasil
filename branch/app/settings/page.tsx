@@ -1,33 +1,27 @@
 'use client';
 
-/** /settings — about, world, then the rows: harnesses › and roles › (Settings v2: both live under the
- *  home root, /roots/<home>/harnesses and /roots/<home>/roles — the same two rows sit on every
- *  root's own settings page), walk-through, voice tests (+ "account & devices ›" behind a v1
- *  trunk). The world list is the theme switch (components/world-picker.tsx, the same list a
- *  computer's settings tab shows). Tapping applies at once via next-themes — one data-theme
- *  attribute on <html>, transitions suppressed for the swap frame. */
-import { useHomeHref } from '@/lib/home-path';
+/** /settings — home's own settings, ONE page for the root (rev 3.1, owner 12-24 14:02), in this order: about · skin (the SkinPicker: one row
+ *  per installed skin, its own themes as cards) · account & devices › (behind a v1 trunk) · harnesses › · roles › (Settings v2: both live
+ *  under the home root, /roots/<home>/harnesses and /roots/<home>/roles) · walk-through · voice tests · MAIN (MAIN's own session settings,
+ *  the same component as /session/main/settings, which now lands here at #main). The header is the title only: no key of any kind (the
+ *  phone's back is the way out). Picking a world applies at once via next-themes — one data-theme attribute on <html>. */
 import { useEffect, useState } from 'react';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { LineIcon } from '@/components/line-icon';
+import { MainBlock } from '@/components/app/main-block';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
-import { WorldPicker } from '@/components/world-picker';
+import { SkinPicker } from '@/components/skin/skin-picker';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { VERSION } from '@/lib/version';
 import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from '@/lib/voice-test';
 import { chosenWorld } from '@/lib/worlds';
 
 export default function SettingsPage() {
-  const homeHref = useHomeHref();
   const router = useRouter();
   // v1 (trunk mode): the account, its 2FA and the devices live on the trunk — one link there
   const trunk = useTrunkMode();
-  const { theme, setTheme } = useTheme();
-  // next-themes only knows the stored theme after mount — render no
-  // "current" marker on the server pass instead of a wrong one
-  const [mounted, setMounted] = useState(false);
+  const { setTheme } = useTheme();
   // voice tests in their own room (lib/voice-test.ts) — device-local
   const [vt, setVt] = useState(false);
   const [vtBusy, setVtBusy] = useState(false);
@@ -51,7 +45,6 @@ export default function SettingsPage() {
   // the home root's name — picking a world here also persists it on the home root
   const [homeRoot, setHomeRoot] = useState('');
   useEffect(() => {
-    setMounted(true);
     setVt(voiceTestOn());
     try {
       setHomeRoot(localStorage.getItem(HOME_ROOT_KEY) || '');
@@ -85,20 +78,19 @@ export default function SettingsPage() {
     }
   }
 
-  const current = mounted ? theme : undefined;
   // the home root's own pages: /roots/<home name>/… (the name is known once the tree is read)
   const homeBase = homeRoot ? `/roots/${encodeURIComponent(homeRoot)}` : '';
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
-      <header className="oz-head justify-start gap-2.5">
-        <Link href={homeHref} className="oz-k sm">
-          <LineIcon name="back" size={13} /> back
-        </Link>
-        <span className="text-[13px]">settings</span>
+      {/* the title only: no roots key, no back key, no ⋮ (back is the phone's) */}
+      <header className="oz-head oz-head2" data-testid="settings-head">
+        <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
+          settings
+        </h1>
       </header>
 
-      <section className="oz-blk">
+      <section className="oz-blk" data-testid="settings-about">
         <h2>about</h2>
         <ul className="oz-kv">
           <li>
@@ -114,43 +106,45 @@ export default function SettingsPage() {
         </ul>
       </section>
 
-      <section className="oz-blk">
-        <h2>theme</h2>
-        <WorldPicker
-          current={current}
-          onPick={(w) => {
-            setTheme(w);
-            if (homeRoot) {
-              void fetch(`/api/roots/${encodeURIComponent(homeRoot)}/theme`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ theme: w }),
-              }).catch(() => {});
-            }
-          }}
+      {/* skin, home's (heading `skin`): one row per installed skin, its own themes as cards; a tap wears that skin in that theme on the home root */}
+      {homeRoot && (
+        <SkinPicker
+          rootId={homeRoot}
+          rootName={homeRoot}
+          isHome
+          reachable
+          onWorld={(w) => setTheme(w)}
         />
-      </section>
+      )}
 
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle
           their own room */}
-      <section className="oz-blk">
-        {trunk && (
-          <li className="prow">
-            {/* the trunk's own page (same origin, not this app's): a full navigation */}
-            <a href="/account" data-testid="account-link" className="oz-k bar">
-              <span className="truncate">account &amp; devices ›</span>
-            </a>
-          </li>
-        )}
+      <section className="oz-blk" data-testid="settings-rows">
         <ul className="plist">
+          {trunk && (
+            <li className="prow">
+              {/* the trunk's own page (same origin, not this app's): a full navigation */}
+              <a href="/account" data-testid="account-link" className="oz-k bar">
+                <span className="truncate">account &amp; devices ›</span>
+              </a>
+            </li>
+          )}
           <li className="prow">
             {homeBase ? (
-              <Link href={`${homeBase}/harnesses`} data-testid="harnesses-link" className="oz-k bar">
+              <Link
+                href={`${homeBase}/harnesses`}
+                data-testid="harnesses-link"
+                className="oz-k bar"
+              >
                 <span className="truncate">harnesses ›</span>
               </Link>
             ) : (
-              <span className="oz-k bar opacity-50" aria-disabled="true" data-testid="harnesses-link">
+              <span
+                className="oz-k bar opacity-50"
+                aria-disabled="true"
+                data-testid="harnesses-link"
+              >
                 <span className="truncate">harnesses ›</span>
               </span>
             )}
@@ -207,6 +201,9 @@ export default function SettingsPage() {
         {walkErr && <p className="note text-[var(--oz-danger)]">{walkErr}</p>}
         {vtErr && <p className="note text-[var(--oz-danger)]">{vtErr}</p>}
       </section>
+
+      {/* MAIN's own session settings, last (rev 3.1 P5): the home root's MAIN is the session `main` */}
+      <MainBlock slug="main" />
     </main>
   );
 }

@@ -8,7 +8,6 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { LineIcon } from '@/components/line-icon';
 import { ErrorBox } from '@/components/app/error-box';
 
 type Profile = { id: string; description: string; tools: string[]; isDefault: boolean };
@@ -57,9 +56,6 @@ export default function ProfilesListPage() {
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6">
       <header className="oz-head justify-start gap-2.5">
-        <Link href="/settings" className="oz-k sm">
-          <LineIcon name="back" size={13} /> back
-        </Link>
         <span className="text-[13px]">profiles</span>
       </header>
 

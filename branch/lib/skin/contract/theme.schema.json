@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dweeb-xyz/ygg-skin/contract/theme.schema.json",
+  "title": "ygg-skin/1 pack/themes/<id>.json",
+  "description": "A theme: a world for the app. Data only — the app maps the tokens to its own custom properties (--oz-*); a pack never brings CSS or script for the app's page.",
+  "type": "object",
+  "required": [
+    "id",
+    "desc",
+    "scheme",
+    "tone",
+    "tokens"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$"
+    },
+    "desc": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "one line the look page shows"
+    },
+    "scheme": {
+      "enum": [
+        "light",
+        "dark"
+      ]
+    },
+    "tone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "the tone of voice of this world (what the assistant is told)"
+    },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bg",
+        "surface",
+        "surface-hover",
+        "border",
+        "text",
+        "dim",
+        "success",
+        "active",
+        "danger",
+        "info",
+        "rule",
+        "tick"
+      ],
+      "properties": {
+        "bg": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "surface": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "surface-hover": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "border": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "text": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "dim": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "success": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "active": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "danger": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "info": {
+          "type": "string",
+          "pattern": "^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9., %/-]+\\))$"
+        },
+        "rule": {
+          "enum": [
+            "solid",
+            "dotted",
+            "dashed",
+            "double"
+          ]
+        },
+        "tick": {
+          "enum": [
+            0,
+            1
+          ]
+        }
+      }
+    }
+  }
+}

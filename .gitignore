@@ -72,3 +72,6 @@ sim/__pycache__/
 root/extensions/**/__pycache__/
 root/target-bookworm/
 trunk/target-bookworm/
+
+# skins phase 0 proof media (published by the lead, not committed)
+/proof/

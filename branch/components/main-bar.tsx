@@ -27,8 +27,11 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { StopSquare } from '@/components/line-icon';
+import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { YggRoots } from '@/components/ygg';
+import { takeListFromMain } from '@/lib/skin/nav';
+import { useWord } from '@/lib/skin/worn';
 import { diagEvent } from '@/lib/diag';
 import { lastRead } from '@/lib/read';
 import { takeBackNotice } from '@/lib/root-switch';
@@ -111,6 +114,7 @@ export function MainBar({
   testId?: string;
 }) {
   const router = useRouter();
+  const wordHeard = useWord('heard', 'heard'); // the held mic's cue (a skin may re-word it)
   const rootRef = useRef<HTMLDivElement>(null);
   const barsRef = useRef<HTMLSpanElement>(null);
   const pressRef = useRef<Press | null>(null);
@@ -202,7 +206,9 @@ export function MainBar({
   function open() {
     rootRef.current?.classList.add('open');
     diagEvent('roots', 'tap → MAIN');
-    router.push(`/session/${MAIN_SLUG}`);
+    // MAIN is the entry before this list (the `sessions` key pushed it): step back to it, as the back key would
+    if (takeListFromMain()) router.back();
+    else router.push(`/session/${MAIN_SLUG}`);
   }
 
   // ── press: amber this frame; the timer decides tap or hold ──────────────
@@ -534,11 +540,13 @@ export function MainBar({
           </span>
           <span className="ln" id="roots-say" data-testid="roots-say">
             <span className="say">{words}</span>
-            <span className="held">heard</span>
+            <span className="held">{wordHeard}</span>
             <span className="opening">opening main…</span>
           </span>
         </span>
       </Link>
+      {/* skins (spec §5 `home`): MAIN's figure — nothing when no skin is worn or it has no home stage */}
+      <RootsBarFigure busy={walking} speaking={s === 'speaking'} free={!!snap.free} />
       {showStop && (
         <button
           type="button"

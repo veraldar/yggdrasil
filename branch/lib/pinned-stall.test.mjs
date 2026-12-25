@@ -318,6 +318,32 @@ test(
 );
 
 test(
+  'a carried request that is cancelled before its answer ends: the box is told, the caller is not left waiting',
+  timed(async () => {
+    const { P } = await page();
+    box.delay = (path) => (path.startsWith('/api/tts') ? null : 0);
+    const closed = [];
+    const onFrame = box.onFrame;
+    box.onFrame = (dc, f) => {
+      if (f[0] === CLOSE) closed.push(new DataView(f.buffer, f.byteOffset).getUint32(1));
+      onFrame(dc, f);
+    };
+    const ac = new AbortController();
+    let err = null;
+    P.tunnelFetch({ method: 'POST', url: '/api/tts/stream', headers: [], body: new ArrayBuffer(8) }, ac.signal).catch(
+      (e) => (err = e)
+    );
+    await run(1_000);
+    assert.equal(closed.length, 0);
+    ac.abort();
+    await run(200);
+    assert.equal(err?.name, 'AbortError');
+    assert.equal(closed.length, 1, 'CLOSE went to the box: it drops its side');
+    assert.equal(P.pinState().state, 'pinned');
+  })
+);
+
+test(
   'an idle channel is never probed and never ended',
   timed(async () => {
     const { P } = await page();
@@ -351,5 +377,28 @@ test(
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-encoding'), null, 'the page sees it unpacked');
     assert.deepEqual(await res.json(), rows);
+  })
+);
+
+test(
+  'does the channel answer? (voice asks after a silence, live 12-25): yes when the answer comes, no in silence or once lost',
+  timed(async () => {
+    const { P } = await page();
+    // slow, never lost: something else keeps moving on the channel meanwhile
+    box.delay = (path) => (path === '/api/build' ? 4_000 : 0);
+    const alive = setInterval(() => box.pcs[0].dc.deliver(frame(DATA, 9_999, enc.encode('x'))), 1_000);
+    const t0 = Date.now();
+    assert.equal(await settle(P.pinSource.answers(20_000), 30_000), true);
+    const ms = Date.now() - t0;
+    assert.ok(ms >= 4_000 && ms < 4_500, `${ms} ms: with the answer, not before`);
+    // nothing within the bound
+    assert.equal(await settle(P.pinSource.answers(2_000), 3_000), false);
+    clearInterval(alive);
+    assert.equal(P.pinState().state, 'pinned');
+    // the channel goes while it waits
+    box.delay = () => null;
+    const r = P.pinSource.answers(20_000);
+    assert.equal(await settle(r, 9_000), false);
+    assert.equal(P.pinState().state, 'reconnecting', 'the stall watch found the loss, and said so');
   })
 );

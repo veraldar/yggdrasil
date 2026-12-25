@@ -16,7 +16,7 @@ registerHooks({
     }
     if (spec === 'next/server') return next('next/server.js', ctx);
     if (
-      /^\.\/[\w-]+$/.test(spec) &&
+      /^\.\/[\w-]+(\/[\w-]+)*$/.test(spec) &&
       ctx.parentURL?.startsWith(new URL('./', import.meta.url).href)
     ) {
       return next(`${spec}.ts`, ctx);
