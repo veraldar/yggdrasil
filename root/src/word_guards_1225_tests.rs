@@ -144,6 +144,29 @@ async fn r1225_8_a_cited_message_id_must_be_the_message_that_put_the_question() 
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
+// ── R1225-9: the question is matched, not the session's title ─────────────────────────────────────
+
+#[tokio::test]
+async fn r1225_9_the_title_in_a_quote_settles_no_question() {
+    let st = tree_state("w1225-9");
+    let asked = now_ms() - 3 * 60 * MIN;
+    let spoke = now_ms() - 8 * MIN;
+    setup(&st, vec![owner_msg(O8716, spoke)], "Voice full-duplex lead", json!({ "status": "blocked", "needs": Q25, "needs_at": asked, "updated": asked, "asked_at": asked + MIN }));
+    let door = st.sessions.lock().unwrap()["main"].messages.clone();
+    // #8719's second send: "duplex lead" and "storyboard" — one word of the question, one of the title
+    let m = M8719_2.replace("09:58 CET", &crate::usage::short_time(spoke));
+    assert!(quotes_owner(&door, &m, asked));
+    assert!(!settles_question(&door, &m, asked, Q25, "Voice full-duplex lead", "kid"), "\"lead\" is the title's word, not the question's");
+    let out = send(&st, "main", &json!({ "id": "kid", "message": m }));
+    assert!(out.ok, "{}", out.output);
+    assert_eq!(needs(&st), Q25, "the early-start and face-storyboard questions stay");
+    // the other arm: his words about the question itself still settle it
+    let mut d = door.clone();
+    d.push(owner_msg("no separate face storyboard, and early-start speech can wait", now_ms() - MIN));
+    assert!(settles_question(&d, "\"no separate face storyboard, and early-start speech can wait\"", asked, Q25, "Voice full-duplex lead", "kid"));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
 // ── R1225-13: his / their / your yes is a grant too ──────────────────────────────────────────────
 
 #[tokio::test]

@@ -732,9 +732,14 @@ fn would_keep(st: &AppState, caller: &str, target: &str, message: &str) -> bool 
 /// R1224-8 (12-23 #8687: his whole voice turn "No, I'm speaking" — the cut tail of an 11 s turn — went to the
 /// voice lead as the answer to its storyboard question, and closed it): a quote of a PLAIN message of his settles
 /// a question only when that message is about it (`plain_is_about`), like an item.
+///
+/// R1225-9 (12-24 10:06 #8719: the quote "maybe ask lead on duplex improved storyboard duplex how should that be
+/// defined" closed the voice lead's early-start and face-storyboard questions — "lead" from the session's title and
+/// "storyboard" from the question made two words): a plain quote is judged on the words QUOTED, the words the
+/// session gets, against the question alone.
 pub(crate) fn settles_question(door_messages: &[Value], message: &str, since: u64, question: &str, title: &str, target: &str) -> bool {
-    quote_hits(door_messages, message, since, true).into_iter().any(|(at, hit)| match hit {
-        QuoteHit::Plain => plain_is_about(door_messages, at, since, question, title, target),
+    quote_hit_spans(door_messages, message, since, true).into_iter().any(|(at, hit, span)| match hit {
+        QuoteHit::Plain => plain_is_about(door_messages, at, &span, since, question, title, target),
         QuoteHit::Item { owner_at, n } => item_is_about(door_messages, owner_at, n, question, title, target),
     })
 }
@@ -746,25 +751,26 @@ const BARE_ANSWER: &[&str] = &[
     "agreed", "approved", "proceed", "right", "correct", "good", "great", "thanks", "thx",
 ];
 
-/// Is the owner message at `at` about `question` (of session `target`, titled `title`)? (a) it shares two
-/// significant words with the question or the title, or names the session's id or whole title; (b) it replies
+/// Is the owner message at `at`, as quoted (`span`), about `question` (of session `target`)? (a) the quote shares two
+/// significant words with the question, or names the session's id — not its title (R1225-9); (b) his message replies
 /// to the message of MAIN's that put this question to him (cites its `msg_` id — R1225-8: a message written after
 /// the question was asked, `since`, that shares a significant word with it); (c) it is a numbered answer
 /// and an item of the list it answers was about this question (`item_is_about`); (d) it opens as an answer —
 /// yes / no / go / a number, or a word picked from the question itself ("mochi" to "Mochi or Vanta?") — and is
 /// nothing more, or names one significant word of the question after it. "No, I'm speaking" is none of these.
-fn plain_is_about(door_messages: &[Value], at: usize, since: u64, question: &str, title: &str, target: &str) -> bool {
+fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, question: &str, title: &str, target: &str) -> bool {
     let Some(m) = door_messages.get(at) else { return false };
     let text = message_text(m);
     let o = plain_words(&text);
-    if o.contains(target) || (title.chars().count() >= 5 && o.contains(&title.to_lowercase())) {
+    let quoted = plain_words(span);
+    if quoted.contains(target) {
         return true;
     }
     let sig = |t: &str| -> HashSet<String> {
         plain_words(t).split_whitespace().filter(|w| w.chars().count() >= 4 && !TIE_STOP.contains(w)).map(String::from).collect()
     };
-    let mine: HashSet<String> = sig(question).union(&sig(title)).cloned().collect();
-    if sig(&text).intersection(&mine).count() >= 2 {
+    let mine: HashSet<String> = sig(question);
+    if sig(&quoted).intersection(&mine).count() >= 2 {
         return true;
     }
     // R1225-8 (12-24 13:48 #8782: his reply about leads cited MAIN's 13:13 leads list, and a relay of it settled both
@@ -780,10 +786,10 @@ fn plain_is_about(door_messages: &[Value], at: usize, since: u64, question: &str
     }
     // (d) an answer's head ("yes", "no", "ok", "not yet", "blue" to "Which colour?"), and nothing else, or a word
     // of the question after it ("ok re-pin it, keep the old file"; "not yet, first show me mochi …")
-    let theirs: HashSet<String> = plain_words(&format!("{question} {title}")).split_whitespace().map(String::from).collect();
+    let theirs: HashSet<String> = plain_words(question).split_whitespace().map(String::from).collect();
     let bare = |w: &str| BARE_ANSWER.contains(&w) || w.chars().all(|c| c.is_ascii_digit()) || theirs.contains(w);
-    let Some(head) = o.split_whitespace().next() else { return false };
-    bare(head) && (o.split_whitespace().all(bare) || !sig(&text).is_disjoint(&mine))
+    let Some(head) = quoted.split_whitespace().next() else { return false };
+    bare(head) && (quoted.split_whitespace().all(bare) || !sig(&quoted).is_disjoint(&mine))
 }
 
 /// The numbered lines of a message ("2. …", "3) …", "**4.** …", "5: …") as (number, its words, lower-cased);
@@ -1412,6 +1418,17 @@ fn quote_hit_in(door_messages: &[Value], message: &str, since: u64, answers_only
 
 /// Every owner message a quote in `message` matches: its index in the record, and what it matched.
 fn quote_hits(door_messages: &[Value], message: &str, since: u64, answers_only: bool) -> Vec<(usize, QuoteHit)> {
+    let mut out: Vec<(usize, QuoteHit)> = Vec::new();
+    for (at, h, _) in quote_hit_spans(door_messages, message, since, answers_only) {
+        if !out.contains(&(at, h)) {
+            out.push((at, h));
+        }
+    }
+    out
+}
+
+/// `quote_hits`, with the quoted span that matched (R1225-9: what the session gets is judged, not his whole message).
+fn quote_hit_spans(door_messages: &[Value], message: &str, since: u64, answers_only: bool) -> Vec<(usize, QuoteHit, String)> {
     let owner: Vec<(usize, String)> = door_messages
         .iter()
         .enumerate()
@@ -1439,7 +1456,7 @@ fn quote_hits(door_messages: &[Value], message: &str, since: u64, answers_only: 
     // 12-19 R1219-16 (#7741/#7742: item 6 of a numbered answer, "not good enough", settled a send that
     // never carried "fable"): against a NUMBERED owner message a quote is one whole item of it (or the
     // whole message), never 3 words found somewhere in it
-    let mut hits: Vec<(usize, QuoteHit)> = Vec::new();
+    let mut hits: Vec<(usize, QuoteHit, String)> = Vec::new();
     for sp in &spans {
         let pieces: Vec<String> = edit_pieces(sp).into_iter().filter(|p| p.chars().count() >= 2).collect();
         for (at, o) in &owner {
@@ -1454,8 +1471,8 @@ fn quote_hits(door_messages: &[Value], message: &str, since: u64, answers_only: 
                     .then_some(QuoteHit::Plain),
             };
             if let Some(h) = hit {
-                if !hits.contains(&(*at, h)) {
-                    hits.push((*at, h));
+                if !hits.iter().any(|(a, x, s)| *a == *at && *x == h && s == sp) {
+                    hits.push((*at, h, sp.clone()));
                 }
             }
         }
