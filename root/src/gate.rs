@@ -130,6 +130,11 @@ impl RunGate {
         }
     }
 
+    /// A turn of any class is queued or running (a turn counts from the moment it is sent).
+    pub fn busy(&self) -> bool {
+        self.state.lock().unwrap().tickets > 0
+    }
+
     /// Owner and session turns queued or running.
     fn non_auto(&self) -> usize {
         let s = self.state.lock().unwrap();

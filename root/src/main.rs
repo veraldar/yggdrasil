@@ -6659,6 +6659,9 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                 run.msg["info"]["time"]["first_delta"] = json!(ms);
             }
             run.finish("interrupted");
+            if prof.name == "coordinator" {
+                door_asks::shape_reply(st, id, turn_id, &mut run.msg);
+            }
             run.lat_log("ok");
             if auto_turn {
                 run.msg["info"]["meta"] = json!({ "autoReply": true });
@@ -7055,6 +7058,7 @@ async fn agent_loop(
     let door = prof.name == "coordinator";
     let mut sent_this_turn = false;
     let mut claim_nudged = false;
+    let mut re_ask_nudged = false;
     let mut owed_nudged = false;
     let mut owed = OwedStarts::default();
     let mut line_rule = LineRule::default();
@@ -7166,7 +7170,22 @@ async fn agent_loop(
             eprintln!("TREE refused-start-open session={id} — still not started: marked");
             run.text = owed.mark(&run.text);
         }
-        if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() {
+        // 12-25: a wake's reply that asks the owner again what he was already given gets ONE retry when nothing else
+        // is left, or when the same line holds other news; else that line is just dropped when the reply is stored
+        // (`door_asks::shape_reply`)
+        let turn = run.msg["info"]["parentID"].as_str().unwrap_or_default().to_string();
+        if calls.is_empty() && door && !re_ask_nudged && !run.voice_note {
+            if let Some(again) = door_asks::re_asked(st, id, &turn, &run.text).filter(|r| r.mixed || r.left.is_empty()) {
+                re_ask_nudged = true;
+                eprintln!("TREE asked-again session={id} — retrying once");
+                let said = std::mem::take(&mut run.text);
+                convo.push(json!({ "role": "assistant", "content": said }));
+                convo.push(json!({ "role": "user", "content": door_asks::re_asked_note(&again.lines) }));
+                continue;
+            }
+        }
+        // (a question's own turn ends in the brain's line, whatever the draft claims)
+        if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() && !door_asks::is_ask_turn(st, id, &turn) {
             let claim = if sent_this_turn { None } else { claims::dispatch_claim_with(&run.text, ledger::has_open_work(st, id)) };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
