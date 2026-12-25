@@ -750,10 +750,63 @@ pub(crate) fn runs_view(st: &AppState, s: &Session, busy: bool) -> Value {
         None => (Some(engine_word(engine_of(st, info)).to_string()), own_model()),
     };
     let mut v = json!({ "role": role, "engine": engine, "model": model });
+    if engine.as_deref() == Some("claude") && !info["remote"].is_object() {
+        exact_model(info, model, &mut v);
+    }
     if let Some(t) = held_until(info, busy) {
         v["held_until"] = json!(t);
     }
     v
+}
+
+/// The model tag's facts on a Claude Code session's `runs` (owner 12-25: "a tag or something to see
+/// when opus/sonnet switch for sessions from 5.5 to 5.6"): `exact` = the id Claude Code itself
+/// named (`note_exact_model`), `was` + `since` = the one before it and when it changed. A model
+/// picked since its last turn shows at once, as picked; its exact id and the switch follow with
+/// the next turn.
+fn exact_model(info: &Value, model: Option<String>, v: &mut Value) {
+    let own = info["model"]["id"].as_str().filter(|_| info["model"]["providerID"] == "claude").map(String::from);
+    let asked = policy_model(harness::Kind::Claude, own.or(model).unwrap_or_default());
+    let seen = &info["exact_model"];
+    if seen["asked"] != asked.as_str() {
+        v["exact"] = json!(asked);
+        return;
+    }
+    v["exact"] = seen["id"].clone();
+    if seen["was"].is_string() {
+        v["was"] = seen["was"].clone();
+        v["since"] = seen["since"].clone();
+    }
+}
+
+/// Keeps the exact model a Claude Code turn runs on (`Ev::Model`) in `info.exact_model`
+/// (`{id, asked, was?, since}`); written and published only when it changes.
+fn note_exact_model(st: &AppState, id: &str, model: &str) {
+    let now = st.sessions.lock().unwrap().get(id).map(|s| {
+        let own = s.info["model"]["id"].as_str().filter(|_| s.info["model"]["providerID"] == "claude").unwrap_or_default();
+        (policy_model(harness::Kind::Claude, own.into()), s.info["exact_model"].clone())
+    });
+    let Some((asked, seen)) = now else { return };
+    if seen["id"] == model && seen["asked"] == asked.as_str() {
+        return;
+    }
+    let mut next = if seen.is_object() { seen.clone() } else { json!({ "since": now_ms() }) };
+    if seen["id"] != model {
+        if seen["id"].is_string() {
+            eprintln!("model: {id} switched {} → {model}", seen["id"].as_str().unwrap_or_default());
+            next["was"] = seen["id"].clone();
+        }
+        next["since"] = json!(now_ms());
+    }
+    next["id"] = json!(model);
+    next["asked"] = json!(asked);
+    let info = with_session(st, id, |s| {
+        s.info["exact_model"] = next;
+        s.info.clone()
+    });
+    if let Some(info) = info {
+        publish(st, "session.updated", json!({ "info": info }));
+    }
 }
 
 /// The reset a session's turn is held for (`wait_for_reset` paused it), while it is ahead and no
@@ -6826,6 +6879,7 @@ async fn harness_loop(
 
 async fn harness_event(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, ev: harness::Ev) {
     match ev {
+        harness::Ev::Model(m) => note_exact_model(st, id, &m),
         harness::Ev::Text(t) => {
             if run.first_delta_ms.is_none() {
                 run.first_delta_ms = Some(run.started.elapsed().as_millis() as u64);
@@ -12559,6 +12613,33 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// The model tag (owner 12-25): an alias is shown as the model that really answered, a switch
+    /// keeps the one before it, a pick shows at once, and another engine's turn shows no claude id.
+    #[test]
+    fn a_session_names_its_exact_model_and_the_one_before() {
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3".into()]);
+        let id = new_session_on(&st, "tagged", None, Some("review"), Some("claude"), Some("opus-think-high"), None)["id"].as_str().unwrap().to_string();
+        let runs = || runs_view(&st, &st.sessions.lock().unwrap()[&id], false);
+        assert_eq!((runs()["exact"].clone(), runs()["was"].clone()), (json!("opus-think-high"), Value::Null), "no turn yet: as asked");
+        note_exact_model(&st, &id, "claude-opus-5-5");
+        assert_eq!((runs()["exact"].clone(), runs()["was"].clone()), (json!("claude-opus-5-5"), Value::Null), "the first is no switch");
+        // the same alias answers with the next version
+        note_exact_model(&st, &id, "claude-opus-5-6");
+        note_exact_model(&st, &id, "claude-opus-5-6");
+        let r = runs();
+        assert_eq!((r["exact"].as_str(), r["was"].as_str()), (Some("claude-opus-5-6"), Some("claude-opus-5-5")), "{r}");
+        assert!(r["since"].as_u64().is_some_and(|t| t > 0 && t <= now_ms()), "{r}");
+        // the owner picks another model: shown at once, a switch once it has answered
+        with_session(&st, &id, |s| s.info["model"]["id"] = json!("claude-sonnet-5-6"));
+        assert_eq!((runs()["exact"].clone(), runs()["was"].clone()), (json!("claude-sonnet-5-6"), Value::Null));
+        note_exact_model(&st, &id, "claude-sonnet-5-6");
+        assert_eq!((runs()["exact"].clone(), runs()["was"].clone()), (json!("claude-sonnet-5-6"), json!("claude-opus-5-6")));
+        // Antigravity served the latest turn: its model, never a claude id beside it
+        record_serving_engine(&st, &id, "antigravity", "gemini-4-neon-high");
+        assert_eq!((runs()["model"].as_str(), runs().get("exact").is_none()), (Some("gemini-4-neon-high"), true));
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     const KEYS: &[&str] = &["claude", "antigravity", "opencode", "codex", "root"];
 
     fn clear_usage(st: &AppState) {
@@ -15033,7 +15114,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         assert!(read.contains("engine=antigravity model=gemini-4-neon-high"), "{read}");
         //    ... a session that never ran: its own stamp
         let fresh = new_session(&st, "a new fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
-        assert_eq!(row(&st, &fresh).await.0, json!({ "role": "fix", "engine": "claude", "model": "claude-opus-5-6" }));
+        assert_eq!(row(&st, &fresh).await.0, json!({ "role": "fix", "engine": "claude", "model": "claude-opus-5-6", "exact": "claude-opus-5-6" }));
         // 3. held for a quota reset (its card still says "working"): held until …, in every view
         let until = now_ms() + 3_600_000;
         with_session(&st, &fx, |s| s.info["paused"] = json!({ "until": until, "told": true }));

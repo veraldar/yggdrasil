@@ -282,6 +282,9 @@ pub fn migrate_session(info: &mut Value) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev {
     Session(String),
+    /// the exact model id at work, as Claude Code names it (its `init` line and each reply of the
+    /// session itself — never a sub-agent's): `--model opus` is asked, `claude-opus-5-6` answers
+    Model(String),
     /// a whole block of text (Claude Code, opencode, Codex)
     Text(String),
     /// a streamed chunk of text, joined as is (Antigravity's `text_delta` chunks)
@@ -343,6 +346,15 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
         Kind::Claude => {
             if let Some(id) = v["session_id"].as_str() {
                 out.push(Ev::Session(id.into()));
+            }
+            let model = match v["type"].as_str() {
+                Some("system") if v["subtype"] == "init" => v["model"].as_str(),
+                Some("assistant") if v["parent_tool_use_id"].is_null() => v["message"]["model"].as_str(),
+                _ => None,
+            };
+            // (`<synthetic>`: a line the CLI wrote itself, no model behind it)
+            if let Some(m) = model.filter(|m| m.starts_with("claude-")) {
+                out.push(Ev::Model(m.into()));
             }
             match v["type"].as_str() {
                 Some("assistant") => {
@@ -1187,6 +1199,13 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let evs = parse(Kind::Claude, &a);
         assert!(evs.contains(&Ev::Text("hi".into())));
         assert!(matches!(&evs[2], Ev::Tool { name, .. } if name == "Bash"));
+        // the exact model: from init and the session's own replies, never a sub-agent's or the CLI's own line
+        let models = |v: Value| parse(Kind::Claude, &v).into_iter().filter(|e| matches!(e, Ev::Model(_))).collect::<Vec<_>>();
+        let said = |m: &str, parent: Value| json!({"type":"assistant","parent_tool_use_id":parent,"message":{"model":m,"content":[]}});
+        assert_eq!(models(json!({"type":"system","subtype":"init","model":"claude-opus-5-6"})), [Ev::Model("claude-opus-5-6".into())]);
+        assert_eq!(models(said("claude-sonnet-5-6", Value::Null)), [Ev::Model("claude-sonnet-5-6".into())]);
+        assert!(models(said("claude-haiku-5-5", json!("toolu_1"))).is_empty());
+        assert!(models(said("<synthetic>", Value::Null)).is_empty());
         let r = json!({"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"abc"});
         assert!(parse(Kind::Claude, &r).contains(&Ev::Final("done".into())));
     }
