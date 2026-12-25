@@ -80,7 +80,7 @@ fi
 systemctl --user stop "$UNIT" 2>/dev/null || true
 systemctl --user reset-failed "$UNIT" 2>/dev/null || true
 systemd-run --user --unit="$UNIT" --collect -q \
-  -p Restart=on-failure -p RestartSec=0.3 \
+  -p Restart=on-failure -p RestartSec=0.3 ${VSIM_CPU_WEIGHT:+-p CPUWeight=$VSIM_CPU_WEIGHT} \
   -p ProtectHome=tmpfs -p "BindPaths=$ROOT" -p "BindReadOnlyPaths=$HOME/.cache/root-sim/_venv$RO_PROFILES" "${HARNESS_PROPS[@]}" \
   --setenv=XDG_DATA_HOME="$ROOT/xdg" \
   --setenv=YGG_ENV_FILE="$ROOT/yggdrasil.env" \

@@ -392,3 +392,26 @@ def test_the_play_does_not_end_while_a_sentence_is_still_being_synthesised():
     assert not rs.still(dict(sn, now=T0 + 63000, playing=True), T0, 4000)
     lost = dict(sn, now=T0 + 120000, tts=[{"t": T0 + 53700, "text": "x", "status": None}])
     assert rs.still(lost, T0, 4000)  # a request that never answers does not hold the play for ever
+
+
+def test_a_play_is_judged_by_what_the_rig_felt_not_by_the_load():
+    """12-25, the lead: several sessions build today, the load says nothing — CPU pressure of the rig's own units does; a slow TTS answer is played again once"""
+    before = {"page": 1_000_000, "agent": 2_000_000, "app": 0}
+    after = {"page": 6_000_000, "agent": 2_900_000, "app": 100_000}
+    assert rs.pressure_pct(before, after, 100) == {"page": 5.0, "agent": 0.9, "app": 0.1}
+    assert rs.pressure_pct(before, dict(after, app=None), 100)["app"] is None
+    ok = {"rig_invalid": 0}
+    rs.play_checks(ok, {"page": 5.0, "agent": 0.9, "app": 0.1}, [], False)
+    assert not ok["rig_invalid"] and "rig_notes" not in ok
+    for p in ({"page": 5.1, "agent": 0.0, "app": 0.0}, {"page": 0.0, "agent": None, "app": 0.0}, {}):
+        sc = {"rig_invalid": 0}
+        rs.play_checks(sc, p, [], True)
+        assert sc["rig_invalid"] and "pressure" in sc["rig_notes"]
+    now = T0 + 20000
+    tts = [{"t": T0, "tHead": T0 + 900, "status": 200}, {"t": T0 + 2000, "tHead": T0 + 7600, "status": 200}, {"t": T0 + 14000, "status": None}, {"t": T0 + 19000, "status": None}]
+    assert rs.slow_tts(tts, now) == [5600, 6000]
+    first, again = {"rig_invalid": 0}, {"rig_invalid": 0}
+    fine = {"page": 0.0, "agent": 0.0, "app": 0.0}
+    rs.play_checks(first, fine, [5600], False)
+    rs.play_checks(again, fine, [5600], True)  # already played again for it: kept, and marked
+    assert first["rig_invalid"] and not again["rig_invalid"] and again["rig_notes"]["tts-slow"] == [5600]

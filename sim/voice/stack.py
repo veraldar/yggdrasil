@@ -88,7 +88,7 @@ def unit(name, cmd, cwd, env, logf):
     """a transient user unit (stopped by `down`, never the live/preview ones)"""
     subprocess.run(["systemctl", "--user", "stop", name], capture_output=True)
     subprocess.run(["systemctl", "--user", "reset-failed", name], capture_output=True)
-    props = ["-p", "TimeoutStopSec=8", "-p", f"WorkingDirectory={cwd}", "-p", f"StandardOutput=append:{logf}", "-p", f"StandardError=append:{logf}"]
+    props = (["-p", f"CPUWeight={os.environ['VSIM_CPU_WEIGHT']}"] if os.environ.get("VSIM_CPU_WEIGHT") else []) + ["-p", "TimeoutStopSec=8", "-p", f"WorkingDirectory={cwd}", "-p", f"StandardOutput=append:{logf}", "-p", f"StandardError=append:{logf}"]
     envs = [f"--setenv={k}={v}" for k, v in env.items()]
     r = subprocess.run(["systemd-run", "--user", f"--unit={name}", "--collect", "-q", *props, *envs, *cmd], capture_output=True, text=True)
     if r.returncode:

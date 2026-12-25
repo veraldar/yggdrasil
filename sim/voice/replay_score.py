@@ -139,6 +139,34 @@ def still(sn, since, quiet_ms, pending_ms=40000):
     return sn["now"] - last > quiet_ms
 
 
+PSI_MAX = 5.0  # % of a play a unit of the rig may spend waiting for a CPU
+TTS_SLOW_MS = 5000
+
+
+def pressure_pct(before, after, secs):
+    """{unit: % of secs that unit's tasks waited for a CPU} from cpu.pressure's `some total` (µs); None = not readable"""
+    return {k: None if before.get(k) is None or after.get(k) is None else round((after[k] - before[k]) / (secs * 1e4), 1) for k in before}
+
+
+def slow_tts(tts, now, limit_ms=TTS_SLOW_MS):
+    """ms of each TTS request that was answered (or is still unanswered) later than limit_ms"""
+    ms = [(x.get("tHead") or now) - x["t"] for x in tts if x.get("status") is not None or x.get("tHead") is None]
+    return [int(v) for v in ms if v > limit_ms]
+
+
+def play_checks(sc, pressure, slow, tts_repeated):
+    """is this play the product's, or the box's? Over PSI_MAX on any unit (or unreadable) → thrown out. A slow TTS answer → marked, and
+    thrown out the first time: a play already repeated for it is kept"""
+    sc["pressure_pct"], sc["tts_slow_ms"] = pressure, slow
+    if not pressure or any(v is None or v > PSI_MAX for v in pressure.values()):
+        sc["rig_invalid"] = 1
+        sc.setdefault("rig_notes", {})["pressure"] = pressure
+    if slow:
+        sc.setdefault("rig_notes", {})["tts-slow"] = slow
+        if not tts_repeated:
+            sc["rig_invalid"] = 1
+
+
 def rms_env(samples, rate, hop_s=0.1):
     """RMS of each hop_s window of an int16 mono recording"""
     h = max(1, int(hop_s * rate))

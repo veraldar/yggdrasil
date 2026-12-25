@@ -670,7 +670,7 @@ class RRun(DRun):
             elif st["do"] == "cut":
                 self.say_wav(st, cut={"keep": st["keep"]})
 
-    def play(self, case, mode, clip=False):
+    def play(self, case, mode, clip=False, tts_repeated=False):
         a = self.a
         self.prepare(case)
         if case.get("on_main"):
@@ -687,7 +687,8 @@ class RRun(DRun):
         json.dump(rq, open(self.replay_q, "w"))
         for bus in ("reply", "mic"):
             self.phone.call("pull", tab=self.tab, bus=bus, path=os.path.join(self.audio, "discard.wav"))
-        t_case = now_ms()
+        cgs = rig_cgroups(self)
+        t_case, psi0 = now_ms(), psi_read(cgs)
         stop, badge = threading.Event(), []
         loads = [os.getloadavg()[0]]
 
@@ -782,6 +783,7 @@ class RRun(DRun):
         finally:
             stop.set()
         t_end = now_ms()
+        pressure = RS.pressure_pct(psi0, psi_read(cgs), (t_end - t_case) / 1000)
         sn = self.since(t_case)
         env = clip_paths = heard = None
         finals = []
@@ -835,14 +837,12 @@ class RRun(DRun):
                 sc["rig_invalid"] = 1
                 fault["answer-not-during-report"] = sc["answer_arrives_after_report_start_ms"]
         sc["load_max"] = round(max(loads), 1)
-        sc["overloaded"] = int(sc["load_max"] > LOAD_MAX)
-        if sc["overloaded"]:
-            sc["rig_invalid"] = 1
         if heard is None:  # no recording of the speaker: nothing about what was said can be judged
             sc["rig_invalid"] = 1
             fault.setdefault("no-speaker-audio", True)
         if fault:
             sc["rig_notes"] = fault
+        RS.play_checks(sc, pressure, RS.slow_tts(sn["tts"], sn["now"]), tts_repeated)
         out = {"case": case["id"], "mode": mode, "t": t_case, "score": sc,
                "trace": {"stt": [[t - t_case, x] for t, x in finals], "badge_tail": tail_badge, "heard": [{"a": x["a"] - t_case, "text": x["text"]} for x in heard or []], "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
                          "tts": [{"t": x["t"] - t_case, "text": x["text"][:100], "status": x.get("status"), "head_ms": (x.get("tHead") or x["t"]) - x["t"]} for x in sn["tts"]][:30],
@@ -1265,15 +1265,66 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
 RRun.play_reactive = run_reactive_play
 
 
-LOAD_START, LOAD_MAX = 20.0, 25.0  # a play starts under the first; one that passed the second is thrown away and played again
+def stray_cgroups(root, own):
+    """cgroups other than `own` that our descendants moved into: Chromium puts its browser process into a scope of its own"""
+    kids, cg = {}, {}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/stat") as f:
+                    kids.setdefault(int(f.read().rsplit(")", 1)[1].split()[1]), []).append(int(d))
+                with open(f"/proc/{d}/cgroup") as f:
+                    cg[int(d)] = f.read().strip().split("::", 1)[-1]
+            except (OSError, IndexError, ValueError):
+                pass
+    out, todo = set(), [root]
+    while todo:
+        p = todo.pop()
+        todo += kids.get(p, [])
+        if p in cg and cg[p] != own:
+            out.add(cg[p])
+    return sorted(out)
 
 
-def wait_load(below=LOAD_START, wait_max_min=60.0):
-    end = time.time() + wait_max_min * 60
-    while os.getloadavg()[0] >= below:
+def rig_cgroups(run):
+    """the units of a play: the page's (this process: its renderer and the model are in it), the browser's own scope, the agent's, the app's"""
+    def of(unit):
+        return subprocess.run(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", unit], capture_output=True, text=True).stdout.strip()
+    with open("/proc/self/cgroup") as f:
+        own = f.read().strip().split("::", 1)[-1]
+    cgs = {"page": own, "agent": of(f"vsim-agent-{run.name}-{HOME}.service"), "app": of(f"vsim-app-{run.name}-{HOME}.service")}
+    weight = os.environ.get("VSIM_CPU_WEIGHT")
+    for i, stray in enumerate(stray_cgroups(os.getpid(), own)):
+        cgs[f"browser{i or ''}"] = stray
+        if weight and stray.endswith(".scope") and "chromium" in stray.lower():  # ours by descent: give it the rig's priority too
+            subprocess.run(["systemctl", "--user", "set-property", "--runtime", os.path.basename(stray), f"CPUWeight={weight}"], capture_output=True)
+    return cgs
+
+
+def psi_read(cgs):
+    """cpu.pressure `some total` (µs) of each unit; None where there is none"""
+    out = {}
+    for k, cg in cgs.items():
+        try:
+            with open(f"/sys/fs/cgroup{cg}/cpu.pressure") as f:
+                out[k] = int(f.readline().rsplit("total=", 1)[1]) if cg else None
+        except (OSError, IndexError, ValueError):
+            out[k] = None
+    return out
+
+
+def wait_calm(cgs, window_s=20, wait_max_s=300):
+    """a soft gate only: the rig's own pressure over 20 s above the limit → wait, five minutes at most, then play (the play's own check decides)"""
+    end = time.time() + wait_max_s
+    while True:
+        before = psi_read(cgs)
+        time.sleep(window_s)
+        p = RS.pressure_pct(before, psi_read(cgs), window_s)
+        if all(v is not None and v <= RS.PSI_MAX for v in p.values()):
+            return p
         if time.time() > end:
-            raise RigError(f"the box's load stayed at {below:.0f} or more for {wait_max_min:.0f} min")
-        time.sleep(15)
+            log(f"the rig's own pressure stayed over {RS.PSI_MAX}% ({p}) — playing anyway")
+            return p
 
 
 def load_cases(dirs, only=None):
@@ -1336,11 +1387,12 @@ def run_replay(a):
                 for mode in order:
                     if not a.no_quiet and hub_quiet_s() < a.quiet_min * 60:
                         wait_quiet(a.quiet_min, a.quiet_wait_min)
-                    for attempt in range(1, 7):
-                        wait_load()
+                    tts_repeated = False
+                    for attempt in (1, 2, 3):
+                        wait_calm(rig_cgroups(run))
                         log(f"[run {k}] {case['id']} · {mode}" + (f" (again, attempt {attempt})" if attempt > 1 else ""))
                         try:
-                            r = run.play(case, mode, clip=f"{os.path.basename(a.out.rstrip('/'))}-run{k}-try{attempt}")
+                            r = run.play(case, mode, clip=f"{os.path.basename(a.out.rstrip('/'))}-run{k}-try{attempt}", tts_repeated=tts_repeated)
                         except RigError:
                             raise
                         except Exception as e:  # noqa: BLE001
@@ -1353,9 +1405,10 @@ def run_replay(a):
                         if s:
                             log(f"    over→sound {s['over_to_sound_ms']} · talk-over→silence {s['talkover_to_silence_ms']} · wer {s['wer']} · held {s['held']} · open {s['open_at_end']} "
                                 f"· junk paused {s['junk_paused']}/{s['junk_steps']} · lost/rep {s['sent_lost']}/{s['sent_repeated']} · sent {s['turns_sent']}/{s['turns_expected']} "
-                                f"· replies {','.join(s['reply_status'])} · load {s['load_max']}" + (f" · NOT COUNTED {s.get('rig_notes') or ''}" if s.get("rig_invalid") else ""))
+                                f"· replies {','.join(s['reply_status'])} · load {s['load_max']} · pressure {s['pressure_pct']}" + (f" · NOT COUNTED {s.get('rig_notes') or ''}" if s.get("rig_invalid") else ""))
                         if s and not s.get("rig_invalid"):  # a play thrown out for any reason is played again, three tries at most
                             break
+                        tts_repeated = tts_repeated or bool(s and s.get("tts_slow_ms"))
         except RigError as e:
             rig_err = f"run {k}: {e}"
             log(f"RIG ERROR {rig_err}")
@@ -1432,7 +1485,7 @@ def replay_summary(results, cases, modes, a, rig_err):
     if per:
         md += ["## reply by reply", ""] + per + [""]
     if invalid:
-        md += ["## plays left out of the medians (no first audio in 20 s, load over 25, or the case did not happen as written)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
+        md += ["## plays left out of the medians (the rig's own CPU pressure over 5 %, a TTS answer over 5 s, no first audio in 20 s, or the case did not happen as written)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
     errs = [r for r in results if r.get("error")]
     if errs:
         md += ["## plays that failed", ""] + [f"- run {r['run']} {r['case']} {r['mode']}: {r['error']}" for r in errs] + [""]
@@ -1535,7 +1588,7 @@ def reactive_summary(results, scns, modes, a, rig_err):
         md += [f"- **{s['id']}** — {s['title']}"]
     md += [""]
     if invalid:
-        md += ["## plays left out of the medians (no first audio in 20 s, load over 25, or the case did not happen as written)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
+        md += ["## plays left out of the medians (the rig's own CPU pressure over 5 %, a TTS answer over 5 s, no first audio in 20 s, or the case did not happen as written)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
     errs = [r for r in results if r.get("error")]
     if errs:
         md += ["## plays that failed", ""] + [f"- run {r['run']} {r['case']} {r['mode']}: {r['error']}" for r in errs] + [""]
@@ -1611,25 +1664,40 @@ def main():
     log(f"duplex acceptance: {a.runs} run(s), steps {steps}, out {a.out}")
     reps, rig_err = [], None
     for k in range(1, a.runs + 1):
-        out = os.path.join(a.out, f"run-{k}")
-        run = DRun(a, k, out)
-        try:
-            run.up()
-            run.go(steps)
-        except RigError as e:
-            rig_err = f"run {k}: {e}"
-            log(f"RIG ERROR {rig_err}")
-        except Exception as e:  # noqa: BLE001
-            rig_err = f"run {k}: {type(e).__name__}: {e}"
-            log(f"RIG ERROR {rig_err}\n{traceback.format_exc()}")
-        finally:
-            keep, a_keep = a.keep and k == a.runs, a.keep
-            a.keep = keep
+        tts_repeated = False
+        for attempt in (1, 2, 3):
+            out = os.path.join(a.out, f"run-{k}" + (f"-try{attempt}" if attempt > 1 else ""))
+            run = DRun(a, k, out)
+            chk = {"rig_invalid": 0, "try": attempt}
             try:
-                run.down()
+                run.up()
+                cgs = rig_cgroups(run)
+                wait_calm(cgs)
+                t0, psi0, loads = now_ms(), psi_read(cgs), [os.getloadavg()[0]]
+                run.go(steps)
+                t1, sn = now_ms(), run.since(t0)
+                RS.play_checks(chk, RS.pressure_pct(psi0, psi_read(cgs), (t1 - t0) / 1000), RS.slow_tts(sn["tts"], sn["now"]), tts_repeated)
+                chk["load"] = [round(x, 1) for x in loads + [os.getloadavg()[0]]]
+            except RigError as e:
+                rig_err = f"run {k}: {e}"
+                log(f"RIG ERROR {rig_err}")
+            except Exception as e:  # noqa: BLE001
+                rig_err = f"run {k}: {type(e).__name__}: {e}"
+                log(f"RIG ERROR {rig_err}\n{traceback.format_exc()}")
             finally:
-                a.keep = a_keep
-        reps.append(rsa.write_run(run, out))
+                keep, a_keep = a.keep and k == a.runs, a.keep
+                a.keep = keep
+                try:
+                    run.down()
+                finally:
+                    a.keep = a_keep
+            rep = rsa.write_run(run, out)
+            rep["rig"] = chk
+            log(f"run {k} try {attempt}: rig {chk}")
+            if rig_err or not chk["rig_invalid"]:
+                break
+            tts_repeated = tts_repeated or bool(chk.get("tts_slow_ms"))
+        reps.append(rep)
         if rig_err:
             break
     lines = [f"# duplex acceptance — {len(reps)} run(s)", ""]
@@ -1637,7 +1705,7 @@ def main():
         for s in r["steps"]:
             reds = [c["name"] for c in s["checks"] if not c["ok"]]
             lines.append(f"- run {r['run']} · {s['step']} {s['title']}: {'PASS' if s['ok'] else 'FAIL: ' + '; '.join(reds)[:300]}"
-                         + (" · " + " · ".join(f"{k} {v}" for k, v in s["timings"].items()) if s["timings"] else ""))
+                         + (" · " + " · ".join(f"{k} {v}" for k, v in s["timings"].items()) if s["timings"] else "") + f" · rig {r['rig']}")
     if rig_err:
         lines += ["", f"**rig error**: {rig_err}"]
     open(os.path.join(a.out, "summary.md"), "w").write("\n".join(lines) + "\n")
