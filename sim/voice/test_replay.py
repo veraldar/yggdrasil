@@ -293,7 +293,7 @@ def _ruled(heard, over=None, name="s03-report-playing", catch=50000):
 
 
 ANSWER = "The tide gate is closed. The harbour master shut it at noon."
-REPORT = "News from the lighthouse crew. The new lamp is fitted and burning. The cracked glass has been replaced as well. The keeper will look at it again on Friday."
+REPORT = "News from the lighthouse crew. The new lamp is fitted and burning. The cracked glass has been replaced as well. The keeper will look at it again on Friday. The stairs were swept and the rail is painted. A spare bulb sits in the cupboard by the door. Nobody needs to climb up there before spring."
 COUNTED = "1 older reply skipped. Say catch up to hear all."
 
 
@@ -301,7 +301,7 @@ def test_report_rule_not_talked_over():
     assert _ruled([(5000, REPORT), (12000, ANSWER)]) == ("pass", False)
     assert _ruled([(5000, REPORT + " " + ANSWER)]) == ("pass", False)  # one stretch of sound: the order inside it still counts
     assert _ruled([(5000, ANSWER + " " + REPORT)])[0].startswith("red: the answer did not wait")
-    assert _ruled([(5000, "News from the lighthouse crew."), (9000, ANSWER)])[0] == "red: cut: 1 of 4 sentences played"
+    assert _ruled([(5000, "News from the lighthouse crew."), (9000, ANSWER)])[0] == "red: cut: 1 of 7 sentences played"
     assert _ruled([(5000, "News from the lighthouse crew."), (9000, ANSWER), (15000, COUNTED), (52000, REPORT)])[0].endswith("(catch up read it later)")
     assert _ruled([(5000, ANSWER)])[0] == "red: neither said nor kept (unspoken)"
     assert _ruled([(5000, ANSWER), (12000, COUNTED), (52000, REPORT)]) == ("pass", False)  # never started, counted, catch up read it
@@ -320,8 +320,29 @@ def test_report_rule_talked_over():
 def test_report_rule_talked_over_but_it_played_whole():
     """the lead's correction (12-25): a report he talked over that resumes and plays to its end, then the answer, is a pass —
     classic by design, and "new" whenever the answer is slower than the report's rest; so is one his words only brushed at its end"""
-    head, tail = "News from the lighthouse crew. The new lamp is fitted and burning.", "The cracked glass has been replaced as well. The keeper will look at it again on Friday."
+    head, tail = "News from the lighthouse crew. The new lamp is fitted and burning.", "The cracked glass has been replaced as well. The keeper will look at it again on Friday. The stairs were swept and the rail is painted. A spare bulb sits in the cupboard by the door. Nobody needs to climb up there before spring."
     assert _ruled([(5000, head), (12000, tail), (20000, ANSWER)], over=(6000, 9000)) == ("pass", True)  # paused for his words, resumed
     assert _ruled([(5000, REPORT), (12000, ANSWER)], over=(8800, 11000)) == ("pass", True)  # his words touch its end only
     assert _ruled([(5000, REPORT), (12000, ANSWER), (18000, COUNTED)], over=(6000, 9000))[0] == "red: said twice: read whole and counted as well"
     assert _ruled([(5000, REPORT), (12000, ANSWER), (52000, REPORT)], over=(6000, 9000))[0] == "red: said twice: read whole and read again"
+
+
+def test_a_sentence_cut_before_its_end_is_not_heard():
+    """12-25 s03 tuning: the early answer took the deck two words before the report's end — most of the sentence had been heard"""
+    cut = [{"a": 1, "text": "The keeper will look at it again. The tide gate is closed."}]
+    assert rs.heard_sentences(["The keeper will look at it again on Friday.", "The tide gate is closed."], cut) == [[], [1]]
+    assert rs.heard_sentences(["The keeper will look at it again on Friday."], [{"a": 1, "text": "the keeper will look at it again on Friday"}]) == [[1]]
+
+
+def test_a_report_cut_in_its_first_sentence_still_counts_as_playing():
+    """12-25 s03 tuning, a real play's times: the report sounded 1 s, the answer's first unit was asked for, the report was gone"""
+    case = json.load(open(os.path.join(HERE, "scenarios", "extra", "s03-report-playing.json")))
+    report, answer = case["replies"][1]["text"], case["replies"][0]["text"]
+    tr = {"tts": [{"t": T0 + 2551, "text": report}, {"t": T0 + 14061, "text": "The tide gate is closed."}],
+          "spans": [{"a": T0 + 13005, "b": T0 + 13986}, {"a": T0 + 15607, "b": T0 + 16887}], "brain": [{"t": T0 + 6533, "heard": "x"}], "done": [T0 + 17537, T0 + 2516],
+          "steps": [{"do": "say", "tag": "owner", "t0": T0 + 500, "t1": T0 + 5200}],
+          "heard": [{"a": T0 + 12949, "b": T0 + 14000, "text": "news from the lighthouse"}, {"a": T0 + 15549, "b": T0 + 21000, "text": answer}]}
+    assert rs.answer_during_report(case, tr, "new") == (True, 1056)
+    assert rs.answer_during_report(case, tr, "classic") == (False, 4532)  # classic waits for the whole answer: it came after
+    st = rs.reply_status(case, tr, rs.tts_assign(case, tr["tts"]))
+    assert rs.report_rule(case, tr, st)["verdict"] == "red: neither said nor kept (it was cut before one whole sentence)"

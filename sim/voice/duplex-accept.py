@@ -641,6 +641,18 @@ class RRun(DRun):
             out.append({"a": t0 + a_ * 100, "b": t0 + (b_ + 1) * 100, "text": text})
         return out
 
+    def wait_still(self, since, quiet_s, secs):
+        """nothing playing, and nothing new asked of the voice or heard for quiet_s: every reply that was going to come has come
+        (a wait on one reply's sound can take another's for it, and "catch up" then came before the answer)"""
+        end = time.time() + secs
+        while time.time() < end:
+            sn = self.since(since)
+            last = max([x["b"] for x in sn["reply"]] + [x.get("tHead") or x["t"] for x in sn["tts"]] + [since])
+            if not sn["playing"] and sn["now"] - last > quiet_s * 1000:
+                return True
+            time.sleep(0.4)
+        return False
+
     def wait_kept(self, case, k, since, secs):
         """until reply k was asked of the voice, or the page said it keeps one for "catch up" — and the speaker has gone quiet"""
         end = time.time() + secs
@@ -698,6 +710,10 @@ class RRun(DRun):
                 an = st.get("anchor") or {"on": "prev_end", "dt_s": 0.5}
                 if st.get("if_unsaid") is not None and RS.reply_tts_index(case, self.since(t_case)["tts"], st["if_unsaid"]) is not None:
                     continue  # "catch up" is only what he says when the report was not read out
+                if st["do"] == "wait_still":
+                    self.wait_still(t_case, st.get("quiet_s", 8), st.get("s", 60))
+                    prev_end = now_ms()
+                    continue
                 if st["do"] == "wait_kept":
                     self.wait_kept(case, st["reply"], t_case, st.get("s", 30))
                     prev_end = now_ms()
@@ -813,16 +829,11 @@ class RRun(DRun):
             if sc["second_before_sound_ms"] is None or sc["second_before_sound_ms"] < 0:
                 sc["rig_invalid"] = 1
                 fault["second-message-late"] = True
-        if case.get("answer_during_report"):  # s03: the answer's first sentence must come while the report sounds
-            k = next(i for i, rep in enumerate(case["replies"]) if rep.get("report"))
-            calls = [c["t"] for c in tr["brain"]]
-            first = None if not calls else calls[-1] + case["replies"][0]["ttfb_s"] * 1000
-            hits = [] if heard is None else [h for x in RS.heard_positions(RS.sents(case["replies"][k]["text"]), heard) for h in x]
-            lo, hi = (min(h[1] for h in hits), max(h[2] for h in hits)) if hits else (None, None)
-            sc["answer_first_sentence_after_report_start_ms"] = None if first is None or lo is None else int(first - lo)
-            if first is None or lo is None or not lo <= first <= hi + 500:
+        if case.get("answer_during_report"):  # s03: the answer must reach the phone while the report sounds
+            ok, sc["answer_arrives_after_report_start_ms"] = RS.answer_during_report(case, tr, mode)
+            if not ok:
                 sc["rig_invalid"] = 1
-                fault["answer-not-during-report"] = True
+                fault["answer-not-during-report"] = sc["answer_arrives_after_report_start_ms"]
         sc["load_max"] = round(max(loads), 1)
         sc["overloaded"] = int(sc["load_max"] > LOAD_MAX)
         if sc["overloaded"]:

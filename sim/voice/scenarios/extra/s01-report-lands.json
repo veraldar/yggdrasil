@@ -83,6 +83,11 @@
    "s": 30
   },
   {
+   "do": "wait_still",
+   "quiet_s": 8,
+   "s": 60
+  },
+  {
    "do": "say",
    "segments": [
     {

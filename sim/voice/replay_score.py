@@ -195,7 +195,7 @@ COUNT_RX = re.compile(r"older repl(y|ies) skipped", re.I)
 def heard_positions(sentences, heard):
     """each sentence against what the speaker PLAYED, transcribed: → [[(word index in the transcript, stretch start, stretch end) of each
     time it was heard]]. A sentence is heard where a run of the transcript holds ≥ 60 % of its words in order (the recognizer's slips
-    allowed, a few common words are not enough)"""
+    allowed, a few common words are not enough) and its LAST word: a unit cut off two words early was not said"""
     words = [(w, seg["a"], seg.get("b", seg["a"])) for seg in heard for w in norm_words(seg["text"])]
     flat = [w for w, _, _ in words]
     out = []
@@ -205,7 +205,7 @@ def heard_positions(sentences, heard):
         while n and i < len(flat):
             window = flat[i:i + n + 1]
             got = sum(b.size for b in difflib.SequenceMatcher(None, key, window, autojunk=False).get_matching_blocks())
-            if got / n >= 0.6 and window[0] in key:
+            if got / n >= 0.6 and window[0] in key and key[-1] in window:  # a sentence cut off loses its end: its last word is required
                 hits.append((i, words[i][1], words[i][2]))
                 i += n
             else:
@@ -217,6 +217,31 @@ def heard_positions(sentences, heard):
 def heard_sentences(sentences, heard):
     """→ [[wall ms of each time the sentence was heard]]"""
     return [[a for _, a, _ in x] for x in heard_positions(sentences, heard)]
+
+
+def answer_during_report(case, tr, mode):
+    """s03's validity: did the answer reach the phone while the report sounded? → (yes, ms from the report's first sound) — judged from
+    the SOUND (a report cut inside its first sentence still played), and from what each mode reacts to: classic to the finished answer,
+    "new" to the first sentence as written, or the page's own request for it when that came sooner"""
+    reps = case["replies"]
+    k = next(i for i, r in enumerate(reps) if r.get("report"))
+    ai = next(i for i, r in enumerate(reps) if not r.get("report"))
+    lo = reply_onset(case, tr, k)
+    if lo is None:
+        return False, None
+    hi = playing_until(tr["spans"], lo)
+    if mode == "classic":
+        first = tr["done"][ai]
+    else:
+        r = reps[ai]
+        share = len(sents(r["text"])[0]) / len(r["text"])
+        calls = [c["t"] for c in tr["brain"]]
+        n = reply_tts_index(case, tr["tts"], ai)
+        seen = ([calls[-1] + (r["ttfb_s"] + (r["run_s"] - r["ttfb_s"]) * share) * 1000] if calls else []) + ([tr["tts"][n]["t"]] if n is not None else [])
+        first = min(seen) if seen else None
+    if first is None:
+        return False, None
+    return lo <= first <= hi + 500, int(first - lo)
 
 
 def report_rule(case, tr, status):
@@ -243,7 +268,10 @@ def report_rule(case, tr, status):
     ans = [h[0] for x in pos[ai] for h in x]
     st = status[k]
     later = [h[0] for x in pos[k] for h in x if catch is not None and h[1] >= catch]  # heard (again) after "catch up"
-    if st in ("unspoken", "counted-only", "missing"):
+    asked = tts_assign(case, tr["tts"])[k] is not None
+    if st == "unspoken" and asked:
+        red = "neither said nor kept (it was cut before one whole sentence)"
+    elif st in ("unspoken", "counted-only", "missing"):
         red = f"neither said nor kept ({st})"
     elif whole_early:  # read whole, talked over or not (it resumed and ran to its end, or his words only brushed it): the answer follows it
         ends = max(min(h[0] for h in x) for x in early)  # where its last sentence begins in the transcript

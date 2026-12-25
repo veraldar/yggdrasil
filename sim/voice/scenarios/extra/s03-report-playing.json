@@ -13,15 +13,15 @@
   {
    "name": "answer",
    "text": "The tide gate is closed. The harbour master shut it at noon.",
-   "ttfb_s": 3.0,
-   "run_s": 4.5
+   "ttfb_s": 6.0,
+   "run_s": 11.0
   },
   {
    "name": "report",
    "report": true,
    "ttfb_s": 0.5,
    "run_s": 1.5,
-   "text": "News from the lighthouse crew. The new lamp is fitted and burning. The cracked glass has been replaced as well. The keeper will look at it again on Friday."
+   "text": "News from the lighthouse crew. The new lamp is fitted and burning. The cracked glass has been replaced as well. The keeper will look at it again on Friday. The stairs were swept and the rail is painted. A spare bulb sits in the cupboard by the door. Nobody needs to climb up there before spring."
   }
  ],
  "steps": [
@@ -55,6 +55,11 @@
    "do": "wait_reply",
    "reply": 0,
    "s": 90
+  },
+  {
+   "do": "wait_still",
+   "quiet_s": 8,
+   "s": 60
   },
   {
    "do": "say",
