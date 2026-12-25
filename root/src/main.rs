@@ -4148,6 +4148,7 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     let from_peer = from.as_ref().is_some_and(|f| f["root"].is_string());
     // a bare post on this box (`bare_local_sender`): it is no owner, so it takes no owner inbox
     let from_script = from.as_ref().is_some_and(|f| f["session"] == "" && !f["root"].is_string());
+    let from_owner = from.is_none();
     // L6: how often the work of this turn has passed between roots (roots.rs `hops_here`)
     let turn_hops = roots::turn_hops(st, id, from.as_ref(), auto_turn && internal);
     // Text parts go upstream; file parts (data: URLs) are stored so the transcript keeps them.
@@ -4248,7 +4249,9 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // RE: its place in the order — a close made after this point drops it (tree::closed_since)
     let queued_mark = tree::queue_mark();
     let gate = st.run_locks.lock().unwrap().entry(id.to_string()).or_default().clone();
-    let ticket = gate.ticket(auto_turn);
+    // R1225-25: a session's send (a lead, a peer root, a script) waits while an owner message is queued
+    let class = if auto_turn { gate::Class::Auto } else if from_owner { gate::Class::Owner } else { gate::Class::Session };
+    let ticket = gate.ticket_as(class);
     let (tx, rx) = mpsc::channel::<Event>(64);
     let (done_tx, done_rx) = oneshot::channel::<Result<Value, String>>();
     let (st, id, turn_id) = (st.clone(), id.to_string(), user_msg["info"]["id"].as_str().unwrap_or_default().to_string());

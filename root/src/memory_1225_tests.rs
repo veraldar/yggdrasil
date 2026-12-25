@@ -174,3 +174,69 @@ fn a_session_send_waiting_behind_the_owner_s_turns_stays_whole() {
     assert!(msgs[0]["info"]["meta"]["digest"].is_null(), "the lead's send is still queued: {}", msgs[0]["info"]["meta"]["digest"]);
     assert!(msgs[1]["info"]["meta"]["digest"].is_string(), "his answered, aged line folds as before");
 }
+
+// ── R1225-25: a session's send waits behind the owner ───────────────────────────────────────────────
+
+fn owner_turn(text: &str) -> Turn {
+    Turn { parts: vec![text_part(text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None }
+}
+
+async fn gated(g: std::sync::Arc<gate::RunGate>, t: gate::Ticket, name: &'static str, log: Arc<Mutex<Vec<&'static str>>>, ms: u64) {
+    match g.admit(&t).await {
+        gate::Admit::Go(mut p) => {
+            log.lock().unwrap().push(name);
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            p.finish(&Ok(json!({ "by": name })));
+        }
+        gate::Admit::Coalesced(rx) => {
+            let _ = rx.await;
+        }
+    }
+}
+
+/// 12-24: #8755 ran (13:13:23–13:14:17); the Skin app-map lead's send #8756 came at 13:14:35, the owner's
+/// question #8757 at 13:14:44. Base ran them first come first served: the lead's turn (5 m 25 s), then his.
+#[tokio::test]
+async fn the_owner_s_message_runs_before_a_session_s_send_that_came_first() {
+    let g: std::sync::Arc<gate::RunGate> = std::sync::Arc::default();
+    let log: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let t = g.ticket_as(gate::Class::Owner);
+    let running = tokio::spawn(gated(g.clone(), t, "#8755", log.clone(), 120));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let t = g.ticket_as(gate::Class::Auto);
+    let report = tokio::spawn(gated(g.clone(), t, "report", log.clone(), 10));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let t = g.ticket_as(gate::Class::Session);
+    let lead = tokio::spawn(gated(g.clone(), t, "#8756 lead", log.clone(), 10));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let t = g.ticket_as(gate::Class::Owner);
+    let owner = tokio::spawn(gated(g.clone(), t, "#8757 owner", log.clone(), 10));
+    for h in [running, report, lead, owner] {
+        tokio::time::timeout(Duration::from_secs(5), h).await.expect("no deadlock").unwrap();
+    }
+    assert_eq!(*log.lock().unwrap(), vec!["#8755", "#8757 owner", "#8756 lead", "report"]);
+}
+
+/// The class comes from the turn: a `meta.from` send to MAIN (session_send) queues behind his message, end to end.
+#[tokio::test]
+async fn a_session_send_to_main_queues_behind_the_owner_end_to_end() {
+    let (url, mock) = crate::switch::tests::mock_upstream("ok").await;
+    let st = crate::switch::tests::brain("r1225-classes", "omarchy", &url);
+    let main = crate::new_session(&st, "[MAIN]", None, Some("coordinator"), None, None)["id"].as_str().unwrap().to_string();
+    *mock.delay_ms.lock().unwrap() = 400;
+    let Ok((_, _, first)) = submit(&st, &main, owner_turn("lead shoyld stay lomguer than other sessions")) else { panic!() };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut lead = owner_turn("my reading is about the session LIST");
+    lead.from = Some(json!({ "session": "ses_skin", "title": "Skin app-map" }));
+    let Ok((_, _, from_lead)) = submit(&st, &main, lead) else { panic!() };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let Ok((_, _, his)) = submit(&st, &main, owner_turn("what consition should a leave not be in list anymore you think?")) else { panic!() };
+    let mut ends = Vec::new();
+    for (name, rx) in [("first", first), ("lead", from_lead), ("owner", his)] {
+        let r = tokio::time::timeout(Duration::from_secs(20), rx).await.expect(name).unwrap().expect(name);
+        ends.push((r["info"]["time"]["completed"].as_u64().unwrap_or(0), name));
+    }
+    ends.sort();
+    assert_eq!(ends.iter().map(|e| e.1).collect::<Vec<_>>(), vec!["first", "owner", "lead"], "{ends:?}");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
