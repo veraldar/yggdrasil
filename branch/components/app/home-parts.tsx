@@ -73,14 +73,18 @@ export function HomeHead({
         </div>
       )}
       {/* the name alone, full caps, no sign before it — it is the way into settings (rev 3.0: as on tree-next) */}
-      <Link
-        href={settingsHref}
-        className={`oz-brand min-w-0 truncate ${gone ? 'oz-gone' : ''}`}
-        aria-label={`${title} — settings`}
-        data-testid="home-title"
-      >
-        <h1 className="oz-brand truncate uppercase">{title}</h1>
-      </Link>
+      {/* placed and set as the name on MAIN and a session (session/[slug]/page.tsx, session-title): beside the roots key, same type
+          (owner 12-25: "should have same css as main session page"); only the name is the link, not the space after it */}
+      <div className="oz-slug min-w-0 flex-1 truncate text-[13px]">
+        <Link
+          href={settingsHref}
+          className={`hover:opacity-80 ${gone ? 'oz-gone' : ''}`}
+          aria-label={`${title} — settings`}
+          data-testid="home-title"
+        >
+          <h1 className="inline uppercase">{title}</h1>
+        </Link>
+      </div>
       <div className="flex flex-none items-center gap-1.5">
         {/* a real link: a desktop browser can copy its address and open it in a new tab */}
         {!newHead && (
