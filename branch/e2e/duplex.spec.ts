@@ -236,6 +236,9 @@ const EARLY_OFF = process.env.DX_EARLY === 'off';
  *  read as unheard, and a finished reply that waits to be said goes BEFORE a newer reply's early start (as it always did) */
 async function allHeard(page: Page) {
   await page.evaluate(() => localStorage.setItem('oz-heard', JSON.stringify({ main: Date.now(), [location.pathname.split('/').pop() || '']: Date.now() })));
+  // the next message must be LATER than the mark: stamped in the same millisecond it counts as heard already
+  // (DX-24a: the guard then left message 1 out of its count)
+  await page.waitForTimeout(20);
 }
 async function earlySwitchOff(page: Page) {
   await page.addInitScript(() => localStorage.setItem('oz-early-speech', '0'));
