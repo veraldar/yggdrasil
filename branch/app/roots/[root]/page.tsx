@@ -34,12 +34,13 @@ import { CARD_ST, modelTag, type Card, type Runs } from '@/lib/card';
 import { lastRead } from '@/lib/read';
 import { topicAt } from '@/lib/session-list-pick';
 import { useNewHeader } from '@/lib/skin/header';
-import { takeListFromMain } from '@/lib/skin/nav';
+import { openedAsMain, takeListFromMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
 import { ColdSeed } from '@/components/cold-seed';
 import { MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import {
   type WorldId,
+  cacheSessionRoot,
   cacheTreeThemes,
   cachedRootTheme,
   chosenWorld,
@@ -510,6 +511,9 @@ function RootHome({ rootId }: { rootId: string }) {
         return setErr('failed');
       }
       const t = p.title && !isMainSlug(slugify(p.title)) ? p.title : `[MAIN] ${label}`;
+      // what MAIN's page would only know from the tree: that it is this root's MAIN (its `sessions` key leads here)
+      openedAsMain(slugify(t));
+      cacheSessionRoot(slugify(t), rootId);
       openSessionUrl(p.proxy, t, replace);
     });
   };

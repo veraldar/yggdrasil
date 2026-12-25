@@ -346,6 +346,8 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   await shot(page, 'a7-sheet-from-lab');
   if (OLD) {
     await page.locator('[data-testid="root-row"][data-root="old"]').tap();
+    await page.waitForURL(/\/session\/main-old\?id=/, { timeout: 20_000 });
+    await page.getByTestId('sessions-key-header').tap();
     await page.waitForURL(/\/roots\/old$/, { timeout: 20_000 });
     await expect(page.getByTestId('home-title')).toHaveText('old');
     await expect(page.getByTestId('root-sess').filter({ hasText: 'old box chores' })).toBeVisible({

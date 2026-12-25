@@ -174,7 +174,7 @@ import { type NamedRoot, rootHref, rowsOfTree } from '@/lib/root-names';
 import { proxySlug } from '@/lib/root-switch';
 import { ColdSeed } from '@/components/cold-seed';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
-import { clearListFromMain } from '@/lib/skin/nav';
+import { clearListFromMain, wasOpenedAsMain } from '@/lib/skin/nav';
 import {
   type WorldId,
   cacheSessionRoot,
@@ -457,9 +457,12 @@ export default function SessionView({
   const [rootRows, setRootRows] = useState<NamedRoot[]>([]);
   const skinMain = onMain || remoteMain;
   // the list that comes next from here is entered by the `sessions` key (lib/skin/nav.ts); until then nothing stands before it
+  const [openedMain, setOpenedMain] = useState(false); // opened as a root's MAIN: known before the tree says so
+  useEffect(() => setOpenedMain(wasOpenedAsMain(routeSlug)), [routeSlug]);
+  const isMainPage = skinMain || openedMain;
   useEffect(() => {
-    if (skinMain) clearListFromMain();
-  }, [skinMain]);
+    if (isMainPage) clearListFromMain();
+  }, [isMainPage]);
   // skins: the skin this page's root wears (lib/skin/choice.ts; none = nothing below mounts), and the skin's
   // words for the strings it may re-word (lib/skin/words-keys.json)
   const worn = useWornSkin();
@@ -4745,7 +4748,7 @@ export default function SessionView({
         );
       case 'sessions':
         return hk.sessions ? (
-          <SessionsKey key={id} needs={asksN} where="header" href={listHref} fromMain={skinMain} />
+          <SessionsKey key={id} needs={asksN} where="header" href={listHref} fromMain={isMainPage} />
         ) : null;
     }
   };

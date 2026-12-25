@@ -201,6 +201,14 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
     await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
     await page.getByTestId('sessions-key-header').tap();
     await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
+    // tapped at once, before the tree has answered: the list's MAIN bar still goes BACK to MAIN (no new entry)
+    const entries = await page.evaluate(() => history.length);
+    await expect(page.getByTestId('root-main').getByRole('button')).toBeEnabled({ timeout: 15_000 });
+    await page.getByTestId('root-main').tap();
+    await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
+    expect(await page.evaluate(() => history.length), 'back, not a push').toBe(entries);
+    await page.getByTestId('sessions-key-header').tap();
+    await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
     const view = page.getByTestId('root-view');
     await expect(view).toHaveAttribute('data-root', 'lab');
     // 11-24: its name sits where BIFROST sits, with the home screen's three keys; no tab strip
@@ -284,12 +292,11 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
     await openSheet(page);
     const lab = page.locator('[data-testid="root-row"][data-root="lab"]');
     await expect(lab).toBeVisible();
-    // a hold on home asks nothing: on release it opens home's page — the home screen itself
-    // (11-24: the home root's row leads to /, the way back from any computer's page)
+    // a hold on home asks nothing: on release it opens home's MAIN, as a tap does
     await hold(page, page.locator('[data-testid="root-row"][data-root="home"]'));
     await expect(page.getByTestId('roots-sheet')).toHaveCount(0, { timeout: 15_000 });
     await expect(page.getByTestId('root-confirm')).toHaveCount(0);
-    expect(new URL(page.url()).pathname).toBe('/home');
+    expect(new URL(page.url()).pathname).toBe('/session/main');
     await openSheet(page);
     await hold(page, lab);
     const ask = page.getByTestId('root-confirm');

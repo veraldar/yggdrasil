@@ -1380,7 +1380,7 @@ async function groupJ(b) {
       check('j', '[fallback · edge] no stage, still the edge page in her colours, the sessions key stays', late.ui === 'edge' && late.bg === '#0a0a10' && late.stage === 0 && late.key, JSON.stringify(late));
       await c.close();
     }
-    // flag off (the device key) with skins chosen: today's app — white root list, no set, a root tap opens its LIST
+    // flag off (the device key) with skins chosen: the app without skins — white root list, no set; the walk is the same (owner 12-25)
     {
       await setSkin('softface', 'plain');
       await setLab('edgebar');
@@ -1395,7 +1395,11 @@ async function groupJ(b) {
       const attrs = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), white: document.querySelectorAll('.oz-white').length, frames: document.querySelectorAll('iframe').length }));
       check('j', '[flag off] the root list is today\'s: white page, no set, no tile skin, no frame', attrs.ui === null && attrs.white === 1 && attrs.frames === 0 && t.every((x) => x.ui === 'plain'), JSON.stringify({ attrs, t: t.map((x) => x.ui) }));
       await p.locator(`[data-testid="root-row"][data-root="${ROOT}"]`).click();
-      check('j', '[flag off] a root tap opens its session list (today), not MAIN', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
+      check('j', '[flag off] a root tap opens its MAIN all the same, not its list', await urlIs(p, /^\/session\/main\/?$/), pathOf(p));
+      await p.waitForSelector('textarea', { timeout: 30000 });
+      await dismissAll(p);
+      await p.getByTestId('sessions-key-header').click();
+      check('j', "[flag off] …and `sessions` opens its list", await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
       await p.waitForSelector('.oz-r1 .t', { timeout: 30000 });
       const l = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), back: !!document.querySelector('[data-testid="list-back"], [data-testid="back-key"]'), bar: !!document.querySelector('.oz-roots') }));
       // H7 (ruled): the header is app-wide; rev 2.8: no back key in it (flag off too)
