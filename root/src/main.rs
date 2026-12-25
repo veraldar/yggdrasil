@@ -105,6 +105,9 @@ mod ledger;
 #[path = "ledger_tests.rs"]
 mod ledger_tests;
 #[cfg(test)]
+#[path = "memory_1225_tests.rs"]
+mod memory_1225_tests;
+#[cfg(test)]
 #[path = "claim_conditional_tests.rs"]
 mod claim_conditional_tests;
 #[cfg(test)]
@@ -7903,7 +7906,9 @@ async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
     let mut res = res;
     res.output = secrets::scrub(&res.output);
     if call.name == "librarian_remember" && res.ok && res.output.starts_with("kept under ") && prof_is_door(st, id) {
-        ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments));
+        if let Some(note) = ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments)) {
+            res.output = format!("{}\n{note}", res.output);
+        }
     }
     if call.name == "todowrite" && res.ok {
         let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
