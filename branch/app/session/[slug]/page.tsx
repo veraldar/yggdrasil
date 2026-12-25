@@ -3027,10 +3027,11 @@ export default function SessionView({
       if (deckForeign() && !(t?.words === lastSpoken().text && t.over)) talkedDeckRef.current = { words: lastSpoken().text, since: hisNewest(msgsRef.current), over: null };
     } else {
       // judged at the close: all he said is in, and what sounds from here on is another matter
-      if (talkedOverRef.current !== null) earlyOverRef.current ??= spokeOver(earlyRef.current!.soundedAt);
+      let notOver = false;
+      if (talkedOverRef.current !== null && earlyOverRef.current === null) notOver = !(earlyOverRef.current = spokeOver(earlyRef.current!.soundedAt));
       const t = talkedDeckRef.current;
-      if (t && t.words === lastSpoken().text) t.over ??= spokeOver(speechSoundedAt());
-      if (t?.over === false || earlyOverRef.current === false) diagEvent('voice', 'your turn was not over the reply (silent since before it sounded) — it plays to its end');
+      if (t && t.over === null && t.words === lastSpoken().text) notOver = !(t.over = spokeOver(speechSoundedAt())) || notOver;
+      if (notOver) diagEvent('voice', 'your turn was not over the reply (silent since before it sounded) — it plays to its end');
     }
     diagEvent('voice', `your turn ${open ? 'opened' : 'closed'} (${why})`);
     if (!open) {
