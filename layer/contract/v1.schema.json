@@ -65,7 +65,8 @@
     },
     "asking": {
      "type": "integer",
-     "minimum": 0
+     "minimum": 0,
+     "description": "roots with at least one open question, not the number of questions"
     }
    }
   },
