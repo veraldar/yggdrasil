@@ -183,7 +183,7 @@ def run(config):
   for computer in computers:
     cid, here = computer["id"], bool(computer.get("here"))
     label = str(computer.get("name") or cid)
-    rows, ats, logs = [], [], set()
+    rows, ats, logs, unreadable = [], [], set(), False
     for (c, account, _), result in zip(jobs, results):
       if c is not computer:
         continue
@@ -193,7 +193,8 @@ def run(config):
         continue
       cached = state / "token-rows" / (re.sub(r"[^A-Za-z0-9._-]", "-", f"{cid}--{account.get('ssh') or 'here'}") + ".json")
       if "rows" in result:
-        result = {"at": now, "rows": result["rows"], "read": result["read"], "failed": result["failed"]}
+        result = {"at": now, "rows": result["rows"], "read": result["read"], "failed": result["failed"],
+                  "blocked": result.get("blocked", False)}
         write_json(cached, result)
         if result["failed"]:
           not_counted.append(f"{label}: some {', '.join(result['failed'])} logs could not be read")
@@ -210,7 +211,8 @@ def run(config):
           not_counted.append(f"{label}: {reason}; its tokens are not in the total")
           continue
       ats.append(result["at"])
-      logs.update(result["read"])
+      logs.update(set(result["read"]) - set(result["failed"]))
+      unreadable = unreadable or bool(result["failed"]) or result.get("blocked", False)
       rows += result["rows"]
 
     rows = once(rows, seen)
@@ -234,7 +236,7 @@ def run(config):
 
     nothing = at is None or (not logs and not totals)
     if nothing and at is not None:
-      not_counted.append(f"{label}: no agent logs there")
+      not_counted.append(f"{label}: {'its logs could not be read' if unreadable else 'no agent logs there'}")
     mine = [0, 0]
     for (agent, day, root, model), tokens in totals.items():
       root_id = f"other:{cid}" if root == "other" else root

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import socket
+import stat
 import sys
 import time
 from pathlib import Path
@@ -191,6 +192,31 @@ def agy(C, rows, cache):
   return not problems
 
 
+LOGS = (".claude/projects", ".codex/sessions", ".local/share/opencode/opencode.db", ".gemini/antigravity-cli/brain")
+
+
+def blocked(folders):
+  """Could there be logs this account may not read: its own, a root's folder, another user's?
+  Only asked when nothing could be counted, so that "no agent logs" is never said wrongly."""
+  homes = [Path.home()]
+  try:
+    import pwd
+    first = 500 if sys.platform == "darwin" else 1000  # below it: system accounts
+    homes += [Path(u.pw_dir) for u in pwd.getpwall() if first <= u.pw_uid < 60000 and u.pw_uid != os.getuid()]
+  except (ImportError, KeyError, OSError):
+    pass
+  for place in [h / log for h in homes for log in LOGS] + [Path(os.path.expanduser(f)) for f in folders]:
+    try:
+      need = os.R_OK | os.X_OK if stat.S_ISDIR(os.stat(place).st_mode) else os.R_OK
+    except PermissionError:
+      return True
+    except OSError:
+      continue
+    if not os.access(place, need):
+      return True
+  return False
+
+
 def main(options):
   if options.get("tz"):  # count in the days of the computer that shows the totals
     os.environ["TZ"] = options["tz"]
@@ -208,5 +234,7 @@ def main(options):
       read.append(agent.__name__)
       if not complete:
         failed.append(agent.__name__)
+  nothing = not set(read) - set(failed)
   json.dump({"host": host_id(), "read": read, "failed": failed,
+             "blocked": nothing and blocked(options.get("folders") or {}),
              "rows": [[*key, *counts] for key, counts in rows.rows.items()]}, sys.stdout, separators=(",", ":"))

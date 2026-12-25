@@ -73,7 +73,8 @@ def world(tmp_path, monkeypatch):
 while [ "$1" != -- ]; do shift; done
 host=$2
 [ -d {homes}/$host ] || exit 255
-name="import socket; socket.gethostname = lambda: '$host'"
+name="import socket, pwd; socket.gethostname = lambda: '$host'; pwd.getpwall = lambda: []"
+[ -f {homes}/$host.users ] && name="$name; $(cat {homes}/$host.users)"
 case $host in mirror) name= ;; esac
 {{ echo "$name"; cat; }} | env -i HOME={homes}/$host PATH=/usr/bin:/bin {sys.executable} -I -
 """)
@@ -196,6 +197,33 @@ def test_counts(world):
   saved = json.loads((world.tmp / "state" / "yggdrasil" / "layer" / "tokens.json").read_text())
   assert saved == result
   assert sorted(p.name for p in (world.tmp / "sync").iterdir()) == ["yggdrasil-studio.json"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+@pytest.mark.parametrize("case", ["own logs", "a root's folder", "another user's home"])
+def test_logs_that_may_not_be_read_are_not_called_missing(world, case):
+  shelf = world.homes / "shelf"
+  if case == "own logs":
+    claude(shelf, "s1", reply("s-1", 500, shelf, "s1"))
+    locked = shelf / ".claude"
+  elif case == "a root's folder":
+    locked = shelf / "pine-data"
+    locked.mkdir()
+    world.config["computers"][2]["folders"] = {str(locked): "pine"}
+  else:
+    locked = world.tmp / "other-user"
+    (locked / ".claude" / "projects").mkdir(parents=True)
+    (world.homes / "shelf.users").write_text(
+      f"import os; pwd.getpwall = lambda: [type('U', (), {{'pw_uid': os.getuid() + 1, 'pw_dir': {str(locked)!r}}})]")
+  locked.chmod(0)
+  try:
+    result = tokens.run(world.config)
+  finally:
+    locked.chmod(0o700)
+  assert "shelf: its logs could not be read" in result["not_counted"]
+  assert "shelf: no agent logs there" not in result["not_counted"]
+  shelf_total = by_id(result, "computers")["shelf"]
+  assert (shelf_total["today"], shelf_total["week"]) == (None, None)  # not known, never 0
 
 
 def test_only_counts_leave_a_computer(world):

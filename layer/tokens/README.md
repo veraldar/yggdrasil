@@ -77,6 +77,8 @@ back: agent, day, a hash of the session, model, root id, token numbers, prompts.
 - pi, omp and OpenClaw logs on other computers, and their split by root here (their tokens are in
   this computer's total as `other`).
 - Accounts the ssh name cannot read (another user's home).
+  A computer where nothing could be counted, and such logs may exist, says `its logs could not be read`;
+  only one with nothing to read at all says `no agent logs there`.
 
 ## Cost
 
