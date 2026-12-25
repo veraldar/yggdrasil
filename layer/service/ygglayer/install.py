@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 from . import VERSION, agents, menu, page
@@ -179,7 +180,8 @@ class Installer:
         if git:
             out = subprocess.run([git, "-C", str(LAYER), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
             commit = out.stdout.strip() if out.returncode == 0 else ""
-        base = "-".join(x for x in (self.stamp, commit) if x)
+        # to the millisecond: the names are sorted to find the old ones, so a removed name must not come back
+        base = "-".join(x for x in (datetime.now().strftime("%Y%m%d-%H%M%S%f")[:-3], commit) if x)
         release, n = base, 1
         while (self.releases / release).exists():
             n += 1
