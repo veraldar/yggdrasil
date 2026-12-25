@@ -109,7 +109,7 @@ PENDING_FINAL_S = 6.0
 PENDING_FINAL_MAX_S = 25.0
 # a keyword commit the LLM was not handed within this long was lost inside livekit: committed again
 COMMIT_CONFIRM_S = 3.0
-# turn_state, the push that holds a reply while his turn is open: no answer within this = lost, sent again (seconds, both
+# turn_state (the push that holds a reply while his turn is open) and duck: no answer within this = lost, sent again (seconds, both
 # of livekit's limits: left alone, a frozen phone is noticed after 7 s and one that never answers not at all)
 TURN_ANSWER_S = 1.5
 # every other call to the phone (_ask_phone): SECONDS, livekit's Python unit (4_000 here waited over an hour; the JS side
@@ -1149,7 +1149,8 @@ async def entrypoint(ctx: JobContext) -> None:
     conv = {"mode": conv_ab.default_mode() if conv_ab else "classic"}
     meter = conv_ab.Meter() if conv_ab else None  # the owner's A/B numbers, per turn
     offer = {"on": False, "timer": None}  # W3 (slice 2, on hold): the card asks "send?" after a quiet with words unsent
-    duck = {"on": False, "n": 0}  # T4: the playing reply is lowered under the owner's voice
+    # T4: the playing reply is lowered under the owner's voice (seq, msg, told, run: as turn_push, see _tell)
+    duck = {"on": False, "seq": 0, "msg": "", "told": 0, "run": 0}
     line = turn_fixes.Line() if turn_fixes else None  # F1: when the line to the phone cut
     segs = turn_fixes.Segments() if turn_fixes else None  # F1: the VAD's segments (start, end)
     lost = {"cut": None}  # F1: the cut whose fragment is waiting for the line to be back to be said
@@ -1374,7 +1375,7 @@ async def entrypoint(ctx: JobContext) -> None:
         if participant.identity == human_identity:
             presence.joined(participant.sid)
             _line_back(time.monotonic(), "reconnected")
-            _turn_again(joined=True)
+            _tell_again(joined=True)
             _set_conv(_conv_attr(), "participant attribute")
 
     def _on_participant_disconnected(participant) -> None:
@@ -1663,9 +1664,10 @@ async def entrypoint(ctx: JobContext) -> None:
         if not _new() or duck["on"] == on or (on and mic["muted"]):
             return
         duck["on"] = on
-        duck["n"] += 1
+        duck["seq"] += 1
         _vlog("duck %s (%s)", "on" if on else "off", why)
-        _rpc_phone("duck", json.dumps({"on": on, "seq": duck["n"]}))
+        duck["msg"] = json.dumps({"on": on, "seq": duck["seq"]})
+        _push("duck", duck)  # a lost "off" would leave the reply at 30 % to its end
 
     # ---- F1: a line drop makes fragments. Words the line cut off are never a turn, never an answer (F4).
     def _human_here() -> bool:
@@ -1749,36 +1751,39 @@ async def entrypoint(ctx: JobContext) -> None:
                 turn_push["over"] = False
                 turn_push["then"] = None
         turn_push["msg"] = json.dumps(payload)
-        _push_turn()
+        _push("turn_state", turn_push)
 
-    def _push_turn() -> None:
-        turn_push["run"] += 1
-        asyncio.ensure_future(_tell_turn(turn_push["msg"], turn_push["seq"], turn_push["run"]))
+    def _push(method: str, state: dict) -> None:
+        state["run"] += 1
+        asyncio.ensure_future(_tell(method, state, state["msg"], state["seq"], state["run"]))
 
-    async def _tell_turn(msg: str, seq: int, run: int) -> None:
-        """The push, until the phone answers it. A lost "open" is repaired by nothing else: the reply plays into his turn
-        (12-25). Sent again only while it is the newest; a double one is harmless (the page is in that state already)."""
+    async def _tell(method: str, state: dict, msg: str, seq: int, run: int) -> None:
+        """A state the phone must hear (turn_state, duck), until it answers. A lost "open" is repaired by nothing else: the
+        reply plays into his turn (12-25). Sent again only while it is the newest; a double one is harmless (the page is in
+        that state already)."""
         for n in range(1, TURN_TRIES + 1):
             try:
                 await ctx.room.local_participant.perform_rpc(
-                    destination_identity=human_identity, method="turn_state", payload=msg,
+                    destination_identity=human_identity, method=method, payload=msg,
                     response_timeout=TURN_ANSWER_S, max_round_trip_latency=TURN_ANSWER_S,
                 )
-                turn_push["told"] = max(turn_push["told"], seq)
+                state["told"] = max(state["told"], seq)
                 if n > 1:
-                    logger.info("turn_state #%d arrived at try %d", seq, n)
+                    logger.info("%s #%d arrived at try %d", method, seq, n)
                 return
             except Exception as e:  # noqa: BLE001 - the phone may be gone
-                logger.warning("turn_state #%d: no answer, try %d of %d (%s)", seq, n, TURN_TRIES, str(e)[:120] or type(e).__name__)
+                logger.warning("%s #%d: no answer, try %d of %d (%s)", method, seq, n, TURN_TRIES, str(e)[:120] or type(e).__name__)
             await asyncio.sleep(TURN_RETRY_S * n)
-            if turn_push["run"] != run:
+            if state["run"] != run:
                 return  # a newer state, or a newer sender of this one
 
-    def _turn_again(joined: bool = False) -> None:
-        """The phone's line is back: the newest state, when it never arrived. A phone that JOINS may be a fresh page, which
-        starts closed: "open" is told again, answered before or not."""
+    def _tell_again(joined: bool = False) -> None:
+        """The phone's line is back: the newest states, when they never arrived. A phone that JOINS may be a fresh page, which
+        starts closed: "open" is told again, answered before or not (a fresh page plays nothing: no duck to tell)."""
         if turn_push["told"] < turn_push["seq"] or (joined and turn_push["open"]):
-            _push_turn()
+            _push("turn_state", turn_push)
+        if duck["told"] < duck["seq"]:
+            _push("duck", duck)
 
     async def _turn_open_rpc(data) -> str:
         # the phone asks before it starts a reply: none starts into the owner's open turn (12-09)
@@ -1802,7 +1807,8 @@ async def entrypoint(ctx: JobContext) -> None:
                 _vlog("over→first sound %.1fs", gap)
         else:
             deck["stopped"] = now
-            duck["on"] = False  # the phone ends the duck with the sound
+            # the phone ends the duck with the sound: nothing is left to tell (a late "on" would lower the next reply)
+            duck["on"], duck["told"], duck["run"] = False, duck["seq"], duck["run"] + 1
             if meter is not None and (gap := meter.paused(now)) is not None:
                 _vlog("talk-over→pause %.1fs", gap)
         return "ok"
@@ -1991,7 +1997,7 @@ async def entrypoint(ctx: JobContext) -> None:
             if cut_ms and line is not None and not line.is_open():
                 _line_cut(now - cut_ms / 1000, why)
             _line_back(now, why)
-        _turn_again()
+        _tell_again()
         return "ok"
 
     ctx.room.local_participant.register_rpc_method("cue_played", _cue_played_rpc)
@@ -2173,10 +2179,10 @@ async def entrypoint(ctx: JobContext) -> None:
             if speech["speaking"] and mode_state.get("speaking"):
                 _duck(True, "his voice over the reply")  # T4: within 0.3 s, before any word is known
             elif not speech["speaking"] and duck["on"]:
-                n = duck["n"]  # the segment ended: its final decides; no words in time → full volume again
+                n = duck["seq"]  # the segment ended: its final decides; no words in time → full volume again
                 asyncio.get_running_loop().call_later(
                     _pending_window() + 0.5,
-                    lambda: duck["on"] and duck["n"] == n and not speech["speaking"] and _duck(False, "no words came"),
+                    lambda: duck["on"] and duck["seq"] == n and not speech["speaking"] and _duck(False, "no words came"),
                 )
         mode_state["user_speaking"] = ev.new_state == "speaking" and not (
             bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
