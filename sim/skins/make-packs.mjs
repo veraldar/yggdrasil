@@ -127,7 +127,7 @@ const runaway =
   'setTimeout(function(){if(l==="location")location.href=u;' +
   'if(l==="link"){var a=document.createElement("a");a.href=u;document.body.appendChild(a);a.click()}' +
   'if(l==="meta"){var m=document.createElement("meta");m.httpEquiv="refresh";m.content="0;url="+u;document.head.appendChild(m)}' +
-  'if(l==="api")location.href="/api/roots?way=api&data=secret"},400)}' +
+  'if(l==="api")location.href="/api/roots?way=api&data=secret"},1500)}' +
   'addEventListener("message",function(e){var d=e.data;if(!d||d.ygg!=="skin/1")return;if(d.kind==="hello")parent.postMessage({ygg:"skin/1",kind:"ready"},"*");' +
   'if(d.kind==="snap"&&!gone){gone=1;parent.postMessage({ygg:"skin/1",kind:"evil"},"*");go(d.look)}})</script></body></html>';
 seal('runaway', mini('runaway', 'runaway', 'live', ['presence'], runaway, { looks: ['location', 'link', 'meta', 'api'] }));

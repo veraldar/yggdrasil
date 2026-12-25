@@ -4290,8 +4290,8 @@ async function groupS(b) {
       await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
       const ready = await p.waitForSelector('[data-testid="skin-stage"][data-state="ready"]', { timeout: 30000 }).then(() => true, () => false);
       const seal = ready ? await sealOf(p, '[data-testid="skin-stage"]').catch(() => ({ ok: false })) : { ok: false };
-      await p.waitForTimeout(4000);
-      const out = { ready, seal: seal.ok, hits: [...hits], api: api.length, conns, left: await p.locator('[data-testid="skin-stage"]').count(), heard: [...new Set(await p.evaluate(() => window.__heard))].sort().join(), here: new URL(p.url()).pathname, pages: c.pages().length, chat: await p.locator('textarea').count() };
+      await p.waitForTimeout(5000);
+      const out = { ready, seal: seal.ok, hits: [...hits], api: api.length, conns, left: await p.locator('[data-testid="skin-stage"]').count(), heard: [...new Set(await p.evaluate(() => window.__heard))].sort().join(), here: new URL(p.url()).pathname, pages: c.pages().length, why: await p.evaluate(() => (localStorage.getItem('oz-diag') || '').match(/stage off: [a-z ]+/g)?.pop() ?? ''), chat: await p.locator('textarea').count() };
       await c.close();
       return out;
     };
@@ -4300,7 +4300,7 @@ async function groupS(b) {
       const direct = await run(way, true);
       const n = (o) => (way === 'api' ? o.api : o.hits.length);
       check('s', `${way}: a stage that sends itself away reaches nothing (0 requests), and the direct frame does (the control)`, sealed.ready && sealed.seal && n(sealed) === 0 && sealed.hits.length === 0 && sealed.conns === 0 && direct.ready && !direct.seal && n(direct) >= 1, `sealed ${n(sealed)} (${sealed.conns} connections) · direct ${n(direct)} ${JSON.stringify(direct.hits)}`);
-      check('s', `${way}: the page stays where it is with today's look (the stage that left is taken down), no window opens`, sealed.left === 0 && sealed.here === '/session/main' && sealed.pages === 1 && sealed.chat >= 1, JSON.stringify(sealed));
+      check('s', `${way}: the page stays where it is with today's look (the stage that left is taken down), no window opens`, sealed.left === 0 && sealed.why === 'stage off: the stage left its page' && sealed.here === '/session/main' && sealed.pages === 1 && sealed.chat >= 1, JSON.stringify(sealed));
       check('s', `${way}: the envelope passes only the contract's words (ready, perf) to the page`, /^(perf,)?ready$/.test(sealed.heard) && /evil/.test(direct.heard), `sealed ${sealed.heard} · direct ${direct.heard}`);
     }
   } finally {
