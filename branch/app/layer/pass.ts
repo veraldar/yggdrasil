@@ -44,7 +44,7 @@ const answer = (body: BodyInit, status: number, theirCsp: string | null = null) 
 
 const gone = () =>
   answer(
-    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Yggdrasil</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:2rem 1rem}</style><p>${GONE}</p></html>`,
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Yggdrasil</title><body style="font:16px/1.5 system-ui,sans-serif;margin:2rem 1rem"><p>${GONE}</p></body></html>`,
     503
   );
 
