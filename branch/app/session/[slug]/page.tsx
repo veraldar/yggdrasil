@@ -3208,8 +3208,14 @@ export default function SessionView({
     // the client stamps "over" (data-channel latency), so allow a grace and
     // gate on the heard-watermark instead — else the reply is never spoken
     const pick = sayRef.current;
-    if (lastAssistant?.done === false && !pick) return;
     const heard = lastHeard(slug);
+    // a reply still being written holds the line — but not a finished reply to an EARLIER message of his: with a
+    // second message queued, the first reply does not wait for the second one's run (DX-24c)
+    const earlierDone =
+      lastAssistant?.done === false &&
+      !!lastAssistant.parent &&
+      speakMsgs.some((m) => m.role === 'assistant' && m.done !== false && !!m.text.trim() && m.time > heard && !!m.parent && m.parent !== lastAssistant.parent);
+    if (lastAssistant?.done === false && !pick && !earlierDone) return;
     let a: { text: string; time: number; done?: boolean; autoReply?: boolean } | undefined;
     if (pick) {
       a = pick; // the arrival path's pick: a "catch up" reply, or the skipped-count line

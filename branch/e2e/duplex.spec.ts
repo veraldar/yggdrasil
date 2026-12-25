@@ -638,6 +638,7 @@ test('DX-23: the reply names a message the page does not have — not taken on i
 for (const [arm, inText, next] of [
   ['a', '', ''], // the reply being written has no text in the list yet
   ['b', 'DX-24b first reply starts here.', ''], // …or already shows some (words before a tool)
+  ['c', 'DX-24c first reply starts here.', 'DX-24c second reply'], // …and so does run 2, before reply 1 is read
 ] as const)
 test(`DX-24${arm}: message 2 lands before reply 1's first sentence — reply 1 whole, once, at once, then reply 2`, async ({ page }) => {
   test.setTimeout(120_000);
