@@ -1108,9 +1108,13 @@ export default function SessionView({
   // rev 3.0 (item 7): a MAIN page's header names its root (home's MAIN: home's name; another root's MAIN, `main-<root>`: that root);
   // every other session keeps its slug. The name is still the link to this page's own session settings.
   const mainPage = onMain || remoteMain || (!!sessionRoot && slug === proxySlug(sessionRoot));
-  const headName =
-    (onMain ? homeRoot : remoteMain || (sessionRoot && slug === proxySlug(sessionRoot)) ? rootLabelText || sessionRoot : '') ||
-    slug;
+  // (a root's name is drawn in caps by CSS, addendum 22 C2; a session's own title as it was typed)
+  const rootName = onMain
+    ? homeRoot
+    : remoteMain || (sessionRoot && slug === proxySlug(sessionRoot))
+      ? rootLabelText || sessionRoot
+      : '';
+  const headName = rootName || slug;
   // rev 3.1 (owner 12-24 14:02): on a MAIN page the name opens the ROOT's settings page at its MAIN block (home: /settings#main; another root:
   // /roots/<root>/settings#main); any other session's name opens its own settings, as it always did
   const nameHref = mainPage
@@ -4373,7 +4377,7 @@ export default function SessionView({
               href={nameHref}
               aria-label="session settings"
               data-testid="session-name-link"
-              className="hover:opacity-80"
+              className={`hover:opacity-80 ${rootName ? 'uppercase' : ''}`}
             >
               {headName}
             </Link>

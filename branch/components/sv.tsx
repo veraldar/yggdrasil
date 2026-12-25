@@ -13,7 +13,10 @@ export function SvHead({ what, root }: { what: string; root: string }) {
     <header className="oz-head justify-start gap-2.5">
       <span className="min-w-0 truncate text-[13px]">
         {what}
-        <span className="text-[var(--oz-dim)]"> · {root}</span>
+        <span className="text-[var(--oz-dim)]">
+          {' '}
+          · <span className="uppercase">{root}</span>
+        </span>
       </span>
     </header>
   );

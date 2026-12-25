@@ -213,7 +213,8 @@ export function ListHead({
         aria-label={`${title} — settings`}
         data-testid="home-title"
       >
-        <h1 className="t">{title}</h1>
+        {/* a root's name: caps in every set (addendum 22 C2), by CSS alone */}
+        <h1 className="t uppercase">{title}</h1>
         <span className="sub" data-testid="list-sub">
           {sub}
         </span>

@@ -15,11 +15,9 @@
  *  — the same page, its list from GET /api/roots/<name>/artifacts, its files fetched from that
  *  computer (`?root=`), back to that computer's own page. A computer that is off keeps its
  *  last known list, greyed: nothing opens. */
-import { useHomeHref } from '@/lib/home-path';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ColdSeed } from '@/components/cold-seed';
-import { useOverlayEntry } from '@/lib/use-overlay-entry';
 import { Streamdown } from 'streamdown';
+import { ColdSeed } from '@/components/cold-seed';
 import { LineIcon } from '@/components/line-icon';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { glyphOf, kindOf } from '@/lib/artifact-kind';
@@ -32,8 +30,10 @@ import {
   seenInit,
 } from '@/lib/artifact-read';
 import { openLabel } from '@/lib/artifact-refs';
-import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useCopyLink } from '@/lib/copy-link';
+import { useHomeHref } from '@/lib/home-path';
+import { useOverlayEntry } from '@/lib/use-overlay-entry';
+import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useRootWorld } from '@/lib/worlds';
 
 /** a row of the gallery: the home list's ArtifactEntry, or what another computer lists */
@@ -354,7 +354,12 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
       <header className="oz-head">
         <h1 className="min-w-0 truncate text-[13px]">
           artifacts
-          {root && <span className="text-[var(--oz-dim)]"> · {name || root}</span>}
+          {root && (
+            <span className="text-[var(--oz-dim)]">
+              {' '}
+              · <span className="uppercase">{name || root}</span>
+            </span>
+          )}
         </h1>
         {unread > 0 && (
           <button

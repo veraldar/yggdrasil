@@ -915,7 +915,10 @@ html[data-ui='edge'] .oz-sessions-key .oz-badge { top: auto; right: 1px; bottom:
 html[data-ui='soft'] .oz-ic[data-soft] { stroke-linecap: round; stroke-linejoin: round; }
 html[data-ui='soft'] .oz-head2 { height: 56px; }
 html[data-ui='soft'] .oz-head2 > .oz-slug { font-family: var(--oz-round); font-weight: 800; font-size: 15px; }
-html[data-ui='edge'] .oz-head2 > .oz-slug { font-size: 12px; letter-spacing: .2em; text-transform: uppercase; }
+/* a root's name is drawn in caps by the element that carries it (`uppercase`, addendum 22 C2), in every set; an ordinary session's
+   title keeps the case it was typed in (C3 / C6). Edge's settings titles stay caps, as the wireframes draw them. */
+html[data-ui='edge'] .oz-head2 > .oz-slug { font-size: 12px; letter-spacing: .2em; }
+html[data-ui='edge'] .oz-head2 > [data-testid='settings-title'] { text-transform: uppercase; }
 /* soft's header keys (addendum 22 C5, frame M7): 34 px wide, 28 px under 350 px (the face too), so a root's name stays whole beside
    five keys on a 320 px phone. The tap area is the header's full height and takes the 6 px gap on the key's left: no dead space between
    keys, and nothing reaches past the last one (that would scroll a 320 px header sideways). */

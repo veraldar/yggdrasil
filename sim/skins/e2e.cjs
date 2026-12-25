@@ -2058,6 +2058,8 @@ async function refusalArm(b) {
 //   E2E_HEADER_RED=order     search stands after sessions in the row                         → "left to right" goes red
 //   E2E_HEADER_RED=barsearch a search key is drawn in the ⋮ bar too                          → "the bar holds log · context" goes red
 //   E2E_HEADER_RED=searchdead a tap on the row's search key never reaches the app            → "search opens from row 1" goes red
+//   E2E_HEADER_RED=nocaps    nothing in a header is drawn in caps                            → "(c2) a root's name in caps" goes red
+//   E2E_HEADER_RED=allcaps   everything in a header is drawn in caps                         → "(c3) an ordinary title as typed" goes red
 //   E2E_HEADER_RED=wide      the header's keys are 76 px wide                                → "(320)" goes red
 //   E2E_HEADER_RED=notap     soft's keys lose their full-height tap area                     → "(c5) no dead space" goes red
 //   E2E_HEADER_RED=mark      the sessions key marks "came from MAIN" on every page           → "(c1) the MAIN bar goes to MAIN" goes red
@@ -2093,6 +2095,8 @@ const redInit = (mode) => {
   setInterval(tick, 100);
   const css = {
     order: '[data-testid="search-key"] { order: 1; } [data-testid="more-key"] { order: 2; }',
+    nocaps: 'header.oz-head, header.oz-head * { text-transform: none !important; }',
+    allcaps: 'header.oz-head, header.oz-head * { text-transform: uppercase !important; }',
     wide: 'header.oz-head .oz-hk > .oz-k, header.oz-head .oz-hl > .oz-k { width: 76px !important; min-width: 76px !important; }',
     notap: 'header.oz-head .oz-k::before { display: none !important; }',
   }[mode];
@@ -2714,7 +2718,9 @@ async function groupX(b) {
     await setLabSkin({ id: null });
     await setSkin(skinName, skinName ? lookOf(skinName) : null);
   };
-  // ── addendum 22 (owner 12-25 09:24, "the menu should be like that"): the default header on a 320 px phone; from a session the list's MAIN bar
+  // ── addendum 22 (owner 12-25 09:24, "the menu should be like that … and the name should be full caps"): a root's name in full caps in every
+  //    header that carries it, by CSS alone; an ordinary title as typed; the default header on a 320 px phone; from a session the list's MAIN bar
+  const capsAt = (p, sel) => p.evaluate((q) => { const e = document.querySelector(q); return e ? { tt: getComputedStyle(e).textTransform, text: e.textContent.trim(), aria: (e.closest('a') || e).getAttribute('aria-label') } : null; }, sel);
   const headGeo = (p) => p.evaluate(() => {
     const h = document.querySelector('header.oz-head');
     const t = h.querySelector('.oz-slug');
@@ -2733,8 +2739,32 @@ async function groupX(b) {
   //    E2E_X_PART=head runs these alone (a red proof does not need the hour around them)
   const headerArms = async (p, chk, { set, skinName, sid }) => {
     const NAME = 'header.oz-head [data-testid="session-name-link"]';
+    const TITLE = 'header.oz-head [data-testid="home-title"] h1';
     const go = async (u, sel) => { await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' }); await p.waitForSelector(sel, { timeout: 30000 }).catch(() => {}); await dismissAll(p); await p.waitForTimeout(1500); };
     await p.setViewportSize({ width: 360, height: 640 });
+    // lab wears the same set while its pages are read
+    if (skinName) await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK_X }, body: JSON.stringify({ dir: path.join(PACKS, skinName) }) });
+    if (skinName) await setLabSkin({ id: packs[skinName].id, sha256: packs[skinName].sha, look: lookOf(skinName), theme: null });
+    const caps = async (label, url, sel, text, aria) => {
+      await go(url, sel);
+      const c = await capsAt(p, sel);
+      chk(`(c2) a root's name in caps — ${label}: drawn uppercase, the text itself "${text}" and the link's name unchanged`, !!c && c.tt === 'uppercase' && c.text === text && (aria === undefined || c.aria === aria), JSON.stringify(c));
+    };
+    await caps('MAIN', '/session/main', NAME, ROOT, 'session settings');
+    chk(`(c2) …read in the ${set} set`, ((await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) ?? 'plain') === set);
+    await go(`/session/${sid}`, NAME);
+    const own = await capsAt(p, NAME);
+    chk('(c3) an ordinary title as typed: a session\'s own name is not drawn in caps', !!own && own.tt === 'none' && own.text === sid && own.aria === 'session settings', JSON.stringify(own));
+    await caps("home's list", `/${ROOT}`, TITLE, ROOT, `${ROOT} — settings`);
+    await caps("a root's list", '/roots/lab', TITLE, 'lab', 'lab — settings');
+    const proxyOf = async () => (await j(`${APP}/api/roots`))?.roots?.find((r) => r.id === 'lab')?.main_proxy;
+    if (!(await proxyOf())) { await go('/roots', '[data-testid="root-row"][data-root="lab"]'); await p.locator('[data-testid="root-row"][data-root="lab"]').click(); await p.waitForTimeout(3000); }
+    const proxy = await proxyOf();
+    chk('setup: the lab root has a MAIN proxy', !!proxy, String(proxy));
+    await caps("another root's MAIN", `/session/main-lab?id=${proxy}`, NAME, 'lab', 'session settings');
+    await caps("a root's settings", '/roots/lab/settings', 'header.oz-head [data-testid="settings-title"] .uppercase', 'lab');
+    await caps("a root's harnesses", '/roots/lab/harnesses', 'header.oz-head .uppercase', 'lab');
+    await caps("a root's artifacts", '/roots/lab/artifacts', 'header.oz-head h1 .uppercase', 'lab');
     // soft's keys (C5, frame M7): 34 px wide, the header's full height to the tap, nothing dead between two neighbours
     const tapMap = () => p.evaluate(() => {
       const h = document.querySelector('header.oz-head').getBoundingClientRect();
