@@ -314,4 +314,14 @@ def test_report_rule_talked_over():
     assert _ruled(good[:2] + [(52000, REPORT)] + [(18000, COUNTED), (22000, COUNTED)], over=(6000, 9000))[0] == "red: counted aloud 2 times"
     assert _ruled(good[:3], over=(6000, 9000))[0] == "red: not kept: cut"  # it started, was counted, and catch up never read it
     assert _ruled([(12000, ANSWER), (18000, COUNTED)])[0] == "red: neither said nor kept (counted-only)"
-    assert _ruled([(5000, REPORT), (12000, ANSWER)], over=(6000, 9000))[0].startswith("red: read whole although")
+    assert _ruled([(5000, ANSWER), (12000, REPORT)], over=(13000, 15000))[0] == "red: the answer did not wait for the report to end"
+
+
+def test_report_rule_talked_over_but_it_played_whole():
+    """the lead's correction (12-25): a report he talked over that resumes and plays to its end, then the answer, is a pass —
+    classic by design, and "new" whenever the answer is slower than the report's rest; so is one his words only brushed at its end"""
+    head, tail = "News from the lighthouse crew. The new lamp is fitted and burning.", "The cracked glass has been replaced as well. The keeper will look at it again on Friday."
+    assert _ruled([(5000, head), (12000, tail), (20000, ANSWER)], over=(6000, 9000)) == ("pass", True)  # paused for his words, resumed
+    assert _ruled([(5000, REPORT), (12000, ANSWER)], over=(8800, 11000)) == ("pass", True)  # his words touch its end only
+    assert _ruled([(5000, REPORT), (12000, ANSWER), (18000, COUNTED)], over=(6000, 9000))[0] == "red: said twice: read whole and counted as well"
+    assert _ruled([(5000, REPORT), (12000, ANSWER), (52000, REPORT)], over=(6000, 9000))[0] == "red: said twice: read whole and read again"

@@ -220,8 +220,9 @@ def heard_sentences(sentences, heard):
 
 
 def report_rule(case, tr, status):
-    """the lead's rule for a report (12-25): he talked over it → the answer first, the report counted aloud once, "catch up" reads it
-    whole. He did not → it plays to its end, then the answer. Cut, or neither said nor kept = red.
+    """the lead's rule for a report (12-25), the same in both modes: read whole → the answer starts after its end, and it is neither counted
+    nor read again (talked over or not). He talked over it and it did not play whole → kept: counted aloud once, the answer first,
+    "catch up" reads it whole. Not talked over and not whole → red. Cut, or neither said nor kept = red.
     "talked over" is what happened in the room (his voice while the report sounded), not what the page concluded."""
     k = next((i for i, r in enumerate(case.get("replies") or []) if r.get("report")), None)
     if k is None or tr.get("heard") is None:
@@ -241,13 +242,21 @@ def report_rule(case, tr, status):
     ai = max(i for i, r in enumerate(case["replies"]) if not r.get("report"))
     ans = [h[0] for x in pos[ai] for h in x]
     st = status[k]
+    later = [h[0] for x in pos[k] for h in x if catch is not None and h[1] >= catch]  # heard (again) after "catch up"
     if st in ("unspoken", "counted-only", "missing"):
         red = f"neither said nor kept ({st})"
+    elif whole_early:  # read whole, talked over or not (it resumed and ran to its end, or his words only brushed it): the answer follows it
+        ends = max(min(h[0] for h in x) for x in early)  # where its last sentence begins in the transcript
+        if ans and min(ans) < ends:
+            red = "the answer did not wait for the report to end"
+        elif counted:
+            red = "said twice: read whole and counted as well"
+        elif later:
+            red = "said twice: read whole and read again"
+        else:
+            red = None
     elif over:
-        later = [h[0] for x in pos[k] for h in x if catch is not None and h[1] >= catch]
-        if whole_early:
-            red = "read whole although he talked over it (the answer did not come first)"
-        elif st != "kept":
+        if st != "kept":
             red = f"not kept: {st}"
         elif counted != 1:
             red = f"counted aloud {counted} times"
@@ -255,14 +264,10 @@ def report_rule(case, tr, status):
             red = "the answer did not come before the report"
         else:
             red = None
-    else:
-        if whole_early:
-            ends = max(min(h[0] for h in x) for x in early)
-            red = "the answer did not wait for the report to end" if ans and min(ans) < ends else None
-        elif heard_early:
-            red = f"cut: {sum(map(bool, early))} of {len(early)} sentences played" + (" (catch up read it later)" if st.startswith("kept") else "")
-        else:  # it never started: it may wait for "catch up" (the reply before it was talked over), but then it is counted
-            red = None if st == "kept" and counted == 1 else f"never played before the answer and {st}, counted {counted} times"
+    elif heard_early:
+        red = f"cut: {sum(map(bool, early))} of {len(early)} sentences played" + (" (catch up read it later)" if st.startswith("kept") else "")
+    else:  # it never started: it may wait for "catch up" (the reply before it was talked over), but then it is counted
+        red = None if st == "kept" and counted == 1 else f"never played before the answer and {st}, counted {counted} times"
     return {"over_report": over, "verdict": "pass" if red is None else "red: " + red}
 
 
