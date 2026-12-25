@@ -37,6 +37,11 @@ Running `install` again updates. Before a file of yours is changed it is copied 
 - adds its own block to `omarchy-menu.jsonc`, and leaves every other byte alone;
 - adds the user unit `ygg-layer.service` and a `post-update` hook. It never touches a `hub-*` unit.
 
+**Uninstall never loses a later change of yours.** A file you have not changed since gets the very bytes from
+before. One you have changed keeps your changes and loses only what the layer put there; a panel folder that is
+not the one installed stays. An install that was broken off is undone the same way. A `layer.json` that cannot be
+read stops the install before anything is touched.
+
 ## Commands
 
     ygg-layer serve      # what the unit runs
@@ -72,6 +77,9 @@ optional. Real host names and addresses belong here and nowhere else. All names 
 | `computers` | how roots are grouped, and whose logs are counted | by host name |
 | `sync_dir` | the collector's folder; normally leave it out | Omarchy's own |
 
+If `layer.json` cannot be read while the layer is installed, the service keeps the last good settings and the
+`roots` health check says so.
+
 A computer: `id`, `name`, `link`, `roots` (root ids, as the brain names them) or `hosts`, and `here: true` on
 this one. The keys for counting (`ssh`, `accounts`, `root`, `folders`) are in the
 [collector's README](tokens/README.md). A root is put on a computer by `roots`/`hosts` first, then `here`
@@ -83,13 +91,22 @@ Reads, GET only: `<app>/api/roots`, `<brain>/tree` (the home root's sessions), `
 `<brain>/usage`, `<brain>/root` and the event stream `<brain>/event`.
 
 Writes, under `~/.local/state/yggdrasil/layer/`: `v1.json` (the snapshot, also `GET /v1.json`), `tokens.json`,
-`health.json`, `notified.json`.
+`health.json`, `notified.json`, and `config.last.json` (the last `layer.json` that could be read).
 
 The page is `/layer`, `/layer/network`, `/layer/tokens` and `/layer/trunk` on `127.0.0.1:4330`. The app passes
 it through behind its sign-in. On a public door the relay could read it, so it carries **no question text and no
 session title**: per root only how many wait, since when, and the link to the root. Texts stay in the snapshot, which
 never leaves this computer, and in the panel, menu and notifications. The page refreshes by fetching itself; when the
 sign-in has ended it reloads, at most once a minute.
+
+## What "not known" and "off" mean
+
+- A list of questions is held for 45 s after it was read; then the root says "questions not known", and the mark
+  is not dim while that is so. A sleep of the computer counts into the 45 s.
+- A root is shown off once the brain has called it unreachable for 30 s without a break (a root on Wi-Fi drops
+  out for about 10 s now and then); one not heard answering since the service started is off at once.
+- A token count says its age once it is over an hour old, and is never "today" on another day. The `agents`
+  health check fails when no count has succeeded for two hours.
 
 ## Limits
 
