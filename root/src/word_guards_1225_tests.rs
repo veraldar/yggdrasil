@@ -105,6 +105,45 @@ async fn r1225_5_the_go_guard_refusal_names_the_words_that_matched() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
+// ── R1225-8: a cited msg id settles only the question that message put ────────────────────────────
+
+const MSG_8761: &str = "msg_6fe2038804614e6392acf7840b4a89e6";
+const MSG_8781: &str = "msg_919412fa634840f5b53dfc3f58bde397";
+
+/// MAIN's record of 12-24 13:13 … 13:51: the leads-list answer (#8761), the question put as a list (#8781),
+/// his reply about leads citing #8761 (#8782), his answer by number (#8784). The lead's card: #8780's two
+/// questions, put to him at #8781.
+fn duplex_world(tag: &str) -> (AppState, u64) {
+    let st = tree_state(tag);
+    let t0 = now_ms() - 40 * MIN;
+    let asked = t0 + 25 * MIN;
+    setup(
+        &st,
+        vec![main_msg(MSG_8761, A8761, t0), main_msg(MSG_8781, A8781, asked + 1000), owner_msg(O8782, asked + 10 * MIN), owner_msg(O8784, asked + 13 * MIN)],
+        "Voice full-duplex lead",
+        json!({ "status": "blocked", "needs": Q8780, "needs_at": asked, "updated": asked, "asked_at": asked + 1000 }),
+    );
+    (st, asked)
+}
+
+#[tokio::test]
+async fn r1225_8_a_cited_message_id_must_be_the_message_that_put_the_question() {
+    let (st, asked) = duplex_world("w1225-8");
+    let door = st.sessions.lock().unwrap()["main"].messages.clone();
+    let about_leads = format!("The owner, word for word: \"{}\"", O8782);
+    assert!(quotes_owner(&door, &about_leads, asked), "his words");
+    // red before the fix: #8782 cites #8761 (the leads list, written before the question) and settled both
+    assert!(!settles_question(&door, &about_leads, asked, Q8780, "Voice full-duplex lead", "kid"), "a reply about leads settles no duplex question");
+    let out = send(&st, "main", &json!({ "id": "kid", "message": about_leads }));
+    assert!(out.ok, "{}", out.output);
+    assert_eq!(needs(&st), Q8780, "both questions stay on the card");
+    // the other arm: a reply that cites the message that PUT the question is about it
+    let mut d = door.clone();
+    d.push(owner_msg(&format!("{MSG_8781} do what the architect says on both"), now_ms() - MIN));
+    assert!(settles_question(&d, "\"do what the architect says on both\"", asked, Q8780, "Voice full-duplex lead", "kid"));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
 // ── R1225-13: his / their / your yes is a grant too ──────────────────────────────────────────────
 
 #[tokio::test]

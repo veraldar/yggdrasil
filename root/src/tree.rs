@@ -734,7 +734,7 @@ fn would_keep(st: &AppState, caller: &str, target: &str, message: &str) -> bool 
 /// a question only when that message is about it (`plain_is_about`), like an item.
 pub(crate) fn settles_question(door_messages: &[Value], message: &str, since: u64, question: &str, title: &str, target: &str) -> bool {
     quote_hits(door_messages, message, since, true).into_iter().any(|(at, hit)| match hit {
-        QuoteHit::Plain => plain_is_about(door_messages, at, question, title, target),
+        QuoteHit::Plain => plain_is_about(door_messages, at, since, question, title, target),
         QuoteHit::Item { owner_at, n } => item_is_about(door_messages, owner_at, n, question, title, target),
     })
 }
@@ -748,11 +748,12 @@ const BARE_ANSWER: &[&str] = &[
 
 /// Is the owner message at `at` about `question` (of session `target`, titled `title`)? (a) it shares two
 /// significant words with the question or the title, or names the session's id or whole title; (b) it replies
-/// to a message of MAIN's (cites its `msg_` id: he pointed at what he answers); (c) it is a numbered answer
+/// to the message of MAIN's that put this question to him (cites its `msg_` id — R1225-8: a message written after
+/// the question was asked, `since`, that shares a significant word with it); (c) it is a numbered answer
 /// and an item of the list it answers was about this question (`item_is_about`); (d) it opens as an answer —
 /// yes / no / go / a number, or a word picked from the question itself ("mochi" to "Mochi or Vanta?") — and is
 /// nothing more, or names one significant word of the question after it. "No, I'm speaking" is none of these.
-fn plain_is_about(door_messages: &[Value], at: usize, question: &str, title: &str, target: &str) -> bool {
+fn plain_is_about(door_messages: &[Value], at: usize, since: u64, question: &str, title: &str, target: &str) -> bool {
     let Some(m) = door_messages.get(at) else { return false };
     let text = message_text(m);
     let o = plain_words(&text);
@@ -766,7 +767,10 @@ fn plain_is_about(door_messages: &[Value], at: usize, question: &str, title: &st
     if sig(&text).intersection(&mine).count() >= 2 {
         return true;
     }
-    if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)))) {
+    // R1225-8 (12-24 13:48 #8782: his reply about leads cited MAIN's 13:13 leads list, and a relay of it settled both
+    // of the duplex lead's questions, put at 13:38): the id must be of the message that put THIS question to him
+    let puts_it = |x: &Value| x["info"]["time"]["created"].as_u64().unwrap_or(0) >= since && !sig(&message_text(x)).is_disjoint(&sig(question));
+    if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)) && puts_it(x))) {
         return true;
     }
     if let Some(items) = numbered_items(&o) {
