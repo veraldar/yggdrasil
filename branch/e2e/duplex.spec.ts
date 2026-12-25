@@ -396,6 +396,85 @@ test('DX-15: his words come while the next unit of a playing early reply is bein
   await expect.poll(() => said.filter((t) => t.includes('DX-15')).length, { timeout: 20_000 }).toBeGreaterThan(1);
 });
 
+// ── DX-16: replay c05 final pass (12-25): the early reply the owner talked over never matches its finished reply ────────
+// The first reply's early sentence is said, he talks over it (turn opens, reply pauses), says "over"; the first reply's
+// finished text does not read as the continuation of what was said (the recogniser-side shaping differs), so that early reply
+// stays unfinished and busy: the new turn's early sentences are refused and its finished reply was matched against the old
+// reply's words as "none" (8 s wait, or never spoken). The new reply wins: the old rest is dropped, the new one is said whole.
+test('DX-16: talked over, the old early reply never finishes — the new reply is said at once and whole, the old rest is dropped', async ({ page }) => {
+  const said = await recordSpeech(page, 3, 300);
+  const at: Record<string, number> = {};
+  page.on('request', (r) => {
+    if (!r.url().includes('/api/tts/stream')) return;
+    try {
+      const t = String(JSON.parse(r.postData() || '{}').text || '');
+      for (const k of ['first one speaks', 'second one answers']) if (t.includes(k) && !at[k]) at[k] = Date.now();
+    } catch {
+      /* not json */
+    }
+  });
+  await enterHandsFree(page);
+  await allHeard(page);
+  brain.ask('DX-16 owner turn one');
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run1 = brain.startTurn('');
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  expect(await agent!.early('T16a', 1, 'DX-16 first one speaks for a while, then more words follow it.')).toBe('ok');
+  await expect(speaking(page)).toBeVisible({ timeout: 8_000 });
+  // the finished text of reply 1 is NOT what was said (the page cannot match it)
+  brain.endTurn(run1, 'DX-16 a quite different final wording that shares nothing with the sentence said.');
+  await page.waitForTimeout(600);
+  await agent!.pushTurn(true); // he talks over it: the phone pauses it
+  await page.waitForTimeout(1_500);
+  brain.ask('DX-16 owner turn two');
+  await agent!.pushTurn(false);
+  const run2 = brain.startTurn('');
+  await page.waitForTimeout(600);
+  const tOver = Date.now();
+  await agent!.early('T16b', 1, 'DX-16 second one answers you.');
+  await page.waitForTimeout(1_200);
+  brain.endTurn(run2, 'DX-16 second one answers you. And that is all.');
+  await expect.poll(() => said.filter((t) => t.includes('second one answers')).length, { timeout: 30_000, message: 'the second reply is said' }).toBeGreaterThan(0);
+  const late = at['second one answers'] - tOver;
+  console.log(`  [DX-16] over → second reply asked for after ${late} ms`);
+  expect(late, 'the new reply is not held behind the reply he talked over').toBeLessThan(4_000);
+  await page.waitForTimeout(6_000);
+  expect(said.join(' '), 'the new reply said whole').toContain('And that is all');
+  expect(said.filter((t) => t.includes('second one answers')), 'its first sentence once').toHaveLength(1);
+  expect(said.filter((t) => t.includes('quite different final')), 'the old reply is not repeated in full').toHaveLength(0);
+});
+
+// DX-17: the same, but the new turn's reply comes only as a finished reply (its early sentences never arrived)
+test('DX-17: talked over, the old early reply never finishes — the new turn\'s finished reply is said at once, never left unspoken', async ({ page }) => {
+  const said = await recordSpeech(page, 3, 300);
+  await enterHandsFree(page);
+  await allHeard(page);
+  brain.ask('DX-17 owner turn one');
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run1 = brain.startTurn('');
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  expect(await agent!.early('T17a', 1, 'DX-17 first one speaks for a while, then more words follow it.')).toBe('ok');
+  await expect(speaking(page)).toBeVisible({ timeout: 8_000 });
+  brain.endTurn(run1, 'DX-17 a quite different final wording that shares nothing with the sentence said.');
+  await page.waitForTimeout(600);
+  await agent!.pushTurn(true);
+  await page.waitForTimeout(1_500);
+  brain.ask('DX-17 owner turn two');
+  await agent!.pushTurn(false);
+  const run2 = brain.startTurn('');
+  await page.waitForTimeout(1_200);
+  const t0 = Date.now();
+  brain.endTurn(run2, 'DX-17 second one answers you whole.');
+  await expect.poll(() => said.filter((t) => t.includes('second one answers')).length, { timeout: 20_000, message: 'the new reply is said, not left unspoken' }).toBe(1);
+  console.log(`  [DX-17] finished reply → asked for after ${Date.now() - t0} ms`);
+  expect(Date.now() - t0, 'not held for the none-wait behind the reply he talked over').toBeLessThan(2_000);
+  await page.waitForTimeout(4_000);
+  expect(said.filter((t) => t.includes('quite different final')), 'the old reply is not read out behind it').toHaveLength(0);
+  expect(said.filter((t) => t.includes('second one answers')), 'once').toHaveLength(1);
+});
+
 // ---- the audible cues (owner 12-24: "can try 2"): E1 the tick, E2 the line notes — lib/cues.ts, lib/tone.ts -------------------
 const notes = (page: Page) => page.evaluate(() => (window as unknown as { __notes: number[] }).__notes.length);
 /** the line to the voice room, cut and given back the way the SDK reports it (the room the page hands the rig) */

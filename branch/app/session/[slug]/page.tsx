@@ -2698,6 +2698,7 @@ export default function SessionView({
   // = today's behaviour verbatim.
   const [earlyTick, setEarlyTick] = useState(0);
   const earlyAskedRef = useRef(0); // the time of the owner's message the early reply answers (0 = not known)
+  const talkedOverRef = useRef(false); // his turn opened while the early reply was being said or awaited: he talked over it
   const earlyNoneSinceRef = useRef(0); // since when the newest reply does not read as this early reply's
   const earlyPortRef = useRef<{
     speak: (u: { text: string; cues?: import('@/lib/feel-plan').Cue[] }) => boolean;
@@ -2758,6 +2759,25 @@ export default function SessionView({
   const [backlogTick, setBacklogTick] = useState(0);
   const turnRpcRef = useRef<(open: boolean, seq: number, then?: 'answer' | 'resume') => void>(() => {});
   const earlyRpcRef = useRef<(turn: string, seq: number, text: string, done: boolean) => boolean>(() => false);
+  /** The owner talked over an early reply and a newer turn has been answered since (replay c05 final pass, 12-25): the new
+   *  reply wins. What is left of the old one is dropped (he talked over it) and counted as heard, so it is never read out
+   *  again behind the new one, and the deck is free at once — the old early reply no longer holds the new one for the
+   *  8 s none-wait, and no reply is left unspoken. `keepFrom`: a finished reply created at or after this time is the new
+   *  one, not the old. */
+  function supersedeEarly(why: string, keepFrom = Infinity) {
+    const ev = earlyRef.current!;
+    ev.cancel(why);
+    if (getSpeech().phase !== 'idle') stopSpeech();
+    talkPausedRef.current = false;
+    const old = msgsRef.current.filter((m) => m.role === 'assistant' && m.done !== false && m.time < keepFrom);
+    const upTo = old.reduce((t, m) => Math.max(t, m.time), 0);
+    if (upTo) markHeard(slug, upTo);
+    ev.reset();
+    freeSpokeMsgRef.current = 0;
+    earlyNoneSinceRef.current = 0;
+    talkedOverRef.current = false;
+    diagEvent('voice', `early speech: ${why} — the new reply goes first`);
+  }
   earlyRpcRef.current = (turn, seq, text, done) => {
     // only while a hands-free turn is being answered (after "over", the cycle is processing)
     if (modeRef.current !== 'free' || freeCycleRef.current !== 'processing') {
@@ -2790,10 +2810,16 @@ export default function SessionView({
         return false;
       }
     }
-    const ok = earlyRef.current!.feed(turn, seq, text, done);
+    let ok = earlyRef.current!.feed(turn, seq, text, done);
+    if (!ok && talkedOverRef.current) {
+      // he talked over the old reply and has sent a new turn since: this one answers him, the old rest is dropped
+      supersedeEarly('talked over — a newer turn is being answered');
+      ok = earlyRef.current!.feed(turn, seq, text, done);
+    }
     if (!ok) diagEvent('voice', `early speech: turn ${turn} waits for the full reply (another early reply is still being said)`);
     else if (seq === 1) {
       diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
+      talkedOverRef.current = false;
       // the owner's message this reply answers (the newest one now): its own finished reply is the first one after it
       earlyAskedRef.current = [...msgs].reverse().find((m) => m.role === 'user')?.time ?? 0;
     }
@@ -2858,6 +2884,7 @@ export default function SessionView({
     if (turnOpenRef.current === open) return;
     turnOpenRef.current = open;
     setTurnOpen(open);
+    if (open && earlyRef.current?.busy()) talkedOverRef.current = true;
     diagEvent('voice', `your turn ${open ? 'opened' : 'closed'} (${why})`);
     if (!open) {
       toneTurnRef.current = false; // T2 (slice 2): one tone per turn
@@ -3020,6 +3047,13 @@ export default function SessionView({
     // EARLY-START SPEECH: this reply began speaking sentence by sentence while it was written. The run is
     // over: the rest of the finished reply follows, and the guards below never see it again.
     const early = earlyRef.current!;
+    if (early.active() && !early.finished && talkedOverRef.current && lastAssistant && lastAssistant.done !== false) {
+      const lu = [...msgs].reverse().find((m) => m.role === 'user');
+      if (lu && lastAssistant.time > lu.time && early.peek(lastAssistant.text) === 'none') {
+        // the finished reply is a newer turn's, not the continuation of the one he talked over
+        supersedeEarly('talked over — the newer turn\'s finished reply is here', lastAssistant.time);
+      }
+    }
     if (early.active()) {
       let la = lastAssistant;
       // a QUEUED turn (replay c05, 12-25): he said "over" again while this reply's run was still going, so his next
