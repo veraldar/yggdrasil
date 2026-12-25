@@ -16,10 +16,10 @@ import { LineIcon } from '@/components/line-icon';
 import { useUiSet, useWornSkin } from '@/components/skin/skin-provider';
 import { TileFace, TileHost, type TileSkin } from '@/components/skin/tile-skin';
 import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
-import { HOME_ROOT_KEY, homePathOf } from '@/lib/home-path';
+import { HOME_ROOT_KEY } from '@/lib/home-path';
 import { countAsks } from '@/lib/needs-count';
 import { rootHref } from '@/lib/root-names';
-import { readSkinChoice, skinDisplayName, walkOn } from '@/lib/skin/choice';
+import { readSkinChoice, skinDisplayName } from '@/lib/skin/choice';
 import { currentSkinOff } from '@/lib/skin/flag';
 import { clearListFromMain } from '@/lib/skin/nav';
 import { cacheTreeThemes, chosenWorld, isWorld } from '@/lib/worlds';
@@ -281,9 +281,8 @@ export function RootsSheet({
   // knows it (BIFROST_TRUNK_URL via /api/build), else same-origin /trunk (trunk mode: the app is
   // served from the trunk itself). Without either, no key — devices/tailnet doors have no trunk.
   const trunk = useTrunkMode();
-  // the one walk (addendum 14, Q) and the set this page wears (the home root's skin, R): the page is white only while it wears none
+  // the set this page wears (the home root's skin, R): the page is white only while it wears none
   const skinsOff = typeof window !== 'undefined' && currentSkinOff();
-  const walk = walkOn(tree, skinsOff);
   const pageUi = useUiSet();
   const pageSkin = useWornSkin();
   const dressed = !!pageSkin;
@@ -772,9 +771,8 @@ export function RootsSheet({
                           }
                           if (!page) onClose(); // the page's onClose would push home first: one forward step only
                           clearListFromMain();
-                          // the one walk (addendum 14, Q): a root opens on its MAIN — walk off: its session list, as always
-                          if (!walk) router.push(r.home ? homePathOf(r.id) : rootHref(r.id, rows));
-                          else if (r.home) router.push('/session/main');
+                          // the one walk (addendum 14, Q): a root opens on its MAIN, whatever skin it wears, none included
+                          if (r.home) router.push('/session/main');
                           else router.push(`${rootHref(r.id, rows)}?open=main`);
                         }}
                       >

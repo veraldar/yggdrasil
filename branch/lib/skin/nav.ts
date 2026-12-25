@@ -1,7 +1,6 @@
-/** The one walk (addendum 14, ruling Q): a tap on a root opens its MAIN (when skins are in use, `walkOn` in lib/skin/choice.ts);
+/** The one walk (addendum 14, ruling Q): a tap on a root opens its MAIN, whatever skin it wears, none included;
  *  `sessions` on MAIN pushes the list; the MAIN bar on that list goes BACK when MAIN is the entry before it, else it
- *  pushes — so back, back, back from a session is: list, MAIN, root list. With the walk off a root tap opens its list, as
- *  it always did. */
+ *  pushes — so back, back, back from a session is: list, MAIN, root list. */
 
 const KEY = 'oz-list-from-main';
 const set = (v: string | null) => {

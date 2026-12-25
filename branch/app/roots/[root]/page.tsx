@@ -505,7 +505,10 @@ function RootHome({ rootId }: { rootId: string }) {
       const id = m?.id || treeEntry?.main;
       if (!id) return;
       const p = await adoptIfNeeded(id, m?.proxy || treeEntry?.main_proxy, m?.title);
-      if (!p) return setErr('failed');
+      if (!p) {
+        stayOnList();
+        return setErr('failed');
+      }
       const t = p.title && !isMainSlug(slugify(p.title)) ? p.title : `[MAIN] ${label}`;
       openSessionUrl(p.proxy, t, replace);
     });
@@ -514,16 +517,26 @@ function RootHome({ rootId }: { rootId: string }) {
   // page's place, so back from MAIN is the root list. Until MAIN is up this page shows nothing (not a flash of the list).
   const autoMain = useRef(false);
   const [opening, setOpening] = useState(false);
+  // no MAIN to open: this page is the list from here on (a MAIN heard of later, a reload or a way back must not pull it away)
+  const stayOnList = () => {
+    autoMain.current = true;
+    setOpening(false);
+    if (new URLSearchParams(location.search).get('open') === 'main')
+      window.history.replaceState(window.history.state, '', location.pathname);
+  };
   useLayoutEffect(() => {
     if (isHome || new URLSearchParams(location.search).get('open') !== 'main') return;
     setOpening(true);
-    const t = setTimeout(() => setOpening(false), 8000); // MAIN never came: the list is there to use
+    const t = setTimeout(stayOnList, 8000); // MAIN never came: the list is there to use
     return () => clearTimeout(t);
-  }, [isHome]);
+  }, [isHome]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (autoMain.current || isHome || !reachable) return;
+    if (autoMain.current || isHome) return;
     if (new URLSearchParams(location.search).get('open') !== 'main') return;
-    if (!(sessView?.main?.id || treeEntry?.main)) return;
+    const hasMain = !!(sessView?.main?.id || treeEntry?.main);
+    // it answered and has no MAIN, or both its own answer and the tree say it is off: nothing to wait for
+    if (sessView?.reachable ? !hasMain : sessView && tree && !treeEntry?.reachable) return stayOnList();
+    if (!reachable || !hasMain) return;
     autoMain.current = true;
     openRemoteMain(true);
   }); // eslint-disable-line react-hooks/exhaustive-deps

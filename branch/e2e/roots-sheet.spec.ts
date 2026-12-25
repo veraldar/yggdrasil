@@ -172,8 +172,34 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
     await shot(page, 'sheet');
   });
 
-  await test.step("tap lab → /roots/lab: the home screen's header, lab's sessions, bottom MAIN bar", async () => {
+  await test.step('nothing chosen (no skin on any root): tap a root → ITS MAIN, never its list; back → the roots', async () => {
+    const tree = (await (await page.request.get('/api/roots')).json()) as {
+      home?: { skin?: unknown };
+      roots?: { skin?: unknown }[];
+    };
+    expect([tree.home, ...(tree.roots ?? [])].some((r) => r?.skin), 'no skin is worn').toBe(false);
+    await page.getByTestId('root-row').nth(0).tap();
+    await page.waitForURL((u) => u.pathname.startsWith('/session/') || !u.pathname.startsWith('/roots'));
+    expect(new URL(page.url()).pathname, "home's tile").toBe('/session/main');
+    await expect(page.locator('textarea')).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId('sessions-key-header').tap();
+    await page.waitForURL((u) => u.pathname === '/home', { timeout: 20_000 });
+    await page.goBack();
+    await page.waitForURL(/\/session\/main/, { timeout: 20_000 });
+    await page.goBack();
+    await page.waitForURL(/\/roots\/?$/, { timeout: 20_000 });
     await page.getByTestId('root-row').nth(1).tap();
+    await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
+    await expect(page.locator('textarea')).toBeVisible({ timeout: 20_000 });
+    await shot(page, 'lab-main');
+    await page.goBack();
+    await page.waitForURL(/\/roots\/?$/, { timeout: 20_000 }); // one entry: its list was never in between
+  });
+
+  await test.step("lab's MAIN → sessions → /roots/lab: the home screen's header, lab's sessions, bottom MAIN bar", async () => {
+    await page.getByTestId('root-row').nth(1).tap();
+    await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
+    await page.getByTestId('sessions-key-header').tap();
     await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
     const view = page.getByTestId('root-view');
     await expect(view).toHaveAttribute('data-root', 'lab');

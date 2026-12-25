@@ -1331,7 +1331,10 @@ async function groupJ(b) {
     await c.close();
   };
   try {
-    // yggdrasil (plain) on home; the lab root wears a soft skin, so skins are in use and the walk is on for every root
+    // nothing chosen on any root (what every new install is): the same walk (owner 12-25: a tile opened the list)
+    await walkArm('no skin anywhere · home', { home: null, lab: null, set: 'plain', root: 'home' });
+    await walkArm('no skin anywhere · lab', { home: null, lab: null, set: 'plain', root: 'lab' });
+    // yggdrasil (plain) on home; the lab root wears a soft skin
     await walkArm('plain · yggdrasil', { home: null, lab: 'softface', set: 'plain', root: 'home' });
     // soft (Mochi): the page, the tile (face, 72 px, two per row), the back pill with MAIN's face
     await walkArm('soft · Mochi', { home: 'softface', lab: null, set: 'soft', face: true });

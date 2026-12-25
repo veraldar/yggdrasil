@@ -1362,7 +1362,9 @@ test('trunk full: phone ↔ ap ↔ hub ↔ joined root — pair, talk, join, del
         }
         await phone.screenshot({ path: join(STATE, 'p3-s10-sheet.png') });
         await phone.locator('[data-testid="root-row"][data-root="lab"]').tap();
-        // a computer opens on its own page now (root-detail, 11-23), not inside the sheet
+        // a computer opens on its MAIN (owner 12-25); the sessions key leads to its own page
+        await phone.waitForURL(/\/session\/main-lab/, { timeout: 30_000 });
+        await phone.getByTestId('sessions-key-header').tap();
         await phone.waitForURL(/\/roots\/lab(\?|$)/, { timeout: 30_000 });
         const view = phone.locator('body');
         await expect(view.getByTestId('root-main')).toBeVisible({ timeout: 30_000 });

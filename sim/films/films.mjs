@@ -295,6 +295,9 @@ if (wants('tree')) {
     P.mark('poster');
     await sleep(2600);
     await phone.locator(`[data-testid="root-row"][data-root="${F.root}"]`).tap();
+    // a computer opens on its MAIN; the sessions key leads to its list
+    await phone.waitForURL(/\/session\//, { timeout: 20_000 });
+    await phone.getByTestId('sessions-key-header').tap();
     const view = phone.getByTestId('root-view');
     await view.waitFor({ timeout: 20_000 });
     await view.getByTestId('root-main').waitFor({ timeout: 20_000 });
