@@ -99,7 +99,8 @@ must agree on `kit/fixtures/hash-vectors.json` (five packs, six refusals).
 A skin is named by **repo + commit + pack id**. The contract is versioned by `VERSION` (semver): 1.1 only adds and never removes, so 1.0
 skins keep working; 2.0 breaks, and the app then carries an adapter. A skin runs when the app's contract version is inside its `interface`
 range. `registry.json` (this repo) lists released skins, one line each:
-`{ "id", "repo", "commit": "<40 hex>", "sha256": "<pack id>", "version", "kind", "interface" }` — the path is always `pack/`.
+`{ "id", "name"?, "repo", "commit": "<40 hex>", "sha256": "<pack id>", "version", "kind", "interface" }` — the path is always `pack/`; `name`
+is the pack's display name (`skin.json` `name`) for the host's install picks, and a line without it is shown by its id.
 
 ## 3. The snapshot
 
@@ -199,7 +200,9 @@ and at full rate only while speaking or listening and during the 250 ms cross-fa
 
 Stage → host (`parent.postMessage(msg, '*')`): `{ ygg: 'skin/1', kind: 'ready' }` once the first frame is drawn,
 and again on each `hello`; and `{ ygg: 'skin/1', kind: 'perf', fps }` once a second while it runs (the frame rate it
-measures itself — the host cannot see a sealed frame's). Nothing else. The messages are typed in `snapshot.ts` and described by `messages.schema.json`. The host ignores any other message. Unknown
+measures itself — the host cannot see a sealed frame's). Nothing else. `parent` may be an envelope of the host rather than its
+page: the envelope's CSP names the stage's own URL as the only address the frame may load, and it passes on exactly the messages of this section.
+A stage that navigates itself reaches nothing and is taken down. The messages are typed in `snapshot.ts` and described by `messages.schema.json`. The host ignores any other message. Unknown
 fields must be ignored by the stage (forward compatible). A live stage never receives text.
 
 ### 4.3 Stage-mode
@@ -352,7 +355,7 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
 ## 7. Registry and install
 `registry.json` (this repo) is a list of lines (§2.3):
 ```json
-{ "id": "blob", "repo": "<owner>/skin-blob", "commit": "<40-hex>", "sha256": "<pack id>", "version": "1.0.0", "kind": "drawn", "interface": ">=1.0 <2" }
+{ "id": "blob", "name": "Mímir", "repo": "<owner>/skin-blob", "commit": "<40-hex>", "sha256": "<pack id>", "version": "1.0.0", "kind": "drawn", "interface": ">=1.0 <2" }
 ```
 Install (host): fetch `pack/` at the pinned commit with the host's own git credentials, compute the pack id and refuse on mismatch, run the static
 checks of the kit (§8.1), store the files under the id. Nothing is installed from a branch name; an update is offered and chosen, never automatic;
@@ -373,7 +376,7 @@ version, pack id) and tests hold the copied bytes to the lock.
   { id: "yggdrasil", theme: <w> }` (both stay in sync); choosing another skin keeps the world stored — it is the
   fallback when a stage fails.
 - App: `GET /api/skin/<sha256>/<path>` serves a pack file with the CSP of its kind (§1).
-- `GET /skins/registry` → `{ lines }` (optional): the registry's lines, read by the brain from the registry
+- `GET /skins/registry` → `{ lines, reason? }` (optional; `reason`: plain words when the list could not be read and may be old or empty): the registry's lines, read by the brain from the registry
   repo (never by the phone) — the settings page's skin block offers them as one-tap installs; without it the page only takes a
   pasted line.
 - `GET /root` carries `skin`, `skin_rev`, `caps` and `counts` (`{ main, subs, needs }`: where a page that opens
