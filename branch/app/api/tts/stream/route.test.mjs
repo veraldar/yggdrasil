@@ -32,29 +32,48 @@ const FRAMED = Buffer.concat([
   frame(1, PCM.subarray(2400)),
 ]);
 
-/** a generation that takes `door.slow` ms to its first byte; one at a time — a second one resets the
- *  first, as the Mac's door does. gens: what became of each. */
+/** a held door (`door.held`): a generation makes its first sound at g.speak() and ends at g.finish(), so
+ *  the test says what happens when and no load on the box can reorder it. One at a time — a second one
+ *  resets the first, as the Mac's door did (10-03). gens: what became of each, `end`:
+ *    done     the door sent it whole
+ *    aborted  the route had ended it before it asked for the next one
+ *    reset    the route asked for the next one while this one was still wanted: the mutual kill
+ *  "reset" is decided when the route SENDS the next request (calls, below), not when the door gets it:
+ *  an abort closes one connection and the next request opens another, and nothing orders the two at the
+ *  door. When it reads the new request first it cuts a generation nobody waits for any more — harmless. */
 let gens = [];
 let running = null;
-async function slowGen(body, res) {
-  const g = { text: body.input, at: Date.now(), end: '' };
+async function heldGen(g, res) {
   gens.push(g);
-  if (running) {
-    running.g.end = 'reset';
-    running.res.destroy();
-  }
-  running = { g, res };
-  res.on('close', () => {
-    g.end ||= res.writableFinished ? 'done' : 'aborted';
-    if (running?.g === g) running = null;
+  running?.destroy();
+  running = res;
+  const spoken = new Promise((r) => (g.speak = r));
+  const finished = new Promise((r) => (g.finish = r));
+  const closed = new Promise((r) => res.on('close', r));
+  void closed.then(() => {
+    g.end ||= 'aborted';
+    if (running === res) running = null;
   });
-  await new Promise((r) => setTimeout(r, door.slow));
-  if (g.end) return;
+  await Promise.race([spoken, closed]);
+  if (g.end || res.destroyed) return;
   res.writeHead(200, { 'content-type': 'application/octet-stream', 'X-Sample-Rate': '24000' });
   res.write(PCM);
-  await new Promise((r) => setTimeout(r, door.body || 0));
-  if (!g.end) res.end();
+  await Promise.race([finished, closed]);
+  if (g.end || res.destroyed) return;
+  g.end = 'done'; // before its last byte leaves: the route may ask for the next one as soon as it reads it
+  running = null;
+  res.end();
 }
+
+/** every request the route sends to the door, with the signal it can end it by */
+const calls = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = (url, init) => {
+  for (const c of calls) if (!c.g.end && !c.signal.aborted) c.g.end = 'reset';
+  const g = { text: JSON.parse(init.body).input, end: '' };
+  calls.push({ g, signal: init.signal });
+  return realFetch(url, { ...init, headers: { ...init.headers, 'x-call': String(calls.length - 1) } });
+};
 
 let seen = [];
 let door = { framed: true };
@@ -63,7 +82,7 @@ const up = http.createServer(async (req, res) => {
   for await (const c of req) b += c;
   const body = JSON.parse(b);
   seen.push(body);
-  if (door.slow) return slowGen(body, res);
+  if (door.held) return heldGen(calls[req.headers['x-call']].g, res);
   const framed = door.framed && body.frames === true;
   const h = { 'content-type': 'application/octet-stream', 'X-Sample-Rate': '24000' };
   if (framed) h['X-Tts-Framing'] = 'v1';
@@ -191,9 +210,8 @@ test('cut points from an older phone never reach the door (the Mac cuts its own 
 const ID = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
 function ask(text, { id, attempt } = {}) {
   const ac = new AbortController();
-  const t0 = Date.now();
   const headers = { ...(id ? { 'x-bifrost-idem': id } : {}), ...(attempt ? { 'x-bifrost-try': String(attempt) } : {}) };
-  const out = { ac, firstMs: 0, status: 0, bytes: 0, err: '' };
+  const out = { ac, status: 0, bytes: 0, err: '' };
   out.end = (async () => {
     try {
       const r = await POST(
@@ -201,7 +219,6 @@ function ask(text, { id, attempt } = {}) {
       );
       out.status = r.status;
       for await (const c of r.body) {
-        out.firstMs ||= Date.now() - t0;
         out.bytes += c.length;
       }
     } catch (e) {
@@ -211,127 +228,170 @@ function ask(text, { id, attempt } = {}) {
   })();
   return out;
 }
-const ms = (n) => new Promise((r) => setTimeout(r, n));
-const until = async (f) => {
-  for (let i = 0; i < 100 && !f(); i++) await ms(10);
+/** what the route does without waiting for anything outside this process is done within a few turns of the
+ *  event loop, however slow the box: "at once" and "not yet" are told by turns, never by a clock */
+const turns = async (n = 50) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
 };
-const fresh = (d) => {
+const until = async (what, f) => {
+  for (let i = 0; i < 1000 && !f(); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(f(), what);
+};
+const fresh = () => {
   gens = [];
-  door = d;
+  calls.length = 0;
+  door = { held: true };
 };
-const ends = () => gens.map((g) => [g.text, g.end]);
+/** the i-th generation, once the door has it */
+const gen = async (i) => {
+  await until(`the door gets request ${i}`, () => gens.length > i);
+  return gens[i];
+};
+const sayWhole = async (i) => {
+  const g = await gen(i);
+  g.speak();
+  g.finish();
+};
+const sent = () => calls.map((c) => c.g.text);
+const ends = async () => {
+  await until('every generation ended', () => gens.every((g) => g.end));
+  return gens.map((g) => [g.text, g.end]);
+};
 
 test('(c) a second copy (same id) during the synthesis takes over: the first is aborted, it does not wait', async () => {
-  fresh({ slow: 500 });
+  fresh();
   const id = `${ID}1`;
   const one = ask('twice', { id });
-  await ms(300);
+  await gen(0);
   const two = ask('twice', { id, attempt: 2 });
+  await turns();
+  assert.equal(calls.length, 2, 'the second copy is asked for at once');
+  await sayWhole(1);
   await Promise.all([one.end, two.end]);
-  await until(() => gens.every((g) => g.end));
-  assert.deepEqual(ends(), [['twice', 'aborted'], ['twice', 'done']]);
+  assert.deepEqual(await ends(), [['twice', 'aborted'], ['twice', 'done']]);
   assert.equal(one.status, 409);
   assert.equal(two.bytes, PCM.length);
-  assert.ok(two.firstMs < 700, `the second copy's first byte after ${two.firstMs} ms (its own 500)`);
 });
 
 test('(c) the first copy already streams its body: aborted too, the second starts at once', async () => {
-  fresh({ slow: 50, body: 2_000 });
+  fresh();
   const id = `${ID}2`;
   const one = ask('streaming', { id });
-  await until(() => one.bytes > 0);
+  (await gen(0)).speak();
+  await until('the first copy streams', () => one.bytes > 0);
   const two = ask('streaming', { id, attempt: 2 });
-  await until(() => two.bytes > 0);
-  assert.ok(two.firstMs < 300, `${two.firstMs} ms`);
-  assert.equal(gens[0].end, 'aborted');
+  await turns();
+  assert.equal(calls.length, 2, 'the second copy is asked for at once');
+  await sayWhole(1);
   await Promise.all([one.end, two.end]);
-  assert.equal(gens[1].end, 'done');
+  assert.deepEqual(await ends(), [['streaming', 'aborted'], ['streaming', 'done']]);
+  assert.equal(two.bytes, PCM.length);
 });
 
 test('(c) a copy of a queued speech takes its place: the one ahead is not reset, the one behind stays behind', async () => {
-  fresh({ slow: 200 });
+  fresh();
   const id = `${ID}3`;
   const x = ask('ahead');
-  await ms(20);
+  await gen(0);
   const one = ask('mine', { id });
-  await ms(20);
+  await turns();
   const y = ask('behind');
-  await ms(20);
+  await turns();
   const two = ask('mine', { id, attempt: 2 });
+  await turns();
+  assert.deepEqual(sent(), ['ahead'], 'nobody passes the one ahead');
+  await sayWhole(0);
+  await sayWhole(1);
+  await sayWhole(2);
   await Promise.all([x.end, one.end, y.end, two.end]);
-  await until(() => gens.every((g) => g.end));
-  assert.deepEqual(ends(), [['ahead', 'done'], ['mine', 'done'], ['behind', 'done']]);
+  assert.deepEqual(await ends(), [['ahead', 'done'], ['mine', 'done'], ['behind', 'done']]);
   assert.equal(one.status, 409);
 });
 
 test('(c) the first copy arrives late (it sat in a stalled channel): it does not take the speech back', async () => {
-  fresh({ slow: 200 });
+  fresh();
   const id = `${ID}4`;
   const two = ask('late', { id, attempt: 2 });
-  await ms(50);
+  await gen(0);
   const one = ask('late', { id });
-  await Promise.all([one.end, two.end]);
+  await one.end;
+  await sayWhole(0);
+  await two.end;
   const again = ask('late', { id }); // and not after the end either
   await again.end;
   assert.equal(one.status, 409);
   assert.equal(again.status, 409);
-  assert.deepEqual(ends(), [['late', 'done']]);
+  assert.deepEqual(await ends(), [['late', 'done']]);
   assert.equal(two.bytes, PCM.length);
 });
 
 test('(c) different ids, and no id at all, still queue: one after the other, none reset', async () => {
-  fresh({ slow: 150 });
+  fresh();
   const all = [ask('A', { id: `${ID}5` }), ask('B', { id: `${ID}6`, attempt: 2 }), ask('C'), ask('C')];
+  for (let i = 0; i < all.length; i++) {
+    const g = await gen(i);
+    g.speak();
+    await until('it streams', () => all[i].bytes > 0);
+    await turns();
+    assert.equal(calls.length, i + 1, 'the next one waits for the end of the body, not for its start');
+    g.finish();
+  }
   await Promise.all(all.map((a) => a.end));
-  await until(() => gens.every((g) => g.end));
-  assert.deepEqual(ends(), [['A', 'done'], ['B', 'done'], ['C', 'done'], ['C', 'done']]);
+  assert.deepEqual(await ends(), [['A', 'done'], ['B', 'done'], ['C', 'done'], ['C', 'done']]);
 });
 
 test('(d) stop: a running copy frees the slot at once; a queued one lets nobody past the one ahead', async () => {
-  fresh({ slow: 400 });
+  fresh();
   const a = ask('A', { id: `${ID}7` });
-  await ms(50);
+  await gen(0);
   const b = ask('B', { id: `${ID}8` });
-  await ms(20);
+  await turns();
   const c = ask('C');
-  await ms(20);
+  await turns();
   b.ac.abort(); // queued: its place goes to C only when A is through
+  await turns();
+  assert.deepEqual(sent(), ['A'], 'nobody passes A');
+  await sayWhole(0);
   await a.end;
-  await ms(20);
+  await gen(1);
   c.ac.abort(); // running: the next one starts at once
   const d = ask('D');
+  await turns();
+  assert.deepEqual(sent(), ['A', 'C', 'D'], 'D is asked for at once');
+  await sayWhole(2);
   await d.end;
-  await until(() => gens.every((g) => g.end));
-  assert.deepEqual(ends(), [['A', 'done'], ['C', 'aborted'], ['D', 'done']]);
-  assert.ok(d.firstMs < 600, `${d.firstMs} ms`);
+  assert.deepEqual(await ends(), [['A', 'done'], ['C', 'aborted'], ['D', 'done']]);
+  assert.equal(d.bytes, PCM.length);
 });
 
 test('(d) given up by id (DELETE; the hang-up itself is not heard): running, queued, and still on its way', async () => {
   const drop = (id) => DELETE(new Request('http://x/api/tts/stream', { method: 'DELETE', headers: { 'x-bifrost-idem': id } }));
-  fresh({ slow: 400 });
+  fresh();
   const a = ask('A', { id: `${ID}a` });
-  await ms(30);
+  await gen(0);
   const b = ask('B', { id: `${ID}b` });
-  await ms(30);
+  await turns();
   const c = ask('C', { id: `${ID}c` });
-  await ms(30);
+  await turns();
   assert.equal((await drop(`${ID}b`)).status, 204); // queued
-  const t0 = Date.now();
+  await turns();
+  assert.deepEqual(sent(), ['A'], 'nobody passes A');
   await drop(`${ID}a`); // running
-  await c.end;
-  assert.ok(Date.now() - t0 < 600, 'C starts at once');
-  await Promise.all([a.end, b.end]);
+  await turns();
+  assert.deepEqual(sent(), ['A', 'C'], 'C is asked for at once');
+  await sayWhole(1);
+  await Promise.all([a.end, b.end, c.end]);
   await drop(`${ID}d`); // its copy is still stuck in a channel
   const d = ask('D', { id: `${ID}d`, attempt: 2 });
   await d.end;
-  await until(() => gens.every((g) => g.end));
-  assert.deepEqual(ends(), [['A', 'aborted'], ['C', 'done']]);
+  assert.deepEqual(await ends(), [['A', 'aborted'], ['C', 'done']]);
   assert.deepEqual([a.status, b.status, d.status], [409, 409, 409]);
   await drop(`${ID}c`); // done already: nothing to do
   assert.equal((await drop('')).status, 400);
 });
 
 test.after(() => {
+  globalThis.fetch = realFetch;
   up.closeAllConnections();
   up.close();
   console.log = log;
