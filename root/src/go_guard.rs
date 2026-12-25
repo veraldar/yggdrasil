@@ -14,8 +14,22 @@ use serde_json::Value;
 /// Words that open a hedge: "if the owner confirms", "until the user confirms" ask, they do not state.
 const ASKS: &[&str] = &["has", "have", "if", "whether", "once", "until", "unless", "before", "when", "after", "who", "moment", "as", "soon"];
 
-fn words(m: &str) -> Vec<String> {
-    m.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+/// The words of `m` (runs of letters and digits, lower-cased) with their byte range in `m`, so a match can be
+/// shown in the words that made it (R1225-5).
+fn spans(m: &str) -> Vec<(String, usize, usize)> {
+    let mut out: Vec<(String, usize, usize)> = Vec::new();
+    let mut from: Option<usize> = None;
+    for (i, c) in m.char_indices().chain(std::iter::once((m.len(), ' '))) {
+        match (from, c.is_alphanumeric()) {
+            (None, true) => from = Some(i),
+            (Some(f), false) => {
+                out.push((m[f..i].to_lowercase(), f, i));
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn has_seq(w: &[String], seq: &[&str]) -> Vec<usize> {
@@ -23,9 +37,13 @@ fn has_seq(w: &[String], seq: &[&str]) -> Vec<usize> {
 }
 
 /// The interpretive grant `m` states, if any: reading words as the owner's yes/go, "the owner's own
-/// go", "the owner confirms …", "no owner round-trip". A label, never the text.
-pub(crate) fn interpretive_grant(m: &str) -> Option<&'static str> {
-    let w = words(m);
+/// go", "the owner confirms …", "no owner round-trip". R1225-5 (12-24 #8717: the refusal said "the owner's go" four
+/// times, and MAIN rewrote the opening it took that for while the words that tripped it — "the owner's, say so" —
+/// stayed): the words of `m` that made the grant, as written, never a fixed label.
+pub(crate) fn interpretive_grant(m: &str) -> Option<String> {
+    let sp = spans(m);
+    let w: Vec<String> = sp.iter().map(|x| x.0.clone()).collect();
+    let said = |a: usize, b: usize| m[sp[a].1..sp[b].2].to_string();
     // "read/treat/take … as (their/the owner's) yes|go|green light|approval"
     const VERBS: &[&str] = &["read", "reads", "reading", "treat", "treating", "take", "taking", "count", "consider", "understand", "log", "record", "mark", "hear", "see", "interpret"];
     const DETS: &[&str] = &["a", "an", "the", "their", "his", "her", "its", "owner", "owners", "user", "users", "s", "own"];
@@ -41,25 +59,26 @@ pub(crate) fn interpretive_grant(m: &str) -> Option<&'static str> {
         }
         let next = w.get(j).map(String::as_str);
         let after = w.get(j + 1).map(String::as_str);
+        let verb = (i.saturating_sub(3)..i).find(|&k| VERBS.contains(&w[k].as_str())).unwrap_or(i);
         // "as a go-between" is no go
-        if matches!(next, Some("yes" | "approval" | "approved" | "authorization" | "authorisation" | "greenlight"))
-            || (next == Some("go") && after != Some("between"))
-            || (next == Some("green") && after == Some("light"))
-        {
-            return Some("reading a message as the owner's yes/go");
+        if matches!(next, Some("yes" | "approval" | "approved" | "authorization" | "authorisation" | "greenlight")) || (next == Some("go") && after != Some("between")) {
+            return Some(said(verb, j));
+        }
+        if next == Some("green") && after == Some("light") {
+            return Some(said(verb, j + 1));
         }
     }
     for seq in [&["owner", "s", "own", "go"][..], &["user", "s", "own", "go"], &["their", "own", "go"]] {
-        if !has_seq(&w, seq).is_empty() {
-            return Some("the owner's own go");
+        if let Some(&i) = has_seq(&w, seq).first() {
+            return Some(said(i, i + seq.len() - 1));
         }
     }
     if let Some(l) = possessive_grant(m) {
         return Some(l);
     }
     for seq in [&["no", "owner", "round", "trip"][..], &["no", "owner", "roundtrip"], &["no", "user", "round", "trip"], &["without", "an", "owner", "round", "trip"]] {
-        if !has_seq(&w, seq).is_empty() {
-            return Some("no owner round-trip");
+        if let Some(&i) = has_seq(&w, seq).first() {
+            return Some(said(i, i + seq.len() - 1));
         }
     }
     for who in ["owner", "user"] {
@@ -67,7 +86,7 @@ pub(crate) fn interpretive_grant(m: &str) -> Option<&'static str> {
             // "<ask> the owner confirms" waits for a confirmation; it does not state one
             let before = |back: usize| if i >= back { w[i - back].as_str() } else { "" };
             if !ASKS.contains(&before(1)) {
-                return Some("the owner confirms");
+                return Some(said(i, i + 2));
             }
         }
     }
@@ -82,7 +101,9 @@ pub(crate) fn interpretive_grant(m: &str) -> Option<&'static str> {
 /// or as a label "owner's go:"), not waited for ("wait for the owner's go", "needs the user's yes", "on the
 /// owner's go I'll release") and not asked ("has the owner's yes come in?"). And "no second / further / other
 /// yes / approval / go", "no more pitches": a skip of the owner's yes is a grant too.
-fn possessive_grant(m: &str) -> Option<&'static str> {
+///
+/// Returns the words that matched, as written (R1225-5).
+fn possessive_grant(m: &str) -> Option<String> {
     const NOUNS: &[&str] = &["go", "yes", "approval", "ok", "okay", "greenlight", "blessing", "nod", "consent", "goahead", "signoff", "sayso"];
     const STATES: &[&str] = &["is", "s", "was", "are", "have", "has", "had", "got", "with", "per", "by", "gave", "given", "carries", "holds", "here"];
     const HEDGES: &[&str] = &[
@@ -91,53 +112,59 @@ fn possessive_grant(m: &str) -> Option<&'static str> {
     ];
     const MORE: &[&str] = &["second", "further", "other", "more", "extra", "new", "separate", "fresh", "additional", "another"];
     const MORE_NOUNS: &[&str] = &["yes", "approval", "go", "ok", "okay", "signoff", "greenlight", "goahead", "nod", "sayso"];
-    // a phrase inside quote marks is mentioned, not stated (12-24 #8713: "send guards miss \"the owner's build go\"")
-    let mut low = String::new();
+    // a phrase inside quote marks is mentioned, not stated (12-24 #8713: "send guards miss \"the owner's build go\"");
+    // its bytes become spaces, so every word keeps its place in `m`
+    let mut low = String::with_capacity(m.len());
     let mut open: Option<char> = None;
-    for c in m.to_lowercase().replace('’', "'").chars() {
+    for c in m.chars() {
+        let blank = |low: &mut String| low.extend(std::iter::repeat_n(' ', c.len_utf8()));
         match (open, c) {
-            (None, '"' | '“' | '«') => open = Some(c),
+            (None, '"' | '“' | '«') => {
+                open = Some(c);
+                blank(&mut low);
+            }
             (Some('"'), '"') | (Some('“'), '”') | (Some('«'), '»') => {
                 open = None;
-                low.push(' ');
+                blank(&mut low);
             }
             (Some(_), '\n') => {
                 open = None;
                 low.push('\n');
             }
-            (Some(_), _) => {}
+            (Some(_), _) => blank(&mut low),
             (None, _) => low.push(c),
         }
     }
     // a noun before one of these names a mechanism, not his yes ("no separate approval round-trip", "approval gates")
     const MECHANISM: &[&str] = &["gate", "gates", "step", "steps", "flow", "round", "roundtrip", "prompt", "prompts", "screen", "dialog", "button", "card", "process", "path", "stage", "policy", "check", "checks", "rule", "rules", "request", "requests"];
+    let mut from = 0;
     for sent in low.split_inclusive(['.', '!', '?', ';', '\n']) {
+        let base = from;
+        from += sent.len();
         if sent.trim_end().ends_with('?') {
             continue;
         }
-        // words ("owner's" = owner s) and ':' as a token of its own
-        let mut raw: Vec<String> = Vec::new();
-        let mut cur = String::new();
-        for c in sent.chars() {
+        // words ("owner's" = owner s) and ':' as a token of its own, with their byte range in `m`
+        let mut raw: Vec<(String, usize, usize)> = Vec::new();
+        let mut cur: Option<usize> = None;
+        for (k, c) in sent.char_indices().chain(std::iter::once((sent.len(), ' '))) {
             if c.is_alphanumeric() {
-                cur.push(c);
+                cur.get_or_insert(k);
                 continue;
             }
-            if !cur.is_empty() {
-                raw.push(std::mem::take(&mut cur));
+            if let Some(f) = cur.take() {
+                raw.push((sent[f..k].to_lowercase(), base + f, base + k));
             }
             if c == ':' {
-                raw.push(":".into());
+                raw.push((c.to_string(), base + k, base + k + c.len_utf8()));
             }
         }
-        if !cur.is_empty() {
-            raw.push(cur);
-        }
+        let stop = |x: &str| x == ":";
         // two-word nouns are one: go-ahead, sign-off, green light, say-so; "go-between" and "yes/no" are no grant
-        let mut t: Vec<String> = Vec::new();
+        let mut t: Vec<(String, usize, usize)> = Vec::new();
         let mut k = 0;
         while k < raw.len() {
-            let pair = raw.get(k + 1).map(|n| (raw[k].as_str(), n.as_str()));
+            let pair = raw.get(k + 1).map(|n| (raw[k].0.as_str(), n.0.as_str()));
             let joined = match pair {
                 Some(("go", "ahead")) => Some("goahead"),
                 Some(("sign", "off")) => Some("signoff"),
@@ -149,7 +176,7 @@ fn possessive_grant(m: &str) -> Option<&'static str> {
             };
             match joined {
                 Some(j) => {
-                    t.push(j.into());
+                    t.push((j.into(), raw[k].1, raw[k + 1].2));
                     k += 2;
                 }
                 None => {
@@ -158,34 +185,44 @@ fn possessive_grant(m: &str) -> Option<&'static str> {
                 }
             }
         }
+        let tw = |i: usize| t.get(i).map(|x| x.0.as_str()).unwrap_or_default();
+        let said = |a: usize, b: usize| m[t[a].1..t[b].2].to_string();
         for i in 0..t.len() {
-            if matches!(t[i].as_str(), "owner" | "user") && t.get(i + 1).is_some_and(|s| s == "s") {
-                let before: Vec<&str> = t[i.saturating_sub(4)..i].iter().map(String::as_str).filter(|w| *w != "the").collect();
-                if before.iter().any(|w| HEDGES.contains(w)) {
+            // the possessive and the first word after it: "owner's" / "user's" (two tokens)
+            let first = match tw(i) {
+                "owner" | "user" if tw(i + 1) == "s" => Some(i + 2),
+                _ => None,
+            };
+            if let Some(first) = first {
+                let lo = i.saturating_sub(4);
+                let before: Vec<(usize, &str)> = (lo..i).map(|b| (b, tw(b))).filter(|(_, w)| *w != "the").collect();
+                if before.iter().any(|(_, w)| HEDGES.contains(w)) {
                     continue;
                 }
-                for p in i + 2..(i + 5).min(t.len()) {
-                    if t[p] == ":" {
+                for p in first..(first + 3).min(t.len()) {
+                    if stop(tw(p)) {
                         break;
                     }
-                    if NOUNS.contains(&t[p].as_str()) {
-                        if t.get(p + 1).is_some_and(|n| MECHANISM.contains(&n.as_str())) {
+                    if NOUNS.contains(&tw(p)) {
+                        if MECHANISM.contains(&tw(p + 1)) {
                             break;
                         }
-                        let label = t.get(p + 1).is_some_and(|n| n == ":");
-                        if label || before.iter().any(|w| STATES.contains(w)) {
-                            return Some("the owner's go");
+                        if tw(p + 1) == ":" {
+                            return Some(said(i, p + 1));
+                        }
+                        if let Some(&(b, _)) = before.iter().find(|(_, w)| STATES.contains(w)) {
+                            return Some(said(b, p));
                         }
                         break;
                     }
                 }
             }
-            if t[i] == "no" && t.get(i + 1).is_some_and(|q| MORE.contains(&q.as_str())) {
-                let noun = t.get(i + 2).map(String::as_str).unwrap_or_default();
-                let pitch = matches!(noun, "pitch" | "pitches") && matches!(t[i + 1].as_str(), "more" | "further");
-                let mechanism = t.get(i + 3).is_some_and(|n| MECHANISM.contains(&n.as_str()));
-                if (MORE_NOUNS.contains(&noun) || pitch) && !mechanism && !t[i.saturating_sub(2)..i].iter().any(|w| matches!(w.as_str(), "if" | "whether" | "unless")) {
-                    return Some("no second yes");
+            if tw(i) == "no" && MORE.contains(&tw(i + 1)) {
+                let noun = tw(i + 2);
+                let pitch = matches!(noun, "pitch" | "pitches") && matches!(tw(i + 1), "more" | "further");
+                let mechanism = MECHANISM.contains(&tw(i + 3));
+                if (MORE_NOUNS.contains(&noun) || pitch) && !mechanism && !(i.saturating_sub(2)..i).any(|b| matches!(tw(b), "if" | "whether" | "unless")) {
+                    return Some(said(i, i + 2));
                 }
             }
         }

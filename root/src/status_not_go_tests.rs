@@ -232,7 +232,7 @@ fn replay_mains_sent_messages_through_the_interpretive_check() {
                 let before = &v["messages"].as_array().unwrap()[..i];
                 let passes = crate::go_guard::quotes_owner_go(before, text, at.saturating_sub(OWNER_QUOTE_MS));
                 let was_refused = p["state"]["status"] == "error" || p["state"]["output"].as_str().is_some_and(|o| o.contains("never pass on the user's approval"));
-                hits.push((i, if passes { "PASS" } else if was_refused { "REFUSED-before-too" } else { "NEW-REFUSAL" }, text.chars().take(110).collect::<String>()));
+                hits.push((i, if passes { "PASS" } else if was_refused { "REFUSED-before-too" } else { "NEW-REFUSAL" }, format!("(matched: {l}) {}", text.chars().take(110).collect::<String>())));
             }
         }
     }

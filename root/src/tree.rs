@@ -5440,6 +5440,9 @@ mod term_open_1225_tests;
 #[cfg(test)]
 #[path = "memory_1225_tree_tests.rs"]
 mod memory_1225_tree_tests;
+#[cfg(test)]
+#[path = "word_guards_1225_tests.rs"]
+mod word_guards_1225_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
