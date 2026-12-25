@@ -2135,6 +2135,7 @@ async function refusalArm(b) {
 //   E2E_HEADER_RED=wide      the header's keys are 76 px wide                                → "(320)" goes red
 //   E2E_HEADER_RED=notap     soft's keys lose their full-height tap area                     → "(c5) no dead space" goes red
 //   E2E_HEADER_RED=mark      the sessions key marks "came from MAIN" on every page           → "(c1) the MAIN bar goes to MAIN" goes red
+//   E2E_HEADER_RED=badge17   edge's sessions badge as before addendum 22 C9 (17 px)           → "(c9) … at most a quarter of the icon" goes red
 const HEADER_RED = process.env.E2E_HEADER_RED || '';
 const redInit = (mode) => {
   if (!mode) return;
@@ -2171,6 +2172,7 @@ const redInit = (mode) => {
     allcaps: 'header.oz-head, header.oz-head * { text-transform: uppercase !important; }',
     wide: 'header.oz-head .oz-hk > .oz-k, header.oz-head .oz-hl > .oz-k { width: 76px !important; min-width: 76px !important; }',
     notap: 'header.oz-head .oz-k::before { display: none !important; }',
+    badge17: "html[data-ui='edge'] .oz-sessions-key .oz-badge { right: 1px !important; bottom: 1px !important; min-width: 17px !important; max-width: none !important; height: 17px !important; padding: 0 4px !important; font-size: 10px !important; line-height: 17px !important; }",
   }[mode];
   if (css) addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st); });
   if (mode === 'barsearch') {
@@ -2808,6 +2810,23 @@ async function groupX(b) {
     a.textContent = keep;
     return out;
   }, names);
+  /** the sessions key's badge against the key and its list icon: the badge's size, how far its edges stand from the key's inner right /
+   *  top / bottom edges, and the share of the icon's box it covers. `text`: the figures put in for the reading (React's node is kept) */
+  const badgeAt = (p, text) => p.evaluate((t) => {
+    const key = document.querySelector('header.oz-head [data-testid="sessions-key-header"]');
+    const badge = key?.querySelector('[data-testid="sessions-badge"]');
+    if (!badge) return null;
+    const node = badge.firstChild;
+    const keep = node.nodeValue;
+    if (t) node.nodeValue = t;
+    const k = key.getBoundingClientRect(), i = key.querySelector('svg').getBoundingClientRect(), g = badge.getBoundingClientRect();
+    const border = parseFloat(getComputedStyle(key).borderRightWidth);
+    const over = Math.max(0, Math.min(i.right, g.right) - Math.max(i.left, g.left)) * Math.max(0, Math.min(i.bottom, g.bottom) - Math.max(i.top, g.top));
+    const n = (v) => Math.round(v * 10) / 10;
+    const out = { text: node.nodeValue, w: n(g.width), h: n(g.height), font: getComputedStyle(badge).fontSize, right: n(g.right - (k.right - border)), bottom: n(g.bottom - (k.bottom - border)), top: n(g.top - (k.top + border)), share: n((100 * over) / (i.width * i.height)), key: [n(k.width), n(k.height)], icon: [n(i.width), n(i.height)], cut: badge.scrollWidth > badge.clientWidth };
+    node.nodeValue = keep;
+    return out;
+  }, text);
   //    E2E_X_PART=head runs these alone (a red proof does not need the hour around them)
   const headerArms = async (p, chk, { set, skinName, sid }) => {
     const NAME = 'header.oz-head [data-testid="session-name-link"]';
@@ -2884,6 +2903,22 @@ async function groupX(b) {
       chk('(c5) 320 px, keyboard up: the face in the header is 28 px, five keys beside it, THOR and OMARCHY whole, no overflow', face && !!f && Math.round(f.w) === 28 && Math.round(f.h) === 28 && withFace.every((n) => !n.cut) && g.sw <= g.vw && g.hsw <= g.hcw, JSON.stringify({ f, withFace, g }));
       await p.screenshot({ path: path.join(OUT, `x-${set}-head320-face.png`), clip: { x: 0, y: 0, width: 320, height: 110 } });
       await zoomKeyboard(null, p, false);
+    }
+    // (c9) the asks badge: in edge it leaves the sessions icon readable; plain and soft keep the box they had (17 × 17, 7 px past the
+    // key's inner top right corner)
+    for (const w of [320, 390]) {
+      await p.setViewportSize({ width: w, height: 640 });
+      await go('/session/main', NAME);
+      await p.getByTestId('sessions-badge').first().waitFor({ timeout: 30000 }).catch(() => {});
+      const one = await badgeAt(p, null);
+      const plus = await badgeAt(p, '9+');
+      const two = await badgeAt(p, '28');
+      if (set === 'edge') {
+        chk(`(c9) ${w} px: with one figure the badge covers at most a quarter of the icon's box (${one?.share} %)`, !!one && one.text.length === 1 && one.share <= 25, JSON.stringify(one));
+        chk(`(c9) ${w} px: 13 px high, 13 px wide, 9 px figures, flush with the key's bottom right corner`, !!one && one.h === 13 && one.w === 13 && one.font === '9px' && one.right === 0 && one.bottom === 0, JSON.stringify(one));
+        for (const x of [plus, two]) chk(`(c9) ${w} px: "${x?.text}" grows to the left, at most 18 px, whole, still on the corner (${x?.w} px)`, !!x && x.w >= 13 && x.w <= 18 && x.h === 13 && !x.cut && x.right === 0 && x.bottom === 0, JSON.stringify(x));
+        await p.screenshot({ path: path.join(OUT, `x-${set}-badge-${w}.png`), clip: { x: 0, y: 0, width: w, height: 70 } });
+      } else chk(`(c9) ${w} px: ${set}'s badge is the box it was (17 × 17, 7 px past the inner top right corner)`, !!one && one.w === 17 && one.h === 17 && one.font === '10px' && one.right === 7 && one.top === -7, JSON.stringify(one));
     }
     await p.setViewportSize({ width: 360, height: 640 });
     // the sessions key on a session page: the entry before the list is that session, so the list's MAIN bar must not just go back
@@ -3856,10 +3891,13 @@ async function groupW(b) {
     await p.goto(`${APP}/settings`, { waitUntil: 'domcontentloaded' });
     // the cards, their themes' own lines and colours read (those files are not held): only the manifest is missing
     await p.waitForFunction(() => { const es = [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]')]; return es.length === 5 && es.every((e) => (e.querySelector('[data-testid="theme-desc"]')?.textContent || '').length > 0); }, null, { timeout: 30000 }).catch(() => {});
+    await p.waitForFunction(() => [...document.querySelectorAll('[data-testid="skin-theme"]')].every((e) => (e.querySelector('[data-testid="theme-desc"]')?.textContent || '').length > 0), null, { timeout: 10000 }).catch(() => {});
     await p.waitForTimeout(1500);
-    const read = () => p.evaluate(() => [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]')].map((e) => { const r = e.getBoundingClientRect(); return { card: `${e.dataset.skin}/${e.dataset.themeId}`, ui: e.dataset.uiCard, img: !!e.querySelector('img'), mark: !!e.querySelector('[data-testid="card-mark"]'), box: [Math.round(e.offsetLeft), Math.round(r.y + scrollY), Math.round(r.width), Math.round(r.height)], own: [Math.round(e.offsetLeft), Math.round(r.y - e.closest('[data-testid="theme-row"]').getBoundingClientRect().y), Math.round(r.width), Math.round(r.height)] }; }));
+    const read = () => p.evaluate(() => [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]')].map((e) => { const r = e.getBoundingClientRect(); return { card: `${e.dataset.skin}/${e.dataset.themeId}`, ui: e.dataset.uiCard, img: !!e.querySelector('img'), mark: !!e.querySelector('[data-testid="card-mark"]'), box: [Math.round(e.offsetLeft), Math.round(r.y + scrollY), Math.round(r.width), Math.round(r.height)] }; }));
     const setOfCard = (x) => (x.card.startsWith('blob/') ? 'soft' : 'edge');
+    const rowsNow = () => p.evaluate(() => [...document.querySelectorAll('[data-testid="skin-item"]')].map((e) => [e.dataset.skin, Math.round(e.querySelector('[data-testid="theme-row"]').getBoundingClientRect().height)]));
     const before = await read();
+    const rows0 = await rowsNow();
     chk_w18(label, 'the manifest is really held: no card says "plain", none draws a preview picture', (listed || held > 0) && before.length === 5 && before.every((x) => x.ui !== 'plain' && !x.img), { held, before });
     chk_w18(label, listed ? 'each card already wears its final set (soft / edge) with its mark' : 'each card is the neutral box (ui "wait", no mark)', before.length === 5 && before.every((x) => (listed ? x.ui === setOfCard(x) && x.mark : x.ui === 'wait' && !x.mark)), before.map((x) => `${x.card}:${x.ui}${x.mark ? '+mark' : ''}`));
     await p.evaluate(() => (window.__landed = true));
@@ -3868,10 +3906,10 @@ async function groupW(b) {
     await p.waitForFunction(() => [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]')].every((e) => e.dataset.uiCard === (e.dataset.skin === 'blob' ? 'soft' : 'edge') && !!e.querySelector('[data-testid="card-mark"]')), null, { timeout: 10000 }).catch(() => {});
     await p.waitForTimeout(800);
     const after = await read();
-    // listed: nothing on the page moves. Unlisted: a card stands and measures the same in its row (the rows of this rig's PLAIN fixture
-    // packs, between these two, only learn their final picture's shape from the manifest, so what stands below them may slide)
-    const at = (x) => (listed ? x.box : x.own);
-    chk_w18(label, `the manifest lands: soft / edge, and no card ${listed ? 'box on the page moves' : 'moves in its row'} or changes size`, after.length === 5 && after.every((x) => x.ui === setOfCard(x)) && after.every((x, i) => at(x).every((v, k) => Math.abs(v - at(before[i])[k]) <= 1)), { before: before.map(at), after: after.map(at) });
+    // listed or not, nothing on the page moves: every pack row (this rig's plain fixture packs among them) has its final height before
+    const rows1 = await rowsNow();
+    chk_w18(label, `every pack's row has its final height before the manifest arrives (${rows0.length} rows)`, rows0.length > 5 && JSON.stringify(rows0) === JSON.stringify(rows1), { moved: rows0.map((r, i) => [r[0], r[1], rows1[i]?.[1]]).filter((r) => r[1] !== r[2]) });
+    chk_w18(label, 'the manifest lands: soft / edge, and no card box on the page moves or changes size', after.length === 5 && after.every((x) => x.ui === setOfCard(x)) && after.every((x, i) => x.box.every((v, k) => Math.abs(v - before[i].box[k]) <= 1)), { before: before.map((x) => x.box), after: after.map((x) => x.box) });
     await c.close();
   }
 

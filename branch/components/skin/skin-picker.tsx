@@ -23,11 +23,17 @@ import { themeOf } from '@/lib/skin/pack';
 import { usePackSchemes } from '@/lib/skin/schemes';
 import { chosenWorld } from '@/lib/worlds';
 
+const listedUi = (x?: string): UiSet | null =>
+  x === 'plain' || x === 'soft' || x === 'edge' ? x : null;
+
+/** a set card's height (its 96 px preview, 8 px padding and 1 px border each side) and the row's own 6 px below it */
+const SET_ROW_H = 96 + 16 + 2 + 6;
+
 /** the UI set of a pack: its card is drawn in it, and the row's heading names it. `listed` is the library listing's word (both have
  *  their final shape from the first paint); a listing that names none waits for the pack's own manifest: null = not known yet, never
  *  drawn or named as plain. A manifest that cannot be read is plain. */
 function useSkinUi(sha: string, listed?: string): UiSet | null {
-  const known = listed === 'plain' || listed === 'soft' || listed === 'edge' ? listed : null;
+  const known = listedUi(listed);
   const [ui, setUi] = useState<UiSet | null>(null);
   useEffect(() => {
     if (known) return;
@@ -119,8 +125,10 @@ function PhoneCard({
   );
 }
 
-/** a skin's themes as one sideways row of cards; the row opens on its current card (rev 3.0 K3) */
-function CardRow({ children }: { children: React.ReactNode }) {
+/** a skin's themes as one sideways row of cards; the row opens on its current card (rev 3.0 K3). `reserve`: the listing named no UI set, so
+ *  the cards are not known yet; the row holds a set card's height from the first paint (a plain card's picture is lower than the box that
+ *  waits for it), and nothing below moves when the manifest lands */
+function CardRow({ children, reserve }: { children: React.ReactNode; reserve: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
   useEffect(() => {
@@ -145,6 +153,7 @@ function CardRow({ children }: { children: React.ReactNode }) {
         paddingBottom: 6,
         scrollSnapType: 'x proximity',
         position: 'relative',
+        minHeight: reserve ? SET_ROW_H : undefined,
       }}
     >
       {children}
@@ -194,6 +203,7 @@ function PackRow({
 }) {
   const themes = s.themes ?? [];
   const ui = useSkinUi(s.sha256, s.ui);
+  const reserve = !listedUi(s.ui);
   const schemes = usePackSchemes(s.sha256, themes, true);
   const day = themes.find((t) => schemes?.[t] === 'light');
   const night = themes.find((t) => schemes?.[t] === 'dark');
@@ -237,7 +247,7 @@ function PackRow({
         </div>
         {themes.length === 0 && (
           // a pack with no themes of its own is still wearable: one card, "wear" (as it ships; nothing is stored for it)
-          <CardRow>
+          <CardRow reserve={reserve}>
             <ThemeCard
               skin={s.id}
               id="wear"
@@ -252,7 +262,7 @@ function PackRow({
           </CardRow>
         )}
         {themes.length > 0 && (
-          <CardRow>
+          <CardRow reserve={reserve}>
             {phone && day && night && (
               <PhoneCard
                 skin={s.id}
@@ -489,7 +499,7 @@ export function SkinPicker({
             </small>
           </div>
         </div>
-        <CardRow>
+        <CardRow reserve={false}>
           {BUILTIN_THEMES.map((t) => {
             const on = (world || pageWorld) === t.id;
             return (

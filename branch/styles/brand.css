@@ -911,7 +911,11 @@
 .oz-head2 { position: relative; }
 .oz-head2 > .oz-slug { flex: 1; }
 .oz-sessions-key { white-space: nowrap; }
-html[data-ui='edge'] .oz-sessions-key .oz-badge { top: auto; right: 1px; bottom: 1px; }
+/* edge (addendum 22 C9, frame V2): a small badge flush in the key's bottom right corner, so the list icon stays readable; "9+" or two figures
+   grow to the left, 18 px at most. Plain and soft keep the badge above the corner. */
+html[data-ui='edge'] .oz-sessions-key .oz-badge {
+  top: auto; right: 0; bottom: 0; min-width: 13px; max-width: 18px; height: 13px; padding: 0 3px; font-size: 9px; line-height: 13px;
+}
 html[data-ui='soft'] .oz-ic[data-soft] { stroke-linecap: round; stroke-linejoin: round; }
 html[data-ui='soft'] .oz-head2 { height: 56px; }
 html[data-ui='soft'] .oz-head2 > .oz-slug { font-family: var(--oz-round); font-weight: 800; font-size: 15px; }
