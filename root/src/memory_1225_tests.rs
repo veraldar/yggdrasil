@@ -59,3 +59,118 @@ async fn a_remember_item_closes_only_on_a_fact_that_carries_its_words() {
     assert_eq!(state(&m, &main, &speech), "closed");
     let _ = std::fs::remove_dir_all(&m.dir);
 }
+
+// ── R1225-23: the owner fold ────────────────────────────────────────────────────────────────────────
+
+/// 12-24 13:13–13:20, #8754–#8759, as stored. Times in ms from 13:13:22.
+const LEAD_8756: &str = "On the owner's 13:13:22 line \"lead shoyld stay lomguer than other sessions\": in his log it comes right after \"where is iot lead?\" (13:08) and \"I dont see it in the sesion list\" (13:10). So my reading is about the session LIST: lead sessions should stay visible there longer than the other sessions. It is not a rule about how long a lead keeps working. Please pass that reading there.";
+
+fn msg(id: &str, role: &str, text: &str, at: u64, parent: Option<&str>, from: Option<&str>) -> Value {
+    let mut m = make_message("main", role, vec![text_part(text)]);
+    m["info"]["id"] = json!(id);
+    m["info"]["time"]["created"] = json!(at);
+    if role == "assistant" {
+        m["info"]["time"]["completed"] = json!(at + 1_000);
+    }
+    if let Some(p) = parent {
+        m["info"]["parentID"] = json!(p);
+    }
+    if let Some(t) = from {
+        m["info"]["meta"]["from"] = json!({ "session": format!("ses_{t}"), "title": t });
+    }
+    m
+}
+
+fn the_hour(t0: u64) -> Vec<Value> {
+    vec![
+        msg("m8752", "user", "where is iot lead?", t0 - 260_000, None, None),
+        msg("m8753", "assistant", "The IoT lead is here on this root.", t0 - 250_000, Some("m8752"), None),
+        msg("m8754", "user", "lead shoyld stay lomguer than other sessions", t0, None, None),
+        msg("m8755", "assistant", "Recorded and on its way to both leads.", t0 + 1_000, Some("m8754"), None),
+        msg("m8756", "user", LEAD_8756, t0 + 73_000, None, Some("Skin app-map")),
+        msg("m8757", "user", "what consition should a leave not be in list anymore you think?", t0 + 82_000, None, None),
+        msg("m8758", "user", "Session list root cause: the 50-row cap.", t0 + 153_000, None, Some("Settings storyboard redo opus")),
+    ]
+}
+
+#[test]
+fn an_unanswered_session_correction_is_never_cut_to_160_characters() {
+    let t0 = 1_798_114_402_000u64;
+    let mut msgs = the_hour(t0);
+    collapse_stale_owner(&mut msgs);
+    // base: #8756 froze to "[earlier turn] On the owner's 13:13:22 line … => (no reply recorded)" before its turn ran
+    assert!(msgs[4]["info"]["meta"]["digest"].is_null(), "the lead's correction stays whole: {}", msgs[4]["info"]["meta"]["digest"]);
+    let up = upstream_history(&msgs);
+    assert!(up.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("So my reading is about the session LIST"))), "{up:?}");
+    // the owner's two newest lines are kept as well (session messages do not push them out)
+    assert!(msgs[2]["info"]["meta"]["digest"].is_null() && msgs[5]["info"]["meta"]["digest"].is_null());
+    // the turn for #8756 runs (its reply stored after #8758), then for #8757; two more owner lines come
+    msgs.push(msg("m8759", "assistant", "Passed the lead's reading on.", t0 + 389_000, Some("m8756"), None));
+    msgs.push(msg("m8760", "user", "conditions for a lead not in list ? what do you think?", t0 + 389_900, None, None));
+    msgs.push(msg("m8761", "assistant", "A lead leaves the list only when you pause it.", t0 + 715_000, Some("m8757"), None));
+    msgs.push(msg("m8762", "assistant", "The cap is 25 by role tier.", t0 + 889_000, Some("m8758"), None));
+    msgs.push(msg("m8763", "assistant", "Same answer as above.", t0 + 917_000, Some("m8760"), None));
+    msgs.push(msg("m8764", "user", "ok", t0 + 2_000_000, None, None));
+    msgs.push(msg("m8765", "assistant", "Noted.", t0 + 2_001_000, Some("m8764"), None));
+    collapse_stale_owner(&mut msgs);
+    // answered now: it folds, with ITS reply (by parentID), not the one stored right after it
+    let d = msgs[4]["info"]["meta"]["digest"].as_str().expect("answered and aged: folded").to_string();
+    assert!(d.ends_with("=> Passed the lead's reading on."), "{d}");
+    let d = msgs[6]["info"]["meta"]["digest"].as_str().expect("folded").to_string();
+    assert!(d.ends_with("=> The cap is 25 by role tier."), "{d}");
+}
+
+#[test]
+fn session_messages_do_not_count_in_the_owner_window_and_a_dead_ask_still_folds() {
+    let t0 = 1_798_114_402_000u64;
+    // owner, owner, then two answered session reports: base folded both owner lines
+    let mut msgs = vec![
+        msg("a", "user", "first owner line", t0, None, None),
+        msg("ra", "assistant", "one", t0 + 1, Some("a"), None),
+        msg("b", "user", "second owner line", t0 + 10, None, None),
+        msg("rb", "assistant", "two", t0 + 11, Some("b"), None),
+        msg("s1", "user", "report one", t0 + 20, None, Some("Lead A")),
+        msg("rs1", "assistant", "ok one", t0 + 21, Some("s1"), None),
+        msg("s2", "user", "report two", t0 + 30, None, Some("Lead B")),
+        msg("rs2", "assistant", "ok two", t0 + 31, Some("s2"), None),
+    ];
+    collapse_stale_owner(&mut msgs);
+    assert!(msgs[0]["info"]["meta"]["digest"].is_null() && msgs[2]["info"]["meta"]["digest"].is_null(), "his two newest lines stay whole");
+    // the window is bounded: eight session reports after his lines — the oldest answered ones fold
+    for n in 0..8u64 {
+        msgs.push(msg(&format!("x{n}"), "user", &format!("report x{n}"), t0 + 100 + n * 10, None, Some("Lead C")));
+        msgs.push(msg(&format!("rx{n}"), "assistant", "ok", t0 + 101 + n * 10, Some(&format!("x{n}")), None));
+    }
+    collapse_stale_owner(&mut msgs);
+    let whole = msgs.iter().filter(|m| m["info"]["role"] == "user" && m["info"]["meta"]["digest"].is_null()).count();
+    assert_eq!(whole, 6, "OWNER_CLASS_KEEP_MAX");
+    // a message no turn ever answered folds once it is an hour old (a failed turn does not pin it forever)
+    let mut msgs = vec![
+        msg("old", "user", "lost question", t0, None, None),
+        msg("n1", "user", "next", t0 + 3_700_000, None, None),
+        msg("rn1", "assistant", "ok", t0 + 3_700_001, Some("n1"), None),
+        msg("n2", "user", "and next", t0 + 3_800_000, None, None),
+        msg("rn2", "assistant", "ok", t0 + 3_800_001, Some("n2"), None),
+    ];
+    collapse_stale_owner(&mut msgs);
+    assert!(msgs[0]["info"]["meta"]["digest"].as_str().is_some_and(|d| d.ends_with("(no reply recorded)")));
+}
+
+/// With R1225-25 the owner's later lines run first: a lead's send still waits while his are answered, and it must
+/// not fold while it waits (an answered LATER message is no sign it was skipped).
+#[test]
+fn a_session_send_waiting_behind_the_owner_s_turns_stays_whole() {
+    let t0 = 1_798_114_402_000u64;
+    let mut msgs = vec![
+        msg("s", "user", LEAD_8756, t0, None, Some("Skin app-map")),
+        msg("o1", "user", "what consition should a leave not be in list anymore you think?", t0 + 9_000, None, None),
+        msg("r1", "assistant", "Only when you pause it.", t0 + 60_000, Some("o1"), None),
+        msg("o2", "user", "ok", t0 + 120_000, None, None),
+        msg("r2", "assistant", "Noted.", t0 + 121_000, Some("o2"), None),
+        msg("o3", "user", "and the iot lead?", t0 + 180_000, None, None),
+        msg("r3", "assistant", "It stays.", t0 + 181_000, Some("o3"), None),
+    ];
+    collapse_stale_owner(&mut msgs);
+    assert!(msgs[0]["info"]["meta"]["digest"].is_null(), "the lead's send is still queued: {}", msgs[0]["info"]["meta"]["digest"]);
+    assert!(msgs[1]["info"]["meta"]["digest"].is_string(), "his answered, aged line folds as before");
+}

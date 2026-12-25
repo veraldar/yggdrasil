@@ -4737,6 +4737,11 @@ const STATION_KEEP: usize = 2;
 /// Owner exchanges (owner user message + its reply, tool steps included) kept verbatim.
 /// fold-tighten-r1: 3 -> 2.
 const OWNER_KEEP: usize = 2;
+/// R1225-23: the most user messages (owner and sessions) the owner window keeps whole — session sends to MAIN
+/// ran up to 8 in a row between two owner lines (12-16..12-25).
+const OWNER_CLASS_KEEP_MAX: usize = 6;
+/// R1225-23: an unanswered message stays whole this long (its turn may wait behind others: 10.5 min on 12-24).
+const UNANSWERED_KEEP_MS: u64 = 60 * 60_000;
 
 fn first_line(s: &str, max: usize) -> String {
     let l = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
@@ -4893,10 +4898,19 @@ fn mark_migration(dir: &std::path::Path, mark: &str) {
 }
 
 /// p95-fold-r1 (cache law): same mechanism for owner/coordinator exchanges older than the last
-/// `OWNER_KEEP`. The user message gets a frozen `info.meta.digest` line and its reply is marked
+/// `OWNER_KEEP` owner messages. The user message gets a frozen `info.meta.digest` line and its reply is marked
 /// `info.meta.folded` (skipped by `upstream_history`; the stored transcript stays whole). Runs at
 /// store time only; a fold is written once and never reversed, so each aging exchange costs one
 /// cache miss, then the prefix is stable again.
+///
+/// R1225-23 (12-24 13:15:55): the Skin app-map lead's correction (#8756) was cut to its first 160 characters
+/// (`first_line(&owner_text, 160)` below) when the Settings lead's report (#8758) was stored — its own turn had
+/// not even run, and the cut fell before "So my reading is about the session LIST". Two causes: session
+/// messages counted in `OWNER_KEEP` (two of them pushed the owner's lines out), and the fold never asked if
+/// the message was answered. Now the window is the last `OWNER_KEEP` OWNER messages (at most
+/// `OWNER_CLASS_KEEP_MAX` messages in it), and a message with no finished reply (`parentID` = it) stays whole
+/// while it is younger than `UNANSWERED_KEEP_MS` and no reply naming no message came after it. A reply is the one whose `parentID` is the message, wherever it
+/// was stored (a queued turn's reply lands after later messages); one with no `parentID` is the next reply.
 fn collapse_stale_owner(messages: &mut [Value]) {
     let owners: Vec<usize> = (0..messages.len())
         .filter(|&i| {
@@ -4905,21 +4919,43 @@ fn collapse_stale_owner(messages: &mut [Value]) {
                 && !is_compaction(&messages[i])
         })
         .collect();
-    if owners.len() <= OWNER_KEEP {
+    let by_owner: Vec<usize> = owners.iter().copied().filter(|&i| speaker_of(&messages[i]) == "OWNER").collect();
+    // the window: from the OWNER_KEEP-th last owner message on, never more than OWNER_CLASS_KEEP_MAX messages
+    let from = by_owner.len().checked_sub(OWNER_KEEP).map_or(0, |k| by_owner[k]);
+    let kept = owners.iter().filter(|&&i| i >= from).count().clamp(OWNER_KEEP.min(owners.len()), OWNER_CLASS_KEEP_MAX);
+    if owners.len() <= kept {
         return;
     }
-    let aged = owners.len() - OWNER_KEEP;
+    let newest = messages.iter().filter_map(|m| m["info"]["time"]["created"].as_u64()).max().unwrap_or(0);
+    let aged = owners.len() - kept;
     for k in 0..aged {
         let i = owners[k];
         if messages[i]["info"]["meta"]["digest"].is_string() {
             continue;
         }
-        // everything this owner turn caused: up to (not including) the next owner turn
+        let mid = messages[i]["info"]["id"].as_str().unwrap_or_default().to_string();
+        let parent = |j: usize| messages[j]["info"]["parentID"].as_str().unwrap_or_default().to_string();
+        let reply_of = |j: usize| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["meta"]["autoReply"] != true;
+        // everything this owner turn caused: its replies by parentID, else up to (not including) the next owner turn
         let end = owners[k + 1];
-        let replies: Vec<usize> = (i + 1..end)
-            .filter(|&j| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["meta"]["autoReply"] != true)
-            .collect();
+        let by_parent: Vec<usize> = if mid.is_empty() { Vec::new() } else { (i + 1..messages.len()).filter(|&j| reply_of(j) && parent(j) == mid).collect() };
+        let replies: Vec<usize> = if by_parent.is_empty() {
+            (i + 1..end).filter(|&j| reply_of(j) && (parent(j).is_empty() || parent(j) == mid)).collect()
+        } else {
+            by_parent
+        };
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
+        // R1225-23: not answered yet (its turn is queued or running): it stays whole. It is dead, and folds as before
+        // ("(no reply recorded)"), once it is an hour old or a reply that names no message (a burst answered by one
+        // turn, an interrupted ask, records from before parentIDs) came after it
+        let at = messages[i]["info"]["time"]["created"].as_u64().unwrap_or(0);
+        let passed = (i + 1..messages.len()).any(|j| {
+            let mj = &messages[j]["info"];
+            reply_of(j) && mj["time"]["completed"].is_number() && mj["meta"]["internal"] != true && mj["meta"]["brain_said"].is_null() && parent(j).is_empty()
+        });
+        if first_done.is_none() && !passed && newest.saturating_sub(at) < UNANSWERED_KEEP_MS {
+            continue;
+        }
         let tag = fold_tag(messages, &replies);
         // R1220-11: a numbered list in the reply, or a numbered answer of the owner's, keeps every item's head
         // (R1222-47: a session's report folds here too; its sender is rendered with the line — `labeled_digest` —
@@ -9798,12 +9834,23 @@ mod law_tests {
         assert_eq!(harness_prompt(&h, "msg_unknown", false), "report b", "no message of its own: the newest");
     }
 
+    /// R1225-23 (deliberate change, eval 12-25): queued messages whose turns have not run yet are no longer folded
+    /// — 12-24 13:15:55 the Skin app-map lead's queued correction was cut to 160 characters that way. Reply-less
+    /// turns still fold with the marker once they are dead: here, over an hour old.
     #[test]
     fn reply_less_owner_turns_fold_with_marker_but_tail_stays() {
-        let mut msgs: Vec<Value> = vec![];
-        for n in 0..5 {
-            msgs.push(make_message("s", "user", vec![text_part(&format!("queued {n}"))]));
-        }
+        let queued = |n: u64, at: u64| {
+            let mut m = make_message("s", "user", vec![text_part(&format!("queued {n}"))]);
+            m["info"]["time"]["created"] = json!(at);
+            m
+        };
+        let t0 = 1_798_114_402_000u64;
+        // five messages still queued (one minute apart, no reply yet): all stay whole
+        let mut msgs: Vec<Value> = (0..5).map(|n| queued(n, t0 + n * 60_000)).collect();
+        fold_all(&mut msgs);
+        assert!(msgs.iter().all(|m| m["info"]["meta"]["digest"].is_null()), "queued turns are not folded before they run");
+        // the same five, the first three over an hour older: dead, folded with the marker
+        let mut msgs: Vec<Value> = (0..5).map(|n| queued(n, if n < 3 { t0 + n * 60_000 } else { t0 + 2 * 3_600_000 + n * 60_000 })).collect();
         fold_all(&mut msgs);
         let h = upstream_history(&msgs);
         assert_eq!(h.len(), 5);
