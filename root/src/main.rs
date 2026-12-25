@@ -616,6 +616,32 @@ fn is_voice_turn(msg: &Value) -> bool {
     msg["info"]["modality"] == "voice"
 }
 
+/// The seven feelings of a plan (lib/mood-tags.ts EMOS).
+pub(crate) const FEELINGS: [&str; 7] = ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"];
+
+/// The feeling a hand-off call names for the line said with it (`feel`, session_send / session_start).
+fn call_feel(call: &ToolCall) -> Option<&'static str> {
+    if !matches!(call.name.as_str(), "session_send" | "session_start") {
+        return None;
+    }
+    let args: Value = serde_json::from_str(&call.arguments).ok()?;
+    let said = args["feel"].as_str()?.trim().to_lowercase();
+    FEELINGS.into_iter().find(|f| *f == said)
+}
+
+/// 12-25: qwen4 says its line, calls, and is done (`LineRule`): 0 of 10 such lines had a plan, whatever the note
+/// said. The call's own `feel` becomes the line's block — no second model call, nothing before the first word.
+/// Only the model's own word, and only where the reply (`parts` so far + `text`) has no plan or mood tag of its own.
+fn add_call_feel(text: &mut String, parts: &Value, feel: Option<&str>) {
+    let Some(feel) = feel else { return };
+    let planned = |t: &str| !split_feel_blocks(t).1.is_empty() || !shield_mood_tags(t).1.is_empty();
+    let before = parts.as_array().into_iter().flatten().filter(|p| p["type"] == "text").any(|p| planned(p["text"].as_str().unwrap_or_default()));
+    if before || planned(text) || text.trim().is_empty() || is_quiet(text) {
+        return;
+    }
+    text.push_str(&format!("\n\n<feel>\n{feel}\n</feel>"));
+}
+
 /// A reply to a voice turn (stamped when its run starts).
 fn answers_voice(reply: &Value) -> bool {
     reply["info"]["meta"]["voice"] == true
@@ -7100,6 +7126,7 @@ async fn agent_loop(
     let mut owed_nudged = false;
     let mut owed = OwedStarts::default();
     let mut line_rule = LineRule::default();
+    let mut feel: Option<&'static str> = None;
     // R1219-7: the turn that carried a ROUTE owes its items; extra steps are bounded (open items + 1)
     let route_turn = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).and_then(|m| m["info"]["id"].as_str()).unwrap_or_default().to_string();
     let mut route_extra = 0usize;
@@ -7273,6 +7300,10 @@ async fn agent_loop(
                 run.upstream_calls,
                 run.retries
             );
+        }
+        if answers_voice(&run.msg) {
+            feel = calls.iter().find_map(call_feel).or(feel);
+            add_call_feel(&mut run.text, &run.msg["parts"], feel);
         }
         let text = run.text.clone();
         // speech shaping only when this reply will be spoken (a voice turn), never brain-wide
@@ -10679,6 +10710,47 @@ mod voice_turn_tests {
         assert!(rule.contains("that line and its block are the whole reply"));
         // the quotes are the reply's words, not the user's (qwen4 12-25)
         assert!(n.contains("never the user's words"));
+    }
+
+    #[test]
+    fn a_hand_off_call_names_the_feeling_of_its_line() {
+        let call = |name: &str, args: Value| ToolCall { id: "c".into(), name: name.into(), arguments: args.to_string() };
+        assert_eq!(call_feel(&call("session_send", json!({ "id": "x", "message": "m", "feel": " Proud" }))), Some("proud"));
+        assert_eq!(call_feel(&call("session_start", json!({ "feel": "calm" }))), Some("calm"));
+        // never made up: no word, a word outside the seven, another tool
+        assert_eq!(call_feel(&call("session_send", json!({ "id": "x" }))), None);
+        assert_eq!(call_feel(&call("session_send", json!({ "feel": "wistful" }))), None);
+        assert_eq!(call_feel(&call("read", json!({ "feel": "calm" }))), None);
+
+        let none = json!([]);
+        let add = |t: &str, parts: &Value, f: Option<&str>| {
+            let mut t = t.to_string();
+            add_call_feel(&mut t, parts, f);
+            t
+        };
+        let line = "Asking the notes lead about it now.";
+        let out = add(line, &none, Some("curious"));
+        assert_eq!(out, format!("{line}\n\n<feel>\ncurious\n</feel>"));
+        assert_eq!(sanitize_for_speech(&out, 300), out, "the speech shaping keeps it");
+        // the reply's own plan or tag stands; no line, nothing to feel
+        assert_eq!(add(&out, &none, Some("happy")), out);
+        assert_eq!(add("[proud] Sent.", &none, Some("happy")), "[proud] Sent.");
+        assert_eq!(add("And it is on its way.", &json!([text_part(&out)]), Some("happy")), "And it is on its way.");
+        for t in ["", "  ", "(quiet)"] {
+            assert_eq!(add(t, &none, Some("happy")), t);
+        }
+        assert_eq!(add(line, &none, None), line);
+    }
+
+    #[test]
+    fn both_hand_off_tools_ask_for_the_feeling_of_the_line() {
+        let schemas = tree::schemas(&profiles::Profiles::load(None));
+        for t in &schemas {
+            let f = &t["function"];
+            let hands_off = matches!(f["name"].as_str().unwrap(), "session_send" | "session_start");
+            assert_eq!(f["parameters"]["required"].as_array().unwrap().contains(&json!("feel")), hands_off, "{}", f["name"]);
+            assert_eq!(f["parameters"]["properties"]["feel"]["enum"] == json!(FEELINGS), hands_off, "{}", f["name"]);
+        }
     }
 
     /// A stored voice exchange: the call first, then the line (qwen4's shape), as `run_turn` stamps it.

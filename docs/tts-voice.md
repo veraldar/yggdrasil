@@ -155,7 +155,9 @@ today's PCM (the Mac cuts its own sentence pieces only).
   (12-09, home MAIN on qwen4: the card stayed on one feeling); a plan with no start line whose quotes all miss
   opens the reply with its first feeling (12-25: never a blank card). A hand-off line carries its block before the
   tool call, and the last tool result of a voice turn repeats the ask (`VOICE_TOOL_NOTE`;
-  `sim/feel-handoff-model.py` measures it on the real model). The block is stripped from the chat
+  `sim/feel-handoff-model.py` measures it on the real model). qwen4 calls right after its line without a block, whatever
+  the note says: `session_send` / `session_start` require a `feel` word, and the brain writes it as the line's block when
+  the reply has no plan of its own (`add_call_feel`). The block is stripped from the chat
   bubble, the session list preview, the roots voice line and the speech (`chatText`, `buildSpeechRequest`);
   the full log keeps it. Legacy inline `[mood]` tags are cues at their exact word (never moved, never merged)
   when there is no plan. Cues carry `charStart` on the SPOKEN (cleaned) text.

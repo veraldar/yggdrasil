@@ -70,10 +70,15 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             with open(f"{A.out}/requests/{STATE['n']:03d}-{arm}.json", "wb") as f:
                 f.write(raw)
             if A.dry:
+                # turns alternate between the two shapes: line, then call (its feeling only in the call) · call, then line
+                spoken = sum("[voice turn] This reply" in str(m["content"]) for m in body["messages"] if m["role"] == "user")
                 if body["messages"][-1]["role"] == "tool":
                     return self.canned(body, {"content": 'On its way.\n\n<feel>\ncalm\n"on its way": determined\n</feel>'})
-                sid = re.search(r"Notes app lead.*?(ses_[0-9a-f]+)", raw.decode()) or re.search(r"(ses_[0-9a-f]+)", raw.decode())
-                call = {"index": 0, "id": f"c{STATE['n']}", "type": "function", "function": {"name": "session_send", "arguments": json.dumps({"id": sid[1], "message": "please look at the search"})}}
+                sid = re.search(r"Notes app lead.*?(ses_[0-9a-f]+)", raw.decode())
+                call = {"index": 0, "id": f"c{STATE['n']}", "type": "function", "function": {"name": "session_send", "arguments": json.dumps(
+                    {"id": sid[1], "message": "please look at the search", "feel": "curious"})}}
+                if spoken % 2:
+                    return self.canned(body, {"content": "Asking them now.", "tool_calls": [call]})
                 return self.canned(body, {"tool_calls": [call]})
             req = urllib.request.Request(A.upstream + self.path[len(arm) + 1:], data=raw, method="POST",
                                          headers={"content-type": "application/json", "authorization": self.headers.get("authorization") or ""})
@@ -116,6 +121,7 @@ def main():
     p.add_argument("--upstream", default="http://192.168.50.1:8000")
     p.add_argument("--model", default="qwen4-35b-uncensored")
     p.add_argument("--key-file", default=f"{HOME}/.config/yggdrasil/omlx.key")
+    p.add_argument("--arms", default="old,new", help="which arms to run (a later try of the new brain alone: new)")
     p.add_argument("--quiet-log", default=f"{HOME}/.local/share/yggdrasil/hub/logs/voice-agent.log")
     p.add_argument("--quiet-min", type=float, default=10)
     A = p.parse_args()
@@ -127,6 +133,8 @@ def main():
     arms, rows = {}, []
     try:
         for k, (arm, binary) in enumerate((("old", A.old), ("new", A.new))):
+            if arm not in A.arms.split(","):
+                continue
             name, port = f"feelhand-{arm}-{A.port}", A.port + 1 + k
             subprocess.run(["rm", "-rf", f"{HOME}/.cache/root-sim/{name}"], check=True)  # this rig's own scratch brain
             env = {**os.environ, "SIM_HARNESS": "0", "SIM_UPSTREAM_BASE_URL": f"http://127.0.0.1:{A.port}/{arm}/v1", "SIM_UPSTREAM_STYLE": "openai",
