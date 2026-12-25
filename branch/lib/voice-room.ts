@@ -23,7 +23,7 @@ export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise
  *  commit fired while `remoteParticipants` is still empty reaches nobody
  *  and the hold is lost silently (req 09-29 'switching from hand free to
  *  keyboard and then using the push to talk is not working'). */
-const SERVING = 'bifrost.serving';
+export const SERVING = 'bifrost.serving';
 const WAITING = 'bifrost.waiting';
 
 /** The agent that serves this room. A new job is dispatched on every page load and hold; for a

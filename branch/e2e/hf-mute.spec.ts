@@ -221,9 +221,12 @@ test('MU-4: a reply plays to its end while muted — his open turn does not paus
   brain.reply('MU-4 a long reply.');
   await expect(speaking(page)).toBeVisible({ timeout: 20_000 });
   await agent.pushTurn(true); // the last words before the tap come out of recognition now
-  await page.waitForTimeout(1_500);
-  await expect(speaking(page), 'it plays on').toBeVisible();
-  await expect(page.getByRole('status', { name: 'paused' })).toHaveCount(0);
+  for (let i = 0; i < 10; i++) {
+    // no retry: a pause that ends by itself is a pause
+    expect(await page.getByRole('status', { name: 'paused' }).count(), `no pause (${i * 250} ms on)`).toBe(0);
+    await page.waitForTimeout(250);
+  }
+  expect(await speaking(page).count(), 'it plays on').toBe(1);
   await expect(speaking(page), 'to its end').toHaveCount(0, { timeout: 12_000 });
   brain.reply('MU-4 another one, stopped by hand.');
   await expect(speaking(page)).toBeVisible({ timeout: 20_000 });
@@ -274,9 +277,9 @@ test('MU-6: the agent is told, also one that joins later; a long silence starts 
   await page.waitForTimeout(18_000); // past the page's 15 s silence watch
   expect(tokens, 'the silence is no lost line').toBe(0);
   expect((await agent.lineBacks()).length).toBe(l0);
-  const old = agent;
-  agent = await standInAgent(browser, LK!, 'main');
-  await old.close();
+  await agent.close(); // the agent is replaced (a restart of the voice service)
+  agent = await standInAgent(browser, LK!, 'main'); // the room still lists the old one: it is told, not this one
+  await agent.serve();
   await expect.poll(async () => (await agent.phoneModes()).at(-1), { timeout: 12_000, message: 'the new agent learns it' }).toEqual({ mode: 'free', muted: true });
   await touchTap(page, key(page));
   await expect.poll(async () => (await agent.phoneModes()).at(-1), { timeout: 3_000 }).toEqual({ mode: 'free' });

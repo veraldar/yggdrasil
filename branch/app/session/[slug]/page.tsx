@@ -142,6 +142,7 @@ import {
 import { say, stopLine, unlockLines, useVoiceState, warmLines } from '@/lib/onboard-voice';
 import {
   ECHO_TAIL_MS,
+  SERVING,
   agentInRoom,
   releaseMicDevice,
   servingAgent,
@@ -2141,11 +2142,16 @@ export default function SessionView({
       room.on(RoomEvent.SignalConnected, lastEvt);
       room.on(RoomEvent.ParticipantConnected, lastEvt);
       // C5: an agent that joins (first dispatch, a re-arm, a replacement) learns the phone's mode
+      const tellAgent = () =>
+        void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text', undefined, micMutedRef.current).then(() => {
+          if (deckAudible()) tellDeckState(room, true, lastSpoken().text);
+        });
       room.on(RoomEvent.ParticipantConnected, (p) => {
-        if (p.isAgent || p.identity.startsWith('agent-'))
-          void tellPhoneMode(room, modeRef.current === 'free' ? 'free' : 'text', undefined, micMutedRef.current).then(() => {
-            if (deckAudible()) tellDeckState(room, true, lastSpoken().text);
-          });
+        if (p.isAgent || p.identity.startsWith('agent-')) tellAgent();
+      });
+      // …and again once it says it serves: at its join the one it replaces may still be listed (and was told instead)
+      room.on(RoomEvent.ParticipantAttributesChanged, (changed, p) => {
+        if (changed[SERVING] === '1' && p !== room.localParticipant) tellAgent();
       });
       room.on(RoomEvent.ParticipantDisconnected, lastEvt);
       room.on(RoomEvent.ActiveSpeakersChanged, lastEvt);
