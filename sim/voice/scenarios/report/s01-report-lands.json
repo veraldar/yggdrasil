@@ -1,0 +1,63 @@
+{
+ "schema": "duplex-replay/1",
+ "id": "s01-report-lands",
+ "family": "talkover",
+ "title": "SYNTHETIC (invented words): a report's reply lands while he talks over a reply; all three replies must be said",
+ "source": {
+  "session": "synthetic",
+  "at": null
+ },
+ "any_order": true,
+ "replies": [
+  {
+   "name": "talked-over",
+   "text": "The harbour survey is finished. The northern pier needs a new railing. The southern pier is fine. The ferry schedule is unchanged.",
+   "ttfb_s": 1.0,
+   "run_s": 4.0
+  },
+  {
+   "name": "answer",
+   "text": "Understood. I will book the railing repair for Tuesday morning.",
+   "ttfb_s": 1.5,
+   "run_s": 3.0
+  },
+  {
+   "name": "report",
+   "report": true,
+   "text": "News from the lighthouse crew. The new lamp is fitted and burning.",
+   "ttfb_s": 0.5,
+   "run_s": 1.5
+  }
+ ],
+ "steps": [
+  {
+   "do": "say",
+   "segments": [{"text": "Please summarise the harbour survey for me.", "gap_s": 0.0}],
+   "over": true,
+   "tag": "owner",
+   "content": true,
+   "anchor": {"on": "start", "dt_s": 0.5}
+  },
+  {
+   "do": "say",
+   "segments": [
+    {"text": "Wait, before you go on, there is something else.", "gap_s": 0.0},
+    {"text": "Please book the railing repair for Tuesday.", "gap_s": 0.8}
+   ],
+   "over": true,
+   "tag": "talkover",
+   "content": true,
+   "anchor": {"on": "reply_onset", "reply": 0, "dt_s": 3.0},
+   "report_after_s": 1.0,
+   "report": {"text": "The lamp work at the lighthouse is done.", "from": "Lighthouse crew"}
+  },
+  {"do": "wait_reply", "reply": 1, "s": 90},
+  {"do": "wait_reply", "reply": 2, "s": 60}
+ ],
+ "expect": {
+  "turns_to_brain": 2,
+  "talkover": true,
+  "reply_paused": true,
+  "reply_plays_out": false
+ }
+}

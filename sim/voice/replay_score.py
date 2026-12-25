@@ -74,12 +74,14 @@ def tts_assign(case, tts):
     """reply k → the index of the first TTS request that carries its opening (None: the voice never got it). Replies take the requests
     in order: a request is claimed once, so "Understood." at the start of two replies is told apart"""
     out, floor = [], 0
+    free = bool(case.get("any_order"))  # a report's reply lands on its own time: no order between the replies, each request claimed once
+    claimed = set()
     for rep in case.get("replies") or []:
         key = norm_words(re.sub(r"^\s*\[[a-z]+\]\s*", "", rep["text"]))
         hit = None
         for n in range(floor, len(tts)):
             tw = norm_words(tts[n].get("text", ""))
-            if not tw or not key:
+            if n in claimed or not tw or not key:
                 continue
             head = key[:len(tw)] if len(tw) < 6 else key[:6]
             if (len(tw) < 6 and tw == head) or overlap(" ".join(key[:6]), " ".join(tw[:12])) >= 0.7:
@@ -89,12 +91,13 @@ def tts_assign(case, tts):
             kw = set(key)
             for n in range(floor, len(tts)):
                 tw = norm_words(tts[n].get("text", ""))
-                if len(tw) >= 4 and sum(w in kw for w in tw) / len(tw) >= 0.9:
+                if n not in claimed and len(tw) >= 4 and sum(w in kw for w in tw) / len(tw) >= 0.9:
                     hit = n
                     break
         out.append(hit)
         if hit is not None:
-            floor = hit + 1
+            claimed.add(hit)
+            floor = 0 if free else hit + 1
     return out
 
 
@@ -240,14 +243,30 @@ def score(case, tr):
         t_req = tr["tts"][n]["t"]
         t_closed = max([t for t in closed_at if t <= t_req] or [0])
         t_free = 0  # one reply at a time, oldest first: waiting behind the earlier reply's sound is the queue, not a hold
-        if k > 0 and tts_idx[k - 1] is not None:
-            on = reply_onset(case, tr, k - 1)
-            if on is not None:
-                t_free = playing_until(tr["spans"], on)
+        before = [k - 1] if k > 0 else []
+        if case.get("any_order"):  # "earlier" is by what the voice was asked first, not by the case's list
+            before = [j for j, x in enumerate(tts_idx) if j != k and x is not None and tr["tts"][x]["t"] < t_req]
+        for j in before:
+            if tts_idx[j] is not None:
+                on = reply_onset(case, tr, j)
+                if on is not None:
+                    t_free = max(t_free, playing_until(tr["spans"], on))
         w = (t_req - max(done, t_closed, t_free)) / 1000
         waits.append(round(w, 1))
         held += w > HELD_S
     out["held"], out["unspoken"], out["reply_waits_s"] = held, unspoken, waits
+    # per reply: never sent to the voice at all (a reply the brain never finished is not "unspoken": it is missing), and the share of
+    # its sentences the voice was asked to say (a talked-over reply may rightly stop short; a reply nobody talked over may not)
+    asked = [" ".join(norm_words(x.get("text", ""))) for x in tr["tts"]]
+    per, share, missing = [], [], 0
+    for k, rep in enumerate(replies):
+        keys = [" ".join(norm_words(s)[:4]) for s in sents(re.sub(r"^\s*\[[a-z]+\]\s*", "", rep["text"]))]
+        keys = [x for x in keys if x]
+        done = tr["done"][k] if k < len(tr["done"]) else None
+        missing += done is None
+        per.append(None if done is None else int(tts_idx[k] is None))
+        share.append(round(sum(any(x in t for t in asked) for x in keys) / len(keys), 2) if keys else None)
+    out["unspoken_by_reply"], out["said_share"], out["replies_missing"] = per, share, missing
     # a turn left open
     last_agent = [m for t, m in tr["agent"] if "turn_state →" in m]
     agent_open = bool(last_agent) and "→ open" in last_agent[-1]
@@ -310,7 +329,7 @@ def aggregate(scores):
 def table(agg, cases, modes=("classic", "new")):
     """markdown: one row per case, classic | new for each score"""
     cols = [("over→sound ms", "over_to_sound_ms"), ("talk-over→duck ms", "talkover_to_duck_ms"), ("talk-over→silence ms", "talkover_to_silence_ms"), ("WER", "wer"), ("held", "held"),
-            ("open at end", "open_at_end"), ("junk paused", "junk_paused"), ("lost / repeated", None), ("turns sent", "turns_sent"), ("cmds", "commands"), ("runs", "n")]
+            ("unspoken", "unspoken"), ("open at end", "open_at_end"), ("junk paused", "junk_paused"), ("lost / repeated", None), ("turns sent", "turns_sent"), ("cmds", "commands"), ("runs", "n")]
     lines = ["| case | " + " | ".join(f"{c[0]} ({modes[0]} / {modes[1]})" if len(modes) > 1 else c[0] for c in cols) + " |",
              "|---|" + "---|" * len(cols)]
 

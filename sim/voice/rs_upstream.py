@@ -67,9 +67,23 @@ def replay_pop():
             return None
         item = q.pop(0)
         tmp = REPLAY_Q + ".tmp"
-        json.dump({"q": q}, open(tmp, "w"))
+        json.dump(dict(json.load(open(REPLAY_Q)), q=q), open(tmp, "w"))
         os.replace(tmp, REPLAY_Q)
         return item
+
+
+def replay_report():
+    """the case's report reply (not in the queue: a report's turn is no voice turn and must not take the owner's next reply)"""
+    if not REPLAY_Q:
+        return None
+    with _replay_lock:
+        try:
+            return json.load(open(REPLAY_Q)).get("report")
+        except (OSError, ValueError):
+            return None
+
+
+REPORT_MARK = "[rig-report]"
 
 
 def words_of(turn):
@@ -109,6 +123,15 @@ def plan(body):
         lat = float(os.environ.get("MOCK_SWITCH_LATENCY_S", "0") or 0)
         return {"kind": "text", "text": line, "chunk": 64, "nap": lat}
     users = [i for i, m in enumerate(msgs) if m["role"] == "user"]
+    last = text_of(msgs[users[-1]]["content"]) if users else ""
+    if REPORT_MARK in last and "[voice turn]" not in last:
+        item = replay_report()
+        if item:
+            text = item["text"]
+            n = max(1, -(-len(text) // 6))
+            note({"kind": "report_turn", "root": ROOT, "chars": len(text)})
+            run, ttfb = float(item.get("run_s") or 2), float(item.get("ttfb_s") or 0.5)
+            return {"kind": "text", "text": text, "chunk": 6, "nap": ttfb, "slow": True, "pace": max(0.02, max(0.5, run - ttfb) / n)}
     if users and "[voice turn]" in text_of(msgs[users[-1]]["content"]):
         ui = users[-1]
         heard = words_of(msgs[ui]["content"])

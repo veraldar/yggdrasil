@@ -197,3 +197,44 @@ def test_assign_fallback_for_a_reply_whose_opening_was_said_in_an_earlier_unit()
     case = {"replies": [{"text": "Alpha one two three four five. Bravo six seven eight."}, {"text": "Understood the plan completely and fully. Carry on with the plan today."}]}
     tts = [{"t": 1, "text": "Alpha one two three four five."}, {"t": 5, "text": "the plan completely and fully."}]
     assert rs.tts_assign(case, tts) == [0, 1]
+
+
+def _three(tts_order, done=(1, 1, 1)):
+    """an invented trace of the report case: which replies the voice was asked to say, in which order"""
+    case = json.load(open(os.path.join(HERE, "scenarios", "report", "s01-report-lands.json")))
+    tts, spans, t = [], [], T0
+    for k in tts_order:
+        t += 6000
+        tts.append({"t": t, "text": case["replies"][k]["text"]})
+        spans.append({"a": t + 500, "b": t + 4500})
+    tr = {"t_end": t + 9000, "steps": [], "spans": spans, "tts": tts, "badge": [], "agent": [], "brain": [],
+          "done": [T0 + 100 if d else None for d in done], "waits": [], "env": None}
+    return case, tr, rs.score(case, tr)
+
+
+def test_report_case_order_does_not_matter():
+    for order in ([0, 1, 2], [0, 2, 1]):  # the report's reply before or after the answer: both are all said
+        _, _, sc = _three(order)
+        assert sc["unspoken"] == 0 and sc["unspoken_by_reply"] == [0, 0, 0] and sc["said_share"] == [1.0, 1.0, 1.0], (order, sc)
+
+
+def test_report_case_counts_each_lost_reply():
+    for lost in (0, 1, 2):
+        _, _, sc = _three([k for k in (0, 2, 1) if k != lost])
+        assert sc["unspoken"] == 1 and sc["unspoken_by_reply"] == [int(k == lost) for k in range(3)], (lost, sc)
+        assert sc["said_share"][lost] == 0.0
+    _, _, sc = _three([0, 1], done=(1, 1, 0))  # the brain never finished the report's reply: missing, not "unspoken"
+    assert sc["unspoken"] == 0 and sc["replies_missing"] == 1 and sc["unspoken_by_reply"][2] is None
+
+
+def test_report_reply_is_not_in_the_voice_queue(tmp_path, monkeypatch):
+    import importlib
+    q = tmp_path / "q.json"
+    q.write_text(json.dumps({"q": [{"text": "first"}, {"text": "second"}], "report": {"text": "news"}}))
+    monkeypatch.setenv("MOCK_REPLAY_Q", str(q))
+    up = importlib.import_module("rs_upstream")
+    monkeypatch.setattr(up, "REPLAY_Q", str(q))
+    monkeypatch.setattr(up, "note", lambda rec: None)
+    r = up.plan({"messages": [{"role": "user", "content": "SESSION Lighthouse crew: [rig-report] The lamp work is done."}]})
+    assert r["text"] == "news"
+    assert up.replay_pop()["text"] == "first" and up.replay_report()["text"] == "news"  # a pop keeps the report

@@ -637,7 +637,10 @@ class RRun(DRun):
         else:
             self.new_session(f"replay {case['id']} {mode}")
         self.set_mode(mode)
-        json.dump({"q": [{"text": r["text"], "ttfb_s": r["ttfb_s"], "run_s": r["run_s"]} for r in case["replies"]]}, open(self.replay_q, "w"))
+        lean = lambda r: {"text": r["text"], "ttfb_s": r["ttfb_s"], "run_s": r["run_s"]}
+        rq = {"q": [lean(r) for r in case["replies"] if not r.get("report")]}
+        rq.update({"report": lean(r) for r in case["replies"] if r.get("report")})
+        json.dump(rq, open(self.replay_q, "w"))
         for bus in ("reply", "mic"):
             self.phone.call("pull", tab=self.tab, bus=bus, path=os.path.join(self.audio, "discard.wav"))
         t_case = now_ms()
@@ -682,7 +685,14 @@ class RRun(DRun):
                 rec = {"i": i, "do": st["do"], "tag": st.get("tag"), "content": bool(st.get("content")), "over": bool(st.get("over")), "t0": now_ms()}
                 if st["do"] == "say":
                     rec["segments"] = st["segments"]
-                    r = self.phone.call("say", tab=self.tab, wav=self.say_wav(st), timeout=240)
+                    wav = self.say_wav(st)
+                    th = None
+                    if st.get("report_after_s") is not None:  # a report from another session lands WHILE he says this
+                        th = threading.Timer(st["report_after_s"], lambda: self._land_report(st["report"], rec, fault))
+                        th.start()
+                    r = self.phone.call("say", tab=self.tab, wav=wav, timeout=240)
+                    if th:
+                        th.join()
                     rec["t0"], rec["t1"] = r["t0"], r["t1"]
                     rec["closes"] = bool(st.get("over")) or (len(st["segments"]) == 1 and st["segments"][0]["text"].strip(" .!").lower() == "over")
                 elif st["do"] == "cut":
@@ -742,6 +752,15 @@ class RRun(DRun):
         # measures the box, not the rules: flagged, kept out of the medians (replies are cut at --max-reply-chars to keep this rare)
         sc["tts_giveups"] = sum(1 for d in sn["diag"] if "no first audio" in d["msg"])
         sc["rig_invalid"] = int(sc["tts_giveups"] > 0)
+        for x in steps:  # did the case happen as written: the report's reply finished while he was still talking over the first one
+            if x.get("report_t"):
+                k = next((i for i, rep in enumerate(case["replies"]) if rep.get("report")), None)
+                at = done[k] if k is not None else None
+                sc["report_done_ms_after_talk_start"] = None if at is None else int(at - x["t0"])
+                sc["report_landed_in_talk"] = int(at is not None and x["t0"] <= at <= x["t1"] + 1000)
+                if at is None:
+                    sc["rig_invalid"] = 1
+                    fault["report-never-answered"] = True
         if fault:
             sc["rig_notes"] = fault
         out = {"case": case["id"], "mode": mode, "t": t_case, "score": sc,
@@ -759,6 +778,15 @@ class RRun(DRun):
             except OSError:
                 pass
         return out
+
+    def _land_report(self, rep, rec, fault):
+        """a report as the tree sends it: a message into the session with a sender (never marked test: test turns are never said)"""
+        rec["report_t"] = now_ms()
+        try:
+            self.hb.req("POST", f"/session/{self.sid}/message", {"parts": [{"type": "text", "text": "[rig-report] " + rep["text"]}],
+                        "meta": {"from": {"session": "ses_rigreport000001", "title": rep.get("from") or "Harbour crew"}}}, timeout=60)
+        except Exception as e:  # noqa: BLE001
+            fault["report-failed"] = str(e)[:120]
 
     def _drop_line(self, fault):
         try:
@@ -1141,9 +1169,10 @@ def run_reactive_play(self, scn, mode, llm, nocues=False, clip=False):
 RRun.play_reactive = run_reactive_play
 
 
-def load_cases(d, only=None):
+def load_cases(dirs, only=None):
+    """one directory, or several joined by commas (the owner's cases outside git, a synthetic one in it)"""
     cs = []
-    for f in sorted(os.listdir(d)):
+    for d, f in ((d, f) for d in dirs.split(",") for f in sorted(os.listdir(d))):
         if f.endswith(".json"):
             c = json.load(open(os.path.join(d, f)))
             if c.get("schema") == "duplex-replay/1" and (not only or any(c["id"].startswith(o) for o in only)):
@@ -1264,6 +1293,20 @@ def replay_summary(results, cases, modes, a, rig_err):
           "Timings and WER are medians over the runs; the counts are sums over the runs.", "", RS.table(agg, cases, tuple(modes)), ""]
     if diffs:
         md += ["## scores that differ " + " vs ".join(modes), ""] + [f"- {d['case']} · {d['score']}: {modes[0]} {fmtv(d[modes[0]])} → {modes[1]} {fmtv(d[modes[1]])}" for d in diffs] + [""]
+    per = []
+    for c in cases:
+        if not c.get("any_order"):
+            continue
+        for m in modes:
+            sc = by.get((c["id"], m)) or []
+            if not sc:
+                continue
+            names = [r.get("name") or f"reply {i + 1}" for i, r in enumerate(c["replies"])]
+            cells = [f"{n} unspoken {sum((s['unspoken_by_reply'][i] or 0) for s in sc)}/{len(sc)} (sentences asked of the voice: {RS.median([s['said_share'][i] for s in sc])})"
+                     for i, n in enumerate(names)]
+            per.append(f"- {c['id']} · {m}: " + " · ".join(cells) + f" · report landed while he talked {sum(s.get('report_landed_in_talk') or 0 for s in sc)}/{len(sc)}")
+    if per:
+        md += ["## unspoken, reply by reply", ""] + per + [""]
     if invalid:
         md += ["## plays left out of the medians (the box's voice gave up: no first audio in 20 s)", ""] + [f"- run {k} {c} {m}" for c, m, k in invalid] + [""]
     errs = [r for r in results if r.get("error")]
