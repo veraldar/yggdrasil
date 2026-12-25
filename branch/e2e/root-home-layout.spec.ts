@@ -602,3 +602,53 @@ test('d) a computer on an older brain: one plain line instead of an error; what 
     });
   }
 });
+
+// owner 12-25 21:03: the name sat centred and bold on the session list, beside the roots key on MAIN.
+// Last, and each page loaded once for both widths: the rig's one phone has the app's own request limit (429 "rate limited").
+test('e) the name stands in the same place, in the same type, on a session list and on MAIN (360 and 412 px)', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const heads = async (label: string, link: string) => {
+    const name = page.getByTestId(link);
+    await expect(name).toHaveText(/^(home|lab)$/, { timeout: 20_000 }); // drawn in caps by CSS
+    const out = [];
+    for (const width of [360, 412]) {
+      await page.setViewportSize({ width, height: 780 });
+      await page.waitForTimeout(500);
+      await shot(page, `e-${label}-${width}`);
+      out.push(
+        await name.evaluate((a) => {
+          const n = (v: number) => Math.round(v * 10) / 10;
+          const box = (e: { getBoundingClientRect(): DOMRect }) => {
+            const r = e.getBoundingClientRect();
+            return { x: n(r.x), y: n(r.y), w: n(r.width), h: n(r.height) };
+          };
+          const words = document.createTreeWalker(a, NodeFilter.SHOW_TEXT).nextNode() as Text;
+          const line = document.createRange();
+          line.selectNodeContents(words);
+          const cs = getComputedStyle(words.parentElement!);
+          return {
+            text: words.data,
+            page: innerWidth,
+            head: box(document.querySelector('header.oz-head')!),
+            roots: box(document.querySelector('[data-testid="roots-key"]')!),
+            name: box(line),
+            link: box(a), // the tap area: the name, not the empty space after it
+            type: [cs.fontFamily, cs.fontSize, cs.fontWeight, cs.letterSpacing, cs.textTransform, cs.color],
+          };
+        })
+      );
+    }
+    return out;
+  };
+  await page.goto('/session/main');
+  const main = await heads('main', 'session-name-link');
+  await page.goto('/home');
+  expect(await heads('list', 'home-title'), "home's list, MAIN's header").toEqual(main);
+  await page.goto('/roots/lab?open=main'); // what a tap on its tile opens
+  await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
+  const labMain = await heads('lab-main', 'session-name-link');
+  await page.goto('/roots/lab');
+  expect(await heads('lab-list', 'home-title'), "a computer's list, its MAIN's header").toEqual(labMain);
+});
