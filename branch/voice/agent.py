@@ -2005,9 +2005,6 @@ async def entrypoint(ctx: JobContext) -> None:
     ctx.room.local_participant.register_rpc_method("ptt_begin", _ptt_begin_rpc)
     ctx.room.local_participant.register_rpc_method("ptt_abort", _ptt_abort_rpc)
     ctx.room.local_participant.register_rpc_method("commit_turn", _commit_turn_rpc)
-    # it can answer the phone now: it says so (the app sends its calls to the job that serves;
-    # a job dispatched later leaves at once)
-    await _mark(**{SERVING_ATTR: True, WAITING_ATTR: False})
 
     # ---- keyword turn-taking (radio protocol) ----
     # Speech buffers as ONE turn no matter how long the user thinks; "over"
@@ -2495,6 +2492,11 @@ async def entrypoint(ctx: JobContext) -> None:
                 await _confirm_commit(phrase, words, runs0)
 
         asyncio.ensure_future(_commit())
+
+    # it can answer the phone now AND hears him: it says so (the app sends its calls to the job that serves; a job
+    # dispatched later leaves at once). Never above the session handlers: livekit may take a second to confirm this, and
+    # words recognised meanwhile found no listener (12-25: the first words of a room, lost)
+    await _mark(**{SERVING_ATTR: True, WAITING_ATTR: False})
 
     # explicit dispatch lands the agent in the room BEFORE the phone connects,
     # and speech into an unlinked room is lost audio — wait for the human
