@@ -15,8 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..'); // branch/
 const MARKER = '/* § skins (ygg-skin/1 §5)';
-// sha256 of brand.css up to the marker (= the file at d816ce74, before skins, plus the six model-tag lines of tree-next dd45b1cc
-// and the seven lines of the hands-free mute key, 0680046d: .oz-k.mute, .oz-pill.strip.muted, .oz-bars.flat, .oz-micoff — the app's own dock, skin or not)
+// sha256 of brand.css up to the marker (= the file at d816ce74, before skins, plus the six model-tag lines of tree-next dd45b1cc and the hands-free mute key's of 0680046d)
 const BASE_SHA = '3eb17b0bec2eaebc17eb8a8d7e1317992127621ec335628214c0ee6829323d87';
 
 /** a selector is scoped when it can only match under a skin / UI-set root or inside a tile's own body */

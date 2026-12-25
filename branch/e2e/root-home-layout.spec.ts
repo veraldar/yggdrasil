@@ -295,6 +295,8 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   }).toPass({ timeout: 20_000 });
   await shot(page, 'a4-sheet-from-home');
   await page.locator('[data-testid="root-row"][data-root="lab"]').tap();
+  await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 }); // a root opens on its MAIN
+  await page.getByTestId('sessions-key-header').tap();
   await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
   await expect(page.getByTestId('root-sess').filter({ hasText: 'lab notes' })).toBeVisible({
     timeout: 20_000,
@@ -344,6 +346,8 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   await shot(page, 'a7-sheet-from-lab');
   if (OLD) {
     await page.locator('[data-testid="root-row"][data-root="old"]').tap();
+    await page.waitForURL(/\/session\/main-old\?id=/, { timeout: 20_000 });
+    await page.getByTestId('sessions-key-header').tap();
     await page.waitForURL(/\/roots\/old$/, { timeout: 20_000 });
     await expect(page.getByTestId('home-title')).toHaveText('old');
     await expect(page.getByTestId('root-sess').filter({ hasText: 'old box chores' })).toBeVisible({
@@ -353,6 +357,8 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
     await page.getByTestId('roots-key').tap();
   }
   await page.locator('[data-testid="root-row"][data-root="home"]').tap();
+  await page.waitForURL(/\/session\/main/, { timeout: 20_000 });
+  await page.getByTestId('sessions-key-header').tap();
   await page.waitForURL((u) => u.pathname === '/home', { timeout: 20_000 });
   await expect(page.getByTestId('home-title')).toHaveText(/^(BIFROST|home)$/);
   await expect(page.getByTestId('roots-sheet')).toHaveCount(0);

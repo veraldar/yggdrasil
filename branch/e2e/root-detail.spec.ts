@@ -1,7 +1,7 @@
 import { join } from 'path';
 import { type Page, expect, test } from '@playwright/test';
 import { homePathOf } from '../lib/home-path-of';
-import { gotoHome, homePath } from './home';
+import { gotoHome } from './home';
 
 /**
  * A computer's own page E2E on a sim twin (sim/acceptance/twin-up.sh, :8250, tailnet mode)
@@ -74,7 +74,7 @@ test("a computer's page on sim twin at 360px: page, artifacts, settings, per-roo
 
     await homeRow.click();
     await expect(page.getByTestId('roots-sheet')).toHaveCount(0);
-    expect(new URL(page.url()).pathname).toBe(await homePath(page.request));
+    expect(new URL(page.url()).pathname, 'a root opens on its MAIN').toBe('/session/main');
 
     await page.goto(`/roots/${encodeURIComponent(home)}`);
     await expect(page.getByTestId('home-title')).toHaveText(home);
@@ -471,8 +471,10 @@ test.describe('same design as the home screen at 360px', () => {
     await expect(row).toHaveAttribute('data-theme', 'utopia');
     await shot(page, '7-home-utopia');
 
-    // its page: the app's world, the home screen's parts
+    // a tap opens its MAIN (owner 12-25); its page: the app's world, the home screen's parts
     await row.click();
+    await page.waitForURL(/\/session\/main-debian-box\?id=p1$/, { timeout: 15_000 });
+    await page.goto('/roots/debian-box');
     await page.waitForURL(/\/roots\/debian-box$/, { timeout: 15_000 });
     await expect(page.getByTestId('root-view')).toHaveAttribute('data-reachable', 'on');
     await expect(page.getByTestId('root-sess')).toHaveCount(1);

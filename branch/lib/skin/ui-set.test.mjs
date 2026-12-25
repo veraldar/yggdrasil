@@ -1,5 +1,6 @@
 // the UI set a pack names (addendum 14, ruling P) and the one walk (ruling Q)
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
@@ -15,7 +16,6 @@ registerHooks({
   },
 });
 const { parseManifest, uiSetOf } = await import('./pack.ts');
-const { walkOn } = await import('./choice.ts');
 
 const base = { id: 'duo', name: 'Duo', kind: 'drawn', slots: ['presence'] };
 const sha = 'a'.repeat(64);
@@ -35,26 +35,11 @@ test('flow is retired: still accepted (1.x packs), and it changes nothing about 
   assert.ok(m);
 });
 
-test('the walk: on only when skins are on for the device AND a skin is chosen somewhere in the tree', () => {
-  const none = { home: { name: 'a' }, roots: [{ id: 'b' }] };
-  const lab = { home: { name: 'a' }, roots: [{ id: 'b', skin: { id: 'blob', sha256: sha } }] };
-  const home = { home: { name: 'a', skin: { id: 'vanta', sha256: sha } }, roots: [] };
-  assert.equal(
-    walkOn(none, false),
-    false,
-    "no skin anywhere: today's app, a root tap opens the list"
-  );
-  assert.equal(
-    walkOn(lab, false),
-    true,
-    "a skin on another root: every root walks, yggdrasil's too"
-  );
-  assert.equal(walkOn(home, false), true);
-  assert.equal(walkOn(lab, true), false, "turned off on this device: today's app");
-  assert.equal(walkOn(null, false), false);
-  assert.equal(
-    walkOn({ home: { name: 'a', skin: { id: 'yggdrasil', sha256: sha } }, roots: [] }, false),
-    false,
-    'the built-in is no choice'
-  );
+test('the walk: a tap on a root opens its MAIN whatever is worn (owner 12-25: "roots now goes to sessions list, should go to main session")', () => {
+  const sheet = readFileSync(new URL('../../components/roots-sheet.tsx', import.meta.url), 'utf8');
+  const i = sheet.indexOf('clearListFromMain();');
+  const tap = sheet.slice(i, sheet.indexOf('}}', i));
+  assert.match(tap, /if \(r\.home\) router\.push\('\/session\/main'\);/);
+  assert.match(tap, /else router\.push\(`\$\{rootHref\(r\.id, rows\)\}\?open=main`\);/);
+  assert.equal((tap.match(/router\.push/g) || []).length, 2, 'no third way: nothing chosen or skins off on the device changes it');
 });

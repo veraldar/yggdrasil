@@ -1331,7 +1331,10 @@ async function groupJ(b) {
     await c.close();
   };
   try {
-    // yggdrasil (plain) on home; the lab root wears a soft skin, so skins are in use and the walk is on for every root
+    // nothing chosen on any root (what every new install is): the same walk (owner 12-25: a tile opened the list)
+    await walkArm('no skin anywhere · home', { home: null, lab: null, set: 'plain', root: 'home' });
+    await walkArm('no skin anywhere · lab', { home: null, lab: null, set: 'plain', root: 'lab' });
+    // yggdrasil (plain) on home; the lab root wears a soft skin
     await walkArm('plain · yggdrasil', { home: null, lab: 'softface', set: 'plain', root: 'home' });
     // soft (Mochi): the page, the tile (face, 72 px, two per row), the back pill with MAIN's face
     await walkArm('soft · Mochi', { home: 'softface', lab: null, set: 'soft', face: true });
@@ -1377,7 +1380,7 @@ async function groupJ(b) {
       check('j', '[fallback · edge] no stage, still the edge page in her colours, the sessions key stays', late.ui === 'edge' && late.bg === '#0a0a10' && late.stage === 0 && late.key, JSON.stringify(late));
       await c.close();
     }
-    // flag off (the device key) with skins chosen: today's app — white root list, no set, a root tap opens its LIST
+    // flag off (the device key) with skins chosen: the app without skins — white root list, no set; the walk is the same (owner 12-25)
     {
       await setSkin('softface', 'plain');
       await setLab('edgebar');
@@ -1392,7 +1395,11 @@ async function groupJ(b) {
       const attrs = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), white: document.querySelectorAll('.oz-white').length, frames: document.querySelectorAll('iframe').length }));
       check('j', '[flag off] the root list is today\'s: white page, no set, no tile skin, no frame', attrs.ui === null && attrs.white === 1 && attrs.frames === 0 && t.every((x) => x.ui === 'plain'), JSON.stringify({ attrs, t: t.map((x) => x.ui) }));
       await p.locator(`[data-testid="root-row"][data-root="${ROOT}"]`).click();
-      check('j', '[flag off] a root tap opens its session list (today), not MAIN', await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
+      check('j', '[flag off] a root tap opens its MAIN all the same, not its list', await urlIs(p, /^\/session\/main\/?$/), pathOf(p));
+      await p.waitForSelector('textarea', { timeout: 30000 });
+      await dismissAll(p);
+      await p.getByTestId('sessions-key-header').click();
+      check('j', "[flag off] …and `sessions` opens its list", await urlIs(p, new RegExp(`^/${ROOT}/?$`)), pathOf(p));
       await p.waitForSelector('.oz-r1 .t', { timeout: 30000 });
       const l = await p.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), back: !!document.querySelector('[data-testid="list-back"], [data-testid="back-key"]'), bar: !!document.querySelector('.oz-roots') }));
       // H7 (ruled): the header is app-wide; rev 2.8: no back key in it (flag off too)

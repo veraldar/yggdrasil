@@ -8,7 +8,8 @@ import { gotoHomeOnDevice } from './home';
  *   /            first contact → the tree door (S8); a device that walked it → /roots/
  *   /roots/      plain white, no root's theme; each row in its own root's palette (computed colours)
  *   /<home>      the home screen (the rig's home root is "home"); /roots/<name> unchanged
- *   back         /roots/<name> → back → /roots/ ; /<home> → back → /roots/
+ *   a tile       opens that root's MAIN (owner 12-25); one without a MAIN opens its list
+ *   back         /roots/<name> → back → /roots/ ; /<home> → back → MAIN → back → /roots/
  *   manifest     its start URL lands on the roots list
  * The tree is mocked at /api/roots: the app's world is utopia; debian-box picked terminus.
  */
@@ -101,7 +102,7 @@ test('gotoHomeOnDevice: a new tab (about:blank) on a walked device lands on the 
   await expect(tab.getByTestId('home-title')).toBeVisible({ timeout: 15_000 });
 });
 
-test('a walked device: / → /roots/ (white page, rows tinted per root), /<home>, back', async ({ page }) => {
+test('a walked device: / → /roots/ (white page, rows tinted per root), MAIN, back', async ({ page }) => {
   test.setTimeout(120_000);
   await setup(page, true);
   await test.step('/ goes to /roots/', async () => {
@@ -138,16 +139,20 @@ test('a walked device: / → /roots/ (white page, rows tinted per root), /<home>
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'utopia');
     await shot(page, 'roots');
   });
-  await test.step('the home row → /home; back → /roots/', async () => {
+  await test.step('the home row → MAIN; its sessions key → /home; back, back → /roots/', async () => {
     await page.locator('[data-testid="root-row"][data-root="home"]').tap();
+    await page.waitForURL(/\/session\/main/, { timeout: 15_000 });
+    await page.getByTestId('sessions-key-header').tap();
     await page.waitForURL(/\/home$/, { timeout: 15_000 });
     await expect(page.getByTestId('home-title')).toBeVisible();
     await shot(page, 'home');
     await page.goBack();
+    await page.waitForURL(/\/session\/main/, { timeout: 15_000 });
+    await page.goBack();
     await page.waitForURL(/\/roots\/?$/, { timeout: 15_000 });
     await expect(page.getByTestId('root-row')).toHaveCount(4);
   });
-  await test.step('a root → /roots/debian-box (unchanged); back → /roots/', async () => {
+  await test.step('a root that has no MAIN → its list at once, /roots/debian-box; back → /roots/', async () => {
     await page.locator('[data-testid="root-row"][data-root="debian-box"]').tap();
     await page.waitForURL(/\/roots\/debian-box$/, { timeout: 15_000 });
     await expect(page.getByTestId('root-view')).toHaveAttribute('data-root', 'debian-box');

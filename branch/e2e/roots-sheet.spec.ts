@@ -172,8 +172,42 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
     await shot(page, 'sheet');
   });
 
-  await test.step("tap lab → /roots/lab: the home screen's header, lab's sessions, bottom MAIN bar", async () => {
+  await test.step('nothing chosen (no skin on any root): tap a root → ITS MAIN, never its list; back → the roots', async () => {
+    const tree = (await (await page.request.get('/api/roots')).json()) as {
+      home?: { skin?: unknown };
+      roots?: { skin?: unknown }[];
+    };
+    expect([tree.home, ...(tree.roots ?? [])].some((r) => r?.skin), 'no skin is worn').toBe(false);
+    await page.getByTestId('root-row').nth(0).tap();
+    await page.waitForURL((u) => u.pathname.startsWith('/session/') || !u.pathname.startsWith('/roots'));
+    expect(new URL(page.url()).pathname, "home's tile").toBe('/session/main');
+    await expect(page.locator('textarea')).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId('sessions-key-header').tap();
+    await page.waitForURL((u) => u.pathname === '/home', { timeout: 20_000 });
+    await page.goBack();
+    await page.waitForURL(/\/session\/main/, { timeout: 20_000 });
+    await page.goBack();
+    await page.waitForURL(/\/roots\/?$/, { timeout: 20_000 });
     await page.getByTestId('root-row').nth(1).tap();
+    await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
+    await expect(page.locator('textarea')).toBeVisible({ timeout: 20_000 });
+    await shot(page, 'lab-main');
+    await page.goBack();
+    await page.waitForURL(/\/roots\/?$/, { timeout: 20_000 }); // one entry: its list was never in between
+  });
+
+  await test.step("lab's MAIN → sessions → /roots/lab: the home screen's header, lab's sessions, bottom MAIN bar", async () => {
+    await page.getByTestId('root-row').nth(1).tap();
+    await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
+    await page.getByTestId('sessions-key-header').tap();
+    await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
+    // tapped at once, before the tree has answered: the list's MAIN bar still goes BACK to MAIN (no new entry)
+    const entries = await page.evaluate(() => history.length);
+    await expect(page.getByTestId('root-main').getByRole('button')).toBeEnabled({ timeout: 15_000 });
+    await page.getByTestId('root-main').tap();
+    await page.waitForURL(/\/session\/main-lab\?id=/, { timeout: 20_000 });
+    expect(await page.evaluate(() => history.length), 'back, not a push').toBe(entries);
+    await page.getByTestId('sessions-key-header').tap();
     await page.waitForURL(/\/roots\/lab$/, { timeout: 20_000 });
     const view = page.getByTestId('root-view');
     await expect(view).toHaveAttribute('data-root', 'lab');
@@ -258,12 +292,11 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
     await openSheet(page);
     const lab = page.locator('[data-testid="root-row"][data-root="lab"]');
     await expect(lab).toBeVisible();
-    // a hold on home asks nothing: on release it opens home's page — the home screen itself
-    // (11-24: the home root's row leads to /, the way back from any computer's page)
+    // a hold on home asks nothing: on release it opens home's MAIN, as a tap does
     await hold(page, page.locator('[data-testid="root-row"][data-root="home"]'));
     await expect(page.getByTestId('roots-sheet')).toHaveCount(0, { timeout: 15_000 });
     await expect(page.getByTestId('root-confirm')).toHaveCount(0);
-    expect(new URL(page.url()).pathname).toBe('/home');
+    expect(new URL(page.url()).pathname).toBe('/session/main');
     await openSheet(page);
     await hold(page, lab);
     const ask = page.getByTestId('root-confirm');

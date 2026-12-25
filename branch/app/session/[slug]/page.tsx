@@ -84,7 +84,7 @@ import '@/lib/labmic';
 import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/lib/notify';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
-import { useSkinScope, useWalk, useWornSkin } from '@/components/skin/skin-provider';
+import { useSkinScope, useWornSkin } from '@/components/skin/skin-provider';
 import {
   DOCK_H,
   SkinFeed,
@@ -174,7 +174,7 @@ import { type NamedRoot, rootHref, rowsOfTree } from '@/lib/root-names';
 import { proxySlug } from '@/lib/root-switch';
 import { ColdSeed } from '@/components/cold-seed';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
-import { clearListFromMain } from '@/lib/skin/nav';
+import { clearListFromMain, wasOpenedAsMain } from '@/lib/skin/nav';
 import {
   type WorldId,
   cacheSessionRoot,
@@ -457,14 +457,15 @@ export default function SessionView({
   const [rootRows, setRootRows] = useState<NamedRoot[]>([]);
   const skinMain = onMain || remoteMain;
   // the list that comes next from here is entered by the `sessions` key (lib/skin/nav.ts); until then nothing stands before it
+  const [openedMain, setOpenedMain] = useState(false); // opened as a root's MAIN: known before the tree says so
+  useEffect(() => setOpenedMain(wasOpenedAsMain(routeSlug)), [routeSlug]);
+  const isMainPage = skinMain || openedMain;
   useEffect(() => {
-    if (skinMain) clearListFromMain();
-  }, [skinMain]);
+    if (isMainPage) clearListFromMain();
+  }, [isMainPage]);
   // skins: the skin this page's root wears (lib/skin/choice.ts; none = nothing below mounts), and the skin's
   // words for the strings it may re-word (lib/skin/words-keys.json)
   const worn = useWornSkin();
-  // the one walk (addendum 14, Q): MAIN carries the `sessions` key whatever the root wears — yggdrasil's included
-  const walk = useWalk();
   const dockReady = useSlotReady('dock');
   const dockOn = !!worn && skinMain && dockReady;
   const mainReady = useSlotReady('main');
@@ -4747,7 +4748,7 @@ export default function SessionView({
         );
       case 'sessions':
         return hk.sessions ? (
-          <SessionsKey key={id} needs={asksN} where="header" href={listHref} fromMain={skinMain} />
+          <SessionsKey key={id} needs={asksN} where="header" href={listHref} fromMain={isMainPage} />
         ) : null;
     }
   };
@@ -4858,7 +4859,7 @@ export default function SessionView({
               a session on another root carries that root's (its files, served from there). Always in
               the header row, never behind the list button (owner 12-03: "the button to access
               artifacts on MAIN is gone from the header") */}
-          {walk && skinMain && (
+          {skinMain && (
             <SessionsKey needs={skinSnap?.counts.needs ?? 0} where="header" href={listHref} />
           )}
           {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
