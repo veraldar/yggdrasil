@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 registerHooks({
   resolve(spec, ctx, next) {
+    if (spec.startsWith('@/lib/')) return next(new URL(`../${spec.slice(6)}.ts`, import.meta.url).href, ctx);
     if (/^\.\.?\//.test(spec) && !/\.[a-z]+$/.test(spec)) {
       try {
         return next(spec + '.ts', ctx);
