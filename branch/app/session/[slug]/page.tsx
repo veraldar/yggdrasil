@@ -14,6 +14,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { Room, RoomEvent, Track, createAudioAnalyser } from 'livekit-client';
 import { displaced } from '@/lib/voice-duplicate';
 import { offlineAge, offlineAgo } from '@/lib/peer-error';
+import { type PollAsk, pollGate } from '@/lib/poll-gate';
 import Link from 'next/link';
 import { ModelTag } from '@/components/model-tag';
 import { VoiceOffNote } from '@/components/voice-off-note';
@@ -755,7 +756,12 @@ export default function SessionView({
   // the previous poll's newest message (lastKey): "something arrived" is told by key — the
   // poll window is capped at `limit`, its length never grows on a long session (arrivedAtTail)
   const pollTailRef = useRef('');
-  const pollInFlightRef = useRef(false);
+  // one messages fetch at a time; an ask that matters and finds one out gets one more after it
+  const pollGateRef = useRef<ReturnType<typeof pollGate> | null>(null);
+  pollGateRef.current ??= pollGate({
+    hidden: () => document.hidden,
+    current: () => (unmountedRef.current ? '' : slugNowRef.current),
+  });
   // identity pin (herdr §1.4): the session id this view opened. Every call
   // carries it, so a session wearing the same slug — a duplicate name, or
   // the replacement of a deleted one — never answers in its place
@@ -1219,12 +1225,8 @@ export default function SessionView({
     });
   }, [searchParams]);
 
-  const loadMsgs = useCallback(
+  const fetchMsgs = useCallback(
     async (lim?: number) => {
-      // backgrounded mobile tabs freeze in-flight polls for minutes and then
-      // fail in a burst on resume — never poll while hidden, never overlap
-      if (!slug || pollInFlightRef.current || document.hidden) return;
-      pollInFlightRef.current = true;
       try {
         const want = lim ?? limit;
         const r = await fetch(`/api/session/${slug}/messages?limit=${want}`, {
@@ -1398,16 +1400,21 @@ export default function SessionView({
         }
       } catch {
         /* transient */
-      } finally {
-        pollInFlightRef.current = false;
       }
     },
     [slug, limit]
   );
+  // `follow`: run ended, after a send, load more — never the timer tick (lib/poll-gate.ts).
+  // Backgrounded mobile tabs freeze in-flight polls for minutes and then fail in a
+  // burst on resume — the gate never polls while hidden, never overlaps
+  const loadMsgs = useCallback(
+    (ask?: PollAsk) => pollGateRef.current!.ask(slug, fetchMsgs, ask),
+    [slug, fetchMsgs]
+  );
 
   useEffect(() => {
     loadMsgs();
-    const t = setInterval(loadMsgs, 2500);
+    const t = setInterval(() => void loadMsgs(), 2500);
     // visibility metric + catch-up: log hide/show with the busy state at the
     // moment of the transition (background freeze is the #1 suspect for
     // stale indicators), then two polls back-to-back — the busy-clear needs
@@ -1422,7 +1429,7 @@ export default function SessionView({
             ? ` busy=${busyRef.current ? 'yes' : 'no'}`
             : ` busy=${Math.round((Date.now() - busyStartRef.current) / 1000)}s`)
       );
-      if (document.hidden) return;
+      if (document.hidden) return pollGateRef.current!.drop();
       void loadMsgs().then(() => loadMsgs());
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -3146,7 +3153,7 @@ export default function SessionView({
           freeWaitSinceRef.current = 0;
           speakFloorRef.current = openPlayedRef.current;
         }
-        void loadMsgsRef.current(); // pull the completed reply instantly
+        void loadMsgsRef.current({ follow: true }); // pull the completed reply instantly
         runIdleRef.current = true;
         setIdleTick((t) => t + 1);
         // stuck-cycle escape: idle arrived but nothing may speak (reply never
@@ -3692,7 +3699,7 @@ export default function SessionView({
     const prevHeight = el?.scrollHeight || 0;
     const next = limit + 120;
     setLimit(next);
-    await loadMsgs(next);
+    await loadMsgs({ follow: true, limit: next });
     // keep the viewport anchored to the same content after prepending
     requestAnimationFrame(() => {
       const s = scrollRef.current;
@@ -3714,7 +3721,7 @@ export default function SessionView({
     } finally {
       setBusy(false);
       runStreakRef.current = 0;
-      await loadMsgs();
+      await loadMsgs({ follow: true });
     }
   }
 
@@ -4258,7 +4265,7 @@ export default function SessionView({
         for (const a of sent) if (a.preview) URL.revokeObjectURL(a.preview);
         if (!willQueue) addEcho(text, images, before, files); // queued sends come back via the poll
       }
-      await loadMsgs();
+      await loadMsgs({ follow: true });
     } catch {
       setErrorDetail({ text, refs: refs });
       setError('send failed');
