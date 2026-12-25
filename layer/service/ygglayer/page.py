@@ -242,7 +242,7 @@ class Page:
             by_computer = self.bars([(self.computers.get(c["id"], {}).get("name", c["id"]), c[key]) for c in t["computers"]])
             panes += f'<div class="per {key}"><p class="total"><b>{big(t[key])}</b> tokens {title}</p><h2>By root</h2>{by_root}<h2>By computer</h2>{by_computer}</div>'
         models = self.bars([(m["name"], m["week"]) for m in t.get("models", [])]) if t.get("models") else ""
-        missing = "".join(f"<li>not counted yet: {e(x)}</li>" for x in t["not_counted"])
+        missing = "".join(f"<li>{e(x)}</li>" for x in t["not_counted"])
         return (
             '<input type="radio" name="per" id="per-today" checked><input type="radio" name="per" id="per-week">'
             '<div class="pills"><label for="per-today">Today</label><label for="per-week">Last 7 days</label></div>'

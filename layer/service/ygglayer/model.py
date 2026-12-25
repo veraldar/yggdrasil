@@ -129,9 +129,17 @@ def peer_questions(rows, titles, door, root_url):
 
 
 def computer_of(cfg, root_id, host):
-    for c in cfg["computers"]:
-        if isinstance(c, dict) and ok_id(c.get("id")) and (root_id in c.get("roots", []) or (host and host in c.get("hosts", []))):
-            return c["id"], c
+    """The config's computer a root runs on: named by `roots` or `hosts`, else this computer's `here`
+    entry, else the entry whose tokens are counted for that root (the collector's `root`, `accounts`)."""
+    entries = [c for c in cfg["computers"] if isinstance(c, dict) and ok_id(c.get("id"))]
+    for match in (
+        lambda c: root_id in c.get("roots", []) or (host and host in c.get("hosts", [])),
+        lambda c: c.get("here") and host == cfg["hostname"],
+        lambda c: root_id in [a.get("root") for a in [c, *c.get("accounts", [])] if isinstance(a, dict)],
+    ):
+        found = next((c for c in entries if match(c)), None)
+        if found:
+            return found["id"], found
     if not host:
         return "other", {}
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", host).strip("-")[:80] or "other"

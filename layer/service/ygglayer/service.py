@@ -112,14 +112,14 @@ class Layer:
     # ------------------------------------------------------------ tokens
 
     def _collector_config(self):
-        """The config the collector reads: ours, with this computer named if no entry is `here`."""
+        """The config the collector reads: layer.json. Only when no computer there is `here` does it
+        get a copy with this computer added, so that its tokens are counted at all."""
         computers = [c for c in self.cfg["computers"] if isinstance(c, dict)]
-        if not any(c.get("here") for c in computers):
-            host = self.cfg["hostname"]
-            cid, conf = model.computer_of(self.cfg, self.overview["home"]["name"], host)
-            computers = [dict(conf, id=cid, here=True)] + [c for c in computers if c.get("id") != cid]
+        if any(c.get("here") for c in computers):
+            return self.paths.config
+        cid, conf = model.computer_of(self.cfg, self.overview["home"]["name"], self.cfg["hostname"])
         path = self.paths.state / "tokens-config.json"
-        write_json(path, dict(self.cfg, computers=computers))
+        write_json(path, dict(self.cfg, computers=[dict(conf, id=cid, here=True)] + [c for c in computers if c.get("id") != cid]))
         return path
 
     def _start_collector(self):

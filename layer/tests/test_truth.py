@@ -150,6 +150,17 @@ def test_computers_from_config_and_hosts():
     assert the(snapshot, "lab")["computer"] == "desk-host" and the(snapshot, "b")["computer"] == "pis"
 
 
+def test_one_config_gives_the_collector_and_the_page_the_same_computer_ids():
+    """The collector's keys (`here`, `accounts`, `root`) name a root's computer too: brain root ids."""
+    cfg = dict(CFG, computers=[{"id": "desk", "here": True},
+                               {"id": "studio", "name": "Studio", "accounts": [{"ssh": "s1", "root": "ash"}, {"ssh": "s2", "root": "elm"}]},
+                               {"id": "shelf", "ssh": "shelf", "root": "pine"}])
+    roots = [root("ash", host="Studio-box"), root("elm", host="Studio-box"), root("pine", host="pi"), root("yew", host="desk-host")]
+    snapshot, _ = build(roots, cfg=cfg)
+    assert [(c["id"], c["here"]) for c in snapshot["computers"]] == [("desk", True), ("studio", False), ("shelf", False)]
+    assert the(snapshot, "oak")["computer"] == "desk" and the(snapshot, "yew")["computer"] == "desk"
+
+
 def test_limits_and_tokens():
     usage = {"claude": {"pct": 38, "windows": [{"label": "week", "pct": 38, "resets_at": 1}, {"label": "week", "pct": 38}]},
              "codex": {"pct": None}, "root": {"pct": 150, "window": "day"}}

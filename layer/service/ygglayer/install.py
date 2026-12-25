@@ -169,8 +169,8 @@ class Installer:
             data = None
         return raw, data if isinstance(data, dict) else None
 
-    def place_panel(self, record):
-        """Put the mark on the bar beside Agents and turn Omarchy's own Agents sync on."""
+    def place_bar(self, record, cfg, widget):
+        """Put the mark on the bar beside Agents (`widget`) and turn Omarchy's own Agents sync on."""
         raw, data = self.shell_source()
         if data is None:
             print("note: shell.json could not be read; put the widget on the bar yourself: omarchy bar put yggdrasil.roots")
@@ -180,7 +180,7 @@ class Installer:
         layout = bar.setdefault("layout", {})
         sections = [s for s in layout.values() if isinstance(s, list)]
         entry_id = lambda x: x.get("id") if isinstance(x, dict) else x
-        if not any(entry_id(x) == PANEL_ID for s in sections for x in s):
+        if widget and not any(entry_id(x) == PANEL_ID for s in sections for x in s):
             mark = self.current / "mark.svg"
             entry = {"id": PANEL_ID, "snapshotPath": str(self.paths.snapshot), "markPath": str(mark) if mark.is_file() else ""}
             spot = next(((s, i + 1) for s in sections for i, x in enumerate(s) if entry_id(x) == "omarchy.agents"), None)
@@ -193,11 +193,16 @@ class Installer:
                 if x == "omarchy.agents":
                     s[i] = {"id": x}
         entry = agents.agents_entry(data)
-        if entry is not None and not str(entry.get("syncDir") or "").strip():
-            record.setdefault("sync", {"mode": entry.get("syncMode"), "dir": entry.get("syncDir")})
-            folder = self.paths.state / "agents-sync"
-            folder.mkdir(parents=True, exist_ok=True)
-            entry.update(syncMode="On", syncDir=str(folder))
+        if entry is not None:
+            # the collector's folder: the config's `sync_dir`, else the one already set, else ours
+            ours = self.paths.state / "agents-sync"
+            folder = str(cfg.get("sync_dir") or entry.get("syncDir") or "").strip() or str(ours)
+            if (entry.get("syncMode"), entry.get("syncDir")) != ("On", folder):
+                before_sync = {"mode": entry.get("syncMode"), "dir": entry.get("syncDir")}
+                record.setdefault("sync", before_sync)["set"] = folder
+                if folder == str(ours):
+                    ours.mkdir(parents=True, exist_ok=True)
+                entry.update(syncMode="On", syncDir=folder)
         if json.dumps(data, sort_keys=True) == before and raw is not None:
             return  # already in place: a file the user arranged stays as it is
         saved = self.backup(self.paths.shell_json)
@@ -226,7 +231,7 @@ class Installer:
             print("note: shell.json could not be read; left as it is")
             return
         entry, sync = agents.agents_entry(data), record.get("sync")
-        if sync and entry and entry.get("syncDir") == str(self.paths.state / "agents-sync"):
+        if sync and entry and (entry.get("syncMode"), entry.get("syncDir")) == ("On", sync.get("set")):
             for key, old in (("syncMode", sync.get("mode")), ("syncDir", sync.get("dir"))):
                 if old is None:
                     entry.pop(key, None)
@@ -285,8 +290,7 @@ class Installer:
         if panel:
             if first and self.paths.plugin.exists():
                 record["panel_before"] = self.backup(self.paths.plugin)
-            if self.copy_panel(release):
-                self.place_panel(record)
+        self.place_bar(record, cfg, widget=panel and self.copy_panel(release))
         if not self.paths.menu.exists() or menu.check(self.paths.menu)[0]:
             self.backup(self.paths.menu)
         ok, note = menu.write_rows(self.paths.menu, menu.rows_for(read_json(self.paths.snapshot), page_url(load_config(self.paths))))
@@ -323,6 +327,8 @@ class Installer:
         if record is None:
             fail("nothing installed here")
         self.systemctl("disable", "--now", "ygg-layer.service")
+        # where the collector may have written, read before the config and shell.json go back
+        set_up = [agents.sync_dir(self.paths, on_only=False), load_config(self.paths).get("sync_dir")]
         for key, path in (("unit", self.paths.unit), ("hook", self.paths.hook), ("config", self.paths.config)):
             entry = record.get(key)
             if not entry:
@@ -338,9 +344,8 @@ class Installer:
         if record.get("panel_before"):
             shutil.copytree(record["panel_before"], self.paths.plugin, symlinks=True)
         self.unplace_panel(record)
-        folder = agents.sync_dir(self.paths, on_only=False)
-        if folder and folder.is_dir():
-            for f in folder.glob(agents.PREFIX + "*.json"):
+        for folder in filter(None, set_up):
+            for f in Path(folder).expanduser().glob(agents.PREFIX + "*.json"):
                 f.unlink()
         self.backup(self.paths.menu)
         if not menu.remove_rows(self.paths.menu, created=not record["menu_existed"]):

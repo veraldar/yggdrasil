@@ -164,6 +164,27 @@ def test_an_own_config_and_own_sync_folder_stay(source, isolated):
     assert after == before
 
 
+def test_sync_that_was_off_is_turned_on_and_put_back(source, isolated):
+    shell = SHELL.replace('{"id":"omarchy.agents"}', '{"id":"omarchy.agents","syncMode":"Off","syncDir":"~/Sync/agents"}')
+    user_home(isolated, shell=shell)
+    install(source, isolated, "install", "--no-panel")  # the total does not need the panel
+    assert bar(isolated)[0][1] == {"id": "omarchy.agents", "syncMode": "On", "syncDir": "~/Sync/agents"}
+    (isolated / "Sync/agents").mkdir(parents=True)
+    for name in ("yggdrasil-studio.json", "my-desk.json"):
+        (isolated / "Sync/agents" / name).write_text('{"providers":{}}')
+    install(source, isolated, "uninstall")
+    assert (isolated / ".config/omarchy/shell.json").read_text() == shell
+    assert [p.name for p in (isolated / "Sync/agents").iterdir()] == ["my-desk.json"]
+
+
+def test_the_release_ships_the_token_collector(source, isolated):
+    user_home(isolated)
+    install(source, isolated, "install")
+    release = isolated / ".local/share/yggdrasil/layer/current"
+    assert (release / "tokens/tokens.py").is_file() and (release / "tokens/scan.py").is_file()
+    assert not (release / "tokens/tests").exists()
+
+
 def test_a_broken_menu_and_a_failing_plugin(source, isolated, tmp_path):
     broken = '{ "a": // no\n'
     user_home(isolated, menu=broken)
@@ -187,7 +208,7 @@ def test_without_a_panel_source_it_says_so(source, isolated):
     assert "--no-panel" in install(source, isolated, "install", ok=False)
     user_home(isolated)
     install(source, isolated, "install", "--no-panel")
-    assert (isolated / ".config/omarchy/shell.json").read_text() == SHELL
+    assert [e["id"] for e in bar(isolated)[0]] == ["omarchy.tray", "omarchy.agents", "omarchy.audio"]  # no widget
     assert not (isolated / ".config/omarchy/plugins/yggdrasil.roots").exists()
 
 
