@@ -774,12 +774,12 @@ fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<
             let served = |m: &String| root_serves(st, m);
             asked.map(String::from).filter(served).or(role_here.filter(served)).or(default.filter(served)).unwrap_or_else(|| st.config.model.clone())
         }
-        // claude PINNED on the session (engine named by the caller, or switched to): opus-5-6
-        // unless the caller names a model. A role on its own default engine keeps its own model.
-        Some(harness::Kind::Claude) if engine_asked => policy_model(
-            harness::Kind::Claude,
-            asked.filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| CLAUDE_POLICY_MODEL.into()),
-        ),
+        // claude PINNED on the session (engine named by the caller, or switched to): the model the
+        // caller names, else the one the owner chose for Claude Code in this root's settings (owner
+        // 12-25), else the policy's. A role on its own default engine keeps its own model.
+        Some(harness::Kind::Claude) if engine_asked => {
+            policy_model(harness::Kind::Claude, asked.filter(|m| !m.is_empty()).map(String::from).or(default).unwrap_or_else(|| "default".into()))
+        }
         Some(k) => policy_model(k, asked.filter(|m| !m.is_empty()).map(String::from).or(role_here).or(default).unwrap_or_else(|| "default".into())),
     }
 }
@@ -3371,7 +3371,9 @@ pub(crate) fn engine_row(st: &AppState, name: &str) -> Value {
         "antigravity" => json!("agy"),
         n => json!(n),
     };
-    json!({ "name": name, "label": label, "word": word, "model": model, "models": models_for(st, name),
+    // what the default really starts: claude's aliases (and nothing set) resolve to the policy's id
+    let runs = if name == "claude" { Some(policy_model(harness::Kind::Claude, model.clone().unwrap_or_default())) } else { model.clone() };
+    json!({ "name": name, "label": label, "word": word, "model": model, "runs": runs, "models": models_for(st, name),
         "labels": st.harness_labels.lock().unwrap().get(name).cloned().unwrap_or_default(), "more": more })
 }
 
@@ -3587,8 +3589,20 @@ fn follow_role_model(st: &AppState, role: &str, old: Option<&str>) {
     }
 }
 
-/// Claude Code's models, by its own aliases.
-const CLAUDE_MODELS: &[&str] = &["fable", "opus", "sonnet", "haiku"];
+/// Claude Code's models: its own aliases, strongest first (each its family's latest; `opus` =
+/// `CLAUDE_POLICY_MODEL`), then the full ids, newest first (owner 12-25: choose the exact one).
+const CLAUDE_MODELS: &[&str] = &[
+    "fable",
+    "opus",
+    "sonnet",
+    "haiku",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
 
 /// Is `bin` an executable file in one of PATH's folders (an engine's program installed here)?
 fn on_path(bin: &str) -> bool {
@@ -12767,6 +12781,19 @@ mod fallback_tests {
         // a role on its own default engine keeps its own model (owner: every other role uses its role default)
         let own = new_session_on(&st, "own default", None, Some("sonnetrole"), None, None, None);
         assert_eq!(own["model"]["id"], "sonnet", "{own}");
+        // the owner's choice for Claude Code in this root's settings (12-25): it applies where nobody
+        // named a model, and clearing it brings the policy's back
+        st.config.profiles.write().unwrap().set_engine_model("claude", Some("claude-sonnet-5-6")).unwrap();
+        assert_eq!(engine_row(&st, "claude")["runs"], "claude-sonnet-5-6");
+        let chosen = new_session_on(&st, "chosen", None, Some("sonnetrole"), Some("claude"), None, None);
+        assert_eq!(chosen["model"]["id"], "claude-sonnet-5-6", "{chosen}");
+        let named = new_session_on(&st, "named", None, Some("sonnetrole"), Some("claude"), Some("claude-opus-5-5"), None);
+        assert_eq!(named["model"]["id"], "claude-opus-5-5", "a named model beats the default");
+        let own = new_session_on(&st, "own beats default", None, Some("sonnetrole"), None, None, None);
+        assert_eq!(own["model"]["id"], "sonnet", "a role's own model beats the default");
+        st.config.profiles.write().unwrap().set_engine_model("claude", None).unwrap();
+        assert_eq!(engine_row(&st, "claude")["runs"], CLAUDE_POLICY_MODEL);
+        assert_eq!(new_session_on(&st, "cleared", None, Some("review"), Some("claude"), None, None)["model"]["id"], CLAUDE_POLICY_MODEL);
         let explicit = new_session_on(&st, "explicit", None, Some("review"), Some("claude"), Some("sonnet"), None);
         assert_eq!(explicit["model"]["id"], "sonnet", "a model the caller names stays");
         // the review role's own chain (root/glm-5.3 first) is what sent v2/v3 to glm: now agy neon only
