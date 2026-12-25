@@ -62,7 +62,9 @@ test('bell: unseen artifact counts, gallery opens it, tap marks seen', async ({ 
   // tap → viewer renders the md, opening marks it seen
   await row.click();
   await expect(page.getByText('bell spec payload')).toBeVisible();
-  await page.getByRole('button', { name: 'back to list' }).click();
+  // the viewer is an overlay with one history entry: the phone's back closes it, the gallery stays
+  await page.goBack();
+  await expect(page.getByTestId('artifact-list')).toBeVisible();
   await expect(page.getByText(/0 unseen|unseen/).first()).toBeVisible();
   // back home: the count dropped by exactly our one file
   await page.goBack();

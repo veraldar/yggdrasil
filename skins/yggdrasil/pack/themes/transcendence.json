@@ -1,0 +1,20 @@
+{
+  "id": "transcendence",
+  "desc": "the dissolve · double rules",
+  "scheme": "dark",
+  "tone": "serene, a little lofty",
+  "tokens": {
+    "bg": "#170c2a",
+    "surface": "#1f1236",
+    "surface-hover": "#291844",
+    "border": "rgba(220,170,255,.18)",
+    "text": "#f3e9ff",
+    "dim": "#a590c2",
+    "success": "#92dcc4",
+    "active": "#f2b48e",
+    "danger": "#f07499",
+    "info": "#c4a0f4",
+    "rule": "double",
+    "tick": 0
+  }
+}

@@ -417,3 +417,51 @@ test('a removed picture does not come back with the draft', async ({ page }) => 
   await expect(chips).toHaveCount(1);
   await expect(chips.locator('img')).toHaveAttribute('src', new RegExp(HASHES[1]));
 });
+
+/** The delete of a session takes its draft with it, picture included (57a33b6e). The settings page is
+ *  components/app/session-settings.tsx since skins rev 3.1: this is the check that the line moved along. */
+test('deleting a session from its settings removes its draft picture', async ({ page }) => {
+  const deleted: string[] = [];
+  await page.context().route('**/api/**', (r) => r.fulfill(json({})));
+  await page.context().route('**/api/file/upload', (r) =>
+    r.fulfill(
+      json({ upload: 'u0', file: { hash: HASHES[0], name: 'shot0.jpg', mime: 'image/jpeg', size: 1 } })
+    )
+  );
+  await page
+    .context()
+    .route(/\/api\/file\/[a-f0-9]{64}/, (r) =>
+      r.fulfill({ contentType: 'image/png', body: COLOURS[0] })
+    );
+  await page.context().route('**/api/session/*/messages*', (r) =>
+    r.fulfill({
+      headers: { 'X-Run-State': 'none|0|', 'X-Run-Live': '0' },
+      contentType: 'application/json',
+      body: '[]',
+    })
+  );
+  for (const s of ['worker', 'other']) {
+    await page.context().route(`**/api/session/${s}`, (r) => {
+      if (r.request().method() === 'DELETE') deleted.push(s);
+      return r.fulfill(json({ id: `ses_${s}`, title: s }));
+    });
+  }
+  const kept = (s: string) =>
+    page.evaluate(
+      (k) => [localStorage.getItem('oz-draft:' + k), localStorage.getItem('oz-draft-files:' + k)],
+      s
+    );
+  for (const s of ['other', 'worker']) {
+    await page.goto(`/session/${s}?id=ses_${s}`);
+    await page.getByLabel('message').fill('what is this');
+    await pasteImage(page, 0, null);
+    await expect(page.locator('[data-testid="attachment"][data-state="ready"]')).toHaveCount(1);
+    await expect.poll(async () => (await kept(s))[1] || '').toContain(HASHES[0]);
+  }
+  await page.goto('/session/worker/settings');
+  await page.getByRole('button', { name: 'delete session' }).click();
+  await page.getByRole('button', { name: 'tap again to delete' }).click();
+  await expect.poll(() => deleted).toEqual(['worker']);
+  await expect.poll(() => kept('worker')).toEqual([null, null]);
+  expect((await kept('other'))[1]).toContain(HASHES[0]); // another session keeps its own
+});

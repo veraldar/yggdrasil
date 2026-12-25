@@ -156,6 +156,12 @@ mod provider;
 mod relay;
 mod rollup;
 mod roots;
+mod run_lines;
+mod skin_builtin;
+mod skins;
+#[cfg(test)]
+#[path = "skins_tests.rs"]
+mod skins_tests;
 mod secrets;
 mod settings_v2;
 mod switch;
@@ -1462,6 +1468,7 @@ fn replace_message(st: &AppState, sid: &str, msg: &Value) {
 }
 
 fn publish(st: &AppState, kind: &str, props: Value) {
+    run_lines::on_publish(st, kind, &props);
     let ev = json!({ "type": kind, "properties": props });
     relay::journal(st, &ev);
     let _ = st.bus.send(ev);
@@ -4347,6 +4354,7 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     if !internal {
         publish(st, "message.updated", json!({ "info": user_msg["info"] }));
     }
+    run_lines::file_in(st, id, &user_msg["parts"], !internal && !auto_turn && !from_peer && !from_script);
 
     let enqueued = std::time::Instant::now(); // LAT queue_ms: enqueue → run slot
     // RE: its place in the order — a close made after this point drops it (tree::closed_since)
@@ -6225,6 +6233,10 @@ async fn close_crashed_turn(st: &AppState, id: &str, turn_id: &str, cancel: &Arc
     .flatten();
     if let Some(m) = &closed {
         publish(st, "message.updated", json!({ "info": m["info"] }));
+    }
+    if panicked {
+        // a crashed run is a failed run: the page hears it (`error|` run line) like any other
+        publish(st, "error", json!({ "sessionID": id, "error": text }));
     }
     publish(st, "session.idle", json!({ "sessionID": id }));
     publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "idle" } }));
@@ -9345,6 +9357,12 @@ async fn main() {
         .route("/file/{hash}/info", get(files::file_info))
         .route("/root/theme", axum::routing::put(roots::put_self_theme))
         .route("/root/{name}/theme", axum::routing::put(roots::put_peer_theme))
+        .route("/skins", get(skins::get_skins))
+        .route("/skins/install", post(skins::post_install))
+        .route("/skin/{sha}/{*path}", get(skins::get_skin_file))
+        .route("/root/skin", axum::routing::put(skins::put_self_skin))
+        .route("/root/{name}/skin", axum::routing::put(skins::put_peer_skin))
+        .route("/roots/{name}/skin", axum::routing::put(skins::put_peer_skin))
         .route("/root/{name}/settings", get(roots::get_settings))
         .route("/root/{name}/agent/{agent}", get(roots::get_root_agent).put(roots::put_root_agent))
         .route("/root/{name}/provider", get(roots::get_root_provider).put(roots::put_root_provider))
@@ -9368,10 +9386,12 @@ async fn main() {
     roots::load_removed(&state);
     roots::load_shares(&state);
     roots::load_look(&state);
+    skins::load_choice(&state);
     roots::load_snapshots(&state);
     roots::ensure_main(&state);
     peers::spawn_watch(&state);
     ext::spawn_watch(&state);
+    tokio::spawn(run_lines::watch_artifacts(state.clone()));
     spawn_harness_models(&state);
     spawn_discovery(&state);
     eprintln!(

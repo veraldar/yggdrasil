@@ -127,6 +127,30 @@ test('an old phone (no frames): the door gets today\'s request, byte for byte th
   ]);
 });
 
+test('a worn skin look\'s voice and speed reach the door (English only); anything that is not a plain voice id is the app\'s own', async () => {
+  seen = [];
+  door = { framed: true };
+  let r = await call({ text: TEXT, lang: 'en', voice: 'am_onyx', speed: 0.95 });
+  await r.arrayBuffer();
+  assert.equal(seen[0].voice, 'am_onyx');
+  assert.equal(seen[0].speed, 0.95);
+  seen = [];
+  r = await call({ text: TEXT, lang: 'en', voice: 'af_heart' });
+  await r.arrayBuffer();
+  assert.equal(seen[0].voice, 'af_heart');
+  assert.equal(seen[0].speed, undefined, 'no speed asked: none sent');
+  seen = [];
+  r = await call({ text: TEXT, lang: 'en', voice: '../../etc/passwd', speed: 9 });
+  await r.arrayBuffer();
+  assert.notEqual(seen[0].voice, '../../etc/passwd');
+  assert.equal(seen[0].speed, undefined, 'a speed outside 0.5..2 is dropped');
+  seen = [];
+  r = await call({ text: TEXT, lang: 'fr', voice: 'am_onyx', speed: 1.2 });
+  await r.arrayBuffer();
+  assert.notEqual(seen[0].voice, 'am_onyx', 'French keeps its own voice');
+  assert.equal(seen[0].speed, undefined);
+});
+
 test('cut points from an older phone never reach the door (the Mac cuts its own pieces only)', async () => {
   seen = [];
   door = { framed: true };

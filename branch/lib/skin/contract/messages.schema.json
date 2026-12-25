@@ -1,0 +1,500 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dweeb-xyz/ygg-skin/schema/snapshot.schema.json",
+  "title": "ygg-skin/1 snapshot",
+  "description": "The facts the host hands a skin (spec/ygg-skin-1.md \u00a73.1). `text` only ever reaches drawn stages. Live stages get the messages of \u00a74.2 (the $defs liveHello, liveSnap, liveMood, liveLevels); a live stage sends stageReady and stagePerf.",
+  "type": "object",
+  "required": [
+    "v",
+    "look",
+    "state",
+    "needs",
+    "kbd",
+    "voice",
+    "mood",
+    "counts",
+    "caps"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "look": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$"
+    },
+    "state": {
+      "type": "object",
+      "required": [
+        "main",
+        "pose",
+        "since"
+      ],
+      "properties": {
+        "main": {
+          "$ref": "#/$defs/state"
+        },
+        "pose": {
+          "$ref": "#/$defs/pose"
+        },
+        "since": {
+          "type": "number"
+        }
+      }
+    },
+    "voice": {
+      "type": "object",
+      "required": [
+        "link",
+        "mode",
+        "turnOpen",
+        "holding",
+        "tone",
+        "badge",
+        "speech",
+        "speaking",
+        "listening"
+      ],
+      "properties": {
+        "link": {
+          "enum": [
+            "off",
+            "connecting",
+            "ready"
+          ]
+        },
+        "mode": {
+          "type": "string"
+        },
+        "turnOpen": {
+          "type": "boolean"
+        },
+        "holding": {
+          "type": "boolean"
+        },
+        "tone": {
+          "enum": [
+            "idle",
+            "heard",
+            "working",
+            "speaking",
+            "drop"
+          ]
+        },
+        "badge": {
+          "type": "string"
+        },
+        "speech": {
+          "enum": [
+            "idle",
+            "loading",
+            "playing",
+            "paused"
+          ]
+        },
+        "speaking": {
+          "type": "boolean"
+        },
+        "listening": {
+          "type": "boolean"
+        }
+      }
+    },
+    "mood": {
+      "type": "object",
+      "required": [
+        "emo",
+        "stance"
+      ],
+      "properties": {
+        "emo": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/emo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stance": {
+          "oneOf": [
+            {
+              "enum": [
+                "sarcastic",
+                "deadpan"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "required": [
+        "subs",
+        "needs"
+      ],
+      "properties": {
+        "subs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "needs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "caps": {
+      "type": "object",
+      "required": [
+        "delegating",
+        "error",
+        "fileIn",
+        "fileOut",
+        "levels",
+        "mood"
+      ],
+      "properties": {
+        "delegating": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "boolean"
+        },
+        "fileIn": {
+          "type": "boolean"
+        },
+        "fileOut": {
+          "type": "boolean"
+        },
+        "levels": {
+          "type": "boolean"
+        },
+        "mood": {
+          "type": "boolean"
+        }
+      }
+    },
+    "text": {
+      "type": "object",
+      "properties": {
+        "caption": {
+          "type": "string"
+        },
+        "asks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "needs": {
+      "type": "boolean",
+      "description": "the needs-you overlay is on (spec \u00a73.2): true over idle/done/working only"
+    },
+    "kbd": {
+      "type": "boolean",
+      "description": "the on-screen keyboard is open"
+    }
+  },
+  "$defs": {
+    "state": {
+      "enum": [
+        "idle",
+        "working",
+        "delegating",
+        "done",
+        "error",
+        "in",
+        "out"
+      ]
+    },
+    "pose": {
+      "enum": [
+        "idle",
+        "working",
+        "delegating",
+        "done",
+        "error",
+        "in",
+        "out",
+        "speaking",
+        "listening"
+      ]
+    },
+    "emo": {
+      "enum": [
+        "calm",
+        "curious",
+        "focused",
+        "determined",
+        "frustrated",
+        "proud",
+        "happy"
+      ]
+    },
+    "levels": {
+      "type": "object",
+      "required": [
+        "mouth",
+        "mic"
+      ],
+      "properties": {
+        "mouth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "mic": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "liveSnap": {
+      "type": "object",
+      "required": [
+        "ygg",
+        "kind",
+        "look",
+        "state",
+        "since",
+        "pose",
+        "needs",
+        "kbd",
+        "voice",
+        "mood",
+        "counts"
+      ],
+      "properties": {
+        "ygg": {
+          "const": "skin/1"
+        },
+        "kind": {
+          "const": "snap"
+        },
+        "look": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "since": {
+          "type": "number"
+        },
+        "pose": {
+          "$ref": "#/$defs/pose"
+        },
+        "needs": {
+          "type": "boolean"
+        },
+        "kbd": {
+          "type": "boolean"
+        },
+        "voice": {
+          "type": "object",
+          "required": [
+            "speaking",
+            "listening",
+            "link"
+          ],
+          "properties": {
+            "speaking": {
+              "type": "boolean"
+            },
+            "listening": {
+              "type": "boolean"
+            },
+            "link": {
+              "enum": [
+                "off",
+                "connecting",
+                "ready"
+              ]
+            }
+          }
+        },
+        "mood": {
+          "$ref": "#/properties/mood"
+        },
+        "counts": {
+          "$ref": "#/properties/counts"
+        }
+      }
+    },
+    "liveLevels": {
+      "type": "object",
+      "required": [
+        "ygg",
+        "kind",
+        "mouth",
+        "mic"
+      ],
+      "properties": {
+        "ygg": {
+          "const": "skin/1"
+        },
+        "kind": {
+          "const": "levels"
+        },
+        "mouth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "mic": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "liveHello": {
+      "type": "object",
+      "required": [
+        "ygg",
+        "kind",
+        "slot",
+        "w",
+        "h",
+        "motion"
+      ],
+      "properties": {
+        "ygg": {
+          "const": "skin/1"
+        },
+        "kind": {
+          "const": "hello"
+        },
+        "slot": {
+          "enum": [
+            "presence",
+            "dock",
+            "home",
+            "main"
+          ]
+        },
+        "w": {
+          "type": "number",
+          "minimum": 1
+        },
+        "h": {
+          "type": "number",
+          "minimum": 1
+        },
+        "motion": {
+          "enum": [
+            "reduce",
+            "full"
+          ]
+        }
+      }
+    },
+    "liveMood": {
+      "type": "object",
+      "required": [
+        "ygg",
+        "kind",
+        "emo",
+        "stance",
+        "weights"
+      ],
+      "properties": {
+        "ygg": {
+          "const": "skin/1"
+        },
+        "kind": {
+          "const": "mood"
+        },
+        "emo": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/emo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stance": {
+          "oneOf": [
+            {
+              "enum": [
+                "sarcastic",
+                "deadpan"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "weights": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "calm",
+              "curious",
+              "focused",
+              "determined",
+              "frustrated",
+              "proud",
+              "happy"
+            ]
+          },
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      }
+    },
+    "stageReady": {
+      "type": "object",
+      "required": [
+        "ygg",
+        "kind"
+      ],
+      "properties": {
+        "ygg": {
+          "const": "skin/1"
+        },
+        "kind": {
+          "const": "ready"
+        }
+      }
+    },
+    "stagePerf": {
+      "type": "object",
+      "required": [
+        "ygg",
+        "kind",
+        "fps"
+      ],
+      "properties": {
+        "ygg": {
+          "const": "skin/1"
+        },
+        "kind": {
+          "const": "perf"
+        },
+        "fps": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

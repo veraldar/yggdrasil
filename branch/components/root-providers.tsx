@@ -233,8 +233,8 @@ export function RootProviders({
           <p className="note" style={{ margin: 0 }}>
             picked at install · set in {rootId}&apos;s start file
           </p>
-          <button type="button" className="oz-k" onClick={close} data-testid="provider-back">
-            back
+          <button type="button" className="oz-k" onClick={close} data-testid="provider-close">
+            close
           </button>
         </div>
       ) : (

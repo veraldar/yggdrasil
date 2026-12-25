@@ -191,6 +191,14 @@ async def scenarios():
         a, got, req = await ask(local, {"id": "t4", "text": TEXT, "lang": "fr", "frames": True})
         check("T4 French: frames with its language", req == {"text": TEXT, "lang": "fr", "frames": True}, req)
         check("T4 framed answer", a.get("framing") == "v1" and got == FRAMED, a)
+
+        # a worn skin look's voice (ygg-skin/1 §2.1) is passed on as asked; junk types are not
+        a, got, req = await ask(local, {"id": "t5", "text": TEXT, "lang": "en", "voice": "am_onyx", "speed": 0.95})
+        check("T5 the look's voice and speed reach the route", req == {"text": TEXT, "lang": "en", "voice": "am_onyx", "speed": 0.95}, req)
+        a, got, req = await ask(local, {"id": "t6", "text": TEXT, "lang": "en", "voice": 7, "speed": 0.95})
+        check("T6 a voice that is not a string is dropped (and its speed with it)", req == {"text": TEXT, "lang": "en"}, req)
+        a, got, req = await ask(local, {"id": "t7", "text": TEXT, "lang": "en", "voice": "af_heart", "speed": True})
+        check("T7 a boolean is no speed", req == {"text": TEXT, "lang": "en", "voice": "af_heart"}, req)
     finally:
         srv.shutdown()
 

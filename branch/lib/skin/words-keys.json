@@ -1,0 +1,23 @@
+{
+  "spec": "ygg-skin/1 §6 — the app strings a skin may rename (words.json keys). Keys the host does not know are ignored; a skin never renames a control's meaning, only its word.",
+  "source": "the visible state words of branch/app/session/[slug]/page.tsx and components/app/error-box.tsx (app commit f9220c54); first list, grows with the host",
+  "limits": "each word 1–40 printable characters, shown as text (never HTML)",
+  "keys": {
+    "working": { "default": "working…", "where": "the working row while a turn runs; the host appends the seconds counter after it" },
+    "cancel": { "default": "cancel", "where": "the button in the working row" },
+    "listen": { "default": "listen", "where": "the chip under the last reply that plays it aloud" },
+    "dismiss": { "default": "dismiss", "where": "the button that closes an error box" },
+    "hands_free": { "default": "hands-free", "where": "the name of the hands-free way (walk-through, strip label)" },
+    "connecting": { "default": "connecting", "where": "the voice line is being set up" },
+    "heard": { "default": "heard", "where": "the held mic's cue: talk from here" },
+    "opening_mic": { "default": "opening the mic…", "where": "the held mic before it is live" },
+    "speaking": { "default": "speaking", "where": "the speech deck while a reply plays" },
+    "paused": { "default": "paused", "where": "the speech deck while a reply is paused" },
+    "synthesizing": { "default": "synthesizing", "where": "the speech deck while a reply is being voiced" },
+    "synthesizing_held": { "default": "synthesizing · you keep talking", "where": "the deck while a reply waits for the owner to finish talking" },
+    "delete": { "default": "delete", "where": "the held mic's cancel zone" },
+    "message_placeholder": { "default": "message…", "where": "the composer's empty text box" },
+    "search_placeholder": { "default": "search transcript…", "where": "the transcript search box" },
+    "loading_older": { "default": "loading older…", "where": "the top of a long transcript while older turns load" }
+  }
+}

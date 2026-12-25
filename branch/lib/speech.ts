@@ -178,6 +178,7 @@ let state: SpeechState = {
   stance: null,
 };
 const subs = new Set<() => void>();
+import { wornVoiceBody } from '@/lib/skin/worn';
 import { ttsStream } from '@/lib/voice-tts';
 import { QUIET_CAP_MS } from '@/lib/quiet-gate';
 import { diagEvent } from '@/lib/diag';
@@ -343,6 +344,12 @@ let capWord = -2; // the word last shown (-1: the first sentence, nothing heard 
 // does, the deck's position is the target, so neither the caption nor the mood flicks to the piece start
 let seekHold: { el: HTMLAudioElement; sample: number } | null = null;
 
+/** the reply's loudness right now (0..1, RMS of the PCM being played) — a skin reads it each frame */
+let mouthNow = 0;
+export function mouthLevel(): number {
+  return state.phase === 'playing' ? mouthNow : 0;
+}
+
 function skinLoop(): void {
   skinRaf = 0;
   if (state.phase === 'idle') return;
@@ -350,6 +357,7 @@ function skinLoop(): void {
     const el = els[activeEl];
     const pc = pieces[curIdx];
     const sample = seekHold && seekHold.el === el ? seekHold.sample : pc.startSample + el.currentTime * SAMPLE_RATE;
+    mouthNow = state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0;
     if (cues.length) {
       const t = moodQueue.tick(sample / SAMPLE_RATE);
       moodQueue.setMouth(state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0);
@@ -757,9 +765,9 @@ async function run(text: string, myGen: number, pre: { res: Promise<Response>; a
       // asked for ahead (prefetchSpeech): this speech's own abort ends that request too; a failed one is asked again
       const sig = abort!.signal;
       sig.addEventListener('abort', () => pre.ac.abort(), { once: true });
-      res = await pre.res.catch(() => ttsStream({ text, lang: msgLang, frames: true }, sig));
+      res = await pre.res.catch(() => ttsStream({ text, lang: msgLang, frames: true, ...wornVoiceBody() }, sig));
     } else {
-      res = await ttsStream({ text, lang: msgLang, frames: true }, abort!.signal);
+      res = await ttsStream({ text, lang: msgLang, frames: true, ...wornVoiceBody() }, abort!.signal);
     }
     if (gen !== myGen) return;
     if (!res.ok) throw new Error(`tts ${res.status}: ${(await res.text()).slice(0, 120)}`);
@@ -924,7 +932,7 @@ export function prefetchSpeech(text: string, slug = '', opts: { shaped?: boolean
   const { key, lang } = prefetchKey(clean, slug);
   if (prefetched.has(key)) return;
   const ac = new AbortController();
-  const res = ttsStream({ text: clean, lang, frames: true }, ac.signal);
+  const res = ttsStream({ text: clean, lang, frames: true, ...wornVoiceBody() }, ac.signal);
   res.catch(() => {}); // a failed prefetch is the speech's own failure when (if) it is asked for
   prefetched.set(key, { res, ac });
 }
