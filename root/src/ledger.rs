@@ -37,6 +37,8 @@ pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken → one sessio
 const LINE_CHARS: usize = 1100;
 /// How much of an item's text the line shows.
 const LABEL_CHARS: usize = 56;
+/// How much of an item's ending (its target: "a review pitch", "one fix session") the line shows — always shown.
+const TARGET_CHARS: usize = 40;
 /// Closed items older than this leave the file (open ones never do).
 const KEEP_CLOSED_MS: u64 = 14 * 86_400_000;
 /// R1223-17: how long an Owner's call put to the owner stays on the roll-up's "put to the owner"
@@ -1393,7 +1395,11 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
             } else {
                 ""
             };
-            format!("{} {}{send}{progress} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))
+            // R1225-16: the item's ending ("— a review pitch", "— one fix session") is kept however much of its
+            // text is cut: MAIN saw `R1224-26 New (coordinator rule: while the owner tests live with you, s…)` and
+            // read a pitch as a rule in force (12-24 07:50)
+            let end = if i.target.trim().is_empty() { String::new() } else { format!(" — {}", clip(&i.target, TARGET_CHARS)) };
+            format!("{} {}{send}{progress} ({}{end})", i.id, i.kind, clip(&i.text, LABEL_CHARS))
         };
         let sep = if n == 0 { 0 } else { 2 };
         if shown > 0 && line.chars().count() + sep + label.chars().count() > budget {

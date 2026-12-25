@@ -127,3 +127,22 @@ async fn a_review_started_with_its_id_closes_a_new_item() {
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
+/// R1225-16. The `ROUTE open:` line keeps each item's ending ("— a review pitch", "— one fix session")
+/// however much of its text is cut. BASE: `R… New (coordinator rule: while the owner tests live with you, s…)`.
+#[tokio::test]
+async fn the_route_open_line_keeps_each_items_kind_ending() {
+    let m = scripted().await;
+    let (main, _, _) = filed(&m).await;
+    let line = ledger::open_line(&m.st, &main).unwrap();
+    let (pitch, fix) = (by_kind(&m, &main, "New"), by_kind(&m, &main, "Broken"));
+    let label = |id: &str| -> String {
+        let at = line.find(&format!("{id} ")).unwrap_or_else(|| panic!("{id} not in {line}"));
+        let rest = &line[at..];
+        rest[..rest.find(')').map_or(rest.len(), |e| e + 1)].to_string()
+    };
+    let (p, f) = (label(&pitch.id), label(&fix.id));
+    assert!(p.contains('…') && p.ends_with("— a review pitch)"), "the pitch's label keeps its ending: {p}");
+    assert!(f.contains('…') && f.ends_with("— one fix session)"), "{f}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
