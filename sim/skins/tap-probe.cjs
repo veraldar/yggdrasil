@@ -105,7 +105,8 @@ const tapFade = (t) => {
 // the reply, then the app's own `data-recede` starts the clock. f0 = the first frame after it, v0 = the first frame where the header is
 // visibly going (opacity < 1), done = the first frame with it at 0, gap = the longest gap between two frames up to done.
 //  - the fade: v0 → done <= 250 ms + one frame (v0 is a frame at which the fade has started, so only its end is quantised);
-//  - its start: f0 → v0 <= two frames (the style change is seen at f0, the browser starts the transition a frame later).
+//  - its start: f0 → v0 <= 100 ms + one frame (the browser starts the transition 1-2 frames after f0 on an empty page, 2-3 in the app: 33-100 ms
+//    measured, 12-25). It only catches a fade that waits.
 // A page that stalls while the stage starts to speak gets that one gap and no more; a header that fades late, slowly or not at all is red
 // at any load.
 // E2E_RECEDE_RED=rule takes brand.css's `[data-recede] [data-skin-fade]` rules out of the page's stylesheets: the header never fades.
@@ -154,8 +155,8 @@ const recedeFade = (t) => {
   const start = t.v0 !== null ? t.v0 - t.f0 : null;
   const fade = t.done !== null ? t.done - t.v0 : null;
   return {
-    ok: fade !== null && fade <= 250 + g1(t) && start <= 2 * g1(t) + 1, // 1 ms: frame times are rounded
-    text: `header fade ${ms(fade)} <= ${(250 + g1(t)).toFixed(1)} ms, started ${ms(start)} <= ${(2 * g1(t)).toFixed(1)} after the first frame (longest frame gap ${t.gap.toFixed(1)}, last opacity ${t.last}${t.cut ? `, RED: ${t.cut} rule(s) taken out` : ''})`,
+    ok: fade !== null && fade <= 250 + g1(t) && start <= 100 + g1(t),
+    text: `header fade ${ms(fade)} <= ${(250 + g1(t)).toFixed(1)} ms, started ${ms(start)} <= ${(100 + g1(t)).toFixed(1)} after the first frame (longest frame gap ${t.gap.toFixed(1)}, last opacity ${t.last}${t.cut ? `, RED: ${t.cut} rule(s) taken out` : ''})`,
   };
 };
 
