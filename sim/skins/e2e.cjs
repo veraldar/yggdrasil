@@ -4373,7 +4373,7 @@ async function groupZ(b) {
   const HOLD = RED === 'shorthold' ? 150 : 750;
   for (const n of ['softface', 'edgebar']) await ensureInstalled(n);
   const sid = (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: 'hdr edit', agent: 'build' }) })).id;
-  // E2E_Z_ONLY=plain|soft|edge narrows the sets, E2E_Z_PART=id|edit|off|band|bar|flash the parts (a red proof does not need the whole group)
+  // E2E_Z_ONLY=plain|soft|edge narrows the sets, E2E_Z_PART=id|edit|full|off|band|bar|flash the parts (a red proof does not need the whole group)
   const ONLY = process.env.E2E_Z_ONLY || '';
   const PART = process.env.E2E_Z_PART || '';
   const part = (n) => !PART || PART === n;
@@ -4861,6 +4861,42 @@ async function groupZ(b) {
       chk(`${S.set}: …and edit mode works from it`, (await editing(q4)) === 1);
       await c4.close();
     }
+  }
+
+  // ── a drag inside a FULL row 1 on a narrow phone: the key's old place stays and a gap opens, so the row holds one place more. E2E_Z_PART=full
+  //    Red: E2E_Z_RED=wide — the row's keys may not give way (the header is made 40 px wider than the phone).
+  for (const S of SETS) {
+    if (!part('full')) break;
+    await wear(S);
+    for (const w of [320, 360])
+      for (const pg of [{ n: 'MAIN', key: 'artifacts' }, { n: 'home list', key: 'requests' }]) {
+        const c = await zphone(b, { viewport: { width: w, height: 640 }, screen: { width: w, height: 640 } });
+        const p = await c.newPage();
+        if (pg.n === 'MAIN') await gotoMain(p);
+        else { await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' }); await p.getByTestId('refresh-key').waitFor({ timeout: 60000 }); await p.waitForTimeout(3500); }
+        if (RED === 'wide') await p.addStyleTag({ content: 'header.oz-head2 { min-width: calc(100% + 40px); }' });
+        await hold(p, p.getByTestId('roots-key'));
+        const read = () => p.evaluate(() => {
+          const r = (e) => { const x = e.getBoundingClientRect(); return [Math.round(x.left), Math.round(x.right)]; };
+          const h = document.querySelector('header.oz-head2');
+          const all = [...h.querySelectorAll('.oz-hkw:not([data-dragging]), [data-testid="hslot"], [data-testid="hedit-done"]')].map((e) => [e.dataset.hkey || e.dataset.testid, ...r(e)]).sort((a, b_) => a[1] - b_[1]);
+          return { all, title: r(h.querySelector('.oz-slug')), over: all.some((x, n) => n && x[1] < all[n - 1][2] - 1), doc: document.documentElement.scrollWidth, main: document.querySelector('main').scrollWidth - document.querySelector('main').clientWidth, vw: innerWidth };
+        });
+        const rest = await read();
+        // the key after the title, carried past its right neighbour and held there
+        const a = await wrapOf(p, pg.key).boundingBox();
+        await p.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+        await p.mouse.down();
+        await p.mouse.move(a.x + a.width / 2 + 8, a.y + a.height / 2, { steps: 3 });
+        await p.mouse.move(a.x + a.width * 1.5 + 14, a.y + a.height / 2, { steps: 8 });
+        await p.waitForTimeout(200);
+        const mid = await read();
+        await p.screenshot({ path: path.join(OUT, `z-${S.set}-full-${w}-${pg.n.replace(' ', '-')}.png`) });
+        await p.mouse.up();
+        const ok = (o) => !o.over && o.doc <= o.vw && o.main <= 0 && o.all.every((x) => x[1] >= 0 && x[2] <= o.vw);
+        chk(`${S.set} · ${pg.n} at ${w} px: editing a full row 1, and a drag inside it with its gap open — nothing leaves the screen, no key covers another, ✓ is whole`, (await editing(p)) === 1 && mid.all.some((x) => x[0] === 'hslot') && ok(rest) && ok(mid), JSON.stringify({ rest, mid }));
+        await c.close();
+      }
   }
 
   // ─────────── a long press while the ⋮ bar is open: one step into edit mode, one history entry for both ───────────
