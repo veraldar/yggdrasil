@@ -644,6 +644,8 @@ fn row(id: &str, info: &Value, busy: bool, proxy: Option<String>, messages: Opti
         "parentId": info["parentID"],
         "agent": info["agent"],
         "engine": engine_of_info(info),
+        // what effectively runs it, model tag included (a joined root's /session says it; home's below)
+        "runs": info["runs"],
         "harness": attached_harness_of(info),
         "card": if card.is_object() { card.clone() } else { Value::Null },
         "archived": info["archived"] == true,
@@ -681,7 +683,12 @@ pub async fn sessions(st: &AppState, name: &str) -> Value {
         let rows = sessions
             .iter()
             .filter(|(id, s)| listed(&s.info) && Some(*id) != main.as_ref())
-            .map(|(id, s)| row(id, &s.info, running.contains_key(id), Some(id.clone()), Some(&s.messages)))
+            .map(|(id, s)| {
+                let busy = running.contains_key(id);
+                let mut r = row(id, &s.info, busy, Some(id.clone()), Some(&s.messages));
+                r["runs"] = crate::runs_view(st, s, busy);
+                r
+            })
             .collect();
         let main = main.map(|m| {
             let s = &sessions[&m];
@@ -2100,6 +2107,7 @@ mod tests {
     /// where it asks (this brain) and where it arrives (a root still on an older brain).
     #[tokio::test]
     async fn a_joined_roots_main_never_starts_or_drives_work_at_home() {
+        let _none = crate::NoEngines::here();
         let (home, lab, hurl, _) = two_roots_urls("http://127.0.0.1:1").await;
         let lab_main = ensure_main(&lab).expect("lab makes its MAIN");
         let home_main = crate::new_session(&home, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
@@ -2158,6 +2166,7 @@ mod tests {
     /// The other way round: home's MAIN places and drives work on a joined root as before.
     #[tokio::test]
     async fn home_main_still_places_work_on_a_joined_root() {
+        let _none = crate::NoEngines::here();
         let (home, lab) = two_roots().await;
         let home_main = crate::new_session(&home, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
         let at_lab = lab.sessions.lock().unwrap().len();
@@ -2390,6 +2399,7 @@ mod tests {
     /// proxy refills a spent wake budget there, a script's bare post through the same proxy does not.
     #[tokio::test]
     async fn only_the_owner_through_a_proxy_refills_a_wake_budget_there() {
+        let _none = crate::NoEngines::here();
         let (home, lab) = two_roots().await;
         let info0 = create_remote(&home, "lab", "lab lead", None, None).await.unwrap();
         let (p, rid) = (info0["id"].as_str().unwrap().to_string(), info0["remote"]["id"].as_str().unwrap().to_string());

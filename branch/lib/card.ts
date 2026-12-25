@@ -45,7 +45,37 @@ export type Runs = {
   engine?: string | null;
   model?: string | null;
   held_until?: number | null;
+  /** Claude Code: the exact model id that answered (`claude-opus-5-6` for a role's `opus`) */
+  exact?: string | null;
+  /** the exact model before it, and when it changed (epoch ms) */
+  was?: string | null;
+  since?: number | null;
 };
+
+/** a model id as the tag says it: `claude-opus-5-6` → opus-5.6 · `opus-think-high` → opus ·
+ *  `omlx/qwen4-35b` → qwen4-35b */
+export function modelName(id?: string | null): string {
+  const base = (id || '').split('/').pop()!.replace(/-think-[a-z]+$/, '');
+  if (base === 'default') return '';
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-(?:\d{8}|low|medium|high))?$/.exec(base);
+  return m ? `${m[1]}-${m[2]}${m[3] ? `.${m[3]}` : ''}` : base;
+}
+
+/** how long a row shows "opus-5.5 → opus-5.6" before the new name stands alone */
+export const SWITCH_SHOWN_MS = 24 * 3600_000;
+
+/** the model tag of a list row or a card (owner 12-25: see when a session goes from 5.5 to 5.6):
+ *  the model it runs on, and for a day after a switch the one before it. null = not known */
+export function modelTag(
+  row: { runs?: Runs | null; model?: { id?: string } | null },
+  now = Date.now()
+): { name: string; was: string } | null {
+  const r = row.runs;
+  const name = modelName(r ? r.exact || r.model : row.model?.id);
+  if (!name) return null;
+  const was = r?.was && r.since && now - r.since < SWITCH_SHOWN_MS ? modelName(r.was) : '';
+  return { name, was: was === name ? '' : was };
+}
 
 type RowLike = {
   agent?: string | null;

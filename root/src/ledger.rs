@@ -31,19 +31,16 @@ use serde_json::Value;
 use crate::{AppState, now_ms};
 
 /// How a done wake of a report that carries a ROUTE ends (instead of `tree::OUTCOME_ASK`).
-pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken or New → one session_start per item with its id in the brief (an item that names N sessions needs N); Owner's call → put the question to the user in this reply; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message; an item that says \"tell the owner\": say it in this reply — only the reply's words close it); or route_skip it with a reason. Then tell the user.";
+pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken → one session_start per item with its id in the brief (an item that names N sessions needs N); New → one `review` session_start with its id in the brief writes the pitch (only the owner's yes builds it, only his quoted no drops it — never a skip); Owner's call → put the question to the user in this reply; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message; an item that says \"tell the owner\": say it in this reply — only the reply's words close it); or route_skip it with a reason. Then tell the user.";
 
 /// What the `ROUTE open:` line may grow to; the rest is counted.
 const LINE_CHARS: usize = 1100;
 /// How much of an item's text the line shows.
 const LABEL_CHARS: usize = 56;
+/// How much of an item's ending (its target: "a review pitch", "one fix session") the line shows — always shown.
+const TARGET_CHARS: usize = 40;
 /// Closed items older than this leave the file (open ones never do).
 const KEEP_CLOSED_MS: u64 = 14 * 86_400_000;
-/// R1223-17: how long an Owner's call put to the owner stays on the roll-up's "put to the owner"
-/// list with no answer. The evaluation runs daily and routes a call that still matters again; an
-/// older ask is history (12-22 08:40: R1220-1, asked 12-20 and settled by the owner at 20:19, and
-/// R1219-2, asked 12-19, still headed the owner's list).
-pub const ASKED_SHOWN_MS: u64 = 86_400_000;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -116,8 +113,21 @@ impl Item {
     fn is_open(&self) -> bool {
         self.state == "open"
     }
+    /// R1225-15: a New line is a pitch. It closes only when a `review` (or an `architect`) is started with
+    /// its id in the brief, or on the owner's own "no", quoted — never on a skip's reason, never by a build
+    /// (12-24 07:50, #8711: R1224-23..30, eight "— a review pitch" lines, were skipped on "Owner is testing
+    /// live (rule 26)" and never pitched).
+    fn is_pitch(&self) -> bool {
+        self.kind == "New"
+    }
     fn is_alert(&self) -> bool {
         self.kind == "Alert"
+    }
+    /// R1225-18: an Owner's call MAIN put to the owner that he has not answered yet. It still WAITS on the
+    /// owner (never "closed, NOT waiting", never aged out): it is off the `ROUTE open:` line so it is not
+    /// asked again, and on every owner list as "asked HH:MM, no answer yet" until his own words answer it.
+    fn is_asked(&self) -> bool {
+        self.kind == "Owner's call" && self.closed_by.as_ref().is_some_and(|c| c.how == "asked")
     }
     /// R1222-55: a "MAIN itself" item whose job is a send (`session_send` / `session_start` named in it,
     /// or its words start with "send" / "relay"): it is done by the send that names its id, never by a
@@ -220,7 +230,7 @@ fn edit<R>(st: &AppState, door: &str, f: impl FnOnce(&mut Door) -> (R, bool)) ->
     let (out, changed) = f(d);
     if changed {
         let cut = now_ms().saturating_sub(KEEP_CLOSED_MS);
-        d.items.retain(|i| i.is_open() || i.wait_slot || i.closed_by.as_ref().is_none_or(|c| c.at >= cut));
+        d.items.retain(|i| i.is_open() || i.wait_slot || i.is_asked() || i.closed_by.as_ref().is_none_or(|c| c.at >= cut));
         save(st, &book);
     }
     out
@@ -944,6 +954,53 @@ pub fn owner_said(st: &AppState, door: &str, text: &str) {
     });
 }
 
+/// R1225-19: `route_answered <id> <quote>` — MAIN records the owner's answer to an Owner's call, which no word
+/// rule can link (12-24 09:58, #8716: "I never said duplex was ready and should be deployed" answered R1224-1
+/// in meaning, 0 of its 2 content words). The quote must be his own words, word for word, from a message he
+/// wrote after the call was put to him (after it was opened, if it never was) — a session's report, a relay
+/// or MAIN's own paraphrase answers nothing (`tree::owner_wrote`: owner turns only).
+pub fn answered(st: &AppState, door: &str, id: &str, quote: &str) -> Result<String, String> {
+    let id = id.trim();
+    let quote = quote.trim().trim_matches(['"', '“', '”', '«', '»', '\'']).trim();
+    if id.is_empty() || quote.is_empty() {
+        return Err("route_answered needs the Owner's call's id (R1224-1) and the owner's own words that answer it, quoted word for word".into());
+    }
+    let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
+    let now = now_ms();
+    edit(st, door, |d| {
+        let Some(i) = d.items.iter_mut().find(|i| i.id.eq_ignore_ascii_case(id)) else {
+            let calls: Vec<String> = d.items.iter().filter(|i| i.is_asked() || (i.is_open() && i.kind == "Owner's call")).map(|i| i.id.clone()).collect();
+            return (Err(format!("no ledger item {id}; Owner's calls waiting: {}", if calls.is_empty() { "none".into() } else { calls.join(", ") })), false);
+        };
+        if i.kind != "Owner's call" {
+            return (Err(format!("{} is a {} item, not an Owner's call: route_answered records the owner's answer to a question put to him", i.id, i.kind)), false);
+        }
+        let since = if i.is_asked() {
+            i.closed_by.as_ref().map_or(0, |c| c.at)
+        } else if i.is_open() {
+            i.opened_at
+        } else {
+            let how = i.closed_by.as_ref().map_or(i.state.as_str(), |c| c.how.as_str());
+            return (Err(format!("{} is already {how} — nothing to record", i.id)), false);
+        };
+        let q = quote.replace('"', "'");
+        if !crate::tree::owner_wrote(&his, &format!("\"{q}\""), since) {
+            return (
+                Err(format!(
+                    "not recorded: \"{}\" is not the owner's own words from a message he wrote after {} ({}). route_answered needs a quote, word for word (three words or more, or a whole short message), of the owner himself — never a session's report, a relay or your paraphrase. If he has not answered, it keeps waiting: never ask it again.",
+                    clip(quote, 120),
+                    if i.is_asked() { "it was put to him" } else { "it was opened" },
+                    crate::usage::short_time(since)
+                )),
+                false,
+            );
+        }
+        i.state = "closed".into();
+        i.closed_by = Some(ClosedBy { how: "answered".into(), reason: Some(format!("the owner: {}", clip(quote, 80))), at: now, ..Default::default() });
+        (Ok(format!("recorded: {} is answered by the owner: \"{}\"", i.id, clip(quote, 120))), true)
+    })
+}
+
 /// Words that say nothing about WHICH question it is: grammar words and the route's own
 /// vocabulary. R1221-5: R1220-1 was closed as "asked" on `has, and, are, the` — two shared
 /// filler words are no question asked.
@@ -1053,11 +1110,16 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         .or_else(|| input["id"].as_str().map(String::from));
     let now = now_ms();
     let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
+    // R1225-15: what a New item takes — a review started with its id in the brief
+    let pitch_start = name == "session_start" && matches!(input["agent"].as_str().map(str::trim), Some("review" | "architect"));
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
             let need = i.need.max(1);
             let by_id = mentions_id(brief, &i.id) || mentions_id(title, &i.id);
+            if i.is_pitch() && !(pitch_start && by_id) {
+                continue;
+            }
             // quoting the text closes only an item that takes one session (a MAIN-itself send: its id only)
             let by_text = i.kind != "More" && i.kind != "MAIN itself" && need == 1 && quotes(brief, &i.text);
             if !(by_id || by_text) {
@@ -1102,20 +1164,90 @@ fn says_sent(reason: &str) -> bool {
 /// MAIN kept a fact with `librarian_remember`: a "MAIN itself" item the fact names by its id is done —
 /// unless the item asks for a send (R1222-55: the wrong fact #496 named R1221-9, a `session_send`, and
 /// closed it; a fact is no send).
-pub fn remembered(st: &AppState, door: &str, input: &Value) {
+///
+/// R1225-21 (12-24 07:51): the id alone closed it, whatever the fact said — #514 named R1224-21 "asked once" on
+/// the subject its item recorded as R1223-21 "never asked". The fact must carry the item's own words
+/// (`fact_carries`) and every route id the item names; else the item stays open and the answer says why.
+pub fn remembered(st: &AppState, door: &str, input: &Value) -> Option<String> {
     let fact = format!("{} {}", input["topic"].as_str().unwrap_or_default(), input["fact"].as_str().unwrap_or_default());
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
+        let mut open = Vec::new();
         for i in d.items.iter_mut().filter(|i| i.is_open() && i.kind == "MAIN itself" && !i.asks_send() && !i.asks_tell()) {
-            if mentions_id(&fact, &i.id) {
-                i.state = "closed".into();
-                i.closed_by = Some(ClosedBy { how: "remembered".into(), at: now, ..Default::default() });
-                any = true;
+            if !mentions_id(&fact, &i.id) {
+                continue;
+            }
+            match fact_carries(&i.id, &i.text, &fact) {
+                Ok(()) => {
+                    i.state = "closed".into();
+                    i.closed_by = Some(ClosedBy { how: "remembered".into(), at: now, ..Default::default() });
+                    any = true;
+                }
+                Err(why) => open.push(format!("{} stays open: {why}. It asks: \u{201c}{}\u{201d}", i.id, remember_words(&i.text))),
             }
         }
-        ((), any)
-    });
+        let note = (!open.is_empty()).then(|| format!("[route] {} — keep the item's own fact (supersede or forget this one if it is wrong)", open.join("; ")));
+        (note, any)
+    })
+}
+
+/// What a "remember: …" item asks to keep, without "remember:" and the "— librarian_remember" ending.
+fn remember_words(text: &str) -> String {
+    let mut t = text.trim().trim_end_matches('…').trim_end();
+    for end in ["librarian_remember", "remember"] {
+        if let Some(head) = t.strip_suffix(end) {
+            t = head.trim_end().trim_end_matches(['—', '–', '-']).trim_end();
+        }
+    }
+    let low = t.to_ascii_lowercase();
+    for start in ["remember:", "remember that", "remember"] {
+        if low.starts_with(start) {
+            t = t[start.len()..].trim_start_matches([':', ' ']);
+            break;
+        }
+    }
+    t.to_string()
+}
+
+/// The route ids (`R1223-21`) named in `text`.
+fn route_ids(text: &str) -> Vec<String> {
+    let w = tokens(text);
+    let mut out = Vec::new();
+    for k in 0..w.len().saturating_sub(1) {
+        let (a, b) = (&w[k], &w[k + 1]);
+        if a.len() == 5 && a.starts_with('r') && a[1..].chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()) {
+            let id = format!("R{}-{}", &a[1..], b);
+            if mentions_id(text, &id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// R1225-21: does a fact carry what item `id` asks to keep — every other route id it names, and its words
+/// (`shares_words`: half its content words, three at least)?
+fn fact_carries(id: &str, text: &str, fact: &str) -> Result<(), String> {
+    let want = remember_words(text);
+    let missing: Vec<String> = route_ids(&want).into_iter().filter(|r| !r.eq_ignore_ascii_case(id) && !mentions_id(fact, r)).collect();
+    if !missing.is_empty() {
+        return Err(format!("the fact does not name {}", missing.join(", ")));
+    }
+    let have: HashSet<String> = tokens(fact).into_iter().collect();
+    if !shares_words(&have, &want) {
+        return Err("the fact does not carry its words".into());
+    }
+    Ok(())
+}
+
+/// R1225-15: does a skip's reason carry the owner's own "no", quoted — a quote of a message of his (never a
+/// session's) whose words say no ("no", "not", "don't", "drop", …)?
+fn owner_no(his: &[Value], reason: &str) -> bool {
+    const NO: &[&str] = &["no", "not", "never", "nope", "nah", "don", "dont", "drop", "skip", "cancel", "stop", "forget", "leave", "without"];
+    crate::go_guard::quoted_spans(reason)
+        .iter()
+        .any(|q| tokens(q).iter().any(|w| NO.contains(&w.as_str())) && crate::tree::owner_wrote(his, &format!("\"{}\"", q.replace('"', "'")), 0))
 }
 
 /// Does a skip's reason put it down to the session cap ("cap", "slot", "limit")?
@@ -1136,11 +1268,24 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
         return Err("route_skip needs a reason: why this item is not dispatched".into());
     }
     let now = now_ms();
+    let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
     edit(st, door, |d| {
         let Some(i) = d.items.iter_mut().find(|i| i.id.eq_ignore_ascii_case(id)) else {
             let open: Vec<String> = d.items.iter().filter(|i| i.is_open()).map(|i| i.id.clone()).collect();
             return (Err(format!("no ledger item {id}; open: {}", if open.is_empty() { "none".into() } else { open.join(", ") })), false);
         };
+        if i.is_asked() {
+            let at = i.closed_by.as_ref().map_or(0, |c| c.at);
+            return (
+                Err(format!(
+                    "{} was put to the owner {} and waits for his answer — it is not skipped: when he answers it, route_answered {} with his own words, quoted. Never ask it again.",
+                    i.id,
+                    crate::usage::short_time(at),
+                    i.id
+                )),
+                false,
+            );
+        }
         if !i.is_open() {
             return (Err(format!("{} is already {} — nothing to skip", i.id, i.state)), false);
         }
@@ -1150,6 +1295,18 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
             return (
                 Err(format!(
                     "{} asks for the owner's own words, quoted, to reach the session ({}): it closes by itself when a session_send naming {} and carrying his words in quotes comes back SENT — a paraphrase is no relay, and a reason that says it was sent closes nothing. Send it so, or route_skip with why it will not be sent.",
+                    i.id,
+                    clip(&i.text, 120),
+                    i.id
+                )),
+                false,
+            );
+        }
+        // R1225-15: a pitch is not let go on a reason: at the cap it waits for a slot; else only his quoted no drops it
+        if i.is_pitch() && !at_cap && !owner_no(&his, reason) {
+            return (
+                Err(format!(
+                    "{} is a New item — a pitch ({}): a skip's reason never closes it. Start one `review` session (agent review) with {} in the brief to write the pitch — only the owner's yes builds it; or, if the owner said no to it, route_skip with his own words, quoted (\"…\"), as the reason.",
                     i.id,
                     clip(&i.text, 120),
                     i.id
@@ -1171,7 +1328,7 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
                 true,
             );
         }
-        i.wait_slot = at_cap && matches!(i.kind.as_str(), "Broken" | "New" | "Other" | "More") && for_the_cap(reason);
+        i.wait_slot = at_cap && (i.is_pitch() || (matches!(i.kind.as_str(), "Broken" | "Other" | "More") && for_the_cap(reason)));
         let tail = if i.wait_slot { " — it waits for a slot: it is open again once one of your sessions closes" } else { "" };
         (Ok(format!("skipped {} ({}): {reason}{tail}", i.id, clip(&i.text, LABEL_CHARS))), true)
     })
@@ -1231,7 +1388,7 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
 pub fn owed_nudge(items: &[Item]) -> String {
     let list: Vec<String> = items.iter().map(|i| format!("{} {} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))).collect();
     format!(
-        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken / New → session_start with its id in the brief; Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message; a tell: say it in your reply); or route_skip <id> <reason>. Then end with one short line.)",
+        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken → session_start with its id in the brief; New → one `review` session_start with its id in the brief (the pitch; never a skip); Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message; a tell: say it in your reply); or route_skip <id> <reason>. Then end with one short line.)",
         list.join("; ")
     )
 }
@@ -1248,27 +1405,26 @@ pub fn items(st: &AppState, door: &str) -> Vec<Item> {
 }
 
 /// R1222-48: the door's ledger as a roll-up's owner list (`rollup::owner_list_note`): `(waiting on
-/// the owner, owed by MAIN, put to the owner, done)`, each `<id> <kind> (<text>)` with how and when it
-/// ended. `None` when the door has no items (a session that is no door). Oldest first; the done list
-/// keeps the newest `DONE_SHOWN`.
-pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> {
+/// the owner, owed by MAIN, done)`, each `<id> <kind> (<text>)` with how and when it ended. `None` when
+/// the door has no items (a session that is no door). Oldest first; the done list keeps the newest
+/// `DONE_SHOWN`. R1225-18: an Owner's call put to the owner and not answered is WAITING — "asked HH:MM,
+/// no answer yet" — however old (12-24: R1224-1/3 were asked 07:46, listed "NOT waiting", MAIN told the
+/// owner "nothing waits on you", and a day later they left every list unanswered).
+pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<String>, Vec<String>)> {
     const DONE_SHOWN: usize = 40;
     let mut all = read(st, door, |d| d.items.clone());
     if all.is_empty() {
         return None;
     }
     all.sort_by_key(|i| i.opened_at);
-    let now = now_ms();
     let label = |i: &Item| format!("{} {} ({})", i.id, if i.is_alert() { "alert" } else { i.kind.as_str() }, clip(&i.text, 120));
-    let (mut waiting, mut owed, mut asked, mut done) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut waiting, mut owed, mut done) = (Vec::new(), Vec::new(), Vec::new());
     for i in &all {
         let when = |t: u64| crate::usage::short_time(t);
         match (i.state.as_str(), i.closed_by.as_ref()) {
             ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
             ("open", _) => owed.push(label(i)),
-            // R1223-17: an ask with no answer for a day is no longer waiting for one
-            (_, Some(c)) if c.how == "asked" && now.saturating_sub(c.at) < ASKED_SHOWN_MS => asked.push(format!("{} — asked {}", label(i), when(c.at))),
-            (_, Some(c)) if c.how == "asked" => done.push(format!("{} — asked {}, no answer in a day: not waiting", label(i), when(c.at))),
+            (_, Some(c)) if i.is_asked() => waiting.push(format!("{} — {}", label(i), asked_note(c.at))),
             ("dispatched", _) => done.push(format!("{} — handed to {}", label(i), if i.sessions.is_empty() { "a session".to_string() } else { i.sessions.join(", ") })),
             (state, Some(c)) => {
                 let why = c.reason.as_deref().map(|r| format!(": {}", clip(r, 60))).unwrap_or_default();
@@ -1279,31 +1435,43 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
     }
     let skip = done.len().saturating_sub(DONE_SHOWN);
     done.drain(..skip);
-    Some((waiting, owed, asked, done))
+    Some((waiting, owed, done))
+}
+
+/// How a waiting Owner's call that was put to the owner reads on every owner list (R1225-18).
+fn asked_note(at: u64) -> String {
+    format!("asked {}, no answer yet: it waits on the owner — never ask it again, only his own words answer it (route_answered)", crate::usage::short_time(at))
 }
 
 /// R1224-17 (evaluation 12-24, #8618/#8626/#8662): MAIN's only owner list was the frozen roll-up's,
 /// headed "(route ledger)" — it listed z.ai (R1220-1) as waiting days after the owner settled it, and
 /// the per-turn `ROUTE open:` line shows open items only, so an ask fell out of every live view. Every
-/// MAIN turn now carries the ledger's owner list as it stands (`rollup_lists`): what waits on the owner
-/// and what was put to the owner within a day. `None`: the door has no ledger yet.
+/// MAIN turn now carries the ledger's owner list as it stands (`rollup_lists`): what waits on the owner,
+/// asked or not yet asked (R1225-18: an ask is no answer). `None`: the door has no ledger yet.
 pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
     const SHOWN: usize = 8;
-    let (waiting, _, asked, _) = rollup_lists(st, door)?;
+    let (waiting, _, _) = rollup_lists(st, door)?;
     let list = |v: &[String], empty: &str| {
         if v.is_empty() {
             return empty.to_string();
         }
-        let mut l: Vec<String> = v.iter().take(SHOWN).map(|e| clip(e, 110)).collect();
+        // an ask's "asked HH:MM, no answer yet" is kept whole however much of the item is cut (R1225-18)
+        let mut l: Vec<String> = v
+            .iter()
+            .take(SHOWN)
+            .map(|e| match e.rfind(" — asked ") {
+                Some(at) => format!("{}{}", clip(&e[..at], 110), &e[at..]),
+                None => clip(e, 110),
+            })
+            .collect();
         if v.len() > SHOWN {
             l.push(format!("+{} more", v.len() - SHOWN));
         }
         l.join("; ")
     };
     Some(format!(
-        "Owner's list now (route ledger, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}. Put to the owner within a day, NOT waiting (never ask again unless the owner writes about it): {}.",
-        list(&waiting, "nothing"),
-        list(&asked, "none")
+        "Owner's list now (route ledger, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}.",
+        list(&waiting, "nothing")
     ))
 }
 
@@ -1319,8 +1487,11 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
     let has = |k: &str| open.iter().any(|i| i.kind == k);
     let mut tail = String::from(" — ");
     let mut ways: Vec<&str> = Vec::new();
-    if open.iter().any(|i| matches!(i.kind.as_str(), "Broken" | "New" | "Other" | "More")) {
-        ways.push("Broken/New: a session_start per item with its id in the brief (an item that takes N sessions needs N, each naming the id)");
+    if open.iter().any(|i| matches!(i.kind.as_str(), "Broken" | "Other" | "More")) {
+        ways.push("Broken: a session_start per item with its id in the brief (an item that takes N sessions needs N, each naming the id)");
+    }
+    if has("New") {
+        ways.push("New: one `review` session_start with its id in the brief writes the pitch — only the owner's yes builds it, only his quoted no drops it, never a skip");
     }
     if has("Owner's call") {
         ways.push("Owner's call: ask the owner in this reply");
@@ -1356,7 +1527,11 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
             } else {
                 ""
             };
-            format!("{} {}{send}{progress} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))
+            // R1225-16: the item's ending ("— a review pitch", "— one fix session") is kept however much of its
+            // text is cut: MAIN saw `R1224-26 New (coordinator rule: while the owner tests live with you, s…)` and
+            // read a pitch as a rule in force (12-24 07:50)
+            let end = if i.target.trim().is_empty() { String::new() } else { format!(" — {}", clip(&i.target, TARGET_CHARS)) };
+            format!("{} {}{send}{progress} ({}{end})", i.id, i.kind, clip(&i.text, LABEL_CHARS))
         };
         let sep = if n == 0 { 0 } else { 2 };
         if shown > 0 && line.chars().count() + sep + label.chars().count() > budget {

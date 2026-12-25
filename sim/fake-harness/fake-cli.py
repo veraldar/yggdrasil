@@ -119,6 +119,11 @@ AGY_MODELS = [("gemini-4-neon-high", "Gemini 4 Neon (high)"), ("gemini-4-neon-me
               ("gemini-4-carbon-high", "Gemini 4 Carbon (high)"), ("gemini-3.8-flash", "Gemini 3.8 Flash")]
 
 
+def flag(name):
+    """The value after a CLI flag, or None."""
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv[:-1] else None
+
+
 def main():
     if NAME == "agy" and sys.argv[1:2] == ["models"]:
         for m, label in AGY_MODELS:
@@ -130,15 +135,22 @@ def main():
         with open(log, "a") as f:
             f.write(json.dumps({"cli": NAME, "args": sys.argv[1:], "prompt": text[:200]}) + "\n")
     reply = answer(text)
+    # like the real CLIs, a resumed conversation keeps its id (only claude's --fork-session makes a new one):
+    # an invented id took the session off the terminal's conversation as soon as its turn ended (12-25)
     if NAME == "agy":
-        print(json.dumps({"event": "init", "conversation_id": "agy-fake-1"}), flush=True)
+        cid = flag("--conversation") or "agy-fake-1"
+        print(json.dumps({"event": "init", "conversation_id": cid}), flush=True)
         for i in range(0, len(reply), 8):  # agy streams its answer in text_delta chunks
             print(json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": reply[i:i + 8]}}), flush=True)
             time.sleep(0.05)
-        print(json.dumps({"event": "result", "result": {"conversation_id": "agy-fake-1", "status": "SUCCESS", "response": reply}}), flush=True)
+        print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": reply}}), flush=True)
     else:
-        sid = "cc-fake-" + str(abs(hash(text)) % 10**8)
-        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
+        sid = flag("--resume") if "--fork-session" not in sys.argv else None
+        sid = sid or "cc-fake-" + str(abs(hash(text)) % 10**8)
+        # like the real CLI, init names the exact model: a full id as is, an alias as its latest
+        asked = flag("--model") or "opus"
+        model = asked if asked.startswith("claude-") else f"claude-{asked}-5-6"
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": model}), flush=True)
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}), flush=True)
 
 

@@ -104,6 +104,12 @@ def log(*a):
 
 
 # ---- the running sessions ---------------------------------------------------------------------
+def claude_bin():
+    """The claude CLI: the one we were given, else the one on PATH. It moves under a running helper (12-12: from
+    mise's shims to /usr/bin), and without it no open Claude Code terminal is seen."""
+    return shutil.which(CLAUDE) or shutil.which("claude") or CLAUDE
+
+
 class Agents:
     def __init__(self):
         self.lock = threading.Lock()
@@ -115,7 +121,7 @@ class Agents:
         with self.lock:
             if time.time() - self.at > fresh:
                 try:
-                    out = subprocess.run([CLAUDE, "agents", "--json"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+                    out = subprocess.run([claude_bin(), "agents", "--json"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
                     rows = json.loads(out.stdout or "[]")
                     self.rows = [r for r in rows if isinstance(r, dict) and UUID.match(str(r.get("sessionId", "")))]
                     self.err = "" if out.returncode == 0 else (out.stderr or "").strip()[:300]
@@ -580,7 +586,7 @@ class Term:
             except OSError:
                 pass
             env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor")
-            os.execvpe(CLAUDE, [CLAUDE, "attach", self.short], env)
+            os.execvpe(claude_bin(), [CLAUDE, "attach", self.short], env)
             os._exit(127)
         self.pid, self.fd, self.alive = pid, fd, True
         self._size()

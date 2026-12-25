@@ -105,6 +105,9 @@ mod ledger;
 #[path = "ledger_tests.rs"]
 mod ledger_tests;
 #[cfg(test)]
+#[path = "memory_1225_tests.rs"]
+mod memory_1225_tests;
+#[cfg(test)]
 #[path = "claim_conditional_tests.rs"]
 mod claim_conditional_tests;
 #[cfg(test)]
@@ -122,6 +125,9 @@ mod route_ledger_1222_tests;
 #[cfg(test)]
 #[path = "route_r1223_tests.rs"]
 mod route_r1223_tests;
+#[cfg(test)]
+#[path = "route_r1225_tests.rs"]
+mod route_r1225_tests;
 #[cfg(test)]
 #[path = "rollup_facts_tests.rs"]
 mod rollup_facts_tests;
@@ -750,10 +756,63 @@ pub(crate) fn runs_view(st: &AppState, s: &Session, busy: bool) -> Value {
         None => (Some(engine_word(engine_of(st, info)).to_string()), own_model()),
     };
     let mut v = json!({ "role": role, "engine": engine, "model": model });
+    if engine.as_deref() == Some("claude") && !info["remote"].is_object() {
+        exact_model(info, model, &mut v);
+    }
     if let Some(t) = held_until(info, busy) {
         v["held_until"] = json!(t);
     }
     v
+}
+
+/// The model tag's facts on a Claude Code session's `runs` (owner 12-25: "a tag or something to see
+/// when opus/sonnet switch for sessions from 5.5 to 5.6"): `exact` = the id Claude Code itself
+/// named (`note_exact_model`), `was` + `since` = the one before it and when it changed. A model
+/// picked since its last turn shows at once, as picked; its exact id and the switch follow with
+/// the next turn.
+fn exact_model(info: &Value, model: Option<String>, v: &mut Value) {
+    let own = info["model"]["id"].as_str().filter(|_| info["model"]["providerID"] == "claude").map(String::from);
+    let asked = policy_model(harness::Kind::Claude, own.or(model).unwrap_or_default());
+    let seen = &info["exact_model"];
+    if seen["asked"] != asked.as_str() {
+        v["exact"] = json!(asked);
+        return;
+    }
+    v["exact"] = seen["id"].clone();
+    if seen["was"].is_string() {
+        v["was"] = seen["was"].clone();
+        v["since"] = seen["since"].clone();
+    }
+}
+
+/// Keeps the exact model a Claude Code turn runs on (`Ev::Model`) in `info.exact_model`
+/// (`{id, asked, was?, since}`); written and published only when it changes.
+fn note_exact_model(st: &AppState, id: &str, model: &str) {
+    let now = st.sessions.lock().unwrap().get(id).map(|s| {
+        let own = s.info["model"]["id"].as_str().filter(|_| s.info["model"]["providerID"] == "claude").unwrap_or_default();
+        (policy_model(harness::Kind::Claude, own.into()), s.info["exact_model"].clone())
+    });
+    let Some((asked, seen)) = now else { return };
+    if seen["id"] == model && seen["asked"] == asked.as_str() {
+        return;
+    }
+    let mut next = if seen.is_object() { seen.clone() } else { json!({ "since": now_ms() }) };
+    if seen["id"] != model {
+        if seen["id"].is_string() {
+            eprintln!("model: {id} switched {} → {model}", seen["id"].as_str().unwrap_or_default());
+            next["was"] = seen["id"].clone();
+        }
+        next["since"] = json!(now_ms());
+    }
+    next["id"] = json!(model);
+    next["asked"] = json!(asked);
+    let info = with_session(st, id, |s| {
+        s.info["exact_model"] = next;
+        s.info.clone()
+    });
+    if let Some(info) = info {
+        publish(st, "session.updated", json!({ "info": info }));
+    }
 }
 
 /// The reset a session's turn is held for (`wait_for_reset` paused it), while it is ahead and no
@@ -774,20 +833,20 @@ fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<
             let served = |m: &String| root_serves(st, m);
             asked.map(String::from).filter(served).or(role_here.filter(served)).or(default.filter(served)).unwrap_or_else(|| st.config.model.clone())
         }
-        // claude PINNED on the session (engine named by the caller, or switched to): opus-5-5
-        // unless the caller names a model. A role on its own default engine keeps its own model.
-        Some(harness::Kind::Claude) if engine_asked => policy_model(
-            harness::Kind::Claude,
-            asked.filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| CLAUDE_POLICY_MODEL.into()),
-        ),
+        // claude PINNED on the session (engine named by the caller, or switched to): the model the
+        // caller names, else the one the owner chose for Claude Code in this root's settings (owner
+        // 12-25), else the policy's. A role on its own default engine keeps its own model.
+        Some(harness::Kind::Claude) if engine_asked => {
+            policy_model(harness::Kind::Claude, asked.filter(|m| !m.is_empty()).map(String::from).or(default).unwrap_or_else(|| "default".into()))
+        }
         Some(k) => policy_model(k, asked.filter(|m| !m.is_empty()).map(String::from).or(role_here).or(default).unwrap_or_else(|| "default".into())),
     }
 }
 
-/// Owner policy (11-29): a session on the claude engine runs `claude-opus-5-5` — the engine's
-/// aliases (`opus`, `default`) resolve to it, so the card and the harness agree on one id. A
-/// model the caller named explicitly (`sonnet`, …) is theirs and stays.
-const CLAUDE_POLICY_MODEL: &str = "claude-opus-5-5";
+/// Owner policy (11-29; moved from opus-5-5 on 12-25): a session on the claude engine runs
+/// `claude-opus-5-6` — the engine's aliases (`opus`, `default`) resolve to it, so the card and the
+/// harness agree on one id. A model the caller named explicitly (`sonnet`, …) is theirs and stays.
+const CLAUDE_POLICY_MODEL: &str = "claude-opus-5-6";
 /// The one fallback of a claude session: Antigravity's neon (never the root's GLM).
 const CLAUDE_POLICY_FALLBACK_MODEL: &str = "gemini-4-neon-high";
 
@@ -3371,7 +3430,9 @@ pub(crate) fn engine_row(st: &AppState, name: &str) -> Value {
         "antigravity" => json!("agy"),
         n => json!(n),
     };
-    json!({ "name": name, "label": label, "word": word, "model": model, "models": models_for(st, name),
+    // what the default really starts: claude's aliases (and nothing set) resolve to the policy's id
+    let runs = if name == "claude" { Some(policy_model(harness::Kind::Claude, model.clone().unwrap_or_default())) } else { model.clone() };
+    json!({ "name": name, "label": label, "word": word, "model": model, "runs": runs, "models": models_for(st, name),
         "labels": st.harness_labels.lock().unwrap().get(name).cloned().unwrap_or_default(), "more": more })
 }
 
@@ -3587,8 +3648,20 @@ fn follow_role_model(st: &AppState, role: &str, old: Option<&str>) {
     }
 }
 
-/// Claude Code's models, by its own aliases.
-const CLAUDE_MODELS: &[&str] = &["fable", "opus", "sonnet", "haiku"];
+/// Claude Code's models: its own aliases, strongest first (each its family's latest; `opus` =
+/// `CLAUDE_POLICY_MODEL`), then the full ids, newest first (owner 12-25: choose the exact one).
+const CLAUDE_MODELS: &[&str] = &[
+    "fable",
+    "opus",
+    "sonnet",
+    "haiku",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
 
 /// Is `bin` an executable file in one of PATH's folders (an engine's program installed here)?
 fn on_path(bin: &str) -> bool {
@@ -3618,6 +3691,25 @@ thread_local! {
 #[cfg(test)]
 fn set_test_host_path(path: Option<std::ffi::OsString>) {
     TEST_HOST_PATH.with(|t| *t.borrow_mut() = path);
+}
+
+/// Test only: while it lives, this thread's host has no engine program, so a turn stays on the test's own
+/// upstream. A test whose turn really runs holds one: five that did not opened conversations on the
+/// owner's Antigravity account, three per full run (12-25).
+#[cfg(test)]
+pub(crate) struct NoEngines;
+#[cfg(test)]
+impl NoEngines {
+    pub(crate) fn here() -> NoEngines {
+        set_test_host_path(Some(std::env::temp_dir().join("ygg-no-such-bin-dir").into()));
+        NoEngines
+    }
+}
+#[cfg(test)]
+impl Drop for NoEngines {
+    fn drop(&mut self) {
+        set_test_host_path(None);
+    }
 }
 
 /// The models an agent on `harness` can use (root = what this upstream serves).
@@ -4145,6 +4237,7 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     let from_peer = from.as_ref().is_some_and(|f| f["root"].is_string());
     // a bare post on this box (`bare_local_sender`): it is no owner, so it takes no owner inbox
     let from_script = from.as_ref().is_some_and(|f| f["session"] == "" && !f["root"].is_string());
+    let from_owner = from.is_none();
     // L6: how often the work of this turn has passed between roots (roots.rs `hops_here`)
     let turn_hops = roots::turn_hops(st, id, from.as_ref(), auto_turn && internal);
     // Text parts go upstream; file parts (data: URLs) are stored so the transcript keeps them.
@@ -4245,7 +4338,9 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // RE: its place in the order — a close made after this point drops it (tree::closed_since)
     let queued_mark = tree::queue_mark();
     let gate = st.run_locks.lock().unwrap().entry(id.to_string()).or_default().clone();
-    let ticket = gate.ticket(auto_turn);
+    // R1225-25: a session's send (a lead, a peer root, a script) waits while an owner message is queued
+    let class = if auto_turn { gate::Class::Auto } else if from_owner { gate::Class::Owner } else { gate::Class::Session };
+    let ticket = gate.ticket_as(class);
     let (tx, rx) = mpsc::channel::<Event>(64);
     let (done_tx, done_rx) = oneshot::channel::<Result<Value, String>>();
     let (st, id, turn_id) = (st.clone(), id.to_string(), user_msg["info"]["id"].as_str().unwrap_or_default().to_string());
@@ -4267,8 +4362,17 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
                 let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
                 permit.finish(&result);
                 let _ = done_tx.send(result.clone());
-                // roll-up runs AFTER the reply, still inside the run slot (item 2)
-                rollup_after_reply(&st, &id, &tx).await;
+                // roll-up runs AFTER the reply, still inside the run slot (item 2). R1225-24 (12-24 13:14:17-13:19:50):
+                // a 5.5 min roll-up on MAIN's own model held the slot while the owner's question waited 10.5 min —
+                // it stops the moment a message (his, or a session's send) waits; a later turn rolls up
+                let rolled = tokio::select! {
+                    _ = rollup_after_reply(&st, &id, &tx) => true,
+                    _ = gate.owner_waiting(class) => false,
+                };
+                if !rolled {
+                    eprintln!("roll-up {id}: stopped, a message is waiting for the run slot (a later turn rolls up)");
+                    digest_rollup_uncool(&id);
+                }
                 result
             }
             gate::Admit::Coalesced(rx) => {
@@ -4678,6 +4782,9 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
             continue;
         }
         let (mut text, mut calls, mut results) = (String::new(), Vec::new(), Vec::new());
+        // R1225-26 (12-24 19:15, #8870): a line the brain itself wrote into this chat (`tree::post_alert_lines`) went
+        // upstream as the model's own reply, unmarked. It says whose it is — a pure function of the stored meta (cache law)
+        let mut mark = m["info"]["meta"]["brain_said"].as_str().map(|what| format!("{BRAIN_SAID_MARK} ({what}): "));
         for p in m["parts"].as_array().into_iter().flatten() {
             match p["type"].as_str() {
                 Some("text") => {
@@ -4687,6 +4794,11 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     let t = p["text"].as_str().unwrap_or_default();
                     if !text.is_empty() && !t.is_empty() {
                         text.push('\n');
+                    }
+                    if !t.is_empty() {
+                        if let Some(mk) = mark.take() {
+                            text.push_str(&mk);
+                        }
                     }
                     text.push_str(t);
                 }
@@ -4708,6 +4820,9 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
     lead_with_user(&mut out, &messages[start..]);
     out
 }
+
+/// R1225-26: how a line the brain wrote into the chat (`meta.brain_said`) is marked for the model.
+pub(crate) const BRAIN_SAID_MARK: &str = "[posted in this chat by the brain, not written by you]";
 
 /// What stands ahead of a history that starts with the session's own words: a MAIN whose first
 /// message is the line it said at a switch (C3). A strict upstream refuses a conversation whose
@@ -4734,6 +4849,11 @@ const STATION_KEEP: usize = 2;
 /// Owner exchanges (owner user message + its reply, tool steps included) kept verbatim.
 /// fold-tighten-r1: 3 -> 2.
 const OWNER_KEEP: usize = 2;
+/// R1225-23: the most user messages (owner and sessions) the owner window keeps whole — session sends to MAIN
+/// ran up to 8 in a row between two owner lines (12-16..12-25).
+const OWNER_CLASS_KEEP_MAX: usize = 6;
+/// R1225-23: an unanswered message stays whole this long (its turn may wait behind others: 10.5 min on 12-24).
+const UNANSWERED_KEEP_MS: u64 = 60 * 60_000;
 
 fn first_line(s: &str, max: usize) -> String {
     let l = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
@@ -4890,10 +5010,19 @@ fn mark_migration(dir: &std::path::Path, mark: &str) {
 }
 
 /// p95-fold-r1 (cache law): same mechanism for owner/coordinator exchanges older than the last
-/// `OWNER_KEEP`. The user message gets a frozen `info.meta.digest` line and its reply is marked
+/// `OWNER_KEEP` owner messages. The user message gets a frozen `info.meta.digest` line and its reply is marked
 /// `info.meta.folded` (skipped by `upstream_history`; the stored transcript stays whole). Runs at
 /// store time only; a fold is written once and never reversed, so each aging exchange costs one
 /// cache miss, then the prefix is stable again.
+///
+/// R1225-23 (12-24 13:15:55): the Skin app-map lead's correction (#8756) was cut to its first 160 characters
+/// (`first_line(&owner_text, 160)` below) when the Settings lead's report (#8758) was stored — its own turn had
+/// not even run, and the cut fell before "So my reading is about the session LIST". Two causes: session
+/// messages counted in `OWNER_KEEP` (two of them pushed the owner's lines out), and the fold never asked if
+/// the message was answered. Now the window is the last `OWNER_KEEP` OWNER messages (at most
+/// `OWNER_CLASS_KEEP_MAX` messages in it), and a message with no finished reply (`parentID` = it) stays whole
+/// while it is younger than `UNANSWERED_KEEP_MS` and no reply naming no message came after it. A reply is the one whose `parentID` is the message, wherever it
+/// was stored (a queued turn's reply lands after later messages); one with no `parentID` is the next reply.
 fn collapse_stale_owner(messages: &mut [Value]) {
     let owners: Vec<usize> = (0..messages.len())
         .filter(|&i| {
@@ -4902,21 +5031,43 @@ fn collapse_stale_owner(messages: &mut [Value]) {
                 && !is_compaction(&messages[i])
         })
         .collect();
-    if owners.len() <= OWNER_KEEP {
+    let by_owner: Vec<usize> = owners.iter().copied().filter(|&i| speaker_of(&messages[i]) == "OWNER").collect();
+    // the window: from the OWNER_KEEP-th last owner message on, never more than OWNER_CLASS_KEEP_MAX messages
+    let from = by_owner.len().checked_sub(OWNER_KEEP).map_or(0, |k| by_owner[k]);
+    let kept = owners.iter().filter(|&&i| i >= from).count().clamp(OWNER_KEEP.min(owners.len()), OWNER_CLASS_KEEP_MAX);
+    if owners.len() <= kept {
         return;
     }
-    let aged = owners.len() - OWNER_KEEP;
+    let newest = messages.iter().filter_map(|m| m["info"]["time"]["created"].as_u64()).max().unwrap_or(0);
+    let aged = owners.len() - kept;
     for k in 0..aged {
         let i = owners[k];
         if messages[i]["info"]["meta"]["digest"].is_string() {
             continue;
         }
-        // everything this owner turn caused: up to (not including) the next owner turn
+        let mid = messages[i]["info"]["id"].as_str().unwrap_or_default().to_string();
+        let parent = |j: usize| messages[j]["info"]["parentID"].as_str().unwrap_or_default().to_string();
+        let reply_of = |j: usize| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["meta"]["autoReply"] != true;
+        // everything this owner turn caused: its replies by parentID, else up to (not including) the next owner turn
         let end = owners[k + 1];
-        let replies: Vec<usize> = (i + 1..end)
-            .filter(|&j| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["meta"]["autoReply"] != true)
-            .collect();
+        let by_parent: Vec<usize> = if mid.is_empty() { Vec::new() } else { (i + 1..messages.len()).filter(|&j| reply_of(j) && parent(j) == mid).collect() };
+        let replies: Vec<usize> = if by_parent.is_empty() {
+            (i + 1..end).filter(|&j| reply_of(j) && (parent(j).is_empty() || parent(j) == mid)).collect()
+        } else {
+            by_parent
+        };
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
+        // R1225-23: not answered yet (its turn is queued or running): it stays whole. It is dead, and folds as before
+        // ("(no reply recorded)"), once it is an hour old or a reply that names no message (a burst answered by one
+        // turn, an interrupted ask, records from before parentIDs) came after it
+        let at = messages[i]["info"]["time"]["created"].as_u64().unwrap_or(0);
+        let passed = (i + 1..messages.len()).any(|j| {
+            let mj = &messages[j]["info"];
+            reply_of(j) && mj["time"]["completed"].is_number() && mj["meta"]["internal"] != true && mj["meta"]["brain_said"].is_null() && parent(j).is_empty()
+        });
+        if first_done.is_none() && !passed && newest.saturating_sub(at) < UNANSWERED_KEEP_MS {
+            continue;
+        }
         let tag = fold_tag(messages, &replies);
         // R1220-11: a numbered list in the reply, or a numbered answer of the owner's, keeps every item's head
         // (R1222-47: a session's report folds here too; its sender is rendered with the line — `labeled_digest` —
@@ -6657,7 +6808,7 @@ async fn harness_loop(
         } else {
             st.config.profiles.read().unwrap().engine_model(kind.name())
         };
-        // owner policy: a claude session runs claude-opus-5-5 whatever alias an older session stamped
+        // owner policy: a claude session runs claude-opus-5-6 whatever alias an older session stamped
         let model = model.map(|m| policy_model(kind, m));
         let model = model.filter(|m| m != "default");
         let dir = info["cwd"].as_str().unwrap_or("?").to_string();
@@ -6812,6 +6963,7 @@ async fn harness_loop(
 
 async fn harness_event(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut Run, ev: harness::Ev) {
     match ev {
+        harness::Ev::Model(m) => note_exact_model(st, id, &m),
         harness::Ev::Text(t) => {
             if run.first_delta_ms.is_none() {
                 run.first_delta_ms = Some(run.started.elapsed().as_millis() as u64);
@@ -6896,6 +7048,8 @@ async fn agent_loop(
     let route_turn = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).and_then(|m| m["info"]["id"].as_str()).unwrap_or_default().to_string();
     let mut route_extra = 0usize;
     let mut route_cap: Option<usize> = None;
+    // R1225-17: the ids the last owed nudge named (the end-of-turn check stops when a nudge changed nothing)
+    let mut route_last: Vec<String> = Vec::new();
     // R1220-17: the orders this turn only QUEUED behind a running turn (by target title), and whether the one extra step was given
     let mut queued_turn: Vec<String> = Vec::new();
     let mut queued_nudged = false;
@@ -7053,6 +7207,20 @@ async fn agent_loop(
         // speech shaping only when this reply will be spoken (a voice turn), never brain-wide
         run.flush_text(Some((st.config.voice && run.voice_note, st.config.voice_max_words)));
         if calls.is_empty() {
+            // R1225-17 (12-24 07:46, #8709): the owed check ran only on the "line, then hand-off" fast end
+            // above; a turn that opened with a tool call and ended on plain text ("Everything else routed
+            // itself") ended with 8 route items owed and no nudge. The end of every door turn is checked too,
+            // bounded by the same extra-step cap.
+            if door && !run.voice_note {
+                let room = max.is_none_or(|m| step < m);
+                if let Some(nudge) = owed_route_nudge(st, id, run, &route_turn, (&mut route_extra, &mut route_cap, &mut route_last), room, true, "at the turn's end") {
+                    if !text.trim().is_empty() {
+                        convo.push(json!({ "role": "assistant", "content": text }));
+                    }
+                    convo.push(json!({ "role": "user", "content": nudge }));
+                    continue;
+                }
+            }
             return Ok(());
         }
         let calls: Vec<ToolCall> = calls
@@ -7112,22 +7280,15 @@ async fn agent_loop(
             // were never reached. Another step, at most open items + 1 of them, and the step caps
             // above still apply; with nothing owed the fast end stays.
             if door && !run.voice_note {
-                let said_so_far = run.msg["parts"].as_array().map(|ps| ps.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-                let owed_items = ledger::owed_in_turn(st, id, &route_turn, &said_so_far);
-                if !owed_items.is_empty() {
-                    let cap = *route_cap.get_or_insert(owed_items.len() + 1);
-                    if route_extra < cap {
-                        route_extra += 1;
-                        eprintln!("LAT-DISPATCH-ROUTE session={id} {} route item(s) still owed after the first hand-off — step {route_extra}/{cap} more", owed_items.len());
-                        // R1220-17: the same step also says what only queued (one more step, never two)
-                        let mut nudge = ledger::owed_nudge(&owed_items);
-                        if !queued_turn.is_empty() && !queued_nudged {
-                            queued_nudged = true;
-                            nudge = format!("{nudge}\n\n{}", queued_nudge(&queued_turn));
-                        }
-                        convo.push(json!({ "role": "user", "content": nudge }));
-                        continue;
+                let room = max.is_none_or(|m| step < m);
+                if let Some(mut nudge) = owed_route_nudge(st, id, run, &route_turn, (&mut route_extra, &mut route_cap, &mut route_last), room, false, "after the first hand-off") {
+                    // R1220-17: the same step also says what only queued (one more step, never two)
+                    if !queued_turn.is_empty() && !queued_nudged {
+                        queued_nudged = true;
+                        nudge = format!("{nudge}\n\n{}", queued_nudge(&queued_turn));
                     }
+                    convo.push(json!({ "role": "user", "content": nudge }));
+                    continue;
                 }
             }
             // R1220-17 (12-19 #7790–#7793, friction-vanta-scope-queued-orders): a QUEUED send counted as the hand-off
@@ -7153,6 +7314,33 @@ async fn agent_loop(
     let text = loopguard::step_cap_text(max.unwrap_or(0));
     note_stop(st, id, tx, run, &text).await;
     Err(text)
+}
+
+/// R1219-7 / R1225-17: the route items the door turn `route_turn` still owes, given everything it has said so
+/// far, as the nudge for one more step — `None` when nothing is owed, the extra steps (open items + 1, set at
+/// the first check of the turn) are spent, or the step cap leaves no `room` for one more call (the turn would
+/// end as "stopped at the step cap"). At the turn's `end`, a nudge that changed nothing (the same items owed
+/// as at the last one) is not given again: the model has had its say.
+#[allow(clippy::too_many_arguments)]
+fn owed_route_nudge(st: &AppState, id: &str, run: &Run, route_turn: &str, (route_extra, route_cap, last): (&mut usize, &mut Option<usize>, &mut Vec<String>), room: bool, end: bool, when: &str) -> Option<String> {
+    let said_so_far = run.msg["parts"].as_array().map(|ps| ps.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    let owed_items = ledger::owed_in_turn(st, id, route_turn, &said_so_far);
+    if owed_items.is_empty() || !room {
+        return None;
+    }
+    let ids: Vec<String> = owed_items.iter().map(|i| i.id.clone()).collect();
+    if end && *last == ids {
+        eprintln!("LAT-DISPATCH-ROUTE session={id} {} route item(s) still owed at the turn's end — the last nudge changed nothing: ends", ids.len());
+        return None;
+    }
+    let cap = *route_cap.get_or_insert(owed_items.len() + 1);
+    if *route_extra >= cap {
+        return None;
+    }
+    *route_extra += 1;
+    *last = ids;
+    eprintln!("LAT-DISPATCH-ROUTE session={id} {} route item(s) still owed {when} — step {route_extra}/{cap} more", owed_items.len());
+    Some(ledger::owed_nudge(&owed_items))
 }
 
 /// A visible line in the run's message (the transcript) saying why the loop stopped.
@@ -7349,14 +7537,22 @@ const ROLLUP_DROPPED_LINES: u64 = 24;
 const DIGEST_ROLLUP_COOLDOWN_MS: u64 = 30 * 60_000;
 
 fn digest_rollup_cooled(id: &str) -> bool {
-    static LAST: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
-    let mut last = LAST.get_or_init(Default::default).lock().unwrap();
+    let mut last = DIGEST_ROLLUP_LAST.get_or_init(Default::default).lock().unwrap();
     let now = now_ms();
     if last.get(id).is_some_and(|&t| now.saturating_sub(t) < DIGEST_ROLLUP_COOLDOWN_MS) {
         return false;
     }
     last.insert(id.to_string(), now);
     true
+}
+
+static DIGEST_ROLLUP_LAST: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
+
+/// R1225-24: a digest roll-up stopped for a waiting message did not happen: the next turn may roll up.
+fn digest_rollup_uncool(id: &str) {
+    if let Some(m) = DIGEST_ROLLUP_LAST.get() {
+        m.lock().unwrap().remove(id);
+    }
 }
 
 /// Has `messages` dropped `threshold` or more digest lines since its last compaction? (0 = never.)
@@ -7477,7 +7673,8 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
 }
 
 /// Roll-up moved out of the turn (item 2): the reply is already delivered, so the
-/// synchronous summarize call never sits in the owner's latency.
+/// synchronous summarize call never sits in the latency of the turn it follows. It still holds the run slot:
+/// the caller stops it when a message waits (R1225-24).
 async fn rollup_after_reply(st: &AppState, id: &str, tx: &mpsc::Sender<Event>) {
     // R1224-14 (evaluation 12-24, #8590): the 09:02 deploy's drain let the outgoing binary write MAIN's
     // roll-up with its old owner-list note, and the new binary carried that summary on. A brain on its
@@ -7776,8 +7973,8 @@ fn names_route_id(text: &str) -> bool {
 
 /// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
 fn rollup_owner_list(st: &AppState, id: &str) -> Option<String> {
-    let (waiting, owed, asked, done) = ledger::rollup_lists(st, id)?;
-    Some(rollup::owner_list_note(&waiting, &owed, &asked, &done))
+    let (waiting, owed, done) = ledger::rollup_lists(st, id)?;
+    Some(rollup::owner_list_note(&waiting, &owed, &done))
 }
 
 /// F2 (12-17): folds the run in progress. The stored roll-up cannot fold the exchange being
@@ -7903,7 +8100,9 @@ async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
     let mut res = res;
     res.output = secrets::scrub(&res.output);
     if call.name == "librarian_remember" && res.ok && res.output.starts_with("kept under ") && prof_is_door(st, id) {
-        ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments));
+        if let Some(note) = ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments)) {
+            res.output = format!("{}\n{note}", res.output);
+        }
     }
     if call.name == "todowrite" && res.ok {
         let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
@@ -8012,7 +8211,7 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
             list.extend(tree_tools.into_iter().filter(|t| {
                 let name = t["function"]["name"].as_str();
                 // switch_root moves the owner's phone: MAIN's (the coordinator's) alone
-                if name == Some("switch_root") || name == Some("route_skip") {
+                if name == Some("switch_root") || name == Some("route_skip") || name == Some("route_answered") {
                     return prof.name == "coordinator";
                 }
                 prof.sessions || matches!(name, Some("sessions_find" | "session_read"))
@@ -9793,12 +9992,23 @@ mod law_tests {
         assert_eq!(harness_prompt(&h, "msg_unknown", false), "report b", "no message of its own: the newest");
     }
 
+    /// R1225-23 (deliberate change, eval 12-25): queued messages whose turns have not run yet are no longer folded
+    /// — 12-24 13:15:55 the Skin app-map lead's queued correction was cut to 160 characters that way. Reply-less
+    /// turns still fold with the marker once they are dead: here, over an hour old.
     #[test]
     fn reply_less_owner_turns_fold_with_marker_but_tail_stays() {
-        let mut msgs: Vec<Value> = vec![];
-        for n in 0..5 {
-            msgs.push(make_message("s", "user", vec![text_part(&format!("queued {n}"))]));
-        }
+        let queued = |n: u64, at: u64| {
+            let mut m = make_message("s", "user", vec![text_part(&format!("queued {n}"))]);
+            m["info"]["time"]["created"] = json!(at);
+            m
+        };
+        let t0 = 1_798_114_402_000u64;
+        // five messages still queued (one minute apart, no reply yet): all stay whole
+        let mut msgs: Vec<Value> = (0..5).map(|n| queued(n, t0 + n * 60_000)).collect();
+        fold_all(&mut msgs);
+        assert!(msgs.iter().all(|m| m["info"]["meta"]["digest"].is_null()), "queued turns are not folded before they run");
+        // the same five, the first three over an hour older: dead, folded with the marker
+        let mut msgs: Vec<Value> = (0..5).map(|n| queued(n, if n < 3 { t0 + n * 60_000 } else { t0 + 2 * 3_600_000 + n * 60_000 })).collect();
         fold_all(&mut msgs);
         let h = upstream_history(&msgs);
         assert_eq!(h.len(), 5);
@@ -10709,7 +10919,7 @@ mod image_tests {
         with_agent(&st, &mut legacy_info);
         assert_eq!((legacy_info["agent"].as_str(), legacy_info["engine"].as_str()), (Some("build"), Some("claude")));
 
-        for (word, kind, model) in [("AGI", "claude", "claude-opus-5-5"), ("claude", "claude", "claude-opus-5-5"), ("agy", "antigravity", "default")] {
+        for (word, kind, model) in [("AGI", "claude", "claude-opus-5-6"), ("claude", "claude", "claude-opus-5-6"), ("agy", "antigravity", "default")] {
             let s = new_session(&st, &format!("from {word}"), None, Some(word), None, None);
             assert_eq!(s["agent"], "build", "{word}");
             assert_eq!(s["engine"], kind, "{word}");
@@ -10785,7 +10995,7 @@ mod image_tests {
         let b = new_session(&st, "a build", None, Some("build"), None, None);
         assert_eq!((b["engine"].as_str(), b["model"]["id"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
         let fx = new_session_on(&st, "fix with claude", None, Some("fix"), Some("claude"), None, None);
-        assert_eq!(fx["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }));
+        assert_eq!(fx["model"], json!({ "id": "claude-opus-5-6", "providerID": "claude" }));
         // MAIN runs on the root whatever is asked
         let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
         assert_eq!((main["agent"].as_str(), main["engine"].as_str()), (Some("coordinator"), Some("root")));
@@ -12098,8 +12308,10 @@ mod c5_tests {
     /// gates went green at 09:13 and nobody woke until 12:21. scripts/self-wake.sh posts the wake
     /// with origin=none, so it lands in the session, and a wake that cannot land fails loudly:
     /// a refusal at once (no 10 minutes of retries), a brain that never answers after its tries.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    // one thread: NoEngines holds for the thread that runs the turn
+    #[tokio::test]
     async fn a_self_wake_lands_or_fails_loudly() {
+        let _none = NoEngines::here();
         let (st, dir) = c5_app();
         let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
         let lead = new_session(&st, "Release integrator", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
@@ -12225,7 +12437,12 @@ mod c5_tests {
     /// with nothing waiting, an archived one and the door are left alone.
     #[tokio::test]
     async fn a_spent_wake_budget_refills_slowly() {
-        let (st, dir) = c5_app();
+        let _none = NoEngines::here();
+        let (mut st, dir) = c5_app();
+        // an upstream that takes the call and never answers: the wake's turn is still open when the test looks
+        // (a turn that fails gives its reports back to the inbox)
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        Arc::get_mut(&mut st.config).unwrap().base_url = format!("http://{}", silent.local_addr().unwrap());
         let (max, refill) = (st.config.tree.max_wakes, st.config.tree.wake_refill_ms);
         // the arithmetic
         let t = 50 * refill;
@@ -12545,6 +12762,33 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
+    /// The model tag (owner 12-25): an alias is shown as the model that really answered, a switch
+    /// keeps the one before it, a pick shows at once, and another engine's turn shows no claude id.
+    #[test]
+    fn a_session_names_its_exact_model_and_the_one_before() {
+        let (st, sdir) = fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3".into()]);
+        let id = new_session_on(&st, "tagged", None, Some("review"), Some("claude"), Some("opus-think-high"), None)["id"].as_str().unwrap().to_string();
+        let runs = || runs_view(&st, &st.sessions.lock().unwrap()[&id], false);
+        assert_eq!((runs()["exact"].clone(), runs()["was"].clone()), (json!("opus-think-high"), Value::Null), "no turn yet: as asked");
+        note_exact_model(&st, &id, "claude-opus-5-5");
+        assert_eq!((runs()["exact"].clone(), runs()["was"].clone()), (json!("claude-opus-5-5"), Value::Null), "the first is no switch");
+        // the same alias answers with the next version
+        note_exact_model(&st, &id, "claude-opus-5-6");
+        note_exact_model(&st, &id, "claude-opus-5-6");
+        let r = runs();
+        assert_eq!((r["exact"].as_str(), r["was"].as_str()), (Some("claude-opus-5-6"), Some("claude-opus-5-5")), "{r}");
+        assert!(r["since"].as_u64().is_some_and(|t| t > 0 && t <= now_ms()), "{r}");
+        // the owner picks another model: shown at once, a switch once it has answered
+        with_session(&st, &id, |s| s.info["model"]["id"] = json!("claude-sonnet-5-6"));
+        assert_eq!((runs()["exact"].clone(), runs()["was"].clone()), (json!("claude-sonnet-5-6"), Value::Null));
+        note_exact_model(&st, &id, "claude-sonnet-5-6");
+        assert_eq!((runs()["exact"].clone(), runs()["was"].clone()), (json!("claude-sonnet-5-6"), json!("claude-opus-5-6")));
+        // Antigravity served the latest turn: its model, never a claude id beside it
+        record_serving_engine(&st, &id, "antigravity", "gemini-4-neon-high");
+        assert_eq!((runs()["model"].as_str(), runs().get("exact").is_none()), (Some("gemini-4-neon-high"), true));
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
+
     const KEYS: &[&str] = &["claude", "antigravity", "opencode", "codex", "root"];
 
     fn clear_usage(st: &AppState) {
@@ -12690,7 +12934,7 @@ mod fallback_tests {
     }
 
     /// Owner policy 11-29 (resolver level; the turn paths are in run_turn_walks_the_chain_end_to_end):
-    /// claude → claude-opus-5-5, fallback agy neon only (a role chain naming root/glm is ignored),
+    /// claude → claude-opus-5-6, fallback agy neon only (a role chain naming root/glm is ignored),
     /// the coordinator stays on the root's GLM whatever engine is asked, an explicit model stays.
     #[test]
     fn an_antigravity_role_falls_back_within_antigravity_only() {
@@ -12732,7 +12976,7 @@ mod fallback_tests {
             let prof = st.config.profiles.read().unwrap().get(role).cloned().unwrap();
             assert!(prof.fallback_chain.iter().all(|e| e.show().starts_with("antigravity/")), "{role}: stored chain {:?}", prof.fallback_chain);
             // Claude out: the one allowed fallback is neon
-            let from_claude = t(claude, "claude-opus-5-5");
+            let from_claude = t(claude, "claude-opus-5-6");
             let c = effective_chain(&st, &prof, &from_claude);
             assert!(c.iter().all(|x| x.engine == agy), "{role}: from claude {c:?}");
             // a session on Antigravity walks on: neon, then the role's own Claude default — a Claude tail
@@ -12755,22 +12999,35 @@ mod fallback_tests {
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let get = |n: &str| st.config.profiles.read().unwrap().get(n).cloned().unwrap();
         let claude = Some(harness::Kind::Claude);
-        // success path: pinned claude (alias, role default or nothing) is opus-5-5
+        // success path: pinned claude (alias, role default or nothing) is opus-5-6
         for asked in [None, Some("opus"), Some("default")] {
             let s = new_session_on(&st, "pinned", None, Some("review"), Some("claude"), asked, None);
-            assert_eq!(s["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }), "{asked:?}");
+            assert_eq!(s["model"], json!({ "id": "claude-opus-5-6", "providerID": "claude" }), "{asked:?}");
         }
-        // engine=claude named, role default sonnet (the live fix/build): pinned means opus-5-5
+        // engine=claude named, role default sonnet (the live fix/build): pinned means opus-5-6
         st.config.profiles.write().unwrap().upsert("sonnetrole", &json!({"harness": "claude", "model": "sonnet"})).unwrap();
         let un = new_session_on(&st, "pinned-no-model", None, Some("sonnetrole"), Some("claude"), None, None);
-        assert_eq!(un["model"]["id"], "claude-opus-5-5", "{un}");
+        assert_eq!(un["model"]["id"], "claude-opus-5-6", "{un}");
         // a role on its own default engine keeps its own model (owner: every other role uses its role default)
         let own = new_session_on(&st, "own default", None, Some("sonnetrole"), None, None, None);
         assert_eq!(own["model"]["id"], "sonnet", "{own}");
+        // the owner's choice for Claude Code in this root's settings (12-25): it applies where nobody
+        // named a model, and clearing it brings the policy's back
+        st.config.profiles.write().unwrap().set_engine_model("claude", Some("claude-sonnet-5-6")).unwrap();
+        assert_eq!(engine_row(&st, "claude")["runs"], "claude-sonnet-5-6");
+        let chosen = new_session_on(&st, "chosen", None, Some("sonnetrole"), Some("claude"), None, None);
+        assert_eq!(chosen["model"]["id"], "claude-sonnet-5-6", "{chosen}");
+        let named = new_session_on(&st, "named", None, Some("sonnetrole"), Some("claude"), Some("claude-opus-5-5"), None);
+        assert_eq!(named["model"]["id"], "claude-opus-5-5", "a named model beats the default");
+        let own = new_session_on(&st, "own beats default", None, Some("sonnetrole"), None, None, None);
+        assert_eq!(own["model"]["id"], "sonnet", "a role's own model beats the default");
+        st.config.profiles.write().unwrap().set_engine_model("claude", None).unwrap();
+        assert_eq!(engine_row(&st, "claude")["runs"], CLAUDE_POLICY_MODEL);
+        assert_eq!(new_session_on(&st, "cleared", None, Some("review"), Some("claude"), None, None)["model"]["id"], CLAUDE_POLICY_MODEL);
         let explicit = new_session_on(&st, "explicit", None, Some("review"), Some("claude"), Some("sonnet"), None);
         assert_eq!(explicit["model"]["id"], "sonnet", "a model the caller names stays");
         // the review role's own chain (root/glm-5.3 first) is what sent v2/v3 to glm: now agy neon only
-        let from = t(claude, "claude-opus-5-5");
+        let from = t(claude, "claude-opus-5-6");
         assert_eq!(effective_chain(&st, &get("review"), &from), vec![t(Some(harness::Kind::Antigravity), "gemini-4-neon-high")]);
         // claude-fails -> neon takes it; neon out too -> nothing (the turn stops with an error)
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
@@ -12778,8 +13035,8 @@ mod fallback_tests {
         assert_eq!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::Take(t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), vec![]));
         st.usage.mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
         assert!(matches!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::AllOut(..)));
-        let msg = both_failed_message(&from, &["claude/claude-opus-5-5 failed (hit your limit)".into()], &["antigravity/gemini-4-neon-high (quota)".into()]);
-        assert_eq!(msg, "engine policy: claude/claude-opus-5-5 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — not run; this session never falls back to glm");
+        let msg = both_failed_message(&from, &["claude/claude-opus-5-6 failed (hit your limit)".into()], &["antigravity/gemini-4-neon-high (quota)".into()]);
+        assert_eq!(msg, "engine policy: claude/claude-opus-5-6 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — not run; this session never falls back to glm");
         clear_usage(&st);
         // coordinator: glm on the root even when claude is asked, and it never moves
         let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
@@ -13302,11 +13559,11 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // one plain line on the reply for the owner, never read back as the session's own words
         let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
         assert_eq!(notice.len(), 1, "{notice:?}");
-        assert!(notice[0].starts_with("↪ claude/claude-opus-5-5 is out") && notice[0].ends_with("continues on antigravity/gemini-4-neon-high"), "{notice:?}");
+        assert!(notice[0].starts_with("↪ claude/claude-opus-5-6 is out") && notice[0].ends_with("continues on antigravity/gemini-4-neon-high"), "{notice:?}");
         let fb = &msg["info"]["meta"]["fallback"];
         assert_eq!((fb["from"].as_str(), fb["to"].as_str()), (Some("claude"), Some("antigravity")));
         assert_eq!(fb["chain"][0]["tools_done"], 2);
-        assert_eq!(fb["chain"][0]["from"], "claude/claude-opus-5-5");
+        assert_eq!(fb["chain"][0]["from"], "claude/claude-opus-5-6");
         assert!(fb["chain"][0]["reason"].as_str().unwrap().starts_with("quota: claude: You've hit your 5-hour limit"));
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         st.usage.clear_for_test("claude");
@@ -13316,7 +13573,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         //    evaluation v2/v3" ran on glm under engine=claude)
         let (res, info) = run_one(st.clone(), "Fix again", "fix", None, "MIDWORK_QUOTA AGY_QUOTA fix it").await;
         let err = res.expect_err("both providers failed: an error, not a downgrade");
-        assert!(err.starts_with("engine policy: claude/claude-opus-5-5 failed (") && err.contains(" AND antigravity/gemini-4-neon-high failed ("), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-6 failed (") && err.contains(" AND antigravity/gemini-4-neon-high failed ("), "{err}");
         assert!(err.contains("never falls back to glm"), "{err}");
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         assert_eq!(info["engine"], "claude", "home engine kept");
@@ -13326,18 +13583,18 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let (res, info) = run_one(st.clone(), "Fix auth", "fixer", None, "QUOTA_BOUNCE please fix").await;
         let msg = res.expect("fallback to agy must succeed");
         assert_eq!(message_text(&msg), "AGY-TOOK-OVER");
-        assert_eq!((info["engine"].as_str(), info["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "home engine kept, opus pinned");
+        assert_eq!((info["engine"].as_str(), info["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-6")), "home engine kept, opus pinned");
         assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
         assert!(last_agy_in().contains(&fallback_takeover_note(Some(harness::Kind::Claude), Why::Quota, &(0, vec![], vec![]))), "{}", last_agy_in());
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         clear_usage(&st);
 
         // 2b. CONTINUATION (the 11-29 report: a follow-up session_send showed glm-5.3 on a session
-        //     pinned to claude-opus-5-5): the same session, three turns. While claude is out each turn
+        //     pinned to claude-opus-5-6): the same session, three turns. While claude is out each turn
         //     is served by agy neon and the card says so; the pin is never rewritten (home engine +
         //     model restored after every turn), and the turn after claude is back runs
-        //     `--model claude-opus-5-5` — never the root.
-        let info = new_session_on(&st, "Continued", None, Some("fix"), Some("claude"), Some("claude-opus-5-5"), None);
+        //     `--model claude-opus-5-6` — never the root.
+        let info = new_session_on(&st, "Continued", None, Some("fix"), Some("claude"), Some("claude-opus-5-6"), None);
         let sid = info["id"].as_str().unwrap().to_string();
         let turn = |text: &'static str| {
             let (st, sid) = (st.clone(), sid.clone());
@@ -13352,7 +13609,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             }
         };
         let pin = |info: &Value| (info["engine"].as_str().map(String::from), info["model"]["id"].as_str().map(String::from), info["home"].is_object());
-        let want_pin = (Some("claude".to_string()), Some("claude-opus-5-5".to_string()), false);
+        let want_pin = (Some("claude".to_string()), Some("claude-opus-5-6".to_string()), false);
         let (res, info) = turn("QUOTA_BOUNCE first").await;
         assert_eq!(message_text(&res.expect("agy takes turn 1")), "AGY-TOOK-OVER");
         assert_eq!(pin(&info), want_pin);
@@ -13367,10 +13624,10 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         with_session(&st, &sid, |s| s.info["model"] = json!({ "id": "opus", "providerID": "claude" }));
         let (res, info) = turn("claude is back").await;
         assert_eq!(message_text(&res.expect("claude serves again")), "CLAUDE-OK");
-        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-6")));
         let argv = std::fs::read_to_string(&claude_argv).unwrap_or_default();
         let last = argv.lines().nth(argv0).unwrap_or_default();
-        assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
+        assert!(last.contains("--model claude-opus-5-6"), "claude ran with the pinned model: {last}");
         clear_usage(&st);
 
         // 2b'. an agy role whose file chain names the root (owner 12-14: no glm behind a role): the
@@ -13459,7 +13716,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         for (name, prep, text, agy_serves) in states {
             clear_usage(&st);
             prep(&st.usage);
-            let info = new_session_on(&st, "Matrix", None, Some("review"), Some("claude"), Some("claude-opus-5-5"), None);
+            let info = new_session_on(&st, "Matrix", None, Some("review"), Some("claude"), Some("claude-opus-5-6"), None);
             let sid = info["id"].as_str().unwrap().to_string();
             let umsg = make_message(&sid, "user", vec![text_part(text)]);
             let tid = umsg["info"]["id"].as_str().unwrap().to_string();
@@ -13474,11 +13731,11 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             };
             assert_eq!(res.is_ok(), claude_up || agy_serves, "{name}: {res:?}");
             if agy_serves { assert_eq!(served.as_ref().map(|s| s.0.as_str()), Some("antigravity"), "{name}"); }
-            if claude_up { assert_eq!(served, Some(("claude".into(), "claude-opus-5-5".into())), "{name}"); }
+            if claude_up { assert_eq!(served, Some(("claude".into(), "claude-opus-5-6".into())), "{name}"); }
             for v in [&fin["model"]["id"], &fin["card"]["model"]] {
                 assert!(v.as_str().is_none_or(|m| !m.starts_with("glm")), "{name}: glm in {fin}");
             }
-            assert_eq!((fin["engine"].as_str(), fin["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "{name}: pin kept");
+            assert_eq!((fin["engine"].as_str(), fin["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-6")), "{name}: pin kept");
             assert!(seen_models.lock().unwrap().is_empty(), "{name}: the root was called");
         }
         clear_usage(&st);
@@ -13495,7 +13752,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let agy0 = hits(&agy_hits);
         let (res, _) = run_one(st.clone(), "Double quota", "only_agy", None, "QUOTA_BOUNCE AGY_QUOTA double").await;
         let err = res.expect_err("both out must fail");
-        assert!(err.contains("claude/claude-opus-5-5 failed") && err.contains("antigravity/gemini-4-neon-high failed"), "{err}");
+        assert!(err.contains("claude/claude-opus-5-6 failed") && err.contains("antigravity/gemini-4-neon-high failed"), "{err}");
         assert_eq!(hits(&agy_hits), agy0 + 1, "the fallback is tried exactly once");
         assert_eq!(seen_models.lock().unwrap().len(), calls, "never chains past the role's own list");
         clear_usage(&st);
@@ -13662,7 +13919,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             assert_eq!(message_text(&msg), "CLAUDE-OK", "{pct}%");
             assert!(msg["parts"].as_array().unwrap().iter().all(|p| p["notice"] != true), "{pct}%: no move, no hold line");
             assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0), "{pct}%: claude only");
-            assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
+            assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-6")));
         }
         // the same state, NOT forced: a full window moves it to its chain (agy); 95% still runs on claude
         clear_usage(&st);
@@ -13693,7 +13950,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         st.usage.set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 97, resets_at: None, model: None }]);
         let (res, info) = run_one(st.clone(), "Fix late", "fix", None, "please fix late").await;
         let err = res.expect_err("all out");
-        assert!(err.starts_with("engine policy: claude/claude-opus-5-5 (its 5-hour window is used up) AND antigravity/gemini-4-neon-high (hit its limit"), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-6 (its 5-hour window is used up) AND antigravity/gemini-4-neon-high (hit its limit"), "{err}");
         assert!(!err.contains("root/glm") && err.contains("never falls back to glm"), "{err}");
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0, a0, r0));
         assert_eq!(info["engine"], "claude", "nothing moved");
@@ -13741,7 +13998,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let t0 = std::time::Instant::now();
         let (res, info) = run_one(st.clone(), "Serve on high", "fix", None, "serve on high fallback").await;
         let err = res.expect_err("both out: error, not glm");
-        assert!(err.starts_with("engine policy: claude/claude-opus-5-5") && err.contains("antigravity/gemini-4-neon-high") && err.contains("the earliest comes back at"), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-6") && err.contains("antigravity/gemini-4-neon-high") && err.contains("the earliest comes back at"), "{err}");
         assert!(t0.elapsed() < Duration::from_secs(5) && seen_models.lock().unwrap().len() == r0);
         assert_eq!(info["engine"], "claude");
         clear_usage(&st);
@@ -13774,7 +14031,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // the quota-cascade fix: a claude child with both engines out used to "pause" with zero work
         // and no named cause; now it pauses VISIBLY (until the reset) with the providers named
         let child_err = child_res.expect_err("child must pause when both engines are out");
-        assert!(child_err.starts_with(PAUSED_PREFIX) && child_err.contains("engine policy: ") && child_err.contains("claude/claude-opus-5-5") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
+        assert!(child_err.starts_with(PAUSED_PREFIX) && child_err.contains("engine policy: ") && child_err.contains("claude/claude-opus-5-6") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
         clear_usage(&st);
 
         unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
@@ -14416,10 +14673,27 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let bin = tmp.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         // SAFETY: serialized by harness::TEST_PATH_LOCK
-        // this root's PATH: the empty bin, plus the host's folders that have no engine program (sh, sleep… stay)
-        let bare: Vec<PathBuf> = std::iter::once(bin.clone())
-            .chain(std::env::split_paths(&orig_path).filter(|d| !d.join("agy").exists() && !d.join("claude").exists() && !d.join("codex").exists()))
-            .collect();
+        // this root's PATH: the empty bin, plus the host's programs without the engines. A folder that holds
+        // an engine is stood in for by links to its other programs: /usr/bin may hold `claude`, and dropping
+        // it whole took `sh`, `git` and `sleep` from every test running beside this one.
+        const ENGINES: [&str; 3] = ["agy", "claude", "codex"];
+        let host = tmp.join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        let mut bare = vec![bin.clone()];
+        for d in std::env::split_paths(&orig_path) {
+            if !ENGINES.iter().any(|e| d.join(e).exists()) {
+                bare.push(d);
+                continue;
+            }
+            for f in std::fs::read_dir(&d).unwrap().flatten().filter(|f| !ENGINES.iter().any(|e| f.file_name() == *e)) {
+                // the first folder on the PATH wins, as in a lookup
+                let _ = std::os::unix::fs::symlink(f.path(), host.join(f.file_name()));
+            }
+        }
+        bare.push(host);
+        let has = |p: &str| bare.iter().any(|d| d.join(p).exists());
+        assert!(has("sh") && has("git") && has("sleep"), "the tests beside this one keep their programs");
+        assert!(!ENGINES.iter().any(|e| has(e)), "no engine is installed here");
         let bare_path = std::env::join_paths(&bare).unwrap();
         unsafe { std::env::set_var("PATH", &bare_path) };
         unsafe { std::env::set_var("YGG_FALLBACK_WAIT_MAX_MIN", "0") };
@@ -14583,7 +14857,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let got = reports(st);
         assert_eq!(got.len(), 1, "{got:?}");
         let line = got[0]["headline"].as_str().unwrap();
-        assert!(line.starts_with("claude/claude-opus-5-5 is back before ") && line.contains("send it again"), "{line}");
+        assert!(line.starts_with("claude/claude-opus-5-6 is back before ") && line.contains("send it again"), "{line}");
         assert!(lift_stale_pauses(st).await.is_empty() && reports(st).len() == 1, "once");
         // a restart: the pause is on disk, the cache is empty — no record is no evidence
         let at = now_ms();
@@ -14820,7 +15094,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let _path_guard = harness::TEST_PATH_LOCK.lock().await;
         let r = role_rig("provider").await;
         let (out, fix) = r.start(json!({ "title": "fix asked on agy", "agent": "fix", "engine": "antigravity", "model": "gemini-4-neon-high", "brief": "x" })).await;
-        assert_eq!(on(&fix), pair("claude", "claude-opus-5-5"), "{out}");
+        assert_eq!(on(&fix), pair("claude", "claude-opus-5-6"), "{out}");
         assert!(out.contains("engine=antigravity") && out.contains("ignored"), "{out}");
         // a lead asked onto the root: its own engine — neither refused nor glm
         let (out, info) = r.start(json!({ "title": "lead asked on root", "agent": "lead", "engine": "root", "brief": "x" })).await;
@@ -14994,7 +15268,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         roots::ensure_main_proxy(&st, "omarchy-lab", Some("ses_lab_main")).unwrap();
         let info = st.sessions.lock().unwrap()[&pid].info.clone();
         assert!(info.get("engine").is_none() && info.get("model").is_none() && info.get("harness").is_none(), "repaired: {info}");
-        // 2. a fix (claude · claude-opus-5-5) whose latest turn was served by agy neon: the pair that
+        // 2. a fix (claude · claude-opus-5-6) whose latest turn was served by agy neon: the pair that
         //    served, never claude's model beside agy's name
         let fx = new_session(&st, "a fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
         record_serving_engine(&st, &fx, "antigravity", "gemini-4-neon-high");
@@ -15006,7 +15280,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         assert!(read.contains("engine=antigravity model=gemini-4-neon-high"), "{read}");
         //    ... a session that never ran: its own stamp
         let fresh = new_session(&st, "a new fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
-        assert_eq!(row(&st, &fresh).await.0, json!({ "role": "fix", "engine": "claude", "model": "claude-opus-5-5" }));
+        assert_eq!(row(&st, &fresh).await.0, json!({ "role": "fix", "engine": "claude", "model": "claude-opus-5-6", "exact": "claude-opus-5-6" }));
         // 3. held for a quota reset (its card still says "working"): held until …, in every view
         let until = now_ms() + 3_600_000;
         with_session(&st, &fx, |s| s.info["paused"] = json!({ "until": until, "told": true }));

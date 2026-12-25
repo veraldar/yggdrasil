@@ -72,8 +72,10 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "id": s("session id (or exact title)") }), &["id"]),
         f("switch_root", "Move the owner's phone to another root's MAIN conversation, or back home. Call it whenever the owner's message — spoken or typed, alone or inside a longer message — asks to switch / go / talk / move to another root (computer) or back to main/home: you assess the message and decide; never announce a switch in words without calling this. A spoken turn: the phone switches at once (its new root greets the owner) — then reply only (quiet). A typed turn: the phone cannot be moved from here — the answer says so.",
           json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
-        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept.",
+        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept. A New item (a pitch) is never skipped on a reason: a `review` started with its id writes the pitch; only the owner's own no, quoted in the reason, drops it.",
           json!({ "id": s("the item's id, e.g. R1217-2"), "reason": s("why it is not dispatched — one sentence") }), &["id", "reason"]),
+        f("route_answered", "Record the owner's answer to an Owner's call (the owner's list marks it \"asked …, no answer yet\"): his own words, quoted word for word from a message HE wrote after it was put to him. A session's report, a relay or your own paraphrase is refused. Without his answer it keeps waiting — never ask it again.",
+          json!({ "id": s("the Owner's call's id, e.g. R1224-1"), "quote": s("the owner's own words that answer it, word for word (three words or more, or his whole short message)") }), &["id", "quote"]),
         f("session_hold", "Take back an order that was misread: HOLD a session and everything under it. The brain refuses their release/deploy at once (even while they are busy) and queues a HOLD note; the [tree] card shows HELD. Use it in the same turn the user says they did not ask for it. release=true lifts it — only on the user's explicit yes.",
           json!({ "id": s("session id (or exact title)"), "reason": s("why it is held (default: the user did not order this)"),
                   "release": { "type": "boolean", "description": "true = lift the hold" } }), &["id"]),
@@ -84,7 +86,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
 }
 
 pub fn is_tree_tool(name: &str) -> bool {
-    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "session_hold" | "switch_root" | "route_skip")
+    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "session_hold" | "switch_root" | "route_skip" | "route_answered")
 }
 
 // ── tree geometry ────────────────────────────────────────────────────────────
@@ -346,6 +348,10 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
         "session_hold" => hold(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
         "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default(), at_cap(st, caller)) {
+            Ok(m) => ok(m),
+            Err(e) => err(e),
+        },
+        "route_answered" => match crate::ledger::answered(st, caller, input["id"].as_str().unwrap_or_default(), input["quote"].as_str().unwrap_or_default()) {
             Ok(m) => ok(m),
             Err(e) => err(e),
         },
@@ -958,6 +964,86 @@ fn invented_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
     let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0))?;
     Some(format!(
         "{INVENTED_OWNER_QUOTE} \u{201c}{}\u{201d} — no message of his holds those words. Quote what he wrote, word for word, with its time; if no message of his says it, it is not his: put the question to him (\"the owner asked\", \"from the owner: …\" are checked against his messages too).",
+        clip(bad, 120),
+    ))
+}
+
+/// The head of the refusal for a kept fact that misquotes the owner.
+pub(crate) const MISQUOTED_IN_FACT: &str = "not kept: the fact puts these words on the owner:";
+
+/// The quoted spans (3+ words) a kept fact puts on the owner. Wider than a send's (`owner_attributed_spans`):
+/// a fact files his words as his rule — "owner's rule: \"…\"", "Owner, 13:48 CET 12-24: \"…\"" — so the few
+/// words before the quote need only name him and say he spoke, ruled or wrote a line, or end in `:`. They are
+/// read back to the last `.`, `!`, `?`, `;` or line break: #512's "the 01:33 \"owner's build go\" was MAIN's"
+/// sits after a `;` and quotes MAIN.
+fn fact_attributed_spans(fact: &str) -> Vec<String> {
+    let owned = |ctx: &str| {
+        let c = ctx.to_lowercase().replace('’', "'");
+        let words: Vec<&str> = c.split(|ch: char| !ch.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        OWNER_WORDS.iter().any(|w| c.contains(w))
+            && (c.trim_end().ends_with(':') || words.iter().any(|x| SPOKE_WORDS.contains(x) || matches!(*x, "rule" | "rules" | "ruling" | "rulings" | "line" | "order")))
+    };
+    let mut out = Vec::new();
+    for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
+        let mut from = 0;
+        while let Some(i) = fact[from..].find(open) {
+            let start = from + i;
+            let after = start + open.len_utf8();
+            let Some(j) = fact[after..].find(close) else { break };
+            let span = &fact[after..after + j];
+            let ctx: String = fact[..start].chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
+            let ctx = ctx.rsplit(['\n', '.', '!', '?', ';']).next().unwrap_or_default().to_string();
+            if span.split_whitespace().count() >= 3 && owned(&ctx) {
+                out.push(span.to_string());
+            }
+            from = after + j + close.len_utf8();
+        }
+    }
+    out
+}
+
+/// R1225-22 (12-24 13:13, #516): `librarian_remember` had no misquote check. MAIN kept "owner's rule: \"lead should
+/// stay longer than other sessions\"" — he wrote "lead shoyld stay lomguer than other sessions" — and the respelled
+/// line stood as his rule, while `session_send` refused the same misquote twice in that turn. A coordinator's
+/// fact that puts quoted words on the owner is kept only when each quote is a faithful span of a message he
+/// wrote (`owner_wrote`, any age, as the send's quote check) and 80 % of its words stand in order in one message
+/// of his. Returns the refusal with his nearest message.
+pub(crate) fn remember_misquote_refusal(st: &AppState, caller: &str, input: &Value) -> Option<String> {
+    let spans = fact_attributed_spans(input["fact"].as_str().unwrap_or_default());
+    if spans.is_empty() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    // the send's check (`owner_wrote`) takes any 5-word run of his as his words; a fact files the whole quote as his,
+    // so 80 % of its words must also stand, in order, in one message of his ("a lead on a project" + an invented tail is not)
+    let his: Vec<String> = door.messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| plain_words(&message_text(m))).collect();
+    let covered = |sp: &str| {
+        let q = plain_words(sp);
+        let q: Vec<&str> = q.split_whitespace().collect();
+        his.iter().any(|o| common_words(&q, &o.split_whitespace().collect::<Vec<_>>()) * 5 >= q.len() * 4)
+    };
+    let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0) || !covered(sp))?;
+    let want = plain_words(bad);
+    let want: Vec<&str> = want.split_whitespace().collect();
+    let near = door
+        .messages
+        .iter()
+        .filter(|m| crate::asks::is_owner_turn(m))
+        .map(|m| {
+            let (t, at) = (message_text(m), m["info"]["time"]["created"].as_u64().unwrap_or(0));
+            let p = plain_words(&t);
+            (common_words(&want, &p.split_whitespace().collect::<Vec<_>>()), at, t)
+        })
+        .filter(|(c, _, _)| c * 2 >= want.len())
+        .max_by_key(|(c, at, _)| (*c, *at))
+        .map(|(_, at, t)| format!(" His nearest message ({}): \u{201c}{}\u{201d}.", crate::provider::local_time(at), clip(&t, 400)))
+        .unwrap_or_default();
+    Some(format!(
+        "{MISQUOTED_IN_FACT} \u{201c}{}\u{201d} — no message of his holds those words.{near} Keep his words exactly as he wrote them, typos too, with the time; or drop the quote marks and say it is your reading, not his.",
         clip(bad, 120),
     ))
 }
@@ -4836,6 +4922,27 @@ async fn term_rows(st: &AppState) -> Result<Vec<Value>, String> {
     helper_call(st, None, "/harness").await.map(|v| v["sessions"].as_array().cloned().unwrap_or_default())
 }
 
+/// Is this conversation open in the owner's terminal, by the helper's `/harness` answer? `Err` = not
+/// known: the helper did not answer, or could not list Claude Code's sessions (its `error`). Unknown is
+/// never "not open" (12-25: a failed lookup sent the message into a conversation the owner may have open).
+/// A conversation the helper does not list is not among the ones it knows to be open.
+fn open_in_terminal(listing: Result<Value, String>, kind: &str, id: &str) -> Result<bool, String> {
+    let v = listing?;
+    let live = v["sessions"].as_array().and_then(|rows| rows.iter().find(|r| r["kind"] == kind && r["id"] == id)).and_then(|r| r["live"].as_str());
+    match (live, v["error"].as_str().map(str::trim).filter(|e| !e.is_empty())) {
+        (Some(how), _) => Ok(how != "here"),
+        (None, Some(e)) if kind == "claude" => Err(e.to_string()),
+        (None, _) => Ok(false),
+    }
+}
+
+fn open_unknown(kind: &str, why: &str) -> String {
+    format!(
+        "NOT SENT: this is a {} conversation from the owner's terminal, and whether it is open there right now could not be checked ({why}). Try again in a moment.",
+        term_label(kind)
+    )
+}
+
 async fn term_row(st: &AppState, kind: &str, id: &str) -> Result<Value, String> {
     term_rows(st)
         .await?
@@ -4950,7 +5057,10 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
                 }
                 // open in a terminal right now (tmux / background / a plain terminal): the user's own
                 // screen — typed into only when their message asks; one open nowhere continues here
-                let open = term_row(st, kind, id).await.ok().and_then(|r| r["live"].as_str().map(String::from)).is_some_and(|l| l != "here");
+                let open = match term_row(st, kind, id).await {
+                    Ok(r) => r["live"].as_str().is_some_and(|l| l != "here"),
+                    Err(e) => return Some(err(e)),
+                };
                 if open && !user_asked_for_terminal(st, caller) {
                     return Some(err(format!(
                         "term:{kind}:{id} is open in the user's terminal right now: read it (session_read) or offer a copy (session_start from=…); type into it only when the user's message asks for that"
@@ -4960,9 +5070,11 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
             }
             // a session here whose conversation is open in the terminal right now: typed in there
             let (kind, id) = attached_conv(st, key)?;
-            let row = term_row(st, &kind, &id).await.ok()?;
-            row["live"].as_str().filter(|l| *l != "here")?;
-            Some(term_send(st, caller, &kind, &id, message).await)
+            match open_in_terminal(helper_call(st, None, "/harness").await, &kind, &id) {
+                Ok(true) => Some(term_send(st, caller, &kind, &id, message).await),
+                Ok(false) => None, // a normal send
+                Err(e) => Some(err(open_unknown(&kind, &e))),
+            }
         }
         "session_start" => {
             let from = input["from"].as_str().map(str::trim).filter(|f| !f.is_empty())?;
@@ -5003,6 +5115,9 @@ fn attached_conv(st: &AppState, key: &str) -> Option<(String, String)> {
 }
 
 async fn term_send(st: &AppState, caller: &str, kind: &str, id: &str, message: &str) -> Out {
+    if let Err(e) = open_in_terminal(helper_call(st, None, "/harness").await, kind, id) {
+        return err(open_unknown(kind, &e));
+    }
     let row = match term_row(st, kind, id).await {
         Ok(r) => r,
         Err(e) => return err(e),
@@ -5138,6 +5253,12 @@ mod put_reword_tests;
 #[cfg(test)]
 #[path = "claims_1224_tests.rs"]
 mod claims_1224_tests;
+#[cfg(test)]
+#[path = "term_open_1225_tests.rs"]
+mod term_open_1225_tests;
+#[cfg(test)]
+#[path = "memory_1225_tree_tests.rs"]
+mod memory_1225_tree_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

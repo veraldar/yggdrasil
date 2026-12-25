@@ -52,7 +52,7 @@ MOCK_PORT, HOME_PORT, LAB_PORT, LIB_PORT, HELPER_PORT = 18197, 4187, 4188, 18310
 APP_PORT = 18336
 
 # A fake live helper (cc-live): the owner's terminal sessions as the coordinator sees them
-HELPER = {"rows": [], "typed": [], "history": {}}
+HELPER = {"rows": [], "typed": [], "history": {}, "down": False, "error": ""}
 
 
 class FakeHelper(BaseHTTPRequestHandler):
@@ -71,8 +71,10 @@ class FakeHelper(BaseHTTPRequestHandler):
         if self.headers.get("x-cc-live-token") != "helper-token":
             return self._send(401, {"error": "token"})
         parts = self.path.split("?")[0].strip("/").split("/")
+        if parts == ["harness"] and HELPER["down"]:
+            return self._send(500, {"error": "helper is down"})
         if parts == ["harness"]:
-            return self._send(200, {"sessions": HELPER["rows"], "error": ""})
+            return self._send(200, {"sessions": HELPER["rows"], "error": HELPER["error"]})
         if len(parts) == 4 and parts[0] == "h" and parts[3] == "history":
             return self._send(200, {"items": HELPER["history"].get(parts[2], []), "cursor": None})
         self._send(404, {"error": "no such route"})
@@ -752,7 +754,16 @@ def main():
         req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "claude"})
         info = req(HOME_PORT, "GET", f"/session/{sid}")
         check("switching the engine moves the session onto Claude Code, its role unchanged",
-              info["agent"] == "reader" and info["engine"] == "claude" and info["model"] == {"id": "claude-opus-5-5", "providerID": "claude"} and info["harness"]["kind"] == "claude", (info.get("agent"), info.get("engine"), info["model"], info.get("harness")))
+              info["agent"] == "reader" and info["engine"] == "claude" and info["model"] == {"id": "claude-opus-5-6", "providerID": "claude"} and info["harness"]["kind"] == "claude", (info.get("agent"), info.get("engine"), info["model"], info.get("harness")))
+        # the model tag (owner 12-25): the exact model of the latest turn, and the one before a switch
+        req(HOME_PORT, "POST", f"/api/session/{sid}/model", {"model": {"id": "claude-opus-5-5", "providerID": "claude"}})
+        req(HOME_PORT, "POST", f"/session/{sid}/message", {"parts": [{"type": "text", "text": "reply with exactly: TAG-ONE"}]})
+        one = req(HOME_PORT, "GET", f"/session/{sid}")["runs"]
+        req(HOME_PORT, "POST", f"/api/session/{sid}/model", {"model": {"id": "opus-think-high", "providerID": "claude"}})
+        req(HOME_PORT, "POST", f"/session/{sid}/message", {"parts": [{"type": "text", "text": "reply with exactly: TAG-TWO"}]})
+        two = next(r["runs"] for r in req(HOME_PORT, "GET", "/tree") if r["id"] == sid)
+        check("the model tag: the exact model that answered, then the switch 5.5 → 5.6",
+              one.get("exact") == "claude-opus-5-5" and "was" not in one and two.get("exact") == "claude-opus-5-6" and two.get("was") == "claude-opus-5-5" and two.get("since"), (one, two))
         old_word = req(HOME_PORT, "POST", "/session", {"title": "old word", "agent": "claude", "test": True})
         check("the old word claude: a build on Claude Code", old_word["agent"] == "build" and old_word["engine"] == "claude", (old_word.get("agent"), old_word.get("engine")))
         lead_agy = req(HOME_PORT, "POST", "/session", {"title": "lead on agy", "agent": "lead", "engine": "agy", "test": True})
@@ -880,10 +891,29 @@ def main():
         check("session_start from=term:… starts a copy under MAIN (fork; the original untouched)",
               out.startswith("STARTED") and copy and copy["parentID"] == main_id and cinfo.get("harness", {}).get("fork") is True
               and cinfo["harness"].get("origin") == cc_id, (out, copy, cinfo.get("harness")))
+        # once its turn here has ended it still holds the terminal's conversation (12-25: the fake CLI invented a new
+        # id on --resume, so the check below was red whenever that turn ended before the send)
+        wait(lambda: not next(x for x in req(HOME_PORT, "GET", "/tree") if x["id"] == att["id"])["busy"], 20)
+        held = req(HOME_PORT, "GET", f"/session/{att['id']}")["harness"]
+        check("…after its turn here the session is still on the terminal's conversation", held == {"kind": "claude", "id": cc_id, "attached": True}, held)
         HELPER["rows"][2]["live"] = "cmd"
         out = tool_out(say(tool([["session_send", {"id": att["id"], "message": "hi", "why": ask}]])))
         check("a session here whose conversation is open in a plain terminal: not sent, said plainly", "only they can type" in out, out)
         HELPER["rows"][2]["live"] = None
+        # whether it is open cannot be checked: never sent as if it were not (12-25)
+        for how, broken in (("the helper is down", {"down": True}), ("the helper cannot list Claude Code's sessions", {"error": "claude agents --json failed"})):
+            HELPER.update(broken)
+            out = tool_out(say(tool([["session_send", {"id": att["id"], "message": f"unchecked: {how}", "why": ask}]])))
+            HELPER.update(down=False, error="")
+            got = [m for m in req(HOME_PORT, "GET", f"/session/{att['id']}/message") if f"unchecked: {how}" in json.dumps(m["parts"])]
+            check(f"…{how}: not sent, said plainly", "NOT SENT" in out and "could not be checked" in out and not got, (out, len(got)))
+        HELPER["error"] = "claude agents --json failed"
+        out = tool_out(say(tool([["session_send", {"id": f"term:claude:{cc_id}", "message": "unchecked: by its terminal id", "why": ask}]])))
+        HELPER["error"] = ""
+        got = [m for m in req(HOME_PORT, "GET", f"/session/{att['id']}/message") if "unchecked: by its terminal id" in json.dumps(m["parts"])]
+        check("…the same by its term: id", "NOT SENT" in out and "could not be checked" in out and not got, (out, len(got)))
+        out = tool_out(say(tool([["session_send", {"id": att["id"], "message": "hi again", "why": ask}]])))
+        check("…not open and the helper answers: a normal send", out.startswith("SENT"), out)
 
         # 6c''. what only the owner gives (11-18): a permission question is theirs; approval is never relayed
         r = say(tool([["session_start", {"title": "deploy key", "agent": "build", "brief": "Reply with exactly: QUESTION:permission-to-use-the-signing-key?"}]]))  # (the mock replies one token)
@@ -1036,7 +1066,12 @@ def main():
         t = tree(HOME_PORT)
         lab = {r["title"]: r for r in req(LAB_PORT, "GET", "/tree")}
         check("proxy here, real session there", t["gamma"]["card"].get("root") == "lab" and "gamma" in lab, (t["gamma"].get("card"), list(lab)))
-        home_done = wait(lambda: (tree(HOME_PORT)["gamma"].get("card") or {}).get("status") == "done", 20)
+        # done WITH the result: lab's session.idle can overtake its report (tree.rs peer_turn_idle) and mark the card
+        # done with no headline for a moment (same race as 9a13e60a in trunk-v1-roots-e2e)
+        def gamma_done():
+            c = tree(HOME_PORT)["gamma"].get("card") or {}
+            return c.get("status") == "done" and "GAMMA-ON-LAB" in (c.get("headline") or "")
+        home_done = wait(gamma_done, 20)
         check("the lab root's report reached home", home_done and "GAMMA-ON-LAB" in (tree(HOME_PORT)["gamma"]["card"].get("headline") or ""), tree(HOME_PORT)["gamma"].get("card"))
         msgs = req(HOME_PORT, "GET", f"/session/{t['gamma']['id']}/message")
         check("reading the proxy reads the lab root", any("GAMMA-ON-LAB" in json.dumps(m["parts"]) for m in msgs), msgs[-1:] if msgs else msgs)

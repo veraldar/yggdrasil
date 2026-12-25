@@ -15,6 +15,7 @@
  *  the app's world unless one was picked for this computer (lib/worlds.ts).
  *  A computer that is off keeps its world, its last known rows (greyed, read-only) and says
  *  when it was last seen in its MAIN bar. Nothing is queued. */
+import { ModelTag } from '@/components/model-tag';
 import { useRootIdentity } from '@/components/root-identity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
@@ -26,7 +27,7 @@ import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { YggRoots } from '@/components/ygg';
 import { engineWord, roleOf, sessionTag } from '@/lib/agents';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
-import { CARD_ST, type Card } from '@/lib/card';
+import { CARD_ST, modelTag, type Card, type Runs } from '@/lib/card';
 import { lastRead } from '@/lib/read';
 import { topicAt } from '@/lib/session-list-pick';
 import { slugify } from '@/lib/slug';
@@ -51,6 +52,8 @@ type RootSess = {
   engine?: string | null;
   harness?: string | null;
   card?: Card | null;
+  /** what effectively runs it, as that root's brain says */
+  runs?: Runs | null;
   archived?: boolean;
   status?: string | null;
   headline?: string | null;
@@ -608,7 +611,12 @@ function RootHome({ rootId }: { rootId: string }) {
             )}
             <time>{fmtListTime((!depth && topicTime.get(s.id)) || byOwner(s))}</time>
           </div>
-          {(sub || !depth) && <div className="oz-r2">{sub || '\u00a0'}</div>}
+          {(sub || !depth || modelTag(s)) && (
+            <div className="oz-r2w">
+              <div className="oz-r2">{sub || '\u00a0'}</div>
+              <ModelTag row={s} />
+            </div>
+          )}
         </button>
         {isOpen && (
           <div className="oz-kids">

@@ -6,7 +6,14 @@
  *  and which other roots share its sign-in (same host). */
 import { use, useEffect, useState } from 'react';
 import { MayUsePill, OldNote, SvHead, useMayUse } from '@/components/sv';
-import { type HarnessRow, harnessState, normalizeHarnesses, sharesSignIn } from '@/lib/harnesses';
+import {
+  type HarnessRow,
+  defaultModelChoices,
+  harnessState,
+  normalizeHarnesses,
+  rolesWithOwnModel,
+  sharesSignIn,
+} from '@/lib/harnesses';
 import { useRootIdentity } from '@/components/root-identity';
 import { useRootBundle } from '@/lib/use-root-bundle';
 
@@ -91,11 +98,11 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
   }
 
   const st = row ? harnessState(row) : null;
-  const models = (row?.models.length ? row.models : eng?.models || []).filter(
-    (m) => m !== 'default'
-  );
-  const free = models.length === 0;
   const cur = row?.default_model ?? eng?.model ?? null;
+  const models = defaultModelChoices(name, row?.models.length ? row.models : eng?.models || [], cur);
+  const free = models.length === 0;
+  const runs = row?.runs && row.runs !== cur ? row.runs : null;
+  const own = rolesWithOwnModel(name, b.settings?.roles);
   const shares = sharesSignIn(row, others ?? []);
   const label = row?.label || name;
 
@@ -227,11 +234,14 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
                       disabled={!b.reachable}
                       onClick={() => setOpenModel((o) => !o)}
                     >
-                      <span className="truncate">{cur || 'its own pick'}</span>
+                      <span className="truncate">
+                        {cur || 'its own pick'}
+                        {runs && ` → ${runs}`}
+                      </span>
                     </button>
                     {openModel && (
                       <div className="oz-chips pt-2">
-                        {models.slice(0, 12).map((m) => (
+                        {(name === 'claude' ? models : models.slice(0, 12)).map((m) => (
                           <button
                             key={m}
                             type="button"
@@ -245,6 +255,12 @@ function Harness({ rootId, name }: { rootId: string; name: string }) {
                       </div>
                     )}
                   </>
+                )}
+                {own.length > 0 && (
+                  <p className="sv-sub" data-testid="own-models">
+                    for new sessions with no model of their own. These roles keep theirs (change it in
+                    roles): {own.join(' · ')}
+                  </p>
                 )}
                 {saved && (
                   <p className="note text-[var(--oz-success)]!" data-testid="model-saved">
