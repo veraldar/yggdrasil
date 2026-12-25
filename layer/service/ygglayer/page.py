@@ -96,7 +96,8 @@ class Page:
 
     def freshness(self):
         old = self.now - self.s["at"]
-        return f"data {age(old)} old" if old > STALE_MS else f"layer fresh {age(old)}"
+        words = age(old).replace(" ", "\u00a0")  # the number stays with its unit
+        return f"data {words} old" if old > STALE_MS else f"layer fresh {words}"
 
     # ------------------------------------------------------------ roots
 

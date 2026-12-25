@@ -6,12 +6,15 @@
 import json
 import os
 import pwd
+import shutil
+import socket
+import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
-from conftest import until
+from conftest import free_port, until, validate
 from fake_brain import root, session
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -154,6 +157,55 @@ def test_refresh_in_place_keeps_the_open_row(layer, browser, start, fake):
     sync_api.expect(page.locator("#live.lost")).to_have_count(1)
     assert page.locator("details[data-k=elm]").get_attribute("open") is not None and errors == []
     shot(page, "lost-390")
+    page.close()
+
+
+DOOR = Path(os.environ.get("YGG_DOOR_PASS") or Path(__file__).resolve().parents[2] / "branch/app/layer/pass.ts")
+
+
+@pytest.fixture
+def door(start):
+    """The app's own pass-through (branch/app/layer/pass.ts) in front of the running service."""
+    if not DOOR.is_file() or not shutil.which("node"):
+        pytest.skip("the app door is not in this tree (YGG_DOOR_PASS names its pass.ts)")
+    port = free_port()
+    env = dict(os.environ, YGG_LAYER_URL=f"http://127.0.0.1:{start.port}")
+    proc = subprocess.Popen(["node", str(Path(__file__).with_name("door.mjs")), DOOR.resolve().as_uri(), str(port)], env=env)
+
+    def listening():
+        socket.create_connection(("127.0.0.1", port), 1).close()
+        return True
+
+    until(listening)
+    yield f"http://127.0.0.1:{port}"
+    proc.terminate()
+    proc.wait(timeout=10)
+
+
+def test_through_the_app_door(layer, door, browser, fake):
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    errors = []  # a script or style the door's own CSP refuses lands here
+    page.on("console", lambda m: m.type == "error" and errors.append(f"{m.text} {m.location}"))
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.clock.install()
+    answer = page.goto(f"{door}/layer")
+    assert answer.status == 200 and "frame-ancestors 'none'" in answer.headers["content-security-policy"]
+    assert page.locator("details.lr").count() == 7 and page.locator("svg.ygg").count() == 1
+    page.locator("details[data-k=elm] summary").click()
+    fake.roots[1]["running"] = 5
+    until(lambda: layer.root("elm")["working"] == 5)
+    page.clock.run_for(11_000)  # the script's own refresh goes through the door too
+    sync_api.expect(page.locator("details[data-k=elm] .ls")).to_have_text("5 working")
+    assert page.locator("details[data-k=elm]").get_attribute("open") is not None
+    for view in ("Network", "Tokens", "Trunk", "Roots"):
+        page.get_by_role("link", name=view, exact=True).click()
+        assert page.url.startswith(f"{door}/layer") and page.locator("nav a[aria-current]").inner_text() == view
+    assert errors == []
+    validate(page.request.get(f"{door}/api/layer").json())
+    layer.stop()
+    page.clock.run_for(11_000)
+    sync_api.expect(page.locator("#live.lost")).to_have_count(1)
+    assert "not running" in page.request.get(f"{door}/layer").text()
     page.close()
 
 
