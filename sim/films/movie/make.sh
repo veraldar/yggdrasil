@@ -17,7 +17,7 @@ MAX_KB=${MAX_KB:-$([ -n "${STORY:-}" ] && echo 700 || echo 3000)}
 [ -f "$FONT" ] || FONT=$HOME/Work/veraldar-site/fonts/commit-mono-400-regular.woff
 for n in talk tree file; do [ -f "$RUN/$n.json" ] && [ -f "$RUN/raw/$n.ffconcat" ] || { echo "no $n recording in $RUN"; exit 1; }; done
 mkdir -p "$OUT/footage"
-cp "$HERE/movie.html" "$OUT/"; cp "$HERE/$SRC" "$OUT/story.js"; cp "$FONT" "$OUT/font.woff"; cp "$DISPLAY_FONT" "$OUT/display.ttf"
+cp "$HERE/movie.html" "$OUT/"; python3 -I "$ROOT/docs/brand/icons.py" --stamp "$OUT/movie.html"; cp "$HERE/$SRC" "$OUT/story.js"; cp "$FONT" "$OUT/font.woff"; cp "$DISPLAY_FONT" "$OUT/display.ttf"
 cp "$RUN/state/films-qr.png" "$OUT/footage/qr.png"
 # the footage: every recording from its first picture, 30 a second, at the size it was shot (824 wide)
 for n in talk tree file; do
@@ -44,6 +44,13 @@ if [ -n "${STILLS:-}" ]; then RENDER_STILLS=$STILLS APP_DIR="$ROOT/branch" node 
 # the frames depend on movie.html, story.js and the marks: another one = shoot again
 sig=$(cat "$HERE/movie.html" "$HERE/$SRC" "$OUT/rec.js" | sha256sum | cut -c1-16)
 [ "$(cat "$OUT/frames.sig" 2>/dev/null)" = "$sig" ] || { rm -rf "$OUT/frames"; echo "$sig" > "$OUT/frames.sig"; }
+# another brand mark (docs/brand/MARK): only the end card shows it, so only its frames are shot again
+mark=$(cat "$ROOT/docs/brand/MARK" "$ROOT/docs/brand/"*-mono.svg "$ROOT/docs/brand/marks.json" | sha256sum | cut -c1-16)
+if [ "$(cat "$OUT/mark.sig" 2>/dev/null)" != "$mark" ]; then
+  at=$(node -e 'const fs=require("fs");globalThis.window=globalThis;for(const f of process.argv.slice(1))(0,eval)(fs.readFileSync(f,"utf8"));console.log(window.ENDC?Math.floor(window.ENDC.at*30):-1)' "$OUT/rec.js" "$OUT/story.js")
+  [ "$at" -lt 0 ] || [ ! -d "$OUT/frames" ] || for f in "$OUT/frames"/*.jpg; do n=$(basename "$f" .jpg); [ $((10#$n)) -lt "$at" ] || rm -f "$f"; done
+  echo "$mark" > "$OUT/mark.sig"
+fi
 APP_DIR="$ROOT/branch" nice -n 10 node "$HERE/render.mjs" "$OUT"
 cd "$OUT"
 ffmpeg -v error -y -framerate 30 -i frames/%05d.jpg -c:v libx264 -preset fast -crf 12 -pix_fmt yuv420p movie-raw.mp4
