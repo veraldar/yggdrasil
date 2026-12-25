@@ -590,10 +590,29 @@ fn codex_effort_of(info: &Value, role_variant: Option<&str>) -> Option<&'static 
 /// conversation is built. Never in the system prompt / position 0 (cache law:
 /// text turns and the cached prefix stay byte-identical). Independent of the
 /// brain-wide YGG_VOICE / VOICE_PROMPT path below. Editing resets caches once.
-const VOICE_TURN_NOTE: &str = "[voice turn] This reply will be spoken aloud: plain speech, leading with the answer, with no lists, bullets, tables, headers, markdown, or code. Keep it to a few short, concrete sentences — unless the user asked for more (a story, details, something read out): then give what they asked for. They can say stop, pause, faster or slower while it plays. Their words came through speech recognition, which loses case and punctuation: a folder, file or project name you heard is a guess — use the existing one that matches, else lowercase with hyphens (notes-api), and say the exact name you used. A word that makes no sense where it stands was most likely misheard (\"add a delight command\" for a notes tool → delete): act on the word that fits and say in a few words which you understood. Starting or sending work: say your one short line first, then call the tool — that line is the whole reply. After your words, plan how the reply is meant — it may differ from the words, as in sarcasm — in one block that is never shown or spoken. Its first line is the feeling the reply starts with; then one line per change: words copied exactly from YOUR reply where the feeling changes, in quotes, then the new feeling, optionally a stance. A feeling is one of calm, curious, focused, determined, frustrated, proud, happy — never another word; a stance is sincere (the default), sarcastic or deadpan. For the reply \"All green. But the deploy failed, so I'll fix it tonight.\" the block is:\n<feel>\ncalm\n\"But the deploy failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>";
+const VOICE_TURN_NOTE: &str = "[voice turn] This reply will be spoken aloud: plain speech, leading with the answer, with no lists, bullets, tables, headers, markdown, or code. Keep it to a few short, concrete sentences — unless the user asked for more (a story, details, something read out): then give what they asked for. They can say stop, pause, faster or slower while it plays. Their words came through speech recognition, which loses case and punctuation: a folder, file or project name you heard is a guess — use the existing one that matches, else lowercase with hyphens (notes-api), and say the exact name you used. A word that makes no sense where it stands was most likely misheard (\"add a delight command\" for a notes tool → delete): act on the word that fits and say in a few words which you understood. End every reply with its plan: how it is meant — it may differ from the words, as in sarcasm — in one block after your words, never shown or spoken. Its first line is the feeling the reply starts with; then one line per change: words copied exactly from YOUR reply where the feeling changes, never the user's words, in quotes, then the new feeling, optionally a stance. A feeling is one of calm, curious, focused, determined, frustrated, proud, happy — never another word; a stance is sincere (the default), sarcastic or deadpan. For the reply \"All green. But the deploy failed, so I'll fix it tonight.\" the block is:\n<feel>\ncalm\n\"But the deploy failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>\nStarting or sending work: say your one short line first, its block right after it, then call the tool — that line and its block are the whole reply.";
+
+/// The ask again, short, at the end of a voice turn's tool step (12-25): the model that calls first
+/// (qwen4) writes its line after the result, where the note is far behind, and left the plan out.
+/// CACHE LAW: the running turn (`agent_loop`) and every later render (`upstream_history`) add it through
+/// `add_voice_tool_note`, on the reply's own stored stamp (`info.meta.voice`, set when the turn starts):
+/// the same bytes both times, and a reply stored before the stamp keeps its old ones.
+const VOICE_TOOL_NOTE: &str = "[voice turn] When you write your spoken line, end it with its <feel> block: a feeling alone on the first line, then any change as words copied from that line in quotes, never the user's words, a colon, one feeling.";
+
+/// VOICE_TOOL_NOTE on the last tool result of a step (`out` ends with that step's results).
+fn add_voice_tool_note(out: &mut [Value]) {
+    if let Some(last) = out.last_mut().filter(|m| m["role"] == "tool") {
+        append_text(last, VOICE_TOOL_NOTE);
+    }
+}
 
 fn is_voice_turn(msg: &Value) -> bool {
     msg["info"]["modality"] == "voice"
+}
+
+/// A reply to a voice turn (stamped when its run starts).
+fn answers_voice(reply: &Value) -> bool {
+    reply["info"]["meta"]["voice"] == true
 }
 
 /// QUIET-ASSESS law (owner 11-10): the turn being answered was an automated
@@ -4655,7 +4674,7 @@ fn lock_data_dir(dir: &std::path::Path) -> Result<std::fs::File, String> {
 /// a tool part closes a step, the next text part opens a new one. Unfinished tool parts
 /// (no result) are skipped: the upstream rejects a call without its result.
 fn upstream_history(messages: &[Value]) -> Vec<Value> {
-    fn flush(out: &mut Vec<Value>, text: &mut String, calls: &mut Vec<Value>, results: &mut Vec<Value>) {
+    fn flush(out: &mut Vec<Value>, text: &mut String, calls: &mut Vec<Value>, results: &mut Vec<Value>, voice: bool) {
         if text.is_empty() && calls.is_empty() {
             return;
         }
@@ -4665,6 +4684,9 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
             a["tool_calls"] = json!(std::mem::take(calls));
         }
         out.push(a);
+        if voice {
+            add_voice_tool_note(results);
+        }
         out.append(results);
         text.clear();
     }
@@ -4795,6 +4817,7 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
             }
             continue;
         }
+        let voice = answers_voice(m);
         let (mut text, mut calls, mut results) = (String::new(), Vec::new(), Vec::new());
         // R1225-26 (12-24 19:15, #8870): a line the brain itself wrote into this chat (`tree::post_alert_lines`) went
         // upstream as the model's own reply, unmarked. It says whose it is — a pure function of the stored meta (cache law)
@@ -4803,7 +4826,7 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
             match p["type"].as_str() {
                 Some("text") => {
                     if !calls.is_empty() {
-                        flush(&mut out, &mut text, &mut calls, &mut results);
+                        flush(&mut out, &mut text, &mut calls, &mut results, voice);
                     }
                     let t = p["text"].as_str().unwrap_or_default();
                     if !text.is_empty() && !t.is_empty() {
@@ -4829,7 +4852,7 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                 _ => {}
             }
         }
-        flush(&mut out, &mut text, &mut calls, &mut results);
+        flush(&mut out, &mut text, &mut calls, &mut results, voice);
     }
     lead_with_user(&mut out, &messages[start..]);
     out
@@ -6261,6 +6284,9 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
     // C5: which process made it — a restart tells its own cuts from older leftovers by this id,
     // not by the wall clock
     placeholder["info"]["meta"] = json!({ "boot": boot_id() });
+    if history.iter().any(|m| m["info"]["id"] == turn_id && is_voice_turn(m)) {
+        placeholder["info"]["meta"]["voice"] = json!(true); // its tool results carry VOICE_TOOL_NOTE
+    }
     // the message it answers (opencode's parentID): with messages waiting their turn, the reply
     // to one is not the first reply after it
     placeholder["info"]["parentID"] = json!(turn_id);
@@ -7294,6 +7320,10 @@ async fn agent_loop(
             step_calls.push((call.name.clone(), h));
             convo.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
         }
+        let voice = answers_voice(&run.msg);
+        if voice {
+            add_voice_tool_note(&mut convo);
+        }
         if let Some(stuck) = repeats.stuck().or_else(|| lookups.as_ref().and_then(|b| b.stuck())) {
             eprintln!("LOOP-STUCK session={id} {stuck}");
             note_stop(st, id, tx, run, &stuck).await;
@@ -7331,7 +7361,11 @@ async fn agent_loop(
             if door && !queued_turn.is_empty() && !queued_nudged {
                 queued_nudged = true;
                 eprintln!("LAT-DISPATCH-QUEUED session={id} {} order(s) only queued — one more step to say so", queued_turn.len());
-                convo.push(json!({ "role": "user", "content": queued_nudge(&queued_turn) }));
+                let mut nudge = json!({ "role": "user", "content": queued_nudge(&queued_turn) });
+                if voice {
+                    append_text(&mut nudge, VOICE_TOOL_NOTE); // the nudge now stands between the ask and the line
+                }
+                convo.push(nudge);
                 continue;
             }
             eprintln!("LAT-DISPATCH session={id} the line said before the dispatch is the reply — no second call");
@@ -10609,6 +10643,69 @@ mod voice_turn_tests {
         // still plain speech: the block is not markdown, and the note asks for none
         assert!(VOICE_TURN_NOTE.contains("no lists, bullets, tables, headers, markdown, or code"));
         assert!(!VOICE_TURN_NOTE.contains("```"));
+    }
+
+    #[test]
+    fn voice_note_gives_the_hand_off_line_its_plan_too() {
+        // 12-25: a voice turn that handed work off mostly had no plan ("that line is the whole reply" read as
+        // "no block"). The brain ends the turn at the call (LineRule), so the block has to stand BEFORE it
+        let n = VOICE_TURN_NOTE;
+        let hand_off = n.find("Starting or sending work").expect("the hand-off rule");
+        assert!(hand_off > n.find("</feel>").unwrap(), "the hand-off rule comes after the format it asks for");
+        let rule = &n[hand_off..];
+        let (line, block, call) = (rule.find("line first").unwrap(), rule.find("its block").unwrap(), rule.find("call the tool").unwrap());
+        assert!(line < block && block < call, "line, then its block, then the call: {rule}");
+        assert!(!n.contains("that line is the whole reply"), "the line alone is never the whole reply");
+        assert!(rule.contains("that line and its block are the whole reply"));
+        // the quotes are the reply's words, not the user's (qwen4 12-25)
+        assert!(n.contains("never the user's words"));
+    }
+
+    /// A stored voice exchange: the call first, then the line (qwen4's shape), as `run_turn` stamps it.
+    fn voice_hand_off(voice: bool) -> Vec<Value> {
+        let mut r = make_message("s", "assistant", vec![
+            json!({ "type": "tool", "tool": "read", "callID": "c1", "state": { "status": "completed", "input": {}, "output": "one" } }),
+            json!({ "type": "tool", "tool": "session_send", "callID": "c2", "state": { "status": "completed", "input": {}, "output": "SENT, NOT DONE YET: two" } }),
+            text_part("It is on its way."),
+        ]);
+        r["info"]["time"]["created"] = json!(1_000_500);
+        if voice {
+            r["info"]["meta"] = json!({ "voice": true });
+        }
+        vec![stored("user", "send it to the notes lead", 1_000_000, voice), r]
+    }
+
+    #[test]
+    fn the_last_tool_result_of_a_voice_turn_repeats_the_ask() {
+        let c = request_for(&voice_hand_off(true));
+        assert_eq!(content(&c, 3), "one", "only the last result of a step, where the line is written next");
+        assert_eq!(content(&c, 4), format!("SENT, NOT DONE YET: two\n\n{VOICE_TOOL_NOTE}"));
+        assert_eq!(content(&c, 5), "It is on its way.");
+        for part in ["<feel>", "a feeling", "never the user's words"] {
+            assert!(VOICE_TOOL_NOTE.contains(part), "{part}");
+        }
+        assert!(VOICE_TOOL_NOTE.len() < 300, "it rides every tool step of a voice turn: {} bytes", VOICE_TOOL_NOTE.len());
+        // a typed turn's results are untouched
+        assert!(!serde_json::to_string(&request_for(&voice_hand_off(false))).unwrap().contains("[voice turn]"));
+    }
+
+    #[test]
+    fn the_tool_note_never_changes_earlier_bytes() {
+        let mut msgs = voice_hand_off(true);
+        let before = request_for(&msgs);
+        msgs.push(stored("user", "typed two", 1_060_000, false));
+        msgs.push(stored("assistant", "ok", 1_060_500, false));
+        msgs.push(stored("user", "voice three", 1_120_000, true));
+        let after = request_for(&msgs);
+        assert_eq!(after[..before.len()], before[..]);
+        // a reply stored before the stamp existed keeps its old bytes
+        let mut old = voice_hand_off(true);
+        old[1]["info"]["meta"] = json!({});
+        assert_eq!(content(&request_for(&old), 4), "SENT, NOT DONE YET: two");
+        // what the running turn sends is what history renders afterwards
+        let mut live = vec![json!({ "role": "tool", "tool_call_id": "c1", "content": "one" }), json!({ "role": "tool", "tool_call_id": "c2", "content": "SENT, NOT DONE YET: two" })];
+        add_voice_tool_note(&mut live);
+        assert_eq!(live[..], before[3..5]);
     }
 
     #[test]

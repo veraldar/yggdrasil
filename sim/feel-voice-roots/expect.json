@@ -65,5 +65,12 @@
       "stance": "deadpan",
       "word": "^(Want|keep|narrating|day|voices|carry|emotions)$"
     }
+  ],
+  "user-quotes": [
+    {
+      "emo": "curious",
+      "stance": "sincere",
+      "word": "^(export|question|notes|lead|plainer|slow|search|something)$"
+    }
   ]
 }
