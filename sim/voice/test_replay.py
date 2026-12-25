@@ -277,3 +277,41 @@ def test_a_reply_cut_off_in_the_speaker_is_not_said():
     tr["heard"].append({"a": T0 + 33000, "text": "News from the lighthouse crew. The new lamp is fitted and burning."})
     assert rs.score(case, tr)["reply_status"][2] == "kept-silent"  # "catch up" reached it, nothing had counted it
     assert rs.heard_sentences(["The new lamp is fitted and burning."], [{"a": 1, "text": "the railing and the pier is new"}]) == [[]]
+
+
+def _ruled(heard, over=None, name="s03-report-playing", catch=50000):
+    """an invented transcript of the speaker → the report rule's verdict. heard = [(ms, text)]; over = (t0, t1) of a talk-over"""
+    case = json.load(open(os.path.join(HERE, "scenarios", "extra", name + ".json")))
+    steps = [{"do": "say", "tag": "owner", "t0": T0, "t1": T0 + 3000}, {"do": "say", "tag": "catchup", "t0": T0 + catch, "t1": T0 + catch + 900}]
+    if over:
+        steps.insert(1, {"do": "say", "tag": "talkover", "t0": T0 + over[0], "t1": T0 + over[1]})
+    tts = [{"t": T0 + t - 500, "text": x} for t, x in heard]
+    tr = {"t_end": T0 + 90000, "steps": steps, "spans": [], "tts": tts, "badge": [], "agent": [], "brain": [], "done": [T0 + 2000] * len(case["replies"]),
+          "waits": [], "env": None, "heard": [{"a": T0 + t, "b": T0 + t + 4000, "text": x} for t, x in heard]}
+    sc = rs.score(case, tr)
+    return sc["report_rule"], sc["talked_over_report"]
+
+
+ANSWER = "The tide gate is closed. The harbour master shut it at noon."
+REPORT = "News from the lighthouse crew. The new lamp is fitted and burning. The cracked glass has been replaced as well. The keeper will look at it again on Friday."
+COUNTED = "1 older reply skipped. Say catch up to hear all."
+
+
+def test_report_rule_not_talked_over():
+    assert _ruled([(5000, REPORT), (12000, ANSWER)]) == ("pass", False)
+    assert _ruled([(5000, REPORT + " " + ANSWER)]) == ("pass", False)  # one stretch of sound: the order inside it still counts
+    assert _ruled([(5000, ANSWER + " " + REPORT)])[0].startswith("red: the answer did not wait")
+    assert _ruled([(5000, "News from the lighthouse crew."), (9000, ANSWER)])[0] == "red: cut: 1 of 4 sentences played"
+    assert _ruled([(5000, "News from the lighthouse crew."), (9000, ANSWER), (15000, COUNTED), (52000, REPORT)])[0].endswith("(catch up read it later)")
+    assert _ruled([(5000, ANSWER)])[0] == "red: neither said nor kept (unspoken)"
+    assert _ruled([(5000, ANSWER), (12000, COUNTED), (52000, REPORT)]) == ("pass", False)  # never started, counted, catch up read it
+
+
+def test_report_rule_talked_over():
+    good = [(5000, "News from the lighthouse crew."), (12000, ANSWER), (18000, COUNTED), (52000, REPORT)]
+    assert _ruled(good, over=(6000, 9000)) == ("pass", True)
+    assert _ruled([x for x in good if x[1] != COUNTED], over=(6000, 9000))[0] == "red: not kept: kept-silent"
+    assert _ruled(good[:2] + [(52000, REPORT)] + [(18000, COUNTED), (22000, COUNTED)], over=(6000, 9000))[0] == "red: counted aloud 2 times"
+    assert _ruled(good[:3], over=(6000, 9000))[0] == "red: not kept: cut"  # it started, was counted, and catch up never read it
+    assert _ruled([(12000, ANSWER), (18000, COUNTED)])[0] == "red: neither said nor kept (counted-only)"
+    assert _ruled([(5000, REPORT), (12000, ANSWER)], over=(6000, 9000))[0].startswith("red: read whole although")

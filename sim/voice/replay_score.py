@@ -192,11 +192,12 @@ def closers(tr):
 COUNT_RX = re.compile(r"older repl(y|ies) skipped", re.I)
 
 
-def heard_sentences(sentences, heard):
-    """each sentence against what the speaker PLAYED, transcribed: → [[wall ms of each time it was heard]]. A sentence is heard where
-    a run of the transcript holds ≥ 60 % of its words in order (the recognizer's slips allowed, a few common words are not enough)"""
-    words = [(w, seg["a"]) for seg in heard for w in norm_words(seg["text"])]
-    flat = [w for w, _ in words]
+def heard_positions(sentences, heard):
+    """each sentence against what the speaker PLAYED, transcribed: → [[(word index in the transcript, stretch start, stretch end) of each
+    time it was heard]]. A sentence is heard where a run of the transcript holds ≥ 60 % of its words in order (the recognizer's slips
+    allowed, a few common words are not enough)"""
+    words = [(w, seg["a"], seg.get("b", seg["a"])) for seg in heard for w in norm_words(seg["text"])]
+    flat = [w for w, _, _ in words]
     out = []
     for s in sentences:
         key, hits, i = norm_words(s), [], 0
@@ -205,12 +206,64 @@ def heard_sentences(sentences, heard):
             window = flat[i:i + n + 1]
             got = sum(b.size for b in difflib.SequenceMatcher(None, key, window, autojunk=False).get_matching_blocks())
             if got / n >= 0.6 and window[0] in key:
-                hits.append(words[i][1])
+                hits.append((i, words[i][1], words[i][2]))
                 i += n
             else:
                 i += 1
         out.append(hits)
     return out
+
+
+def heard_sentences(sentences, heard):
+    """→ [[wall ms of each time the sentence was heard]]"""
+    return [[a for _, a, _ in x] for x in heard_positions(sentences, heard)]
+
+
+def report_rule(case, tr, status):
+    """the lead's rule for a report (12-25): he talked over it → the answer first, the report counted aloud once, "catch up" reads it
+    whole. He did not → it plays to its end, then the answer. Cut, or neither said nor kept = red.
+    "talked over" is what happened in the room (his voice while the report sounded), not what the page concluded."""
+    k = next((i for i, r in enumerate(case.get("replies") or []) if r.get("report")), None)
+    if k is None or tr.get("heard") is None:
+        return None
+    catch = next((s["t0"] for s in tr["steps"] if s.get("tag") == "catchup"), None)
+    split = lambda rep: sents(re.sub(r"^\s*\[[a-z]+\]\s*", "", rep["text"]))
+    pos = [heard_positions(split(r), tr["heard"]) for r in case["replies"]]
+    early = [[h for h in x if catch is None or h[1] < catch] for x in pos[k]]  # the report's sentences heard before "catch up"
+    heard_early = [h for x in early for h in x]
+    over = False
+    if heard_early:
+        lo, hi = min(h[1] for h in heard_early), max(h[2] for h in heard_early)
+        over = any(s.get("do") == "say" and s.get("tag") != "catchup" and s["t0"] < hi and s["t1"] - 400 > lo for s in tr["steps"])
+    counted = sum(1 for x in tr["tts"] if COUNT_RX.search(x.get("text") or ""))
+    whole_early = bool(early) and all(early)
+    # the answer: the reply to his last turn (the last one that is no report), where it was first heard
+    ai = max(i for i, r in enumerate(case["replies"]) if not r.get("report"))
+    ans = [h[0] for x in pos[ai] for h in x]
+    st = status[k]
+    if st in ("unspoken", "counted-only", "missing"):
+        red = f"neither said nor kept ({st})"
+    elif over:
+        later = [h[0] for x in pos[k] for h in x if catch is not None and h[1] >= catch]
+        if whole_early:
+            red = "read whole although he talked over it (the answer did not come first)"
+        elif st != "kept":
+            red = f"not kept: {st}"
+        elif counted != 1:
+            red = f"counted aloud {counted} times"
+        elif ans and later and min(ans) > min(later):
+            red = "the answer did not come before the report"
+        else:
+            red = None
+    else:
+        if whole_early:
+            ends = max(min(h[0] for h in x) for x in early)
+            red = "the answer did not wait for the report to end" if ans and min(ans) < ends else None
+        elif heard_early:
+            red = f"cut: {sum(map(bool, early))} of {len(early)} sentences played" + (" (catch up read it later)" if st.startswith("kept") else "")
+        else:  # it never started: it may wait for "catch up" (the reply before it was talked over), but then it is counted
+            red = None if st == "kept" and counted == 1 else f"never played before the answer and {st}, counted {counted} times"
+    return {"over_report": over, "verdict": "pass" if red is None else "red: " + red}
 
 
 def reply_heard(case, tr):
@@ -345,6 +398,8 @@ def score(case, tr):
         share.append(round(sum(any(x in t for t in asked) for x in keys) / len(keys), 2) if keys else None)
     out["unspoken_by_reply"], out["said_share"], out["replies_missing"] = per, share, missing
     out["reply_status"] = status
+    rule = report_rule(case, tr, status)
+    out["report_rule"], out["talked_over_report"] = (rule["verdict"], rule["over_report"]) if rule else (None, None)
     hd = reply_heard(case, tr)
     out["heard_share"] = None if hd is None else [round(sum(map(bool, t)) / len(t), 2) if t else None for _, t in hd]
     out["heard_max_times"] = None if hd is None else [max([len(x) for x in t] or [0]) for _, t in hd]

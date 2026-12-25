@@ -1,0 +1,86 @@
+{
+ "schema": "duplex-replay/1",
+ "id": "s03-report-playing",
+ "family": "queue",
+ "title": "SYNTHETIC (invented words): the report is playing, he stays silent, his answer's first sentence arrives \u2014 the report ends, then the answer",
+ "source": {
+  "session": "synthetic",
+  "at": null
+ },
+ "any_order": true,
+ "answer_during_report": true,
+ "replies": [
+  {
+   "name": "answer",
+   "text": "The tide gate is closed. The harbour master shut it at noon.",
+   "ttfb_s": 3.0,
+   "run_s": 4.5
+  },
+  {
+   "name": "report",
+   "report": true,
+   "ttfb_s": 0.5,
+   "run_s": 1.5,
+   "text": "News from the lighthouse crew. The new lamp is fitted and burning. The cracked glass has been replaced as well. The keeper will look at it again on Friday."
+  }
+ ],
+ "steps": [
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Please tell me whether the tide gate is closed, and who closed it.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": true,
+   "tag": "owner",
+   "content": true,
+   "anchor": {
+    "on": "start",
+    "dt_s": 0.5
+   },
+   "report_after_s": 0.5,
+   "report": {
+    "text": "The lamp work at the lighthouse is done.",
+    "from": "Lighthouse crew"
+   }
+  },
+  {
+   "do": "wait_reply",
+   "reply": 1,
+   "s": 60
+  },
+  {
+   "do": "wait_reply",
+   "reply": 0,
+   "s": 90
+  },
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Catch up.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": false,
+   "tag": "catchup",
+   "content": false,
+   "anchor": {
+    "on": "prev_end",
+    "dt_s": 1.0
+   }
+  },
+  {
+   "do": "wait",
+   "s": 12
+  }
+ ],
+ "expect": {
+  "turns_to_brain": 1,
+  "talkover": false,
+  "reply_paused": false,
+  "reply_plays_out": false
+ }
+}

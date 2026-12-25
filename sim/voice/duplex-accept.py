@@ -813,6 +813,16 @@ class RRun(DRun):
             if sc["second_before_sound_ms"] is None or sc["second_before_sound_ms"] < 0:
                 sc["rig_invalid"] = 1
                 fault["second-message-late"] = True
+        if case.get("answer_during_report"):  # s03: the answer's first sentence must come while the report sounds
+            k = next(i for i, rep in enumerate(case["replies"]) if rep.get("report"))
+            calls = [c["t"] for c in tr["brain"]]
+            first = None if not calls else calls[-1] + case["replies"][0]["ttfb_s"] * 1000
+            hits = [] if heard is None else [h for x in RS.heard_positions(RS.sents(case["replies"][k]["text"]), heard) for h in x]
+            lo, hi = (min(h[1] for h in hits), max(h[2] for h in hits)) if hits else (None, None)
+            sc["answer_first_sentence_after_report_start_ms"] = None if first is None or lo is None else int(first - lo)
+            if first is None or lo is None or not lo <= first <= hi + 500:
+                sc["rig_invalid"] = 1
+                fault["answer-not-during-report"] = True
         sc["load_max"] = round(max(loads), 1)
         sc["overloaded"] = int(sc["load_max"] > LOAD_MAX)
         if sc["overloaded"]:
@@ -1382,6 +1392,12 @@ def replay_summary(results, cases, modes, a, rig_err):
                              + f" (share of its sentences heard: {RS.median([(x.get('heard_share') or x['said_share'])[i] for x in sc])})")
             extra = (f" · report landed while he talked {sum(x.get('report_landed_in_talk') or 0 for x in sc)}/{len(sc)}" if any(r.get("report") for r in c["replies"]) else
                      f" · in order {sum(x['replies_in_order'] for x in sc)}/{len(sc)} · a sentence heard twice {sum(any(n > 1 for n in (x.get('heard_max_times') or [])) for x in sc)}/{len(sc)}")
+            if any(r.get("report") for r in c["replies"]):
+                seen = {}
+                for x in sc:
+                    key = f"{x.get('report_rule')}" + (" [he talked over it]" if x.get("talked_over_report") else "")
+                    seen[key] = seen.get(key, 0) + 1
+                extra += " · REPORT RULE: " + "; ".join(f"{v} {n}/{len(sc)}" for v, n in sorted(seen.items()))
             per.append(f"- {c['id']} · {m}: " + " · ".join(cells) + extra)
     if per:
         md += ["## reply by reply", ""] + per + [""]
