@@ -2766,8 +2766,9 @@ export default function SessionView({
   const [backlogTick, setBacklogTick] = useState(0);
   const turnRpcRef = useRef<(open: boolean, seq: number, then?: 'answer' | 'resume') => void>(() => {});
   const earlyRpcRef = useRef<(turn: string, seq: number, text: string, done: boolean) => boolean>(() => false);
-  /** a message of HIS: typed or said — never a session's, the brain's own wake (a report) or an onboarding prompt */
-  const isHis = (m: Msg) => m.role === 'user' && !m.from && !m.auto && !isOnboardPrompt(m.text);
+  /** a message of HIS as the server has it: typed or said — never a session's, the brain's own wake (a report), an
+   *  onboarding prompt, or the echo of a send (no id yet, the phone's clock) */
+  const isHis = (m: Msg) => m.role === 'user' && !!m.id && !m.from && !m.auto && !isOnboardPrompt(m.text);
   const hisNewest = (list: Msg[]) => list.reduce((t, m) => (isHis(m) ? Math.max(t, m.time) : t), 0);
   /** a reply to something HE sent after `since` — never a report's: the brain names the message each reply answers
    *  (parentID); a brain that does not: a reply newer than his newest message */
@@ -2779,18 +2780,23 @@ export default function SessionView({
     const sent = hisNewest(list);
     return sent > since && m.time > sent;
   }
-  /** the finished reply an early reply was reading: the one whose words continue what was said, else the one that
-   *  answers the message of his it was made for (the brain's parentID) — never a report's, never a newer turn's */
+  /** `m` answers a message of HIS from the time this early reply was made for (the brain's parentID names it). A
+   *  parent that is not in the list (a report's prompt, or his own not fetched yet) is not his */
+  function answersAsk(list: Msg[], m: Msg, ask: EarlyAsk): boolean {
+    const q = m.parent ? list.find((x) => x.id === m.parent) : undefined;
+    return !!q && isHis(q) && q.time >= ask.asked && q.time <= ask.upTo;
+  }
+  /** the finished reply an early reply was reading. The brain's link decides: a reply that names the message it
+   *  answers counts only when answersAsk — never a report's or a newer turn's, however its words read (the short
+   *  anchor matches on two shared closing words). Words only choose among those, and are all there is for a reply
+   *  that names none. Nothing said: nothing matches by words. undefined: not found (yet) */
   function replyOfEarly(list: Msg[], ask: EarlyAsk): Msg | undefined {
     const done = list.filter((m) => m.role === 'assistant' && m.done !== false && !!m.text.trim() && m.time > Math.max(ask.heard, ask.asked));
-    const byWords = done.find((m) => restAfter(ask.said, m.text).how !== 'none');
-    if (byWords) return byWords;
-    // the EARLIEST such reply (runs are serialized: a newer turn's comes later), its last step message
-    const first = done.find((m) => {
-      const q = m.parent ? list.find((x) => x.id === m.parent) : undefined;
-      return !!q && isHis(q) && q.time >= ask.asked && q.time <= ask.upTo;
-    });
-    return first && done.filter((m) => m.parent === first.parent).pop();
+    const byWords = (m: Msg) => !!ask.said && restAfter(ask.said, m.text).how !== 'none';
+    const linked = done.filter((m) => answersAsk(list, m, ask));
+    // runs are serialized: the earliest is this turn's, its last step message
+    if (linked.length) return linked.find(byWords) || linked.filter((m) => m.parent === linked[0].parent).pop();
+    return done.find((m) => !m.parent && byWords(m));
   }
   /** the talked-over reply that had not reached the transcript when it was dropped: heard now that it is there */
   function settleDropped() {
@@ -3126,8 +3132,9 @@ export default function SessionView({
       // none-wait. This turn's own reply is the first finished one after the message it answers that reads as the
       // continuation of what was said, else the one the brain says answers it: bind that one (a report that landed
       // behind it is never taken for its rest).
+      const ask: EarlyAsk = { asked: earlyAskedRef.current, heard: earlyHeardRef.current, upTo: talkedOverRef.current ?? Infinity, said: early.said };
       if (!early.finished) {
-        const own = replyOfEarly(msgs, { asked: earlyAskedRef.current, heard: earlyHeardRef.current, upTo: talkedOverRef.current ?? Infinity, said: early.said });
+        const own = replyOfEarly(msgs, ask);
         if (own) {
           la = own;
           certain = true;
@@ -3143,10 +3150,17 @@ export default function SessionView({
         // not caught up yet still shows the last turn's — that one is never matched against these sentences)
         const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
         if ((!certain && lastUser && la.time <= lastUser.time) || la.time < speakFloorRef.current) return;
-        // …and it must read as the continuation of what was said. One that does not is most likely the last
-        // turn's reply while this turn's has not been polled yet: wait for the real one (a few seconds),
+        // one that names the message it answers and was not found above is another's (a report's), or his message
+        // is not in the list: never taken for this one's rest. His own still being written: wait for it
+        const other = !certain && !!la.parent;
+        if (other && msgs.some((m) => m.role === 'assistant' && m.done === false && answersAsk(msgs, m, ask))) {
+          earlyNoneSinceRef.current = 0;
+          return;
+        }
+        // …and one that names none must read as the continuation of what was said. One that does not is most likely
+        // the last turn's reply while this turn's has not been polled yet: wait for the real one (a few seconds),
         // and only then take it whole — a reply that was never matched is said in full, never dropped
-        if (!certain && early.peek(la.text) === 'none') {
+        if (other || (!certain && early.peek(la.text) === 'none')) {
           if (!earlyNoneSinceRef.current) earlyNoneSinceRef.current = Date.now();
           if (Date.now() - earlyNoneSinceRef.current < 8_000) {
             window.setTimeout(() => setEarlyTick((t) => t + 1), 1_500);
@@ -3154,6 +3168,14 @@ export default function SessionView({
           }
         }
         earlyNoneSinceRef.current = 0;
+        if (other) {
+          // no reply can be told to be this turn's: what was said stands, and the waiting replies are said whole,
+          // oldest first, as ever — nothing is lost
+          diagEvent('voice', 'early speech: no reply of this turn can be told — the waiting replies are said whole');
+          early.finish(early.said, 0);
+          setEarlyTick((t) => t + 1);
+          return;
+        }
         early.finish(la.text, la.time);
         // a reply that finished BEFORE this one but was not in the transcript when its first sentence came (a
         // second run queued right behind the first): it is not lost — it waits for "catch up", counted aloud

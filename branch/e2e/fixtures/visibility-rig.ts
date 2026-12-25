@@ -150,6 +150,11 @@ export async function standInBrain(count = 90) {
       emit({ type: 'message.updated', properties: { sessionID: SID, info: m?.info } });
       emit({ type: 'session.idle', properties: { sessionID: SID } });
     },
+    /** the brain reports itself idle while a reply's completion is not in the transcript yet */
+    idle() {
+      state.busy = false;
+      emit({ type: 'session.idle', properties: { sessionID: SID } });
+    },
     /** the owner's turn reaches the brain (typed or said: its own message with a send key) — the run starts right after */
     ask(text: string) {
       return push(message(state.msgs.length, 'user', text, stamp(), true, typed()));

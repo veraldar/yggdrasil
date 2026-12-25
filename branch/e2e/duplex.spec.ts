@@ -558,6 +558,81 @@ test('DX-19: talked over but nothing sent, then a report lands — the reply goe
   expect(said.filter((t) => t.includes('DX-19 report from a session')), 'the report once').toHaveLength(1);
 });
 
+// ── DX-21 … DX-23 (lead's review of fce79fc4, 12-25): the brain's link (parentID) decides which reply an early one is
+// reading, never shared words. The report ends like the reply that is being said ("is done.").
+const REPORT = (id: string) => `${id} your build session finished. The check of the page is done. Two tests failed.`;
+const times = (said: string[], part: string) => said.filter((t) => t.includes(part)).length;
+
+/** his turn is out and the first sentence of its reply is being said; the reply itself is not in the transcript */
+async function earlyOpen(page: Page, id: string) {
+  await enterHandsFree(page);
+  await allHeard(page);
+  const q1 = brain.ask(`${id} owner turn one`);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  expect(await agent!.early(`T${id}`, 1, `${id} okay. The release is done.`)).toBe('ok');
+  await expect(speaking(page)).toBeVisible({ timeout: 8_000 });
+  return q1;
+}
+
+test('DX-21: talked over, a report that shares words lands before the old reply, then his new turn — the report kept for "catch up", whole, once', async ({ page }) => {
+  test.setTimeout(180_000);
+  const id = 'DX-21';
+  const said = await recordSpeech(page, 8, 300);
+  const q1 = await earlyOpen(page, id);
+  await agent!.pushTurn(true); // he talks over it
+  await page.waitForTimeout(500);
+  brain.exchange('[inbox] a session report', REPORT(id), { auto: true });
+  await page.waitForTimeout(1_000);
+  const run1 = brain.startTurn('', q1);
+  brain.endTurn(run1, `${id} okay. The release is done. The ${id} rest of one that he talked over.`);
+  await page.waitForTimeout(1_000);
+  const q3 = brain.ask(`${id} owner turn three`);
+  await agent!.pushTurn(false);
+  await page.waitForTimeout(2_500);
+  const run3 = brain.startTurn('', q3);
+  await agent!.early(`T${id}b`, 1, `${id} third one answers you.`);
+  await expect.poll(() => times(said, `${id} third one`), { timeout: 20_000, message: 'the new reply is said' }).toBeGreaterThan(0);
+  brain.endTurn(run3, `${id} third one answers you. And that is all.`);
+  await expect.poll(() => times(said, 'older repl'), { timeout: 45_000, message: 'the report is counted aloud' }).toBe(1);
+  expect(times(said, 'Two tests failed'), 'no part of the report is read by itself').toBe(0);
+  expect(await agent!.command('catchup')).toBeTruthy();
+  await expect.poll(() => times(said, 'Two tests failed'), { timeout: 45_000, message: 'the report, its end' }).toBe(1);
+  expect(times(said, 'build session finished'), 'the report, its start: whole, once').toBe(1);
+  expect(await deckSaid(`The ${id} rest`), 'the talked-over rest is not spoken').toBe(0);
+});
+
+test('DX-22: a report that shares words lands while the early reply is still being written — its own rest is said, then the whole report', async ({ page }) => {
+  test.setTimeout(180_000);
+  const id = 'DX-22';
+  const said = await recordSpeech(page, 3, 300);
+  const q1 = await earlyOpen(page, id);
+  const run1 = brain.startTurn('', q1); // the reply, still being written
+  await page.waitForTimeout(600);
+  brain.exchange('[inbox] a session report', REPORT(id), { auto: true });
+  brain.idle();
+  await page.waitForTimeout(3_000);
+  expect(times(said, 'Two tests failed'), 'the report is not taken for the rest of his reply').toBe(0);
+  brain.endTurn(run1, `${id} okay. The release is done. And the ${id} early rest follows it.`);
+  await expect.poll(() => times(said, `${id} early rest`), { timeout: 20_000, message: 'his reply, its own rest' }).toBe(1);
+  await expect.poll(() => times(said, 'Two tests failed'), { timeout: 45_000, message: 'then the report' }).toBe(1);
+  expect(times(said, 'build session finished'), 'the whole report, once').toBe(1);
+  const order = (await agent!.deckStates()).filter((d) => d.speaking && d.text).map((d) => d.text!);
+  expect(order.findIndex((t) => t.includes(`${id} early rest`)), 'the rest first').toBeLessThan(order.findIndex((t) => t.includes(`${id} your build`)));
+});
+
+test('DX-23: the reply names a message the page does not have — not taken on its words; said whole a few seconds later, nothing hangs', async ({ page }) => {
+  test.setTimeout(180_000);
+  const id = 'DX-23';
+  const said = await recordSpeech(page, 2, 300);
+  await earlyOpen(page, id);
+  const run1 = brain.startTurn('', 'msg_not_in_the_list');
+  brain.endTurn(run1, `${id} okay. The release is done. And the ${id} rest of it.`);
+  await page.waitForTimeout(4_000);
+  expect(times(said, `${id} rest of it`), 'not yet: it may be a report').toBe(0);
+  await expect.poll(() => times(said, `${id} rest of it`), { timeout: 30_000, message: 'said whole after the wait' }).toBe(1);
+});
+
 // ---- the audible cues (owner 12-24: "can try 2"): E1 the tick, E2 the line notes — lib/cues.ts, lib/tone.ts -------------------
 const notes = (page: Page) => page.evaluate(() => (window as unknown as { __notes: number[] }).__notes.length);
 /** the line to the voice room, cut and given back the way the SDK reports it (the room the page hands the rig) */
