@@ -15,7 +15,7 @@ import { MoreKey, SESSION_BAR_ID } from '@/components/app/header-parts';
 import { LineIcon, type LineIconName } from '@/components/line-icon';
 import { useSkinSettled, useWornSkin } from '@/components/skin/skin-provider';
 import { currentSkinOff } from '@/lib/skin/flag';
-import { paintedSkin } from '@/lib/skin/paint';
+import { paintedSkin, unmarkHeader } from '@/lib/skin/paint';
 import {
   type HeadKind,
   KEY_LABEL,
@@ -84,6 +84,8 @@ function useStoredLayout(kind: HeadKind, enabled: boolean) {
     setLayout((cur) =>
       sameLayout(cur, next) && JSON.stringify(cur) === JSON.stringify(next) ? cur : next
     );
+    // in the same pre-paint pass as the layout: the next frame has the keys in their places
+    unmarkHeader();
   }, [enabled, skinId, kind, base]);
   const commit = useCallback(
     (next: Layout) => {
@@ -150,7 +152,11 @@ export function HeadRows({
 }) {
   // the device's off switch: unknown until the client has looked, so the server HTML and the first paint carry no edit handler
   const [on, setOn] = useState(false);
-  useIsoLayoutEffect(() => setOn(!currentSkinOff()), []);
+  useIsoLayoutEffect(() => {
+    const off = currentSkinOff();
+    setOn(!off);
+    if (off) unmarkHeader(); // the script marked nothing for such a device; should they ever disagree, the keys show
+  }, []);
   const { layout, commit, reset, base } = useStoredLayout(kind, on);
   const avail = useMemo(
     () => new Set<string>(Object.keys(keys).filter((k) => keys[k as KeyId])),

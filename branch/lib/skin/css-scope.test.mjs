@@ -38,6 +38,7 @@ const GLOBAL = {
   '.oz-bar .oz-k': 'H7 ⋮ bar: its keys',
   '.oz-bar .oz-ic': 'H7 ⋮ bar: its icons',
   // ── slice H: the edit mode of the header (classes only the markup this slice adds carries; `[data-hedit]` is put on the header and the bar by a long press, which exists only while the device has not turned skins off)
+  'html[data-hdr-wait] .oz-head2 > div > .oz-k': 'slice H: the header keys wait, unseen, for this device\'s own layout (the pre-paint script puts the mark only when one is stored)',
   '.oz-hkw': 'slice H edit mode: the wrapper a key gets while editing (class only on that span)',
   '.oz-hkw[data-dragging]': 'slice H edit mode: the key being dragged',
   '.oz-hkw > .oz-k': 'slice H edit mode: a key in edit mode does not navigate (inside the edit wrapper only)',

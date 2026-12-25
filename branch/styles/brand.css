@@ -1029,6 +1029,10 @@ html[data-ui='soft'] .oz-htray-ic { border-radius: 999px; }
 .oz-htray-reset:disabled { opacity: .45; cursor: default; }
 .oz-htray-close { position: absolute; top: 12px; right: 10px; width: 30px; height: 30px; padding: 0; border: 0; background: transparent; color: var(--oz-dim); display: inline-flex; align-items: center; justify-content: center; }
 
+/* slice H — a device with its own header layout: the server's HTML holds the keys in the default order, so the pre-paint script marks
+   <html> (lib/skin/paint.ts) and they keep their places unseen until the layout is applied. The title is not one of them. */
+html[data-hdr-wait] .oz-head2 > div > .oz-k { visibility: hidden; }
+
 /* B (slice H): the counts band under a soft / edge list's header. The counts line moved here from the header; the motif is one unit per
    working session (≤ 5, then "+N"), drawn from the theme's tokens and moved by transform / opacity only: no cycle under 2 s, nothing
    flashes, no sound; a steady --oz-active dot says someone asks you; reduced motion → still. ≤ 44 px high. */

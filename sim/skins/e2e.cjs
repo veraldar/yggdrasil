@@ -4120,7 +4120,7 @@ async function groupT(b) {
 
 // ───────────────────────── z · slice H: edit the header (H1–H4) and the counts band (B1–B4) ─────────────────────────
 //   Written against the header's own test ids and roles. Test-side red flags (E2E_Z_RED=<mode>) change the stimulus so the arm it belongs to must go red:
-//   wrapkeys | shiftkey (identity) · shorthold · nodrag · limit · notray · noreset · outsidetap · noback · off · mod · corrupt · band · motion · bandtall · bandwide
+//   wrapkeys | shiftkey (identity) · shorthold · nodrag · limit · notray · noreset · outsidetap · noback · off · mod · corrupt · band · motion · bandtall · bandwide · barback · flash · sticky · notimer
 async function groupZ(b) {
   const REF = process.env.REF || `http://127.0.0.1:${PORT(8390)}`;
   const RED = process.env.E2E_Z_RED || '';
@@ -4129,7 +4129,7 @@ async function groupZ(b) {
   const HOLD = RED === 'shorthold' ? 150 : 750;
   for (const n of ['softface', 'edgebar']) await ensureInstalled(n);
   const sid = (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: 'hdr edit', agent: 'build' }) })).id;
-  // E2E_Z_ONLY=plain|soft|edge narrows the sets, E2E_Z_PART=id|edit|off|band the parts (a red proof does not need the whole group)
+  // E2E_Z_ONLY=plain|soft|edge narrows the sets, E2E_Z_PART=id|edit|off|band|bar|flash the parts (a red proof does not need the whole group)
   const ONLY = process.env.E2E_Z_ONLY || '';
   const PART = process.env.E2E_Z_PART || '';
   const part = (n) => !PART || PART === n;
@@ -4616,6 +4616,119 @@ async function groupZ(b) {
       chk(`${S.set}: …and edit mode works from it`, (await editing(q4)) === 1);
       await c4.close();
     }
+  }
+
+  // ─────────── a long press while the ⋮ bar is open: one step into edit mode, one history entry for both ───────────
+  for (const S of SETS) {
+    if (!part('bar')) break;
+    await wear(S);
+    for (const [where, key] of [['a header key', 'artifacts-key'], ['a key in the bar', 'head-toggle']]) {
+      const c = await zphone(b);
+      const p = await c.newPage();
+      await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+      await p.getByTestId('roots-key').waitFor({ timeout: 60000 });
+      await gotoMain(p);
+      await p.getByTestId('more-key').click();
+      await p.locator('nav[aria-label="session keys"]').waitFor({ timeout: 5000 });
+      await p.waitForTimeout(500);
+      await hold(p, p.getByTestId(key));
+      if (RED === 'barback') await p.goBack().catch(() => {}); // red: the back that edit mode should still be holding is already spent
+      await p.waitForTimeout(900);
+      const on = { editing: await editing(p), bar: await p.locator('nav[aria-label="session keys"] .oz-hkw').count(), path: new URL(p.url()).pathname };
+      chk(`${S.set}: a long press on ${where} with the ⋮ bar open enters edit mode, and it stays on`, on.editing === 1 && on.bar > 0 && on.path === '/session/main', JSON.stringify(on));
+      await p.goBack().catch(() => {});
+      await p.waitForTimeout(700);
+      const after = { editing: await editing(p), bar: await p.locator('nav[aria-label="session keys"]').count(), path: new URL(p.url()).pathname };
+      await p.goBack().catch(() => {});
+      await p.waitForTimeout(700);
+      after.second = new URL(p.url()).pathname;
+      chk(`${S.set}: …then one phone back leaves edit mode (bar closed) and stays on the page; the next one leaves the page (one entry, not two)`, after.editing === 0 && after.bar === 0 && after.path === '/session/main' && after.second === `/${ROOT}`, JSON.stringify(after));
+      await c.close();
+    }
+  }
+
+  // ─────────── a stored layout: the server's default keys are never painted (the pre-paint mark) ───────────
+  /** every frame from the first paint: the header's visible keys, how many are hidden in place, the title, the mark */
+  const sampler = (known) => {
+    window.__frames = [];
+    const tick = () => {
+      const h = document.querySelector('header.oz-head2');
+      if (h) {
+        const els = [...h.querySelectorAll('a.oz-k, button.oz-k')];
+        const drawn = els.filter((e) => e.getBoundingClientRect().width > 0);
+        const title = h.querySelector('.oz-slug, [data-testid="home-title"]');
+        window.__frames.push({
+          keys: drawn.filter((e) => getComputedStyle(e).visibility !== 'hidden').map((e) => e.getAttribute('data-testid')).filter((t) => known.includes(t)),
+          hidden: drawn.filter((e) => getComputedStyle(e).visibility === 'hidden').length,
+          title: title ? getComputedStyle(title).visibility : null,
+          mark: document.documentElement.hasAttribute('data-hdr-wait'),
+        });
+      }
+      if (performance.now() < 14000) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+  /** `a`'s keys stand in `of`, in its order */
+  const inOrder = (a, of) => { let i = 0; return a.every((k) => { const j = of.indexOf(k, i); i = j + 1; return j >= 0; }); };
+  /** open `url` once (the skin's paint is remembered), store `entry`, then load it again with the app's JavaScript held back `slow` ms */
+  const painted = async (S, url, kind, entry, { q = '', slow = 1500, watch = 0 } = {}) => {
+    const c = await zphone(b);
+    const p = await c.newPage();
+    const res = await p.goto(`${APP}${url}`, { waitUntil: 'domcontentloaded' });
+    /** does the server's HTML hold the header's keys here? (where it does not, the app draws them and there is no default to flash) */
+    const served = (await res.text()).includes('data-testid="roots-key"');
+    await p.getByTestId('roots-key').waitFor({ timeout: 60000 });
+    await p.waitForFunction((w) => (document.documentElement.getAttribute('data-ui') || null) === w, S.set === 'plain' ? null : S.set, { timeout: 60000 }).catch(() => {});
+    await p.waitForTimeout(2000);
+    const key = `ygg.hdr.${skinIdOf(S) || 'none'}.${kind}`;
+    await p.evaluate(([k, v]) => (v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v)), [key, entry]);
+    await p.addInitScript(sampler, KEYIDS.concat(['more-key']));
+    if (RED === 'flash') await p.addInitScript(() => addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = 'html[data-hdr-wait] .oz-head2 .oz-k { visibility: visible !important; }'; document.head.appendChild(st); }));
+    if (RED === 'notimer') await p.addInitScript(() => { const st = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => (ms === 8000 ? 0 : st(f, ms, ...a)); });
+    if (RED === 'sticky') await p.addInitScript(() => setInterval(() => document.documentElement.setAttribute('data-hdr-wait', ''), 200));
+    await p.route('**/_next/static/**/*.js', async (route) => { await sleep(slow); await route.continue().catch(() => {}); });
+    await p.goto(`${APP}${url}${q}`, { waitUntil: 'commit' });
+    if (watch) await p.waitForTimeout(watch);
+    else {
+      await p.getByTestId('roots-key').waitFor({ state: 'attached', timeout: 60000 }); // attached: a key held invisible must not stall the arm
+      await p.waitForTimeout(slow + 4000);
+    }
+    const frames = await p.evaluate(() => window.__frames);
+    await c.close();
+    frames.served = served;
+    return frames;
+  };
+  for (const S of SETS) {
+    if (!part('flash')) break;
+    await wear(S);
+    const CASES = [
+      { name: 'MAIN', url: '/session/main', kind: 'session', entry: JSON.stringify({ v: 1, row1: ['roots', 'artifacts', 'sessions', 'context'], row2: ['log', 'search'] }), mine: ['roots-key', 'artifacts-key', 'sessions-key-header', 'ctx-key', 'more-key'], def: ['roots-key', 'artifacts-key', 'search-key', 'sessions-key-header', 'more-key'] },
+      { name: 'home list', url: `/${ROOT}`, kind: 'list', drawnByApp: true, entry: JSON.stringify({ v: 1, row1: ['roots', 'refresh', 'artifacts'], row2: ['requests'] }), mine: ['roots-key', 'refresh-key', 'artifacts-key', 'more-key'], def: ['roots-key', 'requests-key', 'artifacts-key', 'refresh-key'] },
+      { name: "a root's list", url: `/roots/${ROOT}`, kind: 'list', entry: JSON.stringify({ v: 1, row1: ['roots', 'refresh'], row2: ['artifacts'] }), mine: ['roots-key', 'refresh-key', 'more-key'], def: ['roots-key', 'artifacts-key', 'refresh-key'] },
+    ];
+    for (const k of CASES) {
+      const f = await painted(S, k.url, k.kind, k.entry);
+      const wrong = f.filter((x) => !inOrder(x.keys, k.mine));
+      const last = f[f.length - 1] || { keys: [] };
+      chk(`${S.set} · ${k.name}: stored layout, reload — no frame from the first paint shows a key out of the stored order (the default is never painted)`, f.length > 20 && !wrong.length && same_(last.keys.slice(0, 2), k.mine.slice(0, 2)) && last.keys.includes('more-key'), `${f.length} frames, ${wrong.length} wrong, first wrong ${JSON.stringify(wrong[0]?.keys)}, last ${JSON.stringify(last.keys)}`);
+      const held = f.filter((x) => x.mark);
+      const seen = `server keys ${f.served}, ${held.length} held frames of ${f.length}, hidden ${held[0]?.hidden}, last mark ${last.mark}`;
+      if (k.drawnByApp) chk(`${S.set} · ${k.name}: the server's HTML holds no header key (the app draws this list's header), the title shows and no mark stays`, f.served === false && f.every((x) => x.title === 'visible') && !last.mark, seen);
+      else chk(`${S.set} · ${k.name}: the server's keys are invisible in place until then and the title shows; the mark is gone after`, f.served === true && held.length > 0 && held.every((x) => x.hidden > 0 && !x.keys.length) && f.every((x) => x.title === 'visible') && !last.mark, seen);
+    }
+    // nothing stored, the skin off, an entry the app cannot read: the default is what there is to show
+    const M = CASES[0];
+    const none = await painted(S, M.url, M.kind, null);
+    chk(`${S.set}: nothing stored — never a mark, never a hidden key, the default from the first frame`, none.length > 20 && none.every((x) => !x.mark && !x.hidden && inOrder(x.keys, M.def)), `${none.length} frames, marked ${none.filter((x) => x.mark).length}`);
+    const offq = await painted(S, M.url, M.kind, M.entry, { q: '?skin=off' });
+    chk(`${S.set}: stored but ?skin=off — never a mark, the default stays`, offq.length > 20 && offq.every((x) => !x.mark && !x.hidden && inOrder(x.keys, M.def)), `${offq.length} frames, marked ${offq.filter((x) => x.mark).length}`);
+    const bad = await painted(S, M.url, M.kind, '{not json');
+    const badLast = bad[bad.length - 1] || { keys: [] };
+    chk(`${S.set}: an entry the app cannot read — the script marks, the app takes the mark off and shows the default`, bad.some((x) => x.mark) && !badLast.mark && !badLast.hidden && badLast.keys.includes('search-key'), JSON.stringify({ held: bad.filter((x) => x.mark).length, badLast }));
+    // the app never arrives (its JavaScript held 30 s): the keys come back by themselves
+    const dead = await painted(S, M.url, M.kind, M.entry, { slow: 30000, watch: 11000 });
+    const deadLast = dead[dead.length - 1] || { keys: [] };
+    chk(`${S.set}: the app's JavaScript does not arrive — the keys are back after 8 s, not hidden for good`, dead.some((x) => x.mark) && !deadLast.mark && !deadLast.hidden && deadLast.keys.length > 0, JSON.stringify({ frames: dead.length, held: dead.filter((x) => x.mark).length, deadLast }));
   }
 
   // ─────────── the off switch: no handler, no change ───────────
