@@ -281,6 +281,20 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
           for (const pub of p.trackPublications.values()) if (pub.source === 'microphone') return pub.isMuted;
         return null;
       };
+      // the mute key: every time the owner's mic appears in / leaves the room, and what the phone says of it (phone_mode)
+      const wm = window as unknown as { __micPubs: { on: boolean; at: number }[]; __modes: { mode: string; muted?: boolean }[] };
+      wm.__micPubs = [];
+      wm.__modes = [];
+      r.on(LK.RoomEvent.TrackPublished, (pub: { source: string }) => {
+        if (pub.source === 'microphone') wm.__micPubs.push({ on: true, at: Date.now() });
+      });
+      r.on(LK.RoomEvent.TrackUnpublished, (pub: { source: string }) => {
+        if (pub.source === 'microphone') wm.__micPubs.push({ on: false, at: Date.now() });
+      });
+      r.localParticipant.registerRpcMethod('phone_mode', async (data) => {
+        wm.__modes.push(JSON.parse(data.payload));
+        return 'ok';
+      });
       // what the phone tells the agent its deck is saying (echo stripping): every deck_state, in order
       (window as unknown as { __deck: { speaking: boolean; text?: string }[] }).__deck = [];
       r.localParticipant.registerRpcMethod('deck_state', async (data) => {
@@ -370,6 +384,10 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     /** every mute/unmute of the owner's microphone the room saw, and whether it is muted now */
     micEvents: () => page.evaluate(() => (window as unknown as { __micEvents: { muted: boolean; at: number }[] }).__micEvents),
     micMuted: () => page.evaluate(() => (window as unknown as { __micMuted: () => boolean | null }).__micMuted()),
+    /** the owner's mic coming into / leaving the room, in order */
+    micPubs: () => page.evaluate(() => (window as unknown as { __micPubs: { on: boolean; at: number }[] }).__micPubs),
+    /** every phone_mode the phone told this agent (hands-free or not; muted), in order */
+    phoneModes: () => page.evaluate(() => (window as unknown as { __modes: { mode: string; muted?: boolean }[] }).__modes),
     /** every deck_state the phone sent (speaking + the words, for the agent's echo stripping) */
     deckStates: () => page.evaluate(() => (window as unknown as { __deck: { speaking: boolean; text?: string }[] }).__deck),
     commits: () => page.evaluate(() => (window as unknown as { __commits: number }).__commits),

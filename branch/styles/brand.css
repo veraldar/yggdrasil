@@ -57,6 +57,9 @@
   .oz-k.red { border-color: color-mix(in srgb, var(--oz-danger) 60%, transparent); color: var(--oz-danger); }
   .oz-k.on { border-color: var(--oz-info); color: var(--oz-info); }
   .oz-k.mic { touch-action: none; }
+  /* the mute key of hands-free: amber = you are heard; muted = filled light, struck through */
+  .oz-k.mute { flex: none; color: var(--oz-active); }
+  .oz-k.mute[aria-pressed='true'] { background: var(--oz-text); border-color: var(--oz-text); color: var(--oz-bg); }
   /* amber means you are heard — the held mic glows and rings */
   .oz-k.heard { color: var(--oz-active); border-color: var(--oz-active); box-shadow: 0 0 18px color-mix(in srgb, var(--oz-active) 35%, transparent); }
   .oz-k.heard::before { content: ''; position: absolute; inset: -6px; border: 1px solid color-mix(in srgb, var(--oz-active) 45%, transparent); animation: oz-ring 1.6s ease-out infinite; pointer-events: none; }
@@ -629,8 +632,10 @@
   .oz-pill.drop { border-color: var(--oz-danger); color: var(--oz-danger); }
   .oz-pill.strip { cursor: pointer; }
   .oz-pill.strip.wait { cursor: default; }
+  .oz-pill.strip.muted { border-color: var(--oz-border); color: var(--oz-dim); cursor: pointer; }
   .oz-bars { display: flex; align-items: center; gap: 3px; height: 24px; }
   .oz-bars i { width: 4px; background: currentColor; transition: height .14s ease-out; }
+  .oz-bars.flat i { height: 2px; }
   .oz-htime { align-self: center; font-size: 11px; color: var(--oz-dim); font-variant-numeric: tabular-nums; }
 
   /* ── tts deck ── */
