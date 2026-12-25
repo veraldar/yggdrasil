@@ -873,6 +873,8 @@ export default function SessionsPage() {
               sessions.filter((x) => !isMainSlug(slugify(x.title || ''))).length,
               askCount
             )}
+            working={working}
+            asks={askCount}
             joins={pendingJoins}
             behind={rootsBehind}
             settingsHref="/settings"

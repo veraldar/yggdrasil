@@ -8,10 +8,12 @@
  *              requests (home) · artifacts (unseen count) · refresh
  *    HomeBand  the tree as a quiet band; its chip counts the working and filters to them */
 import Link from 'next/link';
+import { HeadRows, type KeyDraw } from '@/components/app/head-edit';
 import { RootsKey } from '@/components/app/header-parts';
 import { LineIcon } from '@/components/line-icon';
 import { BAND_VIEWBOX, YggTree } from '@/components/ygg';
 import { ROOTS_PATH } from '@/lib/home-path-of';
+import type { KeyId } from '@/lib/skin/header-layout';
 
 /** The artifacts key (home header, MAIN's session header): the runestone and the unseen count */
 export function ArtifactsKey({ href, unseen }: { href: string; unseen: number }) {
@@ -29,6 +31,76 @@ export function ArtifactsKey({ href, unseen }: { href: string; unseen: number })
         </span>
       )}
     </Link>
+  );
+}
+
+/** slice H: the keys a list header can draw, by id (what each does is what it always did; where each sits is the header layout's).
+ *  `requests` only where the page has the board (the tree's home); `sessions`, `search`, `log` and `context` belong to a session and are not here. */
+function listKeyDraws({
+  joins,
+  behind,
+  requestsHref,
+  artifactsHref,
+  unseen,
+  loading,
+  onRefresh,
+  typed,
+}: {
+  joins: number;
+  behind: number;
+  requestsHref?: string;
+  artifactsHref: string;
+  unseen: number;
+  loading: boolean;
+  onRefresh: () => void;
+  typed: boolean;
+}): Partial<Record<KeyId, KeyDraw>> {
+  return {
+    roots: () => <RootsKey joins={joins} behind={behind} />,
+    ...(requestsHref
+      ? {
+          requests: () => (
+            <Link
+              href={requestsHref}
+              aria-label="requests"
+              className="oz-k sm"
+              data-testid="requests-key"
+            >
+              <LineIcon name="log" size={15} />
+            </Link>
+          ),
+        }
+      : {}),
+    artifacts: () => <ArtifactsKey href={artifactsHref} unseen={unseen} />,
+    refresh: () => (
+      <button
+        type={typed ? 'button' : undefined}
+        onClick={onRefresh}
+        aria-label="refresh sessions"
+        className={`oz-k sm ${loading ? 'ok' : ''}`}
+        data-testid="refresh-key"
+      >
+        <LineIcon name="refresh" size={15} className={loading ? 'animate-spin' : ''} />
+      </button>
+    ),
+  };
+}
+
+/** A list's name in its header, in every UI set: placed and set as the name on MAIN and a session (session/[slug]/page.tsx,
+ *  session-title) — beside the roots key, same type (owner 12-25: "should have same css as main session page"). Full caps, no sign
+ *  before it; only the name is the link (into settings), not the space after it. */
+function HeadName({ title, href, gone = false }: { title: string; href: string; gone?: boolean }) {
+  return (
+    <div className="oz-slug min-w-0 flex-1 truncate text-[13px]">
+      <Link
+        href={href}
+        className={`hover:opacity-80 ${gone ? 'oz-gone' : ''}`}
+        aria-label={`${title} — settings`}
+        data-testid="home-title"
+      >
+        <h1 className="inline uppercase">{title}</h1>
+      </Link>
+    </div>
   );
 }
 
@@ -65,6 +137,27 @@ export function HomeHead({
   /** rev 2.7 (addendum 15): roots first on the left and the roots key leaves the right group (no back key: back is the phone's, rev 2.8) */
   newHead?: boolean;
 }) {
+  const keys = listKeyDraws({
+    joins,
+    behind,
+    requestsHref,
+    artifactsHref,
+    unseen,
+    loading,
+    onRefresh,
+    typed: false,
+  });
+  if (newHead)
+    return (
+      <HeadRows
+        kind="list"
+        keys={keys}
+        headerClass="oz-head oz-head2"
+        rightClass="flex flex-none items-center gap-1.5"
+        barLabel="list keys"
+        title={<HeadName title={title} href={settingsHref} gone={gone} />}
+      />
+    );
   return (
     <header className={`oz-head ${newHead ? 'oz-head2' : ''}`}>
       {newHead && (
@@ -72,19 +165,7 @@ export function HomeHead({
           <RootsKey joins={joins} behind={behind} />
         </div>
       )}
-      {/* the name alone, full caps, no sign before it — it is the way into settings (rev 3.0: as on tree-next) */}
-      {/* placed and set as the name on MAIN and a session (session/[slug]/page.tsx, session-title): beside the roots key, same type
-          (owner 12-25: "should have same css as main session page"); only the name is the link, not the space after it */}
-      <div className="oz-slug min-w-0 flex-1 truncate text-[13px]">
-        <Link
-          href={settingsHref}
-          className={`hover:opacity-80 ${gone ? 'oz-gone' : ''}`}
-          aria-label={`${title} — settings`}
-          data-testid="home-title"
-        >
-          <h1 className="inline uppercase">{title}</h1>
-        </Link>
-      </div>
+      <HeadName title={title} href={settingsHref} gone={gone} />
       <div className="flex flex-none items-center gap-1.5">
         {/* a real link: a desktop browser can copy its address and open it in a new tab */}
         {!newHead && (
@@ -183,6 +264,8 @@ export function ListHead({
   ui,
   title,
   sub,
+  working,
+  asks,
   settingsHref,
   artifactsHref,
   requestsHref,
@@ -193,9 +276,14 @@ export function ListHead({
   behind = 0,
 }: {
   ui: 'soft' | 'edge';
+  /** sessions working now (the same busy state the rows show): the band's motif */
+  working: number;
+  /** sessions that ask the owner: a steady dot in the band */
+  asks: number;
   joins?: number;
   behind?: number;
   title: string;
+  /** the counts line ("N sessions · M asks you"): in the band under the header (slice H, B1), no longer in the header */
   sub: string;
   /** the name is a link (rev 3.0): home → /settings, a computer → /roots/<it>/settings */
   settingsHref: string;
@@ -207,45 +295,74 @@ export function ListHead({
   loading?: boolean;
 }) {
   return (
-    <header className="oz-head oz-head2 oz-listhead" data-testid="list-head" data-ui-head={ui}>
-      <div className="oz-hl">
-        <RootsKey joins={joins} behind={behind} />
-      </div>
-      <Link
-        href={settingsHref}
-        className="oz-listtitle"
-        aria-label={`${title} — settings`}
-        data-testid="home-title"
-      >
-        {/* a root's name: caps in every set (addendum 22 C2), by CSS alone */}
-        <h1 className="t uppercase">{title}</h1>
-        <span className="sub" data-testid="list-sub">
-          {sub}
+    <>
+      <HeadRows
+        kind="list"
+        keys={listKeyDraws({
+          joins,
+          behind,
+          requestsHref,
+          artifactsHref,
+          unseen,
+          loading,
+          onRefresh,
+          typed: true,
+        })}
+        headerClass="oz-head oz-head2 oz-listhead"
+        headerProps={{ 'data-testid': 'list-head', 'data-ui-head': ui }}
+        rightClass="oz-hk"
+        barLabel="list keys"
+        title={<HeadName title={title} href={settingsHref} />}
+      />
+      <ListBand ui={ui} working={working} asks={asks} sub={sub} />
+    </>
+  );
+}
+
+/** Slice H, B1–B4: the counts line and a skin motif for the sessions working now, in a band right under the header (and row 2, when
+ *  there is one). soft: beads that bob out of phase; edge: thin bars with a slow sweep; one per working session (at most 5, then "+N"),
+ *  one still bead / bar when nothing works. Drawn from the theme's tokens, CSS animation only (brand.css `.oz-listband`), not editable. */
+export function ListBand({
+  ui,
+  working,
+  asks,
+  sub,
+}: {
+  ui: 'soft' | 'edge';
+  working: number;
+  asks: number;
+  sub: string;
+}) {
+  const shown = Math.min(working, 5);
+  const more = working - shown;
+  return (
+    <div
+      className="oz-listband"
+      data-testid="list-band"
+      data-ui-band={ui}
+      data-working={working}
+      aria-label={working > 0 ? `${working} working` : 'nothing working'}
+    >
+      <span className="oz-lb-motif" data-testid="band-motif" aria-hidden="true">
+        {Array.from({ length: Math.max(shown, 1) }, (_, i) => (
+          <i
+            key={i}
+            style={{ '--i': i } as React.CSSProperties}
+            data-still={working === 0 ? '' : undefined}
+            data-testid="band-unit"
+          />
+        ))}
+      </span>
+      {more > 0 && (
+        <span className="oz-lb-more" data-testid="band-more">
+          +{more}
         </span>
-      </Link>
-      <div className="flex flex-none items-center gap-1.5">
-        {requestsHref && (
-          <Link
-            href={requestsHref}
-            aria-label="requests"
-            className="oz-k sm"
-            data-testid="requests-key"
-          >
-            <LineIcon name="log" size={15} />
-          </Link>
-        )}
-        <ArtifactsKey href={artifactsHref} unseen={unseen} />
-        <button
-          type="button"
-          onClick={onRefresh}
-          aria-label="refresh sessions"
-          className={`oz-k sm ${loading ? 'ok' : ''}`}
-          data-testid="refresh-key"
-        >
-          <LineIcon name="refresh" size={15} className={loading ? 'animate-spin' : ''} />
-        </button>
-      </div>
-    </header>
+      )}
+      <span className="oz-lb-sub" data-testid="list-sub">
+        {sub}
+      </span>
+      {asks > 0 && <i className="oz-lb-ask" data-testid="band-ask" aria-hidden="true" />}
+    </div>
   );
 }
 

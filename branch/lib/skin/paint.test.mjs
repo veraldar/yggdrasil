@@ -14,19 +14,19 @@ registerHooks({
     return next(spec, ctx);
   },
 });
-const { skinPaintScript } = await import('./paint.ts');
+const { skinPaintScript, HDR_WAIT } = await import('./paint.ts');
+const { storeKey } = await import('./header-layout.ts');
 
-const run = (pathname, store, search = '') => {
+const run = (pathname, store, search = '', win = {}) => {
   const props = {};
   const attrs = {};
   const meta = { content: '', setAttribute(k, v) { this[k] = v; } };
-  const win = {};
   const ctx = vm.createContext({
     window: win,
     location: { pathname, search },
     URLSearchParams,
     localStorage: { getItem: (k) => (k in store ? store[k] : null) },
-    document: { documentElement: { style: { setProperty: (k, v) => (props[k] = v) }, setAttribute: (k, v) => (attrs[k] = v) }, querySelector: () => meta },
+    document: { documentElement: { style: { setProperty: (k, v) => (props[k] = v) }, setAttribute: (k, v) => (attrs[k] = v), removeAttribute: (k) => delete attrs[k] }, querySelector: () => meta },
     decodeURIComponent, encodeURIComponent, JSON, RegExp,
   });
   vm.runInContext(skinPaintScript('oz-home-root', 'oz-session-roots'), ctx);
@@ -89,4 +89,47 @@ test('a device that turned skins off (?skin=off or the device key) paints nothin
   assert.deepEqual({ ...run('/omarchy', store, '?skin=off').props }, {});
   assert.deepEqual({ ...run('/omarchy', { ...store, 'oz-skin': 'off' }).props }, {});
   assert.equal(run('/omarchy', { ...store, 'oz-skin': 'off' }, '?skin=on').props['--oz-bg'], '#fdf5ea');
+});
+
+// slice H: the server's HTML holds the header keys in the default order; the script marks <html> only when this device has its own
+const worn = {
+  ...store,
+  'oz-skin-paint': JSON.stringify({ home: { ...entry, skin: 'mochi' }, 'r:thor': { vars: {}, scheme: null, skin: 'vanta' } }),
+};
+const marked = (path, st, search) => HDR_WAIT in run(path, st, search).attrs;
+const own = (skin, kind) => ({ [storeKey(skin, kind)]: '{"v":1,"row1":[],"row2":[]}' });
+
+test('a stored header layout for the skin and kind of this page marks <html>', () => {
+  const m = { ...worn, ...own('mochi', 'session') };
+  for (const p of ['/session/main', '/session/main/', '/session/some-home-session']) assert.ok(marked(p, m), p);
+  assert.ok(marked('/omarchy', { ...worn, ...own('mochi', 'list') }), 'home list');
+  assert.ok(marked('/roots/thor', { ...worn, ...own('vanta', 'list') }), "a root's list");
+  assert.ok(marked('/session/on-thor', { ...worn, ...own('vanta', 'session') }), 'a session of that root');
+  // nothing worn (no paint entry, or an entry without a skin): the layout of 'none'
+  assert.ok(marked('/session/main', { ...own('none', 'session') }));
+  assert.ok(marked('/session/main', { ...store, ...own('none', 'session') }));
+  // an unreadable entry marks too: the app takes the mark off with the default layout
+  assert.ok(marked('/session/main', { ...worn, [storeKey('mochi', 'session')]: '{nope' }));
+});
+test('no mark: nothing stored, another skin or kind, skins off, or a page without an editable header', () => {
+  const all = { ...worn, ...own('mochi', 'session'), ...own('mochi', 'list'), ...own('vanta', 'list') };
+  for (const p of ['/session/main', '/omarchy', '/roots/thor']) assert.ok(!marked(p, worn), p);
+  assert.ok(!marked('/session/main', { ...worn, ...own('vanta', 'session') }), 'another skin');
+  assert.ok(!marked('/session/main', { ...worn, ...own('none', 'session') }), 'the plain layout under a skin');
+  assert.ok(!marked('/session/main', { ...worn, ...own('mochi', 'list') }), 'the other kind');
+  assert.ok(!marked('/omarchy', { ...worn, ...own('mochi', 'session') }), 'the other kind, list');
+  assert.ok(!marked('/session/main', all, '?skin=off'), '?skin=off');
+  assert.ok(!marked('/session/main', { ...all, 'oz-skin': 'off' }), 'the device key');
+  for (const p of ['/session/main/settings', '/roots', '/roots/', '/roots/thor/settings', '/', '/settings', '/artifacts', '/omarchy/artifacts'])
+    assert.ok(!marked(p, all), p);
+});
+test('the mark takes itself off after 8 s (a page whose app never starts keeps its keys)', () => {
+  const timers = [];
+  const r = run('/session/main', { ...worn, ...own('mochi', 'session') }, '', { setTimeout: (f, ms) => timers.push([f, ms]) });
+  assert.ok(HDR_WAIT in r.attrs);
+  assert.deepEqual(timers.map((t) => t[1]), [8000]);
+  timers[0][0]();
+  assert.ok(!(HDR_WAIT in r.attrs));
+  // the mark is not part of what the skin painted (clearPainted leaves it alone)
+  assert.ok(!r.win.__ozSkinPainted.includes(HDR_WAIT));
 });

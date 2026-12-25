@@ -15,16 +15,25 @@
 import { SKIN_KEY } from './flag';
 
 export const SKIN_PAINT_KEY = 'oz-skin-paint';
+/** on <html> while the server's default header keys wait for this device's own layout (slice H; CSS keeps them invisible, in place) */
+export const HDR_WAIT = 'data-hdr-wait';
 
 export type PaintEntry = {
   vars: Record<string, string>;
   scheme: 'dark' | 'light' | null;
   /** the UI set (addendum 14, P): painted as `data-ui` on <html> */
   ui?: 'plain' | 'soft' | 'edge';
+  /** the skin's id (slice H: the header layout is keyed by it, so the first paint can already have the right one) */
+  skin?: string;
 };
 
 /* ES5, as it runs in the page. `a` = { k: this key, ks: slug → computer cache, hk: the home root's name, ok: the device's skin
- * key (a device turned off paints nothing: lib/skin/flag.ts) }. */
+ * key (a device turned off paints nothing: lib/skin/flag.ts), w: the wait mark }.
+ *
+ * The wait mark (slice H): the server's HTML holds the header keys in the DEFAULT order, and the app reads this device's own layout
+ * only once it has mounted. So, on a page whose header can be edited (a session, a root's list, the home list) and only when this
+ * device has a stored layout for the skin worn there, <html> is marked and the keys are not drawn until HeadRows has applied it
+ * (unmarkHeader). The 8 s timer is for a page whose app never starts: its keys come back. */
 const PAINT = `function(a){try{
 var L=function(k){try{var v=JSON.parse(localStorage.getItem(k)||'{}');return v&&typeof v==='object'?v:{}}catch(e){return{}}};
 var q=null;try{q=new URLSearchParams(location.search).get('skin')}catch(e){}
@@ -40,9 +49,16 @@ var h=null;try{h=localStorage.getItem(a.hk)}catch(e){}
 if(h&&(p==='/'+encodeURIComponent(h)||p==='/'+encodeURIComponent(h)+'/'))return 'home';
 return null};
 window.__ozSkinScope=scope;
-var k=scope(location.pathname);if(!k)return;
-var e=L(a.k)[k];if(!e||!e.vars)return;
-var d=document.documentElement,names=[];
+var p=location.pathname,k=scope(p);if(!k)return;
+var e=L(a.k)[k],d=document.documentElement;
+try{
+var h=/^\\/session\\/[^\\/]+\\/?$/.test(p)?'session':/^\\/roots\\/[^\\/]+\\/?$/.test(p)||(k==='home'&&!/^\\/(roots|session)(\\/|$)/.test(p))?'list':null;
+if(h&&localStorage.getItem('ygg.hdr.'+((e&&e.skin)||'none')+'.'+h)!==null){
+d.setAttribute(a.w,'1');
+if(window.setTimeout)window.setTimeout(function(){d.removeAttribute(a.w)},8000)}
+}catch(x){}
+if(!e||!e.vars)return;
+var names=[];
 for(var n in e.vars){if(n.indexOf('--oz-')===0&&typeof e.vars[n]==='string'){d.style.setProperty(n,e.vars[n]);names.push(n)}}
 if(e.scheme==='dark'||e.scheme==='light'){d.style.setProperty('color-scheme',e.scheme);names.push('color-scheme')}
 if(e.ui==='soft'||e.ui==='edge'){d.setAttribute('data-ui',e.ui);names.push('data-ui')}
@@ -52,7 +68,7 @@ var t=document.querySelector('meta[name="theme-color"]'),b=e.vars['--oz-bg'];if(
 
 /** the inline script of the root layout */
 export function skinPaintScript(homeKey: string, sessionRootsKey: string): string {
-  const arg = JSON.stringify({ k: SKIN_PAINT_KEY, ks: sessionRootsKey, hk: homeKey, ok: SKIN_KEY })
+  const arg = JSON.stringify({ k: SKIN_PAINT_KEY, ks: sessionRootsKey, hk: homeKey, ok: SKIN_KEY, w: HDR_WAIT })
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
@@ -68,6 +84,17 @@ type PaintWin = Window & {
 export function paintScope(): string | null {
   try {
     return (window as PaintWin).__ozSkinScope?.(location.pathname) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** the skin this page's scope wore last (kept with the paint), for what must know it before the roots tree has answered */
+export function paintedSkin(): string | null {
+  try {
+    const k = paintScope();
+    const s = k ? readAll()[k]?.skin : null;
+    return typeof s === 'string' && s ? s : null;
   } catch {
     return null;
   }
@@ -94,6 +121,11 @@ export function rememberPaint(scope: string | null, entry: PaintEntry | null): v
   } catch {
     /* private mode / quota: the page just paints a moment later */
   }
+}
+
+/** the header's keys may be seen: the layout is applied (or there is none to apply) */
+export function unmarkHeader(): void {
+  document.documentElement.removeAttribute(HDR_WAIT);
 }
 
 /** take off what the script painted (the provider's answer is that nothing is worn here, or something else is) */

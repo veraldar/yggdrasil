@@ -61,12 +61,15 @@ type Ctx = {
   worn: Worn | null;
   /** the UI set this page wears (addendum 14, P): the worn skin's `ui`, plain when none is worn */
   ui: UiSet;
+  /** the page's skin question is answered (slice H: the header layout is keyed by the skin worn; until then it follows the one painted last) */
+  settled: boolean;
   setScope: (s: string | null | undefined) => void;
 };
-const SkinCtx = createContext<Ctx>({ worn: null, ui: 'plain', setScope: () => {} });
+const SkinCtx = createContext<Ctx>({ worn: null, ui: 'plain', settled: false, setScope: () => {} });
 
 export const useWornSkin = (): Worn | null => useContext(SkinCtx).worn;
 export const useUiSet = (): UiSet => useContext(SkinCtx).ui;
+export const useSkinSettled = (): boolean => useContext(SkinCtx).settled;
 
 /** the page is about this root's skin (null: home; undefined: not known yet — no skin is worn). A skin dresses every
  *  page of its root, MAIN's included (addendum 14, ruling Q: `flow` is retired). */
@@ -209,6 +212,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   // the worn theme, the skin's words and the look's voice — all gone again when the skin is
   const sha = worn?.sha;
   const themeId = worn?.theme || null;
+  const skinId = worn?.id;
   const ui: UiSet = worn?.manifest.ui ?? 'plain';
   // the page's skin question is answered: nothing more can come to dress it (the pre-paint gives way only then)
   const settled = looked && (off || (tree !== null && (!choice || tried === choice.sha256)));
@@ -218,7 +222,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
       // a skin dresses every page of its root: the next load paints its set and colours before the first frame
       rememberPaint(
         paintScope(),
-        t || ui !== 'plain' ? { vars: t?.vars ?? {}, scheme: t?.scheme ?? null, ui } : null
+        t || ui !== 'plain' ? { vars: t?.vars ?? {}, scheme: t?.scheme ?? null, ui, skin: skinId } : null
       );
     if (!sha) {
       // nothing is worn here — but not before the answer is in: the pre-paint (lib/skin/paint.ts) stands until then
@@ -248,7 +252,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
       applyTheme(null);
       applyUi('plain');
     };
-  }, [sha, themeId, ui, settled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sha, themeId, ui, skinId, settled]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const voice = voiceOf(worn?.manifest ?? null, worn?.look ?? '');
     if (!sha || !wordsFile) {
@@ -265,6 +269,6 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sha, wordsFile, worn?.look]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const ctx = useMemo(() => ({ worn, ui, setScope }), [worn, ui, setScope]);
+  const ctx = useMemo(() => ({ worn, ui, settled, setScope }), [worn, ui, settled, setScope]);
   return <SkinCtx.Provider value={ctx}>{children}</SkinCtx.Provider>;
 }

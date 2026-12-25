@@ -13,7 +13,9 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
 test('L0 reversed: the list titles are links (the home root\'s name → /settings, a root\'s name → /roots/<root>/settings), in every set', () => {
   const home = read('components/app/home-parts.tsx');
   assert.match(home, /settingsHref/);
-  assert.equal((home.match(/aria-label=\{`\$\{title\} — settings`\}/g) || []).length, 2); // HomeHead (plain) and ListHead (soft, edge)
+  // one name (HeadName, the same type and place as MAIN's), in HomeHead (plain: the new header, and the old one behind newHead=false) and ListHead (soft, edge)
+  assert.equal((home.match(/aria-label=\{`\$\{title\} — settings`\}/g) || []).length, 1);
+  assert.equal((home.match(/<HeadName title=\{title\} href=\{settingsHref\}/g) || []).length, 3);
   assert.match(read('app/page.tsx'), /settingsHref="\/settings"/);
   assert.match(read('app/roots/[root]/page.tsx'), /settingsHref=\{`\/roots\/\$\{hs\}\/settings`\}/);
 });
