@@ -112,6 +112,10 @@ COMMIT_CONFIRM_S = 3.0
 # turn_state, the push that holds a reply while his turn is open: no answer within this = lost, sent again (seconds, both
 # of livekit's limits: left alone, a frozen phone is noticed after 7 s and one that never answers not at all)
 TURN_ANSWER_S = 1.5
+# every other call to the phone (_ask_phone): SECONDS, livekit's Python unit (4_000 here waited over an hour; the JS side
+# counts in ms). The page's handlers answer at once and act after (a switch too); the one that works first (free_state on
+# the roots list: the mic) is a call nobody waits for. One that answers only when a page has loaded gets its own number.
+PHONE_ANSWER_S = 4.0
 TURN_RETRY_S = 0.3
 TURN_TRIES = 4
 MUTE_SETTLE_S = 0.3  # the mute key: the last audio packets land within this after the phone said so
@@ -2015,15 +2019,18 @@ async def entrypoint(ctx: JobContext) -> None:
     turn_text = ""  # STT finals accumulated for the turn being buffered
     keyword_busy = False  # a commit cycle is running — ignore further "over"
 
+    async def _ask_phone(method: str, payload: str) -> str:
+        """One call to the phone. Raises when no answer came within PHONE_ANSWER_S: both of livekit's limits, or a frozen
+        phone (nothing even acknowledged) takes its own 7 s."""
+        return await ctx.room.local_participant.perform_rpc(
+            destination_identity=human_identity, method=method, payload=payload,
+            response_timeout=PHONE_ANSWER_S, max_round_trip_latency=PHONE_ANSWER_S,
+        )
+
     def _notify_free_state(state: str) -> None:
         async def _send() -> None:
             try:
-                await ctx.room.local_participant.perform_rpc(
-                    destination_identity=human_identity,
-                    method="free_state",
-                    payload='{"state":"%s"}' % state,
-                    response_timeout=4_000,
-                )
+                await _ask_phone("free_state", '{"state":"%s"}' % state)
             except Exception:  # noqa: BLE001 - phone may be gone; cosmetic
                 pass
 
@@ -2036,9 +2043,7 @@ async def entrypoint(ctx: JobContext) -> None:
     def _rpc_phone(method: str, payload: str) -> None:
         async def _send() -> None:
             try:
-                await ctx.room.local_participant.perform_rpc(
-                    destination_identity=human_identity, method=method, payload=payload, response_timeout=4_000
-                )
+                await _ask_phone(method, payload)
             except Exception:  # noqa: BLE001 - phone may be gone
                 pass
 
@@ -2048,9 +2053,7 @@ async def entrypoint(ctx: JobContext) -> None:
         """The phone's answer to an RPC ("ok", "unknown" …), or None when none came (the phone gone,
         or already on its way to another page)."""
         try:
-            return await ctx.room.local_participant.perform_rpc(
-                destination_identity=human_identity, method=method, payload=payload, response_timeout=4_000
-            )
+            return await _ask_phone(method, payload)
         except Exception as e:  # noqa: BLE001
             logger.info("%s rpc: no answer (%s)", method, str(e)[:120] or type(e).__name__)
             return None
@@ -2137,12 +2140,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     async def _early_send(payload: dict) -> None:
         try:
-            await ctx.room.local_participant.perform_rpc(
-                destination_identity=human_identity,
-                method="reply_early",
-                payload=json.dumps(payload, ensure_ascii=False),
-                response_timeout=4_000,
-            )
+            await _ask_phone("reply_early", json.dumps(payload, ensure_ascii=False))
         except Exception as e:  # noqa: BLE001
             if getattr(e, "code", None) == 1400:  # UNSUPPORTED_METHOD: an app without early speech
                 early_room["unsupported"] = True
@@ -2481,12 +2479,7 @@ async def entrypoint(ctx: JobContext) -> None:
                 # mic off on the phone FIRST (radio "out": nothing more is
                 # coming) — fire & forget, the reply is not spoken anyway
                 try:
-                    await ctx.room.local_participant.perform_rpc(
-                        destination_identity=human_identity,
-                        method="end_free",
-                        payload="{}",
-                        response_timeout=4_000,
-                    )
+                    await _ask_phone("end_free", "{}")
                 except Exception as e:  # noqa: BLE001
                     logger.warning("end_free rpc: %s", e)
             try:
