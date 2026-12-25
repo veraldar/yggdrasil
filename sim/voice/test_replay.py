@@ -440,3 +440,29 @@ def test_s04_happened_only_if_the_second_message_landed_while_the_first_reply_wa
     assert not rs.second_while_loading(case, tr(4500, 5000, 9000), "new")[0]  # nothing of reply 1 existed yet: that is s02
     assert not rs.second_while_loading(case, tr(4500, 14000, 9000), "new")[0]  # well into reply 1
     assert not rs.second_while_loading(case, tr(4500, 6200, 9000), "classic")[0] is False  # classic: the reply exists when the run ends
+
+
+def test_a_number_the_recogniser_writes_as_digits_is_still_the_word():
+    """12-25 s04's red arm: "at eight." came back as "at 8." and a whole sentence was scored unheard — a false "cut\""""
+    assert rs.heard_sentences(["It opens on Saturday at eight."], [{"a": 1, "text": "It opens on Saturday at 8."}]) == [[1]]
+    assert rs.heard_sentences(["It opens at 8."], [{"a": 1, "text": "it opens at eight"}]) == [[1]]
+
+
+def test_s04_is_not_that_case_when_reply_1_sounds_while_he_is_still_saying_message_2():
+    """12-25 red arm: reply 1 began 0.7 s after he started message 2 and he went on over it — a real talk-over, its rest rightly dropped"""
+    case = {"replies": [{"text": "One.", "ttfb_s": 2.0, "run_s": 2.5}, {"text": "Two.", "ttfb_s": 1.5, "run_s": 3.0}]}
+    tr = {"steps": [{"do": "say", "t0": T0, "t1": T0 + 3000}, {"do": "say", "t0": T0 + 7200, "t1": T0 + 11700}],
+          "brain": [{"t": T0 + 4800}, {"t": T0 + 12000}], "tts": [{"t": T0 + 7100, "text": "One."}], "spans": [{"a": T0 + 8200, "b": T0 + 9600}]}
+    assert not rs.second_while_loading(case, tr, "new")[0]
+
+
+def test_the_gate_holds_one_named_sentence_once(tmp_path):
+    """s04: reply 1 must still be loading when message 2 opens his turn — its first sentence's speech is held back, once"""
+    import speech_gate as gate
+    hold = tmp_path / "hold.json"
+    hold.write_text(json.dumps({"starts": "The bakery order", "s": 2.0}))
+    body = lambda text: json.dumps({"input": text}).encode()
+    assert gate.hold_for(str(hold), body("The flour arrived.")) == 0.0
+    assert gate.hold_for(str(hold), body("The bakery order is ready.")) == 2.0
+    assert gate.hold_for(str(hold), body("The bakery order is ready.")) == 0.0  # once
+    assert gate.hold_for(None, body("x")) == 0.0 and gate.hold_for(str(tmp_path / "none.json"), b"not json") == 0.0

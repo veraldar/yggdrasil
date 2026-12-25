@@ -2,7 +2,7 @@
  "schema": "duplex-replay/1",
  "id": "s04-second-while-loading",
  "family": "queue",
- "title": "SYNTHETIC (invented words): message 2 is sent before reply 1 has made a sound and lands while reply 1 is loading or just begun; both replies whole, in order, once each",
+ "title": "SYNTHETIC (invented words): message 2 is said while reply 1 is on the deck and not yet heard (its first sentence's speech held back 2 s by the rig), and lands while it is loading; both replies whole, in order, once each",
  "source": {
   "session": "synthetic",
   "at": null
@@ -52,8 +52,9 @@
    "tag": "owner",
    "content": true,
    "anchor": {
-    "on": "prev_end",
-    "dt_s": 1.0
+    "on": "reply_asked",
+    "reply": 0,
+    "dt_s": 0.0
    }
   },
   {
@@ -72,5 +73,9 @@
   "talkover": false,
   "reply_paused": false,
   "reply_plays_out": true
+ },
+ "tts_hold": {
+  "reply": 0,
+  "s": 2.0
  }
 }

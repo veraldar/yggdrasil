@@ -120,7 +120,7 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
     stt_dump = os.path.join(st_dir, "stt")
     shutil.rmtree(stt_dump, ignore_errors=True)
     door = ["--pcm-door", os.environ["VSIM_TTS_PCM_DOOR"]] if os.environ.get("VSIM_TTS_PCM_DOOR") else []
-    unit(f"vsim-gate-{name}", [sys.executable, os.path.join(HERE, "speech_gate.py"), "--upstream", upstream, "--port", str(gate_port), "--dump", stt_dump, *door],
+    unit(f"vsim-gate-{name}", [sys.executable, os.path.join(HERE, "speech_gate.py"), "--upstream", upstream, "--port", str(gate_port), "--dump", stt_dump, "--hold", os.path.join(st_dir, "hold.json"), *door],
          HERE, {"PATH": os.environ.get("PATH", "")}, os.path.join(st_dir, "gate.log"))
     spe = f"http://127.0.0.1:{gate_port}/v1"
     if not wait_http(spe.rsplit("/v1", 1)[0] + "/health", 20):

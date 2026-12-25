@@ -32,11 +32,14 @@ SILENCE_MS = 700  # a quiet this long is "the reply stopped"
 CLOSERS_RX = re.compile(r"keyword commit \(over\)|turn_state → closed|their turn closes")
 
 
+NUMBERS = {str(i): w for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
+
+
 def norm_words(s):
     s = (s or "").lower()
     s = re.sub(r"^\s*\[[a-z]+\]\s*", "", s)
     s = s.replace("'", "").replace("’", "")
-    return re.findall(r"[a-z0-9À-ɏ一-鿿]+", s)
+    return [NUMBERS.get(w, w) for w in re.findall(r"[a-z0-9À-ɏ一-鿿]+", s)]  # the recognizer writes "8" for "eight"
 
 
 def strip_over(text):
@@ -169,8 +172,8 @@ def play_checks(sc, pressure, slow, tts_repeated):
 
 
 def second_while_loading(case, tr, mode, begun_ms=4000):
-    """s04's validity: he began message 2 before reply 1 made a sound, and its text reached the brain while reply 1 existed and had
-    not gone past its beginning → (happened, times). A reply 1 that never sounds, or a message 2 never sent, is the product's doing"""
+    """s04's validity: he said all of message 2 before reply 1 made a sound (speaking over it is a talk-over, another case), and its
+    text reached the brain while reply 1 existed and had not gone past its beginning → (happened, times). A reply 1 that never sounds, or a message 2 never sent, is the product's doing"""
     says = [x for x in tr["steps"] if x["do"] == "say"]
     if len(says) < 2:
         return False, {}
@@ -182,7 +185,7 @@ def second_while_loading(case, tr, mode, begun_ms=4000):
     ms = {"sound_after_second_start_ms": None if on is None else int(on - says[1]["t0"]),
           "second_landed_after_reply_ready_ms": None if landed is None or ready is None else int(landed - ready),
           "second_landed_after_sound_ms": None if landed is None or on is None else int(landed - on)}
-    ok = (on is None or says[1]["t0"] < on) and (landed is None or (landed >= ready - 500 and (on is None or landed <= on + begun_ms)))
+    ok = (on is None or says[1]["t1"] - 400 <= on + 200) and (landed is None or (landed >= ready - 500 and (on is None or landed <= on + begun_ms)))
     return ok, ms
 
 

@@ -640,6 +640,17 @@ class RRun(DRun):
             out.append({"a": t0 + a_ * 100, "b": t0 + (b_ + 1) * 100, "text": text})
         return out
 
+    def wait_reply_asked(self, case, k, since, secs):
+        """when the page asks the voice for reply k (its first sentence): the wall ms of that request"""
+        end = time.time() + secs
+        while time.time() < end:
+            tts = self.since(since)["tts"]
+            n = RS.reply_tts_index(case, tts, k)
+            if n is not None:
+                return tts[n]["t"]
+            time.sleep(0.1)
+        return None
+
     def wait_still(self, since, quiet_s, secs):
         """nothing playing, and nothing new asked of the voice or heard for quiet_s: every reply that was going to come has come
         (a wait on one reply's sound can take another's for it, and "catch up" then came before the answer)"""
@@ -685,6 +696,12 @@ class RRun(DRun):
         rq = {"q": [lean(r) for r in case["replies"] if not r.get("report")]}
         rq.update({"report": lean(r) for r in case["replies"] if r.get("report")})
         json.dump(rq, open(self.replay_q, "w"))
+        hold = os.path.join(stackmod.CACHE, self.name, "hold.json")  # the gate reads it once (speech_gate.hold_for)
+        if case.get("tts_hold"):
+            h = case["tts_hold"]
+            json.dump({"starts": RS.sents(case["replies"][h["reply"]]["text"])[0], "s": h["s"]}, open(hold, "w"))
+        elif os.path.exists(hold):
+            os.remove(hold)
         for bus in ("reply", "mic"):
             self.phone.call("pull", tab=self.tab, bus=bus, path=os.path.join(self.audio, "discard.wav"))
         cgs = rig_cgroups(self)
@@ -731,6 +748,11 @@ class RRun(DRun):
                     if ts is None:
                         fault["anchor-missed"] = fault.get("anchor-missed", 0) + 1
                     at = (ts or now_ms()) + an.get("dt_s", 0) * 1000
+                elif on == "reply_asked":  # the reply is loading: its speech has been asked for, nothing of it heard yet
+                    ta = self.wait_reply_asked(case, an.get("reply", 0), t_case, 150)
+                    if ta is None:
+                        fault["anchor-missed"] = fault.get("anchor-missed", 0) + 1
+                    at = (ta or now_ms()) + an.get("dt_s", 0) * 1000
                 elif on == "reply_end":
                     onset, last = self.wait_reply_end(case, an.get("reply", 0), t_case, 150)
                     at = (last or now_ms()) + an.get("dt_s", 0) * 1000

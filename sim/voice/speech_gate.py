@@ -22,6 +22,7 @@ STT received it (NNNN.wav) and its answer (NNNN.json): a lost word is then eithe
 import argparse, http.server, itertools, json, os, socketserver, sys, threading, time, urllib.request, urllib.error
 
 LOCK = threading.Lock()
+HOLD = None
 DUMP = None
 PCM_DOOR = None
 SEQ = itertools.count(1)
@@ -35,6 +36,19 @@ def pcm_ask(body):
     voice = "ff_siwis" if fr else (v if v[:3] in ("af_", "am_", "bf_", "bm_") else "af_heart")
     return json.dumps({"model": PCM_DOOR, "voice": voice, "input": j.get("input", ""), "response_format": "pcm",
                        "stream": True, "speed": j.get("speed", 1.0)}).encode()
+
+
+def hold_for(path, body):
+    """seconds to hold this speech request back: the file {"starts": text, "s": seconds} names one sentence; read once, then gone"""
+    try:
+        with open(path) as f:
+            h = json.load(f)
+        if not str(json.loads(body).get("input", "")).startswith(h["starts"]):
+            return 0.0
+        os.remove(path)
+        return float(h["s"])
+    except (OSError, TypeError, ValueError, KeyError, AttributeError):
+        return 0.0
 
 
 def dump_stt(body, ctype, answer, ms):
@@ -80,6 +94,10 @@ class H(http.server.BaseHTTPRequestHandler):
             q = time.time() - t
             if q > 0.5:
                 self.log_message("speech_stream queued %.1fs", q)
+            h = hold_for(HOLD, body) if HOLD else 0.0
+            if h:
+                self.log_message("speech_stream held %.1fs (the rig's case asks for it)", h)
+                time.sleep(h)
         try:
             req = urllib.request.Request(url, data=body, method=method, headers=hdr)
             try:
@@ -130,7 +148,9 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--dump")
     ap.add_argument("--pcm-door")
+    ap.add_argument("--hold", help="a file that, when present, holds one named sentence's speech back (see hold_for)")
     a = ap.parse_args()
+    HOLD = a.hold
     PCM_DOOR = a.pcm_door
     if a.dump:
         os.makedirs(a.dump, exist_ok=True)
