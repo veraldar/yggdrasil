@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-const { noteSound, noteMic, quietWait, quietFor, voiceAt, QUIET_MS } = await import('./quiet-gate.ts');
+const { noteSound, noteMic, quietWait, voiceWait, quietFor, voiceAt, QUIET_MS } = await import('./quiet-gate.ts');
 
 test('Q1 S2: a reply waits until 0.4 s after the last sound', () => {
   const t = 1_000_000;
@@ -41,4 +41,12 @@ test('Q5 a talk-over is judged on his voice: a faint sound holds the gate and is
   assert.equal(voiceAt(), 12_000_000);
   noteSound(13_000_000); // a rig's sound is his voice
   assert.equal(voiceAt(), 13_000_000);
+});
+
+test('Q6 asked again, only his voice keeps a reply waiting: a room noise holds the first ask and not the next', () => {
+  noteMic(2.2, 20_000_000); // his voice
+  assert.equal(voiceWait(20_000_100), QUIET_MS - 100);
+  noteMic(1.0, 20_001_000); // noise, alone
+  assert.equal(quietWait(20_001_000), QUIET_MS);
+  assert.equal(voiceWait(20_001_000), 0);
 });

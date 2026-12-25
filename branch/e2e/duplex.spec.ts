@@ -480,10 +480,7 @@ test('DX-17: talked over, the old early reply never finishes — the new turn\'s
   brain.endTurn(run2, 'DX-17 second one answers you whole.');
   await expect.poll(() => said.filter((t) => t.includes('second one answers')).length, { timeout: 20_000, message: 'the new reply is said, not left unspoken' }).toBe(1);
   console.log(`  [DX-17] finished reply → asked for after ${asked - t0} ms`);
-  // the bound is the page's poll, not the guard: session.idle asks for the messages at once, but that ask is dropped
-  // while a poll is already in flight (loadMsgs), so a finished reply can wait for the next 2.5 s tick (2396 ms seen).
-  // 4 s = one tick and its request, half the 8 s none-wait this arm is there to catch
-  expect(asked - t0, 'not held for the none-wait behind the reply he talked over').toBeLessThan(4_000);
+  expect(asked - t0, 'not held for the none-wait behind the reply he talked over').toBeLessThan(2_000);
   await page.waitForTimeout(4_000);
   expect(said.filter((t) => t.includes('quite different final')), 'the old reply is not read out behind it').toHaveLength(0);
   expect(said.filter((t) => t.includes('second one answers')), 'once').toHaveLength(1);
@@ -1064,4 +1061,229 @@ test(`${id}: an EARLY reply ${when} when the text of his second message lands �
   expect(order.findIndex((t) => t.includes(`${id} first one ends`)), 'in order').toBeLessThan(order.findIndex((t) => t.includes(`${id} second one`)));
   expect(times(said, `${id} first one speaks`), 'once').toBe(1);
   expect(times(said, 'older repl'), 'nothing was skipped').toBe(0);
+});
+
+// ── DX-27 (lead's replay s04, 12-25): a reply's audio is in while he is still saying his next message. The quiet gate
+// asked once, 400 ms, and started it in the middle of his sentence. Now it waits for him to finish.
+type Start = { t: number; v: number; src: string };
+/** every reply sound the page starts (a blob URL = a piece of the deck), and at what volume */
+async function hearStarts(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __starts: { t: number; v: number; src: string }[] };
+    w.__starts = [];
+    const orig = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...a: []) {
+      if (this.src.startsWith('blob:')) (window as unknown as { __el: HTMLMediaElement }).__el = this;
+      if (this.src.startsWith('blob:') && !w.__starts.some((s) => s.src === this.src)) w.__starts.push({ t: Date.now(), v: this.volume, src: this.src });
+      return orig.apply(this, a);
+    };
+  });
+}
+const starts = (page: Page) => page.evaluate(() => (window as unknown as { __starts: Start[] }).__starts);
+/** the mic hears a sound every 100 ms for `ms` — his voice unless `level` (the bars' scale) says how loud */
+const talks = (page: Page, ms: number, level?: number) =>
+  page.evaluate(
+    ([ms, level]) => {
+      const w = window as unknown as { __ozQuiet: { noteSound: (at?: number, level?: number) => void }; __talk?: number; __lastSound: number };
+      const end = Date.now() + (ms as number);
+      clearInterval(w.__talk);
+      const beat = () => {
+        if (Date.now() >= end) return clearInterval(w.__talk);
+        w.__lastSound = Date.now();
+        w.__ozQuiet.noteSound(w.__lastSound, level ?? Infinity);
+      };
+      beat();
+      w.__talk = window.setInterval(beat, 100);
+    },
+    [ms, level ?? null] as const,
+  );
+const lastSoundAt = (page: Page) => page.evaluate(() => (window as unknown as { __lastSound: number }).__lastSound);
+/** a report is posted; the node's clock when its speech was asked for */
+async function reportAsked(page: Page, said: string[], id: string, n = '') {
+  brain.exchange('[inbox] a session report', report(id, n), { auto: true });
+  await expect.poll(() => times(said, `${id} report${n}`), { timeout: 45_000, intervals: [50] }).toBe(1);
+  return Date.now();
+}
+async function gateRig(page: Page, c: 'new' | 'classic', secs: number, delayMs: number) {
+  test.setTimeout(150_000);
+  await conv(page, c);
+  const said = await recordSpeech(page, secs, delayMs);
+  await hearStarts(page);
+  await enterHandsFree(page);
+  await allHeard(page);
+  return said;
+}
+/** nothing sounds while he talks, then the reply starts 0.4 s or more after his last word, and soon */
+async function startsAfterHim(page: Page, since: number) {
+  await expect.poll(async () => (await starts(page)).filter((s) => s.t > since).length, { timeout: 30_000, message: 'the reply starts' }).toBeGreaterThan(0);
+  const first = (await starts(page)).filter((s) => s.t > since)[0];
+  const last = await lastSoundAt(page);
+  expect(first.t - last, 'starts after his last word (400 ms of quiet)').toBeGreaterThanOrEqual(370);
+  expect(first.t - last, 'and not long after').toBeLessThan(2_000);
+  return first;
+}
+
+for (const c of ['new', 'classic'] as const)
+test(`DX-27a ${c}: he speaks on for 3 s after the reply's audio is in — reply 1 starts after his last word, whole, then answer 2`, async ({ page }) => {
+  const id = `DX-27a${c}`;
+  const said = await gateRig(page, c, 6, 4_000);
+  const q1 = brain.ask(`${id} owner turn one`);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run1 = brain.startTurn('', q1);
+  if (c === 'new') expect(await agent!.early(`T${id}`, 1, `${id} first one speaks for a while.`)).toBe('ok');
+  brain.endTurn(run1, `${id} first one speaks for a while. And the ${id} first one ends here.`);
+  await expect.poll(() => times(said, `${id} first one`), { timeout: 30_000, intervals: [50] }).toBeGreaterThan(0);
+  const t0 = Date.now();
+  await talks(page, 7_000); // the audio is in at ~4 s, he goes on 3 s more
+  const first = await startsAfterHim(page, t0);
+  await page.waitForTimeout(800);
+  const q2 = brain.ask(`${id} owner turn two`);
+  await agent!.pushTurn(true); // its words reach the agent late
+  await page.waitForTimeout(300);
+  await agent!.pushTurn(false);
+  const run2 = brain.startTurn('', q2);
+  if (c === 'new') await agent!.early(`T${id}b`, 1, `${id} second one answers you.`);
+  brain.endTurn(run2, `${id} second one answers you. And that is all.`);
+  await expect.poll(() => times(said, `${id} second one`), { timeout: 45_000, message: 'then answer 2' }).toBeGreaterThan(0);
+  await page.waitForTimeout(14_000);
+  const all = (await starts(page)).filter((s) => s.t >= first.t);
+  // new: reply 1 is two units (6 s each); classic: one. Answer 2 sounds only when reply 1 has had its whole length
+  const own = c === 'new' ? 2 : 1;
+  expect(all.length, 'answer 2 sounded after reply 1').toBeGreaterThan(own);
+  expect(all[own].t - first.t, 'reply 1 had its whole length first').toBeGreaterThanOrEqual(own * 6_000 - 300);
+  expect(times(said, 'older repl'), 'nothing was skipped').toBe(0);
+});
+
+test('DX-27b: his turn opens while the reply waits — held like any reply, it plays when the turn closes', async ({ page }) => {
+  const id = 'DX-27b';
+  const said = await gateRig(page, 'new', 6, 3_000);
+  const asked = await reportAsked(page, said, id);
+  await talks(page, 5_500);
+  await page.waitForTimeout(4_500); // the audio is in, he is still speaking
+  await agent!.pushTurn(true);
+  await page.waitForTimeout(4_000); // he has stopped; the turn is still open
+  expect((await starts(page)).filter((s) => s.t > asked), 'nothing sounded').toHaveLength(0);
+  await expect(page.getByTestId('wants-to-speak')).toBeVisible();
+  const t0 = Date.now();
+  await agent!.pushTurn(false);
+  await expect(speaking(page)).toBeVisible({ timeout: 3_000 });
+  const first = (await starts(page)).filter((s) => s.t > asked)[0];
+  expect(first.t, 'at the close').toBeGreaterThanOrEqual(t0);
+  expect(first.v).toBe(1);
+});
+
+test('DX-27c: a steady noise under his voice level does not starve the reply', async ({ page }) => {
+  const id = 'DX-27c';
+  const said = await gateRig(page, 'new', 6, 3_000);
+  const asked = await reportAsked(page, said, id);
+  await talks(page, 25_000, 1.0);
+  await expect.poll(async () => (await starts(page)).filter((s) => s.t > asked).length, { timeout: 30_000 }).toBeGreaterThan(0);
+  const first = (await starts(page)).filter((s) => s.t > asked)[0];
+  expect(first.t - (asked + 3_000), 'after the first wait, as before').toBeLessThan(1_500);
+});
+
+test('DX-27d: a sound over his voice level that never stops — the reply starts at the cap, and no 20 s stall watch kills it', async ({ page }) => {
+  const id = 'DX-27d';
+  const said = await gateRig(page, 'classic', 6, 8_000); // 8 s of synthesis + 15 s of waiting is past both 20 s watches
+  const q = brain.ask(`${id} owner turn one`);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  brain.endTurn(brain.startTurn('', q), `${id} the answer to what you said.`);
+  await expect.poll(() => times(said, `${id} the answer`), { timeout: 45_000, intervals: [50] }).toBe(1);
+  const asked = Date.now();
+  await talks(page, 40_000, 2.0);
+  await expect.poll(async () => (await starts(page)).filter((s) => s.t > asked).length, { timeout: 35_000, message: 'it starts in the end' }).toBeGreaterThan(0);
+  const first = (await starts(page)).filter((s) => s.t > asked)[0];
+  expect(first.t - (asked + 8_000), 'not before the cap').toBeGreaterThan(14_000);
+  expect(first.t - (asked + 8_000), 'at the cap').toBeLessThan(17_000);
+  await expect(speaking(page)).toBeVisible({ timeout: 3_000 });
+});
+
+test('DX-27e: a duck asked while nothing sounds — the reply that starts after him is at full volume', async ({ page }) => {
+  const id = 'DX-27e';
+  const said = await gateRig(page, 'new', 8, 3_000);
+  const asked = await reportAsked(page, said, id);
+  await talks(page, 5_000);
+  await page.waitForTimeout(1_000);
+  await agent!.call('duck', { on: true, seq: 1 }); // while synthesizing
+  await page.waitForTimeout(3_000);
+  await agent!.call('duck', { on: true, seq: 2 }); // while it waits for him
+  const first = await startsAfterHim(page, asked);
+  expect(first.v, 'full volume at the start').toBe(1);
+  await expect(speaking(page)).toBeVisible({ timeout: 3_000 });
+  const vol = () => page.evaluate(() => (window as unknown as { __el?: HTMLMediaElement }).__el?.volume ?? -1);
+  expect(await vol(), 'full while it sounds').toBe(1);
+  await agent!.call('duck', { on: true, seq: 3 }); // and a duck over a sounding reply does lower it: the reading can differ
+  await expect.poll(vol, { timeout: 1_000 }).toBeCloseTo(0.3, 1);
+});
+
+test('DX-27f: stop while the reply waits — silent for good, and the next reply is spoken', async ({ page }) => {
+  const id = 'DX-27f';
+  const said = await gateRig(page, 'new', 6, 3_000);
+  const asked = await reportAsked(page, said, id);
+  await talks(page, 7_000);
+  await page.waitForTimeout(4_500); // the audio is in, it waits
+  await agent!.command('stop');
+  await page.waitForTimeout(8_000);
+  expect((await starts(page)).filter((s) => s.t > asked), 'never sounded').toHaveLength(0);
+  await expect(speaking(page)).toHaveCount(0);
+  const again = await reportAsked(page, said, id, ' two');
+  await expect.poll(async () => (await starts(page)).filter((s) => s.t > again).length, { timeout: 15_000, message: 'the next reply is not swallowed' }).toBeGreaterThan(0);
+  await page.waitForTimeout(3_000);
+  expect((await starts(page)).filter((s) => s.t > asked), 'only the new one').toHaveLength(1);
+});
+
+test('DX-27g: a long reply whose later pieces arrive while it waits still waits', async ({ page }) => {
+  await page.addInitScript(() => {
+    const f = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input instanceof Request ? input.url : input).includes('/api/tts/stream')) return f(input, init);
+      let n = 0;
+      const body = new ReadableStream<Uint8Array>({
+        async pull(c) {
+          if (n >= 4) return c.close();
+          if (n) await new Promise((r) => setTimeout(r, 1_000));
+          n++;
+          c.enqueue(new Uint8Array(24_000 * 2 * 10)); // one 10 s piece
+        },
+      });
+      return new Response(body, { headers: { 'x-sample-rate': '24000' } });
+    };
+  });
+  await gateRig(page, 'new', 6, 0);
+  const t0 = Date.now();
+  await talks(page, 9_000);
+  brain.exchange('[inbox] a session report', report('DX-27g'), { auto: true });
+  await startsAfterHim(page, t0);
+});
+
+test('DX-27h: ▶ on a held reply plays it now, his voice or not', async ({ page }) => {
+  const id = 'DX-27h';
+  const said = await gateRig(page, 'new', 6, 1_000);
+  await agent!.pushTurn(true);
+  await reportAsked(page, said, id);
+  await expect(page.getByTestId('wants-to-speak')).toBeVisible({ timeout: 8_000 });
+  await talks(page, 12_000);
+  const t0 = Date.now();
+  await page.getByTestId('want-play').tap();
+  await expect.poll(async () => (await starts(page)).filter((s) => s.t > t0).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  expect((await starts(page)).filter((s) => s.t > t0)[0].t - t0, 'his own tap: at once').toBeLessThan(1_500);
+});
+
+test('DX-27i: a later unit of an early reply that is already sounding is asked once, as before', async ({ page }) => {
+  const id = 'DX-27i';
+  const said = await gateRig(page, 'new', 5, 300);
+  const q = brain.ask(`${id} owner turn one`);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  brain.startTurn('', q);
+  expect(await agent!.early(`T${id}`, 1, `${id} first unit of the reply.`)).toBe('ok');
+  await expect(speaking(page)).toBeVisible({ timeout: 8_000 });
+  await talks(page, 15_000); // over the reply, no turn yet
+  expect(await agent!.early(`T${id}`, 2, `${id} second unit of the reply.`)).toBe('ok');
+  await expect.poll(async () => (await starts(page)).length, { timeout: 30_000 }).toBeGreaterThan(1);
+  const s = await starts(page);
+  expect(times(said, `${id} second unit`)).toBe(1);
+  expect(s[1].t - s[0].t, 'the second unit follows the first, not his silence').toBeLessThan(7_000);
 });

@@ -55,7 +55,7 @@ import {
   unsaidRest,
   applyVoiceCommand,
 } from '@/lib/speech';
-import { noteMic, quietFor, quietWait, voiceAt } from '@/lib/quiet-gate';
+import { noteMic, quietFor, quietWait, voiceAt, voiceWait } from '@/lib/quiet-gate';
 import { TONE_PAUSE_MS, slice2On, toneHoldMs } from '@/lib/slice2';
 import { LineCue, cuesOn } from '@/lib/cues';
 import { playLineBack, playLineDrop, playTick, playTone } from '@/lib/tone';
@@ -726,11 +726,6 @@ export default function SessionView({
   useEffect(() => {
     if (voiceState === 'ready') void tellConvMode(roomRef.current, conv);
   }, [conv, voiceState]);
-  // S2: a reply the page starts waits until 0.4 s after the owner's last sound (lib/speech.ts asks once per start)
-  useEffect(() => {
-    setQuietGate(() => quietWait());
-    return () => setQuietGate(null);
-  }, []);
   // F1: the agent dropped words the line cut off — it says so once (the card line + a short spoken line), never over his voice
   const lostEndRef = useRef<(lang: 'fr' | 'en') => void>(() => {});
   lostEndRef.current = (lang) => {
@@ -3065,6 +3060,17 @@ export default function SessionView({
     });
     return () => setPlayGate(null);
   }, []);
+  // S2: a reply the page starts waits until 0.4 s after the owner's last sound, and as long as he goes on speaking
+  // (lib/speech.ts asks `again` when a wait is over). Not asked again: a later unit of an early reply that is already
+  // sounding (it starts, and pauses under his words), and his own ▶
+  useEffect(() => {
+    setQuietGate((again) => {
+      if (!again) return quietWait();
+      const midReply = !!earlyRef.current?.onDeck() && earlyRef.current.unitCount() >= 2;
+      return midReply || playNowRef.current ? 0 : voiceWait();
+    });
+    return () => setQuietGate(null);
+  }, []);
   // D1: real words over a playing reply pause it (the agent opened the turn); the owner's own ▶ wins
   useEffect(() => {
     if (speech.phase === 'idle') playNowRef.current = false;
@@ -3387,7 +3393,8 @@ export default function SessionView({
     // exit — a bounded wait, then stop the deck and rearm the mic.
     // …but not a reply HELD for the owner's open turn, nor one paused under their words (D1): those
     // wait for them, as long as they talk
-    if (live.held || talkPausedRef.current) return;
+    // …nor one that waits for him to finish speaking (the quiet gate, 15 s at most)
+    if (live.held || live.waiting || talkPausedRef.current) return;
     if (live.phase !== 'idle' && freeSpokeMsgRef.current) {
       const stuck = live.phase;
       const t = setTimeout(() => {
@@ -3405,7 +3412,7 @@ export default function SessionView({
     // true), or playback never got going (TTS failure) — either way the
     // cycle is over, the mic goes back
     freeMicGiveBack();
-  }, [freeCycle, speech.phase, speech.held, turnOpen, earlyTick]);
+  }, [freeCycle, speech.phase, speech.held, speech.waiting, turnOpen, earlyTick]);
 
   // KEYWORDS, not barge-in (owner 11-13 r2): sound in the mic never touches a
   // playing reply — the agent turns a whole command utterance into
