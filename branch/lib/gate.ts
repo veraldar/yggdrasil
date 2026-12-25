@@ -10,6 +10,10 @@ import { rateTake } from '@/lib/ratelimit';
 import { peerOf, regionOfReq } from '@/lib/region';
 import { REAUTH as TRUNK_REAUTH, checkTrunkAccess } from '@/lib/trunk-auth';
 
+/** Pages that carry the owner's data in their HTML (the layer's: app/layer), not the app's shell: no
+ *  app code runs there to refresh a token, so only a token good right now opens them. */
+const DATA_PAGE = /^\/layer(\/|$)/;
+
 const REAUTH: Record<Deny, 'refresh' | 'pair'> = {
   expired: 'refresh',
   region: 'refresh',
@@ -117,10 +121,14 @@ async function trunkPageGate(req: NextRequest): Promise<NextResponse> {
   const cookie = req.cookies.get('bifrost_device')?.value || '';
   if (!cookie && adminOk(req)) return trunkPage();
   const v = checkTrunkAccess(presented(req), regionOfReq(req));
-  if (v.ok || TRUNK_REAUTH[v.why] === 'refresh') return trunkPage();
+  const refresh = !v.ok && TRUNK_REAUTH[v.why] === 'refresh';
+  const path = req.nextUrl.pathname;
+  if (v.ok || (refresh && !DATA_PAGE.test(path))) return trunkPage();
   // Next's middleware adapter takes an absolute URL only, and relativizes one on the request's own host
   // (server.mjs keeps that host `localhost`): the browser gets `Location: /login`
   const login = new URL('/login', req.url);
+  // a data page whose token only needs a refresh: the login page does that and comes back
+  if (refresh) login.searchParams.set('next', path);
   return NextResponse.redirect(login, { status: 302, headers: { 'Cache-Control': 'no-store', Vary: 'Cookie' } });
 }
 
@@ -243,6 +251,7 @@ function toPair(req: NextRequest): NextResponse {
  *   paired (token good)            → the page
  *   paired, token expired/region   → the page: the app refreshes on its first call, as before
  *                                    (the access COOKIE lives as long as the refresh token: lib/pairing.ts)
+ *                                    — but never a DATA_PAGE: that one goes to /pair, which refreshes
  *   the box's console, admin token → the page
  *   anyone else                    → the /pair page, at the address they asked for
  * A paired phone can land there too: its cookie is withheld on a link followed from another site
@@ -262,7 +271,8 @@ export async function pageGate(req: NextRequest): Promise<NextResponse> {
   if (!cookie && adminOk(req)) return NextResponse.next();
   const raw = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') || cookie;
   const gate = await checkAccess(raw, regionOfReq(req));
-  if (gate.ok || REAUTH[gate.why] === 'refresh') return NextResponse.next();
+  if (gate.ok || (REAUTH[gate.why] === 'refresh' && !DATA_PAGE.test(p))) return NextResponse.next();
+  // /pair asks the box again from inside the site: a paired device refreshes there and comes back
   return toPair(req);
 }
 
