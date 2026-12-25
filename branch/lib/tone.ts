@@ -1,5 +1,6 @@
 /** The phone's own sounds that are not speech: soft notes, below the level of the voice. Hands-free the phone is often in a
  *  pocket — a card alone is never seen.
+ *   playTone      T2 (slice 2, on hold — lib/slice2.ts): a reply has waited for him ≥ 20 s and he paused ≥ 2 s
  *   playTick      E1: his turn was sent ("over" or a tap) — one short tick, ≤ 80 ms
  *   playLineDrop  E2: the voice line dropped (> 2 s) — two notes going down
  *   playLineBack  E2: the line is back — the same two notes in reverse
@@ -30,6 +31,13 @@ function play(notes: Note[], closeMs: number): void {
   } catch {
     /* no audio context: the card says it */
   }
+}
+
+export function playTone(): void {
+  play(
+    [660, 880].map((hz, i) => ({ hz, at: i * 0.18, len: 0.18, gain: 0.06 })),
+    800
+  );
 }
 
 /** E1: 60 ms of a 1.1 kHz sine, gain 0.04 — a click on the table, not a beep */

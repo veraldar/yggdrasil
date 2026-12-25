@@ -40,6 +40,15 @@ try:  # E1/E2 cues: the window in which a word or two is the cue's own echo (voi
     import cue_window
 except ImportError:  # pragma: no cover
     cue_window = None  # type: ignore[assignment]
+try:  # the A/B switch "classic | new" (brief5b): a copy of agent.py without its sibling file is classic only
+    import conv_ab
+except ImportError:  # pragma: no cover
+    conv_ab = None  # type: ignore[assignment]
+
+try:  # slice 2 (W3 "send?" card, O4 rest of a talked-over reply): on hold, off unless DUPLEX_SLICE2=1 — voice/slice2.py
+    import slice2
+except ImportError:  # pragma: no cover
+    slice2 = None  # type: ignore[assignment]
 
 load_dotenv()
 
@@ -100,6 +109,15 @@ PENDING_FINAL_S = 6.0
 PENDING_FINAL_MAX_S = 25.0
 # a keyword commit the LLM was not handed within this long was lost inside livekit: committed again
 COMMIT_CONFIRM_S = 3.0
+# turn_state, the push that holds a reply while his turn is open: no answer within this = lost, sent again (seconds, both
+# of livekit's limits: left alone, a frozen phone is noticed after 7 s and one that never answers not at all)
+TURN_ANSWER_S = 1.5
+# every other call to the phone (_ask_phone): SECONDS, livekit's Python unit (4_000 here waited over an hour; the JS side
+# counts in ms). The page's handlers answer at once and act after (a switch too); the one that works first (free_state on
+# the roots list: the mic) is a call nobody waits for. One that answers only when a page has loaded gets its own number.
+PHONE_ANSWER_S = 4.0
+TURN_RETRY_S = 0.3
+TURN_TRIES = 4
 MUTE_SETTLE_S = 0.3  # the mute key: the last audio packets land within this after the phone said so
 TAP_OWED_S = 10.0  # a tap's late finals (the commit waits up to 8 s for them) stay the tap's for this long
 COMMIT_RETRIES = 2
@@ -1126,6 +1144,12 @@ async def entrypoint(ctx: JobContext) -> None:
     # ('text' | 'free') — req 10-02 mode awareness
     mode_state = {"mode": "text"}
     cues = cue_window.CueWindow() if cue_window else None  # E1/E2: when the phone's own cues sounded
+    # the A/B switch "classic | new": what the phone chose for THIS room, told by RPC `conv_mode` (or the participant
+    # attribute `conv`). Absent = classic = today's behaviour. `new` = S3 early start + T4 duck, nothing else.
+    conv = {"mode": conv_ab.default_mode() if conv_ab else "classic"}
+    meter = conv_ab.Meter() if conv_ab else None  # the owner's A/B numbers, per turn
+    offer = {"on": False, "timer": None}  # W3 (slice 2, on hold): the card asks "send?" after a quiet with words unsent
+    duck = {"on": False, "n": 0}  # T4: the playing reply is lowered under the owner's voice
     line = turn_fixes.Line() if turn_fixes else None  # F1: when the line to the phone cut
     segs = turn_fixes.Segments() if turn_fixes else None  # F1: the VAD's segments (start, end)
     lost = {"cut": None}  # F1: the cut whose fragment is waiting for the line to be back to be said
@@ -1265,13 +1289,38 @@ async def entrypoint(ctx: JobContext) -> None:
         if mode != prev:
             logger.info("mode → %s (%s)", mode, why)
 
+    def _new() -> bool:
+        return conv["mode"] == "new"
+
+    def _set_conv(mode, why: str) -> bool:
+        m = conv_ab.parse_mode(mode) if conv_ab else None
+        if m is None:
+            return False
+        prev = conv["mode"]
+        if m != "new" and duck["on"]:
+            _duck(False, "the chip went to classic")  # while it is still "new": the phone is told
+        conv["mode"] = m
+        if m != prev:
+            logger.info("[voice] conv=%s (was %s, %s)", m, prev, why)
+        return True
+
+    def _conv_attr() -> str | None:
+        p = ctx.room.remote_participants.get(human_identity)
+        return ((p.attributes or {}).get("conv") or None) if p is not None else None
+
+    def _on_attributes_changed(changed, participant) -> None:
+        if participant.identity == human_identity and "conv" in (changed or {}):
+            _set_conv(changed.get("conv"), "participant attribute")
+
     def _on_metadata_changed(participant) -> None:
         if participant.identity != human_identity:
             return
         _set_mode(_phone_mode(), "participant metadata")
 
     ctx.room.on("participant_metadata_changed", _on_metadata_changed)
+    ctx.room.on("participant_attributes_changed", _on_attributes_changed)
     _set_mode(_phone_mode(), "participant metadata")
+    _set_conv(_conv_attr(), "participant attribute")
 
     # Commit grace: a PTT release disconnects the human BEFORE the commit's
     # opencode handoff is done (flush silence 1.5s + slow STT final + POST).
@@ -1325,6 +1374,8 @@ async def entrypoint(ctx: JobContext) -> None:
         if participant.identity == human_identity:
             presence.joined(participant.sid)
             _line_back(time.monotonic(), "reconnected")
+            _turn_again(joined=True)
+            _set_conv(_conv_attr(), "participant attribute")
 
     def _on_participant_disconnected(participant) -> None:
         if participant.identity != human_identity:
@@ -1490,6 +1541,12 @@ async def entrypoint(ctx: JobContext) -> None:
         # "over" sent the same 321 chars again + the new words: "653 of 331 chars")
         if turn_text.strip() or buffered["n"] > 0:
             _send_cue("sent")  # E1: the tap sent a turn that had words
+        if meter is not None and (turn_text.strip() or buffered["n"] > 0):
+            meter.over(time.monotonic())
+            _vlog("turn sent by a tap")
+        if _s2() and (turn_text.strip() or buffered["n"] > 0):
+            turn_push["then"] = _then_of(turn_text)
+        _cancel_offer("tap")
         turn_text = ""
         _sync_turn_state()
         had_words = buffered["n"] > 0
@@ -1524,6 +1581,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # turn-taking, commit nothing — the keyword words too (they would ride the next "over")
         turn_text = ""
         hold["at"] = 0.0
+        _cancel_offer("cancelled")
         _sync_turn_state()
         try:
             session.clear_user_turn()
@@ -1547,10 +1605,67 @@ async def entrypoint(ctx: JobContext) -> None:
     def _pending_window() -> float:
         lat = owner_pending["lat"]
         return min(PENDING_FINAL_MAX_S, max(PENDING_FINAL_S, 2 * lat + 3.0 if lat > 2.0 else 0.0))
-    turn_push = {"open": False, "seq": 0}
+    # msg: the newest push · told: the last number the phone answered · run: who may send again (the newest sender only)
+    turn_push = {"open": False, "seq": 0, "msg": "", "told": 0, "run": 0}
     # finals that reached the session's buffer since the last commit: a tap with none commits nothing
     # (no LLM run to wait for), so it is not "lost"
     buffered = {"n": 0}
+
+    # ---- the A/B switch's pieces. Every line the owner's comparison reads starts "[voice] conv=<mode>".
+    def _vlog(msg: str, *args) -> None:
+        logger.info("[voice] conv=%s " + msg, conv["mode"], *args)
+
+    def _s2() -> bool:
+        """slice 2 is on hold: off unless DUPLEX_SLICE2=1 (the rigs). Not a rule of "new" — new does not turn it on."""
+        return slice2 is not None and slice2.enabled()
+
+    def _cancel_offer(why: str) -> None:
+        h = offer["timer"]
+        if h is not None:
+            h.cancel()
+            offer["timer"] = None
+        if offer["on"]:
+            offer["on"] = False
+            _vlog("send? withdrawn (%s)", why)
+            _rpc_phone("send_offer", json.dumps({"on": False}))
+
+    def _arm_offer() -> None:
+        """W3: 8 s of quiet with words unsent → the card (never the voice) asks "send?"."""
+        if not _s2():
+            return
+        h = offer["timer"]
+        if h is not None:
+            h.cancel()
+        offer["timer"] = asyncio.get_running_loop().call_later(slice2.W3_QUIET_S, _offer_now)
+
+    def _offer_now() -> None:
+        offer["timer"] = None
+        if (
+            not _s2() or not turn_text.strip() or speech["speaking"] or keyword_busy or _holding()
+            or mode_state.get("user_speaking") or time.monotonic() < owner_pending["until"]
+        ):
+            return  # not quiet after all: the next final / segment end arms it again
+        offer["on"] = True
+        n = len(turn_text.split())
+        _vlog("send? offered silently (%d words unsent)", n)
+        _rpc_phone("send_offer", json.dumps({"on": True, "words": n}))
+
+    def _then_of(words: str) -> str:
+        """O4: what the owner's closed turn, said over a reply, wants of that reply — "resume" (go on / continue,
+        alone) or "answer" (a question or a correction: the rest of the old reply is not spoken)."""
+        w = re.sub(r"\b(over and out|over)\s*$", "", _norm(words)).strip()
+        return "resume" if w and command_of(w) == "resume" else "answer"
+
+    def _duck(on: bool, why: str) -> None:
+        """T4: the playing reply goes to 30 % under the owner's voice (the phone does it), back to full when the
+        sound was its own echo, noise, a backchannel or one junk word. Real words pause it (turn_state) — the phone
+        ends the duck."""
+        if not _new() or duck["on"] == on or (on and mic["muted"]):
+            return
+        duck["on"] = on
+        duck["n"] += 1
+        _vlog("duck %s (%s)", "on" if on else "off", why)
+        _rpc_phone("duck", json.dumps({"on": on, "seq": duck["n"]}))
 
     # ---- F1: a line drop makes fragments. Words the line cut off are never a turn, never an answer (F4).
     def _human_here() -> bool:
@@ -1563,13 +1678,13 @@ async def entrypoint(ctx: JobContext) -> None:
             return  # (muted: there was no voice on the line to cut)
         mid = bool(speech["speaking"]) or (segs is not None and segs.active_at(at, 1.0))
         line.cut(at, mid)
-        logger.info("[voice] line cut (%s, mid-speech=%s)", why, mid)
+        _vlog("line cut (%s, mid-speech=%s)", why, mid)
 
     def _line_back(at: float, why: str) -> None:
         if line is None:
             return
         if line.back(at) is not None:
-            logger.info("[voice] line back (%s)", why)
+            _vlog("line back (%s)", why)
         if lost["cut"] is not None:  # a fragment waited for the line: said once it is up
             asyncio.get_running_loop().call_later(0.8, _say_lost)
 
@@ -1584,7 +1699,7 @@ async def entrypoint(ctx: JobContext) -> None:
             return  # not back yet: _line_back says it
         c["said"] = True
         lost["cut"] = None
-        logger.info("[voice] fragment dropped — says once that the end was lost")
+        _vlog("fragment dropped — says once that the end was lost")
         _rpc_phone("voice_command", json.dumps({"cmd": "lost_end", "lang": guess_lang(oc_llm.last_prompt or "")}))
 
     def _turn_is_open() -> bool:
@@ -1609,12 +1724,61 @@ async def entrypoint(ctx: JobContext) -> None:
             return
         turn_push["open"] = now_open
         turn_push["seq"] += 1
+        if meter is not None:
+            t = time.monotonic()
+            if now_open:
+                meter.opened(t)
+                if mode_state.get("speaking") and not mic["muted"]:  # (muted: the reply goes on, nothing to time)
+                    meter.talk_over(t)  # his words over the playing reply: the phone pauses it, the clock runs
+            else:
+                sent, dur = meter.closed(t)
+                if not sent:
+                    _vlog("turn opened without a send (%.1fs)", dur)
         logger.info(
             "turn_state → %s (words=%d speaking=%s switch-candidate=%s final-pending=%s)",
             "open" if now_open else "closed", len(turn_text.split()), bool(mode_state.get("user_speaking")), pending is not None,
             time.monotonic() < owner_pending["until"],
         )
-        _rpc_phone("turn_state", json.dumps({"open": now_open, "seq": turn_push["seq"]}))
+        payload = {"open": now_open, "seq": turn_push["seq"]}
+        if _s2():  # O4 (slice 2): a turn opened by words over the playing reply says, closing, what it wants of that reply
+            if now_open and mode_state.get("speaking"):
+                turn_push["over"] = True
+            if not now_open:
+                if turn_push.get("over"):
+                    payload["then"] = turn_push.get("then") or "resume"  # closed with no send: the reply goes on
+                turn_push["over"] = False
+                turn_push["then"] = None
+        turn_push["msg"] = json.dumps(payload)
+        _push_turn()
+
+    def _push_turn() -> None:
+        turn_push["run"] += 1
+        asyncio.ensure_future(_tell_turn(turn_push["msg"], turn_push["seq"], turn_push["run"]))
+
+    async def _tell_turn(msg: str, seq: int, run: int) -> None:
+        """The push, until the phone answers it. A lost "open" is repaired by nothing else: the reply plays into his turn
+        (12-25). Sent again only while it is the newest; a double one is harmless (the page is in that state already)."""
+        for n in range(1, TURN_TRIES + 1):
+            try:
+                await ctx.room.local_participant.perform_rpc(
+                    destination_identity=human_identity, method="turn_state", payload=msg,
+                    response_timeout=TURN_ANSWER_S, max_round_trip_latency=TURN_ANSWER_S,
+                )
+                turn_push["told"] = max(turn_push["told"], seq)
+                if n > 1:
+                    logger.info("turn_state #%d arrived at try %d", seq, n)
+                return
+            except Exception as e:  # noqa: BLE001 - the phone may be gone
+                logger.warning("turn_state #%d: no answer, try %d of %d (%s)", seq, n, TURN_TRIES, str(e)[:120] or type(e).__name__)
+            await asyncio.sleep(TURN_RETRY_S * n)
+            if turn_push["run"] != run:
+                return  # a newer state, or a newer sender of this one
+
+    def _turn_again(joined: bool = False) -> None:
+        """The phone's line is back: the newest state, when it never arrived. A phone that JOINS may be a fresh page, which
+        starts closed: "open" is told again, answered before or not."""
+        if turn_push["told"] < turn_push["seq"] or (joined and turn_push["open"]):
+            _push_turn()
 
     async def _turn_open_rpc(data) -> str:
         # the phone asks before it starts a reply: none starts into the owner's open turn (12-09)
@@ -1630,11 +1794,17 @@ async def entrypoint(ctx: JobContext) -> None:
             mode_state["speaking"] = bool(d.get("speaking"))
         except Exception:  # noqa: BLE001
             return "bad-payload"
+        now = time.monotonic()
         if mode_state["speaking"]:
             if d.get("text"):
                 deck["text"] = str(d["text"])[:8000]
+            if meter is not None and (gap := meter.first_sound(now)) is not None:
+                _vlog("over→first sound %.1fs", gap)
         else:
-            deck["stopped"] = time.monotonic()
+            deck["stopped"] = now
+            duck["on"] = False  # the phone ends the duck with the sound
+            if meter is not None and (gap := meter.paused(now)) is not None:
+                _vlog("talk-over→pause %.1fs", gap)
         return "ok"
 
     # ---- the phone's TTS over the room (trunk): the app's own /api/tts/stream bytes, as a byte
@@ -1746,6 +1916,9 @@ async def entrypoint(ctx: JobContext) -> None:
         mic["muted"] = on
         logger.info("the phone's mic is %s", "muted by the owner" if on else "on again")
         if on:
+            _duck(False, "his mic is muted")
+            if meter is not None:
+                meter.talk_over_at = 0.0  # the reply plays to its end: its end is no pause
             asyncio.ensure_future(_end_segment())
         else:
             session.input.set_audio_enabled(True)  # a muted tap's flush may still hold the audio off
@@ -1781,7 +1954,7 @@ async def entrypoint(ctx: JobContext) -> None:
         if cues is not None:
             cues.opened()
         _rpc_phone("cue", json.dumps({"kind": kind}))
-        logger.info("[voice] cue: %s", kind)
+        _vlog("cue: %s", kind)
 
     async def _cue_played_rpc(data) -> str:
         """E2: the phone played its line-back notes (`ago_ms` ago): their echo is not the owner's voice."""
@@ -1794,6 +1967,14 @@ async def entrypoint(ctx: JobContext) -> None:
         if cues is not None:
             cues.opened(time.monotonic() - ago)
         return "ok"
+    async def _conv_mode_rpc(data) -> str:
+        """The A/B switch: the phone's chip, told on every flip and on every join of an agent."""
+        presence.touch()
+        try:
+            mode = json.loads(data.payload or "{}").get("mode")
+        except Exception:  # noqa: BLE001
+            return "bad-payload"
+        return "ok" if _set_conv(mode, "conv_mode") else "bad-payload"
 
     async def _line_back_rpc(data) -> str:
         """F1: the phone says it was cut off for `cut_ms` (a reconnect, the page in the background) and is back."""
@@ -1810,9 +1991,11 @@ async def entrypoint(ctx: JobContext) -> None:
             if cut_ms and line is not None and not line.is_open():
                 _line_cut(now - cut_ms / 1000, why)
             _line_back(now, why)
+        _turn_again()
         return "ok"
 
     ctx.room.local_participant.register_rpc_method("cue_played", _cue_played_rpc)
+    ctx.room.local_participant.register_rpc_method("conv_mode", _conv_mode_rpc)
     ctx.room.local_participant.register_rpc_method("line_back", _line_back_rpc)
     ctx.room.local_participant.register_rpc_method("phone_mode", _phone_mode_rpc)
     ctx.room.local_participant.register_rpc_method("expect_yes", _expect_yes_rpc)
@@ -1836,15 +2019,18 @@ async def entrypoint(ctx: JobContext) -> None:
     turn_text = ""  # STT finals accumulated for the turn being buffered
     keyword_busy = False  # a commit cycle is running — ignore further "over"
 
+    async def _ask_phone(method: str, payload: str) -> str:
+        """One call to the phone. Raises when no answer came within PHONE_ANSWER_S: both of livekit's limits, or a frozen
+        phone (nothing even acknowledged) takes its own 7 s."""
+        return await ctx.room.local_participant.perform_rpc(
+            destination_identity=human_identity, method=method, payload=payload,
+            response_timeout=PHONE_ANSWER_S, max_round_trip_latency=PHONE_ANSWER_S,
+        )
+
     def _notify_free_state(state: str) -> None:
         async def _send() -> None:
             try:
-                await ctx.room.local_participant.perform_rpc(
-                    destination_identity=human_identity,
-                    method="free_state",
-                    payload='{"state":"%s"}' % state,
-                    response_timeout=4_000,
-                )
+                await _ask_phone("free_state", '{"state":"%s"}' % state)
             except Exception:  # noqa: BLE001 - phone may be gone; cosmetic
                 pass
 
@@ -1857,9 +2043,7 @@ async def entrypoint(ctx: JobContext) -> None:
     def _rpc_phone(method: str, payload: str) -> None:
         async def _send() -> None:
             try:
-                await ctx.room.local_participant.perform_rpc(
-                    destination_identity=human_identity, method=method, payload=payload, response_timeout=4_000
-                )
+                await _ask_phone(method, payload)
             except Exception:  # noqa: BLE001 - phone may be gone
                 pass
 
@@ -1869,9 +2053,7 @@ async def entrypoint(ctx: JobContext) -> None:
         """The phone's answer to an RPC ("ok", "unknown" …), or None when none came (the phone gone,
         or already on its way to another page)."""
         try:
-            return await ctx.room.local_participant.perform_rpc(
-                destination_identity=human_identity, method=method, payload=payload, response_timeout=4_000
-            )
+            return await _ask_phone(method, payload)
         except Exception as e:  # noqa: BLE001
             logger.info("%s rpc: no answer (%s)", method, str(e)[:120] or type(e).__name__)
             return None
@@ -1958,12 +2140,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     async def _early_send(payload: dict) -> None:
         try:
-            await ctx.room.local_participant.perform_rpc(
-                destination_identity=human_identity,
-                method="reply_early",
-                payload=json.dumps(payload, ensure_ascii=False),
-                response_timeout=4_000,
-            )
+            await _ask_phone("reply_early", json.dumps(payload, ensure_ascii=False))
         except Exception as e:  # noqa: BLE001
             if getattr(e, "code", None) == 1400:  # UNSUPPORTED_METHOD: an app without early speech
                 early_room["unsupported"] = True
@@ -1971,7 +2148,9 @@ async def entrypoint(ctx: JobContext) -> None:
             raise
 
     def _early_start():
-        if early_speech is None or not early_speech.enabled() or early_room["unsupported"]:
+        if not _new():  # S3: early start is a rule of the new conversation; classic is today's (the reply is said whole)
+            return None
+        if early_speech is None or not early_speech.enabled(chosen=True) or early_room["unsupported"]:  # _new() above: the chip's yes
             return None
         if mode_state.get("mode") != "free":
             return None
@@ -1991,6 +2170,17 @@ async def entrypoint(ctx: JobContext) -> None:
         speech["speaking"] = ev.new_state == "speaking"
         if segs is not None:
             (segs.speaking if speech["speaking"] else segs.listening)(time.monotonic())
+        if _s2() and speech["speaking"]:
+            _cancel_offer("he speaks again")
+        if _new():
+            if speech["speaking"] and mode_state.get("speaking"):
+                _duck(True, "his voice over the reply")  # T4: within 0.3 s, before any word is known
+            elif not speech["speaking"] and duck["on"]:
+                n = duck["n"]  # the segment ended: its final decides; no words in time → full volume again
+                asyncio.get_running_loop().call_later(
+                    _pending_window() + 0.5,
+                    lambda: duck["on"] and duck["n"] == n and not speech["speaking"] and _duck(False, "no words came"),
+                )
         mode_state["user_speaking"] = ev.new_state == "speaking" and not (
             bool(mode_state.get("speaking")) or time.monotonic() - deck["stopped"] < ECHO_TAIL_S
         )  # the phone's own voice is never the owner's open turn
@@ -2046,6 +2236,7 @@ async def entrypoint(ctx: JobContext) -> None:
                 if tap["owed"] > 0 and time.monotonic() < tap["until"]:
                     tap["owed"] -= 1  # the tapped turn's final, all echo: it is still the one owed
                 _clear_turn("echo discard")
+                _duck(False, "its own echo")
                 return
         if (
             cues is not None and heard.strip() and not _norm(heard).endswith("over") and command_of(heard, over_reply) is None
@@ -2054,8 +2245,9 @@ async def entrypoint(ctx: JobContext) -> None:
             # E1/E2: a word or two in a segment that sounded while the phone's own cue played = the cue's echo (the
             # recogniser's "you." on a click), never a turn. (Not one of the finals a tap still owes: those were counted
             # at the tap, before the cue's segment began.)
-            logger.info("[voice] a sound that was the phone's own cue — dropped: %r", heard[:40])
+            _vlog("a sound that was the phone's own cue — dropped: %r", heard[:40])
             _clear_turn("cue echo")
+            _duck(False, "its own cue")  # T4: a duck the cue's echo started is let go
             return
         if line is not None and heard.strip() and not _norm(heard).endswith("over") and mode_state["mode"] == "free" and not _holding():
             cut = line.classify(seg_start, seg_end, len(heard.split()))
@@ -2064,8 +2256,9 @@ async def entrypoint(ctx: JobContext) -> None:
                 # question (an armed yes/no) stays open, and the owner hears once that the end was lost
                 if tap["owed"] > 0 and time.monotonic() < tap["until"]:
                     tap["owed"] -= 1
-                logger.info("[voice] a fragment cut by the line is dropped (%d words): %r", len(heard.split()), heard[:60])
+                _vlog("a fragment cut by the line is dropped (%d words): %r", len(heard.split()), heard[:60])
                 _clear_turn("fragment")
+                _duck(False, "a fragment")
                 if not cut["said"]:
                     lost["cut"] = cut
                     asyncio.get_running_loop().call_soon(_say_lost)
@@ -2157,6 +2350,7 @@ async def entrypoint(ctx: JobContext) -> None:
         cmd = command_of(transcript, over_reply) or command_of(heard, over_reply)
         if cmd and mode_state["mode"] == "free":
             _clear_turn("voice command")
+            _duck(False, "a command — the deck does it")  # "faster" / "slower" go on playing: at full volume
             logger.info("voice command (%s) from %r", cmd, transcript[:80])
             _rpc_phone("voice_command", '{"cmd":"%s"}' % cmd)
             return
@@ -2173,7 +2367,14 @@ async def entrypoint(ctx: JobContext) -> None:
             # "yeah" / "ok" / "mm-hmm" over the reply: an acknowledgement, not a turn — the reply goes on
             # (no turn_state push, so the phone never pauses it) and the word is not sent
             _clear_turn("backchannel")
+            _duck(False, "a backchannel")
             logger.info("backchannel over the reply — it goes on: %r", heard[:40])
+            return
+        if _s2() and offer["on"] and _norm(heard) in slice2.SEND_ANSWERS:
+            # W3: "yes" / "send" said to the card: the unsent words go; the answer word itself is not part of them
+            _vlog("send? answered (%r) — sent", heard[:20])
+            _clear_turn("send offer")
+            _buffer_and_commit("", force=True)
             return
         if turn_fixes is not None and not turn_text.strip() and not _norm(heard).endswith("over"):
             # O3: "ok thanks" within 5 s after a reply ends, and noise or thanks over it, open no turn — unless the
@@ -2183,7 +2384,8 @@ async def entrypoint(ctx: JobContext) -> None:
             ack = is_backchannel(heard) or is_thanks(heard)
             if (over_reply and (is_thanks(heard) or _is_noise_turn(heard))) or (after and ack and not asked):
                 _clear_turn("o3")
-                logger.info("[voice] %s — opens no turn: %r", "over the reply" if over_reply else "right after the reply", heard[:40])
+                _duck(False, "a backchannel or noise")
+                _vlog("%s — opens no turn: %r", "over the reply" if over_reply else "right after the reply", heard[:40])
                 return
         if turn_fixes is not None and not _norm(heard).endswith("over"):
             # J1: ONE word heard over the playing reply that is no command (taken above) and no armed yes/no (taken
@@ -2215,16 +2417,21 @@ async def entrypoint(ctx: JobContext) -> None:
                         logger.warning("j2 clear: %s", e)
                 _clear_turn("j1")
                 _sync_turn_state()
-                logger.info("[voice] filler over the reply — it goes on: %r", heard[:40])
+                _duck(False, "filler")
+                _vlog("filler over the reply — it goes on: %r", heard[:40])
                 return
         if speaking:
             logger.info("owner's words over a playing reply — their turn opens, the reply pauses: %r", heard[:80])
         _buffer_and_commit(heard)
+        if duck["on"]:
+            _duck(False, "real words — the reply pauses")
 
     def _buffer_and_commit(heard: str, force: bool = False) -> None:
         """The words join the turn; "over" / "over and out" at its end — or `force` (the yes/no an
         armed question waits for) — commits it."""
         nonlocal turn_text, keyword_busy
+        if heard.strip():
+            _cancel_offer("more words")
         turn_text = f"{turn_text} {heard}".strip()
         _sync_turn_state()
         if keyword_busy:
@@ -2237,7 +2444,12 @@ async def entrypoint(ctx: JobContext) -> None:
         norm = _norm(turn_text)
         out = norm.endswith("over and out")
         if not force and not out and not norm.endswith("over"):
+            if turn_text.strip():
+                _arm_offer()  # W3 (slice 2, on hold): quiet with these words unsent → "send?"
             return
+        _cancel_offer("sent")
+        if _s2():
+            turn_push["then"] = _then_of(turn_text)
         phrase = "over and out" if out else "over" if norm.endswith("over") else "answer"
         keyword_busy = True
         oc_llm.curated = turn_text  # the words this turn is made of — never the dropped echo
@@ -2246,6 +2458,8 @@ async def entrypoint(ctx: JobContext) -> None:
         runs0 = oc_llm.runs
         if re.sub(r"\b(over and out|over)\s*$", "", norm).strip():
             _send_cue("sent")  # E1: "over" sent a turn that had words (a bare "over" sent nothing)
+        if meter is not None:
+            meter.over(time.monotonic())  # before the close below: that turn was sent
         buffered["n"] = 0
         turn_text = ""
         _sync_turn_state()  # the turn is sent: closed (the mic stays open; what comes next is a new turn)
@@ -2254,7 +2468,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # the radio exit: its reply lands as text (never spoken) → no tag.
         if not out:
             mode_state["mode"] = "free"
-        logger.info("keyword commit (%s)", phrase)
+        _vlog("keyword commit (%s)", phrase)
         if not out:
             # the phone shows the working state; since duplex 12-17 this never shuts the mic
             _notify_free_state("processing")
@@ -2265,12 +2479,7 @@ async def entrypoint(ctx: JobContext) -> None:
                 # mic off on the phone FIRST (radio "out": nothing more is
                 # coming) — fire & forget, the reply is not spoken anyway
                 try:
-                    await ctx.room.local_participant.perform_rpc(
-                        destination_identity=human_identity,
-                        method="end_free",
-                        payload="{}",
-                        response_timeout=4_000,
-                    )
+                    await _ask_phone("end_free", "{}")
                 except Exception as e:  # noqa: BLE001
                     logger.warning("end_free rpc: %s", e)
             try:

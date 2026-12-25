@@ -81,6 +81,14 @@ class DRun(Run):
         self.phone = Phone("owner", self.logs, {"noiseDb": None, "echo": 0}, headed=self.a.headed)
         self.phone.call("open", tab=self.tab, url=self.home["app"] + f"/session/main?id={self.home_main}", timeout=90)
         self.handsfree_on()
+        if getattr(self.a, "conv", "classic") == "new":
+            # the owner's own gesture: one tap on the chip of the hands-free dock (default classic → new)
+            self.phone.call("tap", tab=self.tab, testid="conv-chip")
+            time.sleep(1.5)
+            got = self.phone.call("eval", tab=self.tab, js="document.querySelector('[data-testid=conv-chip]')?.dataset.conv || ''")
+            log(f"[run {self.k}] conversation rules chip → {got!r}")
+            if "new" not in json.dumps(got):
+                raise RigError(f"the chip did not flip to new: {got!r}")
         r = self.say("Good morning. Over.")
         entry, onset, last, _ = self.wait_spoken(r["t1"], self.reply_rx(HOME), 90)
         if not onset:
@@ -361,6 +369,8 @@ def main():
     ap.add_argument("--name", default="dxacc")
     ap.add_argument("--nap", type=float, default=20.0, help="seconds the model takes to answer the slow turn")
     ap.add_argument("--out", default=os.path.expanduser(f"~/.cache/rs-accept/runs/dx-{time.strftime('%Y%m%d-%H%M%S')}"))
+    ap.add_argument("--conv", choices=["classic", "new"], default="classic",
+                    help="the A/B chip on the hands-free dock: classic = today (R4 early speech is then RED by design), new = the new rules")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--real-upstream", action="store_true", default=False)

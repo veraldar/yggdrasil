@@ -126,9 +126,20 @@ export class EarlyReply {
   private later = new Map<number, { text: string; done: boolean }>();
   firstAt = 0; // when the first sentence arrived
   firstSoundMs = 0; // …and how long until the deck started it
+  soundedAt = 0; // when its first unit was first audible (the page says it): a talk-over comes after this
   private deck: DeckPort;
   constructor(deck: DeckPort) {
     this.deck = deck;
+  }
+
+  /** units of this reply handed to the deck so far: more than 0 = the owner has been (or is being) given its voice */
+  unitCount(): number {
+    return this.spokenLog.length;
+  }
+
+  /** one of its units is on the deck now (playing, paused or loading) */
+  onDeck(): boolean {
+    return !this.dead && this.playing;
   }
 
   /** a reply is in progress here: sentences were taken, and it is not over */
@@ -162,7 +173,7 @@ export class EarlyReply {
     this.nextSeq = 1;
     this.spokenLog = [];
     this.later.clear();
-    this.firstAt = this.firstSoundMs = 0;
+    this.firstAt = this.firstSoundMs = this.soundedAt = 0;
   }
 
   /** the owner's stop, a failure, another voice taking the deck, leaving hands-free: nothing more of it is said */

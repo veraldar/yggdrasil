@@ -1229,3 +1229,15 @@ html[data-ui='edge'] .oz-k:not(.oz-newkey), html[data-ui='edge'] .oz-field { cli
 html[data-ui='edge'] .oz-badge, html[data-ui='edge'] .oz-sessions-badge { z-index: 1; }
 html[data-ui='edge'] .oz-head a.truncate, html[data-ui='edge'] .oz-head [data-testid='home-title'] { letter-spacing: .2em; text-transform: uppercase; }
 html[data-ui='edge'] [data-slot='bubble-content'] { border-radius: 0; clip-path: var(--oz-cut-8); }
+
+/* after the skins marker (lib/skin/css-scope.test.mjs): the same layer as the rest of the dock */
+@layer components {
+  /* the A/B chip on the hands-free dock: `classic | new`, the active word lit; one tap anywhere on it flips it */
+  .oz-conv {
+    flex: none; display: flex; align-items: center; gap: 5px; height: var(--oz-key); padding: 0 9px;
+    border: 1px solid var(--oz-border); background: var(--oz-surface); color: var(--oz-dim);
+    font-family: var(--mono); font-size: 10.5px; line-height: 1; white-space: nowrap; cursor: pointer;
+  }
+  .oz-conv [data-on='true'] { color: var(--oz-active); font-weight: 700; }
+  .oz-conv .bar { opacity: .5; }
+}

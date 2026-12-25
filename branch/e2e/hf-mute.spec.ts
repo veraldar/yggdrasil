@@ -13,6 +13,8 @@ import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touch
  *   MU-6 the agent is told, also one that joins later; 15 s of silence start no reconnect
  *   MU-7 the key's label, state and size, everything fits at 360 px with the "classic | new" chip; no tap reaches the
  *        key that lands under the finger when the bars swap
+ *   MU-9 the "new" conversation: an early reply starts and plays whole while his words are kept, unsent
+ *   MU-10 …and muting while a reply is lowered under his voice brings it back to full volume
  *   MU-8 with a skin worn the bar is the same: its picture fills the middle, "mic off" stays readable on top
  */
 const LK = privateLiveKit();
@@ -45,7 +47,7 @@ test.afterAll(async () => {
   brain?.close();
 });
 
-type Rig = { __micDelay: number; __micRefuse: boolean; __caps: MediaStreamTrack[]; __plays: number; __setVis: (v: string) => void; __ozRoom: { emit: (e: string) => void } };
+type Rig = { __micDelay: number; __micRefuse: boolean; __caps: MediaStreamTrack[]; __plays: number; __els: HTMLMediaElement[]; __setVis: (v: string) => void; __ozRoom: { emit: (e: string) => void } };
 const key = (p: Page) => p.getByTestId('free-mute');
 const strip = (p: Page) => p.getByTestId('free-strip');
 const speaking = (p: Page) => p.getByRole('status', { name: 'speaking' });
@@ -65,6 +67,7 @@ async function rig(page: Page, secs = 3) {
     w.__ozRig = true;
     w.__caps = [];
     w.__plays = 0;
+    w.__els = [];
     w.__micDelay = 0;
     const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async (c) => {
@@ -77,6 +80,7 @@ async function rig(page: Page, secs = 3) {
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function (...a: []) {
       w.__plays++;
+      if (!w.__els.includes(this)) w.__els.push(this);
       return play.apply(this, a);
     };
     let vis = 'visible';
@@ -299,19 +303,18 @@ test('MU-7: label, state, size, 360 px with the chip; no tap reaches the key tha
   for (const b of [x, s, m]) expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(40);
   await mute(page);
   await expect(key(page)).toHaveAccessibleName('unmute microphone');
-  // the "classic | new" chip of duplex-ab, with the look it has there: between the bars and the key
+  // the "classic | new" chip stands between the bars and the key
   const fit = await page.evaluate(() => {
-    const k = document.querySelector('[data-testid=free-mute]')!;
-    const c = document.createElement('button');
-    c.style.cssText = 'flex:none;display:flex;align-items:center;gap:5px;height:40px;padding:0 9px;border:1px solid;font-family:var(--mono);font-size:10.5px;line-height:1;white-space:nowrap';
-    c.innerHTML = '<span>classic</span><span>|</span><span style="font-weight:700">new</span>';
-    k.before(c);
-    const st = document.querySelector('[data-testid=free-strip]')!;
-    const r = { words: st.querySelector('.oz-micoff')!.scrollWidth, room: st.clientWidth, right: k.getBoundingClientRect().right, chip: Math.round(c.getBoundingClientRect().width) };
-    c.remove();
-    return r;
+    const at = (id: string) => document.querySelector(`[data-testid=${id}]`)!;
+    const [st, c, k] = [at('free-strip'), at('conv-chip').getBoundingClientRect(), at('free-mute').getBoundingClientRect()];
+    return {
+      words: st.querySelector('.oz-micoff')!.scrollWidth, room: st.clientWidth, right: k.right, chip: Math.round(c.width),
+      order: st.getBoundingClientRect().right <= c.left && c.right <= k.left, high: c.height,
+    };
   });
   console.log(`  [MU-7] beside the ${fit.chip} px chip: "mic off" takes ${fit.words} of ${fit.room} px`);
+  expect(fit.order, 'bars | classic|new | microphone').toBe(true);
+  expect(fit.high).toBeGreaterThanOrEqual(40);
   expect(fit.words, 'the flat line and "mic off" fit').toBeLessThanOrEqual(fit.room - 4);
   expect(fit.right).toBeLessThanOrEqual(360);
   // out: the red square is where the attach key comes up. A hasty second tap must not open the file picker
@@ -369,6 +372,68 @@ test('MU-8: a worn skin draws inside the bars only — same order, same key, and
     return n / (d.length / 4);
   }, png);
   expect(red, 'the skin\'s picture does not cover the words').toBeLessThan(0.1);
+});
+
+/** this phone is on the "new" conversation rules before the page loads */
+const onNew = (page: Page) => page.addInitScript(() => localStorage.setItem('oz-conv', 'new'));
+const volume = (page: Page) =>
+  page.evaluate(() => {
+    const els = (window as unknown as Rig).__els;
+    const on = els.filter((e) => !e.paused && !e.ended);
+    return (on[on.length - 1] ?? els[els.length - 1])?.volume ?? -1;
+  });
+
+test('MU-9: "new" — muted with words kept: an early reply starts and plays whole, and the words stay unsent', async ({ page }) => {
+  await onNew(page);
+  await rig(page, 3);
+  const said: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/api/tts/stream')) said.push(String(r.postDataJSON()?.text || ''));
+  });
+  await enter(page);
+  // a turn was sent, its run is going; he says more, and mutes before "over"
+  await agent.freeState('processing');
+  await agent.pushTurn(false);
+  const run = brain.startTurn('');
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  await agent.pushTurn(true);
+  await mute(page);
+  const p0 = await plays(page);
+  const [S1, S2, S3] = ['MU-9 first sentence is ready.', 'The second sentence follows it.', 'And the closing tail comes last.'];
+  expect(await agent.early('T9', 1, S1), 'the phone takes the early sentence').toBe('ok');
+  await expect.poll(() => plays(page), { timeout: 6_000, message: 'it is spoken while the run is still being written' }).toBeGreaterThan(p0);
+  expect(await agent.early('T9', 2, S2)).toBe('ok');
+  let paused = 0;
+  const watch = setInterval(() => void page.getByRole('status', { name: 'paused' }).count().then((n) => (paused += n), () => {}), 200);
+  await page.waitForTimeout(6_500);
+  brain.endTurn(run, `${S1} ${S2} ${S3}`);
+  await expect.poll(() => said.filter((t) => t.includes('closing tail')).length, { timeout: 15_000, message: 'the tail follows the run' }).toBe(1);
+  await expect(speaking(page)).toHaveCount(0, { timeout: 12_000 });
+  clearInterval(watch);
+  expect(paused, 'never paused').toBe(0);
+  for (const w of ['first sentence', 'second sentence', 'closing tail']) expect(said.filter((t) => t.includes(w)), `"${w}" once`).toHaveLength(1);
+  await expect(strip(page), 'his words are still there, unsent').toHaveAttribute('data-turn', 'open');
+  expect(await capturing(page), 'and the mic is still off').toBe(0);
+});
+
+test('MU-10: "new" — muting while a reply is lowered under his voice brings it back to full volume', async ({ page }) => {
+  await onNew(page);
+  await rig(page, 40);
+  await enter(page);
+  brain.reply('MU-10 a long reply to talk over.');
+  await expect(speaking(page)).toBeVisible({ timeout: 25_000 });
+  expect(await agent.call('duck', { on: true, seq: 1 })).toBe('ok');
+  await expect.poll(() => volume(page), { timeout: 1_000, message: 'lowered under his voice' }).toBeCloseTo(0.3, 1);
+  await mute(page);
+  expect(await volume(page), 'muted: full volume').toBe(1);
+  await agent.call('duck', { on: true, seq: 2 }); // a push that crossed the tap
+  await page.waitForTimeout(500);
+  expect(await volume(page), 'nothing lowers it while muted').toBe(1);
+  await expect(speaking(page)).toBeVisible();
+  await touchTap(page, key(page));
+  await expect.poll(inRoom, { timeout: 5_000 }).toBe(true);
+  await agent.call('duck', { on: true, seq: 3 });
+  await expect.poll(() => volume(page), { timeout: 1_000, message: 'unmuted: his voice lowers it again' }).toBeCloseTo(0.3, 1);
 });
 
 test('MU-shots: the three frames of the drawing at 360 px (HM_SHOTS=<dir>)', async ({ page }) => {

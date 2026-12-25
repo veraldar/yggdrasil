@@ -9,9 +9,12 @@ ends only when silence reaches it — which a dead mic never sends.
   MA3  a cut of the line while muted makes no fragment and says nothing; the kept words stay
   MA4  a mute with nothing open changes nothing; unmuted, a turn works as ever; an app without the key is as before
   MA5  words + "over" said just before the tap are his own send: they go
-  MA6  a segment that never ends (another livekit) does not hold the turn for ever"""
+  MA6  a segment that never ends (another livekit) does not hold the turn for ever
+  MA7  the "new" conversation: a reply lowered under his voice is let go at the mute, none is lowered while muted, and
+       words kept over a reply that goes on are no "talk-over→pause" in the A/B numbers"""
 import asyncio
 import json
+import logging
 import os
 import sys
 import types
@@ -142,8 +145,55 @@ async def ma6():
     check("MA6 a segment nothing can end does not hold his turn", await is_open(rpc) is False and s.commits == [], (states(), s.commits))
 
 
+async def ma7():
+    if getattr(agent, "conv_ab", None) is None:
+        return  # an agent from before the switch
+    lines: list[str] = []
+    h = logging.Handler()
+    h.emit = lambda r: lines.append(r.getMessage())
+    level = agent.logger.level
+    agent.logger.addHandler(h)
+    agent.logger.setLevel(logging.INFO)
+
+    def ducks():
+        return [p["on"] for _, m, p in RPCS if m == "duck"]
+
+    async def deck(rpc, on):
+        await call(rpc, "deck_state", json.dumps({"speaking": on, "text": "The build is green and the report is attached."}))
+
+    async def over_a_reply(muted):
+        s, rpc = await start()
+        await call(rpc, "conv_mode", json.dumps({"mode": "new"}))
+        await deck(rpc, True)
+        lines.clear()
+        talk(s)
+        await settle()
+        check(f"MA7a his voice over the reply lowers it (muted later: {muted})", ducks() == [True], ducks())
+        if muted:
+            await mode(rpc, muted=True)
+            await settle()
+            check("MA7b the mute lets it go at once, before any word is known", ducks() == [True, False], ducks())
+        await emit(s, "Tell the lead that I want")
+        check(f"MA7c the words are kept (muted: {muted})", await is_open(rpc) is True and s.commits == [], s.commits)
+        if muted:
+            st(s, "speaking")  # a last packet's sound
+            await settle()
+            check("MA7d muted: nothing lowers a reply", ducks() == [True, False], ducks())
+        await deck(rpc, False)
+        return [x for x in lines if "talk-over→pause" in x]
+
+    try:
+        told = await over_a_reply(False)
+        check("MA7e not muted: the pause under his words is timed", len(told) == 1, told)
+        told = await over_a_reply(True)
+        check("MA7f muted: the reply's own end is not timed as a pause", told == [], told)
+    finally:
+        agent.logger.removeHandler(h)
+        agent.logger.setLevel(level)
+
+
 async def main():
-    for part in (ma1, ma2, ma3, ma4, ma5, ma6):
+    for part in (ma1, ma2, ma3, ma4, ma5, ma6, ma7):
         try:
             await part()
         except Exception as e:  # noqa: BLE001

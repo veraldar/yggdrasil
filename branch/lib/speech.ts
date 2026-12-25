@@ -33,7 +33,23 @@ export type SpeechState = {
   held?: boolean;
   /** held, and the first audio is in: the reply could play this instant */
   ready?: boolean;
+  /** the first audio is in and the reply waits for him to stop talking (the quiet gate) */
+  waiting?: boolean;
 };
+
+/** when this speech's first audio really began (0 = not yet: loading, held, or nothing on the deck). His words
+ *  count as said OVER a reply only when he made a sound after this */
+let soundedAt = 0;
+const soundedSubs = new Set<(at: number) => void>();
+export function speechSoundedAt(): number {
+  return soundedAt;
+}
+export function onSpeechSounded(f: (at: number) => void): () => void {
+  soundedSubs.add(f);
+  return () => {
+    soundedSubs.delete(f);
+  };
+}
 
 /** ECHO LEDGER (pwa-flow-fix, 11-03): the phone's own voice, on record.
  *  While the deck speaks (hands-free) the mic is hot for keywords, so the
@@ -164,6 +180,7 @@ let state: SpeechState = {
 const subs = new Set<() => void>();
 import { wornVoiceBody } from '@/lib/skin/worn';
 import { ttsStream } from '@/lib/voice-tts';
+import { QUIET_CAP_MS } from '@/lib/quiet-gate';
 import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
 import { buildSpeechRequest, SPEECH_MAX_CHARS } from '@/lib/speech-request';
@@ -268,11 +285,41 @@ export function setPlayGate(f: (() => boolean) | null): void {
   playGate = f;
 }
 /** S2 (lib/quiet-gate.ts): ms a reply that wants to start now must still wait for the owner's last sound to be
- *  0.4 s old. null = no gate. Asked once per reply start (startSpeech / releaseSpeech). */
-let quietGate: (() => number) | null = null;
+ *  0.4 s old. null = no gate. Asked at a reply's start (startSpeech / releaseSpeech), and `again` when that wait is
+ *  over: he may still be speaking. */
+let quietGate: ((again: boolean) => number) | null = null;
 let quietPending = false;
-export function setQuietGate(f: (() => number) | null): void {
+let quietTimer: ReturnType<typeof setTimeout> | null = null; // the reply is waiting for him: nothing else starts it
+let auto = false; // the page chose to start this speech (startSpeech({gated})): the play gate still counts after a wait
+export function setQuietGate(f: ((again: boolean) => number) | null): void {
   quietGate = f;
+}
+/** T4 (new conversation, lib/conv.ts): the reply plays at 30 % while the owner's voice is over it; the agent says when
+ *  (RPC `duck`). Any stop, pause-resume or new reply is full volume again. */
+export const DUCK_VOLUME = 0.3;
+let ducked = false;
+function applyVolume(): void {
+  if (els) for (const el of els) el.volume = ducked ? DUCK_VOLUME : 1;
+}
+export function duckSpeech(on: boolean): void {
+  if (on && state.phase !== 'playing') return; // nothing is audible: nothing to lower
+  if (ducked === on) return;
+  ducked = on;
+  applyVolume();
+}
+export function isDucked(): boolean {
+  return ducked;
+}
+/** O4 (slice 2, on hold — lib/slice2.ts): what the reply being said had not said yet — from the start of the sentence it was
+ *  cut in (the words of the unit being spoken: an early-start reply's earlier units were said whole). */
+export function unsaidRest(): string {
+  const text = spokenText;
+  if (!text) return '';
+  const at = Math.min(spokenPlayedChars, text.length);
+  let start = 0;
+  const end = /[.!?…]["')\]]*\s+/g;
+  for (let m = end.exec(text.slice(0, at)); m; m = end.exec(text.slice(0, at))) start = m.index + m[0].length;
+  return text.slice(start).trim();
 }
 let heldAt: { idx: number; offsetSec: number } | null = null; // where the held reply starts
 let pendingFloat: Float32Array | null = null; // received PCM not yet wrapped
@@ -421,6 +468,7 @@ function ensureEls(): [HTMLAudioElement, HTMLAudioElement] {
       (a as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
       a.addEventListener('ended', () => onPieceEnded(a));
       a.addEventListener('pause', () => onForeignPause(a));
+      a.volume = ducked ? DUCK_VOLUME : 1;
       return a;
     };
     els = [make(), make()];
@@ -500,6 +548,50 @@ function tick(): void {
   }
 }
 
+/** S2: the reply's audio is in and he made a sound just now. It waits `first` ms, then as long as his VOICE goes on
+ *  (the replay's s04: he was saying his next message while this one loaded), QUIET_CAP_MS at most. A turn of his that
+ *  opened meanwhile holds it, like a reply whose first audio comes in an open turn. */
+function waitForHim(idx: number, offsetSec: number, first: number): void {
+  const myGen = gen;
+  const t0 = Date.now();
+  let extended = false;
+  diagEvent('voice', `quiet gate: the reply starts ${first} ms from now (0.4 s after your last sound)`);
+  endWait(); // (and the stall watch: audio that is in and waiting for him is not a stall)
+  if (stallTimer) {
+    clearTimeout(stallTimer);
+    stallTimer = null;
+  }
+  const again = () => {
+    if (gen !== myGen) return;
+    const more = quietGate?.(true) ?? 0;
+    const left = t0 + QUIET_CAP_MS - Date.now();
+    if (more > 0 && left > 0) {
+      extended = true;
+      quietTimer = setTimeout(again, Math.min(more, left));
+      return;
+    }
+    if (extended) diagEvent('voice', `quiet gate: the reply waited ${Date.now() - t0} ms in all — ${more > 0 ? 'still a voice, it starts anyway' : 'you went on speaking'}`);
+    endWait();
+    armStall(myGen);
+    if (auto && playGate?.()) {
+      held = true;
+      heldAt = { idx, offsetSec };
+      set({ held: true, ready: true });
+      return;
+    }
+    playPiece(idx, offsetSec);
+  };
+  quietTimer = setTimeout(again, first);
+  set({ waiting: true });
+}
+
+/** the wait is over, or nothing it was for is left */
+function endWait(): void {
+  if (quietTimer) clearTimeout(quietTimer);
+  quietTimer = null;
+  if (state.waiting) set({ waiting: false });
+}
+
 function playPiece(idx: number, offsetSec = 0): void {
   if (!held && gated && curIdx < 0) {
     gated = false; // asked once
@@ -516,16 +608,14 @@ function playPiece(idx: number, offsetSec = 0): void {
     }
     return;
   }
+  // (a later piece, or the stream's end, asks to start a reply that is still waiting for him: not yet)
+  if (quietTimer && curIdx < 0) return;
   if (quietPending && quietGate && curIdx < 0) {
-    // S2: asked once per start — a reply never steps on the tail of the owner's last word
+    // S2: a reply never steps on the owner's words
     quietPending = false;
-    const wait = quietGate();
+    const wait = quietGate(false);
     if (wait > 0) {
-      const waitGen = gen;
-      diagEvent('voice', `quiet gate: the reply starts ${wait} ms from now (0.4 s after your last sound)`);
-      setTimeout(() => {
-        if (gen === waitGen && !held && curIdx < 0 && state.phase !== 'idle') playPiece(idx, offsetSec);
-      }, wait);
+      waitForHim(idx, offsetSec, wait);
       return;
     }
   }
@@ -559,6 +649,10 @@ function playPiece(idx: number, offsetSec = 0): void {
   void e0.play().then(() => {
     if (gen !== myGen) return; // this speech was stopped meanwhile
     startSkin();
+    if (!soundedAt) {
+      soundedAt = Date.now();
+      soundedSubs.forEach((f) => f(soundedAt));
+    }
     if (state.phase === 'loading') {
       setPhase('playing');
       if (startedAt) {
@@ -875,8 +969,11 @@ export function startSpeech(
   held = !!opts.hold;
   gated = !!opts.gated && !held;
   quietPending = gated; // only a reply the page chose to start (not the owner's own tap on ▶ / listen)
+  auto = !!opts.gated;
+  ducked = false;
   heldAt = null;
   ensureEls();
+  applyVolume();
   abort = new AbortController();
   startedAt = Date.now();
   streamDone = false;
@@ -911,6 +1008,8 @@ export function pauseSpeech(): void {
 export function resumeSpeech(): void {
   if (state.phase !== 'paused') return;
   userPaused = false;
+  ducked = false;
+  applyVolume();
   if (els && curIdx >= 0 && els[activeEl].ended) {
     // paused from a boundary stall: play() would replay the piece that already
     // finished. If the tail landed while paused (pieces beyond curIdx), play
@@ -942,6 +1041,10 @@ export function resumeSpeech(): void {
  *  instant. Beyond: pauses on "synthesizing" until the stream arrives. */
 export function seekSpeech(fraction: number): void {
   if (state.phase === 'idle') return;
+  if (quietTimer) {
+    endWait(); // the owner's own tap: no more waiting for him
+    armStall(gen);
+  }
   const frac = Math.min(0.999, Math.max(0, fraction));
   const totalSamples = Math.max(Math.round(state.totalEstSec * SAMPLE_RATE), totalReceived + 1);
   const target = Math.round(frac * totalSamples);
@@ -1007,6 +1110,7 @@ export function stopSpeech(): void {
   abort?.abort();
   abort = null;
   clearSpokenLedger(); // echo evidence dies with the audio
+  soundedAt = 0;
   if (stallTimer) {
     clearTimeout(stallTimer);
     stallTimer = null;
@@ -1031,6 +1135,9 @@ export function stopSpeech(): void {
   held = false;
   gated = false;
   quietPending = false;
+  auto = false;
+  endWait();
+  ducked = false;
   heldAt = null;
   startedAt = 0;
   if (tickTimer) {

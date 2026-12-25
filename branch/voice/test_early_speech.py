@@ -320,3 +320,14 @@ def test_T4_a_turn_cut_before_its_end_marks_the_next_one_unsure_until_a_turn_com
     cut, after = _run(go())
     assert cut is True
     assert after is False
+
+
+def test_S4b_the_chip_is_the_yes(monkeypatch):
+    """the phone chose "new": early start is on by default; the env var is then only a kill switch"""
+    monkeypatch.delenv("EARLY_SPEECH", raising=False)
+    assert early_speech.enabled(chosen=True) and not early_speech.enabled()
+    for off in ("0", "off", "False", "no"):
+        monkeypatch.setenv("EARLY_SPEECH", off)
+        assert not early_speech.enabled(chosen=True)
+    monkeypatch.setenv("EARLY_SPEECH", "1")
+    assert early_speech.enabled(chosen=True) and early_speech.enabled()

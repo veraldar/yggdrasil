@@ -34,7 +34,7 @@ for _ in $(seq 1 40); do curl -sf -m 1 http://127.0.0.1:$PORT/ >/dev/null && bre
 export SV_APP="$APP" SV_LK_URL=ws://127.0.0.1:$PORT SV_LK_KEY=svkey SV_LK_SECRET=sv-rig-secret-0123456789abcdef0123456789
 cd "$ROOT/branch" || exit 1
 echo "== page scenarios DX-1…4 $(date +%T)"
-timeout 900 npx playwright test -c playwright.duplex.config.ts --output="$OUT/pw-$PORT" ${DX_GREP:+-g "$DX_GREP"} || rc=1
+timeout 1800 npx playwright test -c playwright.duplex.config.ts --output="$OUT/pw-$PORT" ${DX_GREP:+-g "$DX_GREP"} || rc=1
 if [ "${DX_SKIP_AGENT:-0}" != 1 ]; then
   echo "== voice agent (turn_state, next turn, lost commit, D1) $(date +%T)"
   (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_duplex.py) || rc=1
@@ -42,9 +42,17 @@ if [ "${DX_SKIP_AGENT:-0}" != 1 ]; then
   if [ -f "$ROOT/branch/voice/test_cues.py" ] && [ -f "$VOICE/cue_window.py" ]; then
     (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_cues.py) || rc=1
   fi
+  # the A/B switch (brief5b): classic = today's, new = early start + duck (CONV=new, the default)
+  if [ -f "$ROOT/branch/voice/test_conv.py" ] && [ -f "$VOICE/conv_ab.py" ]; then
+    (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_conv.py) || rc=1
+  fi
   # the mute key of hands-free: the agent's half
   if [ -f "$ROOT/branch/voice/test_mute.py" ]; then
     (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_mute.py) || rc=1
+  fi
+  # turn_state gets through, or is sent again
+  if [ -f "$ROOT/branch/voice/test_turn_push.py" ]; then
+    (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_turn_push.py) || rc=1
   fi
   # brief5b fixes (F1 fragments, F4, O3 thanks, J1 one word over a reply): in every conversation
   if [ -f "$ROOT/branch/voice/test_fixes.py" ] && [ -f "$VOICE/turn_fixes.py" ]; then

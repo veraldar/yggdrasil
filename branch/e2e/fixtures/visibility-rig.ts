@@ -137,9 +137,9 @@ export async function standInBrain(count = 90) {
     url: `http://127.0.0.1:${port}`,
     state,
     /** the brain starts a turn nobody on this page sent (an inbox report woke it) */
-    startTurn(text: string) {
+    startTurn(text: string, parentID?: string) {
       state.busy = true;
-      return push(message(state.msgs.length, 'assistant', text, stamp(), false));
+      return push(message(state.msgs.length, 'assistant', text, stamp(), false, parentID ? { parentID } : {}));
     },
     /** the run ends; `finalText` (early-start speech): the reply as the brain stores it when it is whole */
     endTurn(id: string, finalText?: string) {
@@ -149,6 +149,15 @@ export async function standInBrain(count = 90) {
       state.busy = false;
       emit({ type: 'message.updated', properties: { sessionID: SID, info: m?.info } });
       emit({ type: 'session.idle', properties: { sessionID: SID } });
+    },
+    /** the brain reports itself idle while a reply's completion is not in the transcript yet */
+    idle() {
+      state.busy = false;
+      emit({ type: 'session.idle', properties: { sessionID: SID } });
+    },
+    /** the owner's turn reaches the brain (typed or said: its own message with a send key) — the run starts right after */
+    ask(text: string) {
+      return push(message(state.msgs.length, 'user', text, stamp(), true, typed()));
     },
     /** one finished exchange: a turn (the owner's — typed on the phone, with its send key — or,
      *  with `meta`, the brain's own wake) and its one reply */
@@ -198,6 +207,10 @@ export async function serveApp(brainUrl: string, extra: Record<string, string> =
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // the pipes are never read: a 64 KB pipe full of the app's request log stalls the server — a long spec file
+  // (15 scenarios of polling) hung its LAST scenario with every call to the brain timing out
+  child.stdout?.resume();
+  child.stderr?.resume();
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 120; i++) {
     const ok = await fetch(`${base}/api/build`).then((r) => r.ok).catch(() => false);
@@ -321,6 +334,19 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
         wp.__cuePlayed.push(JSON.parse(data.payload));
         return 'ok';
       });
+      // the A/B switch (brief5b): the phone's chip tells the agent its rules (conv_mode). An agent from before the
+      // switch has no such method (convSupport(false) takes it away: UNSUPPORTED_METHOD).
+      const wk = window as unknown as { __convs: string[]; __setConv: (on: boolean) => void };
+      wk.__convs = [];
+      wk.__setConv = (on: boolean) => {
+        r.localParticipant.unregisterRpcMethod('conv_mode');
+        if (!on) return;
+        r.localParticipant.registerRpcMethod('conv_mode', async (data) => {
+          wk.__convs.push(JSON.parse(data.payload).mode);
+          return 'ok';
+        });
+      };
+      wk.__setConv(true);
       // the tap on the bars asks the agent to commit the turn
       r.localParticipant.registerRpcMethod('commit_turn', async () => {
         ww.__commits++;
@@ -338,19 +364,43 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     turnAsks: () => page.evaluate(() => (window as unknown as { __turnAsks: number }).__turnAsks),
     /** duplex 12-17: the agent pushes the owner's turn (open / closed) to the phone — turn_state —
      *  and answers the turn_open query the same (the fallback) */
-    pushTurn: async (open: boolean) => {
-      await page.evaluate(
-        async ({ open, to }) => {
-          const w = window as unknown as { __room: import('livekit-client').Room; __turnOpen: boolean; __seq?: number };
+    pushTurn: async (open: boolean, then?: 'answer' | 'resume') => {
+      const lost = await page.evaluate(
+        async ({ open, to, then }) => {
+          const w = window as unknown as { __room: import('livekit-client').Room; __turnOpen: boolean; __seq?: number; __loseTurns?: number; __noResend?: boolean };
           w.__turnOpen = open;
-          w.__seq = (w.__seq || 0) + 1;
-          await w.__room.localParticipant
-            .performRpc({ destinationIdentity: to, method: 'turn_state', payload: JSON.stringify({ open, seq: w.__seq }) })
-            .catch(() => 'no-method'); // an older page has none
+          const seq = (w.__seq = (w.__seq || 0) + 1);
+          const out: string[] = [];
+          // as the real agent (voice/agent.py _tell_turn): 1.5 s for an answer, sent again only while it is the newest
+          for (let n = 1; n <= 4; n++) {
+            try {
+              if ((w.__loseTurns || 0) > 0) {
+                w.__loseTurns!--;
+                await new Promise((r) => setTimeout(r, 1_500));
+                throw new Error('lost on purpose (loseTurns)');
+              }
+              await w.__room.localParticipant.performRpc({
+                destinationIdentity: to, method: 'turn_state', responseTimeout: 1_500, payload: JSON.stringify({ open, seq, ...(then ? { then } : {}) }),
+              });
+              return out;
+            } catch (e) {
+              out.push(`turn_state #${seq} ${open ? 'open' : 'closed'}: try ${n} got no answer (${(e as Error).message})`);
+            }
+            if (w.__noResend) return out;
+            await new Promise((r) => setTimeout(r, 300 * n));
+            if (w.__seq !== seq) return out;
+          }
+          return out;
         },
-        { open, to: `user_${room}` }
+        { open, to: `user_${room}`, then }
       );
+      // never swallowed: a lost push looks exactly like a page that plays into his turn
+      for (const l of lost) console.log(`  [rig] LOST ${new Date().toISOString().slice(11, 23)} ${l}`);
+      return lost.length;
     },
+    /** the next `n` turn pushes never reach the phone; `resend: false` = an agent from before 12-25, which sent each once */
+    loseTurns: (n: number, resend = true) =>
+      page.evaluate(([n, resend]) => Object.assign(window, { __loseTurns: n, __noResend: !resend }), [n, resend] as const),
     /** the agent's free_state RPC after a keyword commit ("… over"): today it shuts the phone's mic */
     freeState: (state: string) =>
       page.evaluate(
@@ -372,6 +422,10 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
       ),
     /** every cue_played the phone told this agent, in order */
     cuePlayed: () => page.evaluate(() => (window as unknown as { __cuePlayed: { kind: string; ago_ms: number }[] }).__cuePlayed),
+    /** the agent from before the switch (false: UNSUPPORTED_METHOD for conv_mode) or the current one */
+    convSupport: (on: boolean) => page.evaluate((o) => (window as unknown as { __setConv: (on: boolean) => void }).__setConv(o), on),
+    /** every conv_mode the phone told this agent, in order */
+    convModes: () => page.evaluate(() => (window as unknown as { __convs: string[] }).__convs),
     /** every line_back the phone told this agent, in order */
     lineBacks: () => page.evaluate(() => (window as unknown as { __lineBacks: { cut_ms: number; why: string }[] }).__lineBacks),
     /** any RPC the agent can make to the phone (voice_command with fields …): the phone's answer */

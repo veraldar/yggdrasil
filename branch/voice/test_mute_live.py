@@ -230,3 +230,28 @@ def test_a_muted_mic_keeps_its_agent_and_is_heard_again(stack):
             assert await until(p.turn_open, 3)
 
     asyncio.run(go())
+
+
+def test_a_turn_push_the_phone_never_answers_is_sent_again(stack):
+    """the real livekit call: its limits are in seconds, and a lost push is noticed while a reply is still being made"""
+
+    async def go():
+        World.stt.clear(), World.sent.clear()
+        async with Phone(*stack[:2]) as p:
+            got = []
+
+            async def turn_state(d):
+                got.append((time.monotonic(), d.payload))
+                if len(got) == 1:
+                    await asyncio.sleep(30)  # it never answers this one
+                return "ok"
+
+            p.room.local_participant.register_rpc_method("turn_state", turn_state)
+            await p.talk(2.5, tail=1.5)
+            assert await until(lambda: len(got) >= 2, 4), f"never sent again: {got}\n" + tail(stack[2])
+            assert got[1][1] == got[0][1] and json.loads(got[0][1])["open"] is True, got
+            assert got[1][0] - got[0][0] < 2.5, got
+            await asyncio.sleep(2)
+            assert len([g for g in got if g[1] == got[0][1]]) == 2, f"answered, and still sent: {got}"
+
+    asyncio.run(go())
