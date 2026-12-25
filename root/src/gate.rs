@@ -115,6 +115,21 @@ impl RunGate {
         }
     }
 
+    /// R1225-24: resolves once a non-auto turn (an owner message, or a session's send to this door) waits behind
+    /// the running one, of class `running` — its own ticket is still counted while its roll-up runs after the reply.
+    pub async fn owner_waiting(&self, running: Class) {
+        let base = usize::from(running != Class::Auto);
+        loop {
+            let arrived = self.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if self.non_auto() > base {
+                return;
+            }
+            arrived.await;
+        }
+    }
+
     /// Owner and session turns queued or running.
     fn non_auto(&self) -> usize {
         let s = self.state.lock().unwrap();

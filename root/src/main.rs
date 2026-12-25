@@ -4273,8 +4273,17 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
                 let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
                 permit.finish(&result);
                 let _ = done_tx.send(result.clone());
-                // roll-up runs AFTER the reply, still inside the run slot (item 2)
-                rollup_after_reply(&st, &id, &tx).await;
+                // roll-up runs AFTER the reply, still inside the run slot (item 2). R1225-24 (12-24 13:14:17-13:19:50):
+                // a 5.5 min roll-up on MAIN's own model held the slot while the owner's question waited 10.5 min —
+                // it stops the moment a message (his, or a session's send) waits; a later turn rolls up
+                let rolled = tokio::select! {
+                    _ = rollup_after_reply(&st, &id, &tx) => true,
+                    _ = gate.owner_waiting(class) => false,
+                };
+                if !rolled {
+                    eprintln!("roll-up {id}: stopped, a message is waiting for the run slot (a later turn rolls up)");
+                    digest_rollup_uncool(&id);
+                }
                 result
             }
             gate::Admit::Coalesced(rx) => {
@@ -7391,14 +7400,22 @@ const ROLLUP_DROPPED_LINES: u64 = 24;
 const DIGEST_ROLLUP_COOLDOWN_MS: u64 = 30 * 60_000;
 
 fn digest_rollup_cooled(id: &str) -> bool {
-    static LAST: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
-    let mut last = LAST.get_or_init(Default::default).lock().unwrap();
+    let mut last = DIGEST_ROLLUP_LAST.get_or_init(Default::default).lock().unwrap();
     let now = now_ms();
     if last.get(id).is_some_and(|&t| now.saturating_sub(t) < DIGEST_ROLLUP_COOLDOWN_MS) {
         return false;
     }
     last.insert(id.to_string(), now);
     true
+}
+
+static DIGEST_ROLLUP_LAST: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
+
+/// R1225-24: a digest roll-up stopped for a waiting message did not happen: the next turn may roll up.
+fn digest_rollup_uncool(id: &str) {
+    if let Some(m) = DIGEST_ROLLUP_LAST.get() {
+        m.lock().unwrap().remove(id);
+    }
 }
 
 /// Has `messages` dropped `threshold` or more digest lines since its last compaction? (0 = never.)
@@ -7519,7 +7536,8 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
 }
 
 /// Roll-up moved out of the turn (item 2): the reply is already delivered, so the
-/// synchronous summarize call never sits in the owner's latency.
+/// synchronous summarize call never sits in the latency of the turn it follows. It still holds the run slot:
+/// the caller stops it when a message waits (R1225-24).
 async fn rollup_after_reply(st: &AppState, id: &str, tx: &mpsc::Sender<Event>) {
     // R1224-14 (evaluation 12-24, #8590): the 09:02 deploy's drain let the outgoing binary write MAIN's
     // roll-up with its old owner-list note, and the new binary carried that summary on. A brain on its

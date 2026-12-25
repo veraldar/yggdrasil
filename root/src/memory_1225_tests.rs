@@ -240,3 +240,74 @@ async fn a_session_send_to_main_queues_behind_the_owner_end_to_end() {
     assert_eq!(ends.iter().map(|e| e.1).collect::<Vec<_>>(), vec!["first", "owner", "lead"], "{ends:?}");
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+// ── R1225-24: the roll-up and the run slot ──────────────────────────────────────────────────────────
+
+/// A MAIN with 36 digested exchanges: over the dropped-lines threshold, so the reply's roll-up runs.
+fn main_with_digests(st: &AppState) -> String {
+    let id = crate::new_session(st, "[MAIN]", None, Some("coordinator"), None, None)["id"].as_str().unwrap().to_string();
+    with_session(st, &id, |s| {
+        for n in 0..36u64 {
+            let mut m = make_message(&id, "user", vec![text_part(&format!("question {n}"))]);
+            m["info"]["time"]["created"] = json!(1_700_000_000_000u64 + n * 60_000);
+            m["info"]["meta"]["digest"] = json!(format!("[earlier turn] item {n} => answer {n}"));
+            s.messages.push(m);
+        }
+    });
+    id
+}
+
+/// 12-24 13:14:17–13:19:50: MAIN's reply was out, then `rollup_after_reply` summarized on qwen4 for 5 m 34 s
+/// inside the run slot; the owner's question #8757 (13:14:44) waited 632,867 ms. Here the summary call takes
+/// 3 s: the owner's next message must not wait for it (base: queue ≈ 3 s).
+#[tokio::test]
+async fn a_roll_up_never_holds_the_owner_s_next_message() {
+    let (url, mock) = crate::switch::tests::mock_upstream("all quiet").await;
+    let st = crate::switch::tests::brain("r1225-rollup-slot", "omarchy", &url);
+    let id = main_with_digests(&st);
+    let Ok((_, _, first)) = submit(&st, &id, owner_turn("what is up now?")) else { panic!("submit refused") };
+    tokio::time::timeout(Duration::from_secs(10), first).await.expect("first turn").unwrap().expect("first reply");
+    // the reply is out; the roll-up's summary call now hangs 3 s
+    *mock.delay_ms.lock().unwrap() = 3_000;
+    let rolling = || mock.seen.lock().unwrap().iter().any(|b| b["messages"][0]["content"].as_str().is_some_and(|c| c.starts_with("[yggdrasil roll-up]")));
+    for _ in 0..150 {
+        if rolling() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(rolling(), "the roll-up's summary call started");
+    let Ok((_, _, second)) = submit(&st, &id, owner_turn("conditions for a lead not in list ? what do you think?")) else { panic!("submit refused") };
+    let reply = tokio::time::timeout(Duration::from_secs(15), second).await.expect("second turn").unwrap().expect("second reply");
+    let queue = reply["info"]["time"]["latency"]["queue_ms"].as_u64().expect("queue_ms");
+    assert!(queue < 1_000, "the owner's message waited {queue} ms behind a roll-up");
+    // the stopped roll-up stored nothing; the next turn may roll up (its cooldown was not spent)
+    assert!(!st.sessions.lock().unwrap()[&id].messages.iter().any(is_compaction), "a stopped roll-up leaves no half summary");
+    // the stopped digest roll-up did not spend its 30 min cooldown: the second reply rolls up again
+    let rollups = || mock.seen.lock().unwrap().iter().filter(|b| b["messages"][0]["content"].as_str().is_some_and(|c| c.starts_with("[yggdrasil roll-up]"))).count();
+    for _ in 0..150 {
+        if rollups() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(rollups(), 2, "the next turn rolled up");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+#[tokio::test]
+async fn owner_waiting_wakes_for_a_waiting_message_never_for_a_report() {
+    let g: std::sync::Arc<gate::RunGate> = std::sync::Arc::default();
+    let running = g.ticket(false);
+    let w = tokio::spawn({
+        let g = g.clone();
+        async move { g.owner_waiting(gate::Class::Owner).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let report = g.ticket(true);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!w.is_finished(), "a queued report does not stop the roll-up");
+    let owner = g.ticket(false);
+    tokio::time::timeout(Duration::from_secs(1), w).await.expect("woke").unwrap();
+    drop((running, report, owner));
+}
