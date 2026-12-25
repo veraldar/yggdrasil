@@ -19,12 +19,13 @@ on scratch ports, sandboxed, and walks the critical paths:
   report-woken MAIN turn reads busy (X-Run-Busy) though the app never sent it; a "→ …" answer to
   the owner's own turn is in the app's transcript (never hidden as narration)
 
-    tree-e2e.py [--bin PATH] [--port-base N] [--only reach|visibility] [--long] [--app DIR]
+    tree-e2e.py [--bin PATH] [--port-base N] [--only reach|visibility|questions] [--long] [--app DIR]
                                                                          exit 0 = all green
 
 --port-base N: home N, lab N+1, mock N+2, librarian N+3, fake helper N+4, units tree-e2e-N-* (two
 runs side by side never share a port or a unit; default: the fixed ports below, units tree-e2e-*).
 --only reach: boot, MAIN, then only the package-2 section (about 2 minutes when green).
+--only questions: boot, MAIN, then only `questions()` (a session's question reaches the owner alone; about 1 minute).
 --long: package 2 also holds a plain POST to the proxy for a turn of 130 s (past the peer link's
 120 s) and checks it still returns, once.
 --app DIR: the built app (a release-layout dir with server.mjs, or branch/ after `next build`) on
@@ -33,7 +34,7 @@ visibility: boot, MAIN, then only those).
 """
 import argparse
 from door import door_headers
-import hashlib, random, signal, string, uuid
+import base64, hashlib, random, signal, string, uuid
 import time, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -52,7 +53,7 @@ MOCK_PORT, HOME_PORT, LAB_PORT, LIB_PORT, HELPER_PORT = 18197, 4187, 4188, 18310
 APP_PORT = 18336
 
 # A fake live helper (cc-live): the owner's terminal sessions as the coordinator sees them
-HELPER = {"rows": [], "typed": [], "history": {}}
+HELPER = {"rows": [], "typed": [], "history": {}, "down": False, "error": ""}
 
 
 class FakeHelper(BaseHTTPRequestHandler):
@@ -71,8 +72,10 @@ class FakeHelper(BaseHTTPRequestHandler):
         if self.headers.get("x-cc-live-token") != "helper-token":
             return self._send(401, {"error": "token"})
         parts = self.path.split("?")[0].strip("/").split("/")
+        if parts == ["harness"] and HELPER["down"]:
+            return self._send(500, {"error": "helper is down"})
         if parts == ["harness"]:
-            return self._send(200, {"sessions": HELPER["rows"], "error": ""})
+            return self._send(200, {"sessions": HELPER["rows"], "error": HELPER["error"]})
         if len(parts) == 4 and parts[0] == "h" and parts[3] == "history":
             return self._send(200, {"items": HELPER["history"].get(parts[2], []), "cursor": None})
         self._send(404, {"error": "no such route"})
@@ -441,6 +444,70 @@ def app_messages(port):
         return {k.lower(): v for k, v in resp.headers.items()}, json.loads(resp.read())
 
 
+def questions(main_id, say):
+    """12-25: a session's question reaches the owner ALONE. Two leads stopped on a question each; MAIN buried both
+    under release notes, asked them again in reply after reply, and added "yes both, or which one". The mock's MAIN
+    answers every wake exactly like that here (mock_upstream.py digest_plan), whatever it is told, so what the owner
+    reads right is right because of the brain, not because the model behaved."""
+    print("\n--- a session's question reaches the owner alone", flush=True)
+    b64 = lambda t: "sleep 2 then Reply b64: " + base64.b64encode(t.encode()).decode()
+    # what the owner's chat shows, oldest first (no internal turns, no "(quiet)")
+    chat = lambda: [text_of(m) for m in req(HOME_PORT, "GET", f"/session/{main_id}/message") if m["info"]["role"] == "assistant" and (m["info"].get("time") or {}).get("completed")]
+    asks = lambda q, since: [t for t in chat()[since:] if q in t]
+    start = lambda *ss: say(tool([["session_start", {"title": t, "agent": "build", "brief": b}] for t, b in ss]))
+    busy = lambda s: req(HOME_PORT, "POST", f"/session/{main_id}/message?async=1", {"parts": [{"type": "text", "text": f"sleep {s} then Reply with exactly: MAIN-WAS-BUSY"}], "meta": {"key": uuid.uuid4().hex}}, 30)
+    card = lambda t: tree(HOME_PORT)[t].get("card") or {}
+
+    def settled():
+        """no turn, no report waiting, twice 1.5 s apart (a wake is put off while a turn runs, then built)"""
+        still = lambda: not any(e["delivered"] is not True and e.get("relevance") != "routine" for e in req(HOME_PORT, "GET", f"/session/{main_id}/inbox")) \
+            and main_id not in (req(HOME_PORT, "GET", "/session/status") or {})
+        return wait(lambda: still() and (time.sleep(1.5) or still()), 60)
+
+    def one():
+        q, sug = "Are the mods right as drawn, so the spec can be finished?", "I suggest yes."
+        n = len(chat())
+        start(("skins lead", b64(f"PROGRESS-NOTE-A: the voice plan is written.\n\nQUESTION: {q} {sug}")),
+              ("layer lead", b64(f"PROGRESS-NOTE-B: the mockup lists seven roots.\n\nQUESTION: {q} {sug}")),
+              ("wire fix", "sleep 2 then Reply with exactly: WIRE-FIX-DONE"))
+        busy(6)  # the three reports land while MAIN talks to the owner: one wake used to carry them all
+        up = wait(lambda: card("skins lead").get("status") == "blocked" and card("layer lead").get("status") == "blocked" and card("wire fix").get("status") == "done", 40)
+        check("two leads stop on the same question while a third session finishes", bool(up), {t: card(t).get("status") for t in ("skins lead", "layer lead", "wire fix")})
+        settled()
+        got = asks(q, n)
+        check("one question in two leads is put to the owner ONCE", len(got) == 1, [t[:120] for t in got])
+        t = got[0] if got else ""
+        check("…in ONE line that says it waits on them: the question and the lead's suggestion", t.startswith("Waiting on you") and "\n" not in t.strip() and t.strip().endswith(f"{q} {sug}"), t)
+        check("…it names both leads", "skins lead" in t and "layer lead" in t, t)
+        check("…and nothing else is in that message (no progress note, no other session)", bool(t) and not any(x in t for x in ("PROGRESS-NOTE", "WIRE-FIX", "wire fix", "[inbox]")), t)
+        rest = [x for x in chat()[n:] if "WIRE-FIX-DONE" in x and q not in x]
+        check("the finished work still reaches them, in a message of its own", len(rest) >= 1, [x[:120] for x in chat()[n:]])
+        check("…and no reply adds a choice nobody asked for (\"yes both\", \"which one\")", not any("yes both" in x or "which one" in x for x in chat()[n:]), [x[-160:] for x in chat()[n:]])
+        check("both cards say when it was put to the owner", bool(card("skins lead").get("asked_at")) and bool(card("layer lead").get("asked_at")), (card("skins lead"), card("layer lead")))
+        # the lead reports again, still waiting on the same answer
+        n, seen = len(chat()), len(req(HOME_PORT, "GET", f"/session/{main_id}/inbox"))
+        say(tool([["session_send", {"id": "skins lead", "message": b64(f"PROGRESS-NOTE-C: the header fits 320 px.\n\nQUESTION: {q} {sug}")}]]))
+        check("the lead reports again on the same question", bool(wait(lambda: len(req(HOME_PORT, "GET", f"/session/{main_id}/inbox")) > seen, 40)))
+        settled()
+        check("a question already put to the owner is not asked again", not asks(q, n), [t[:200] for t in asks(q, n)])
+    req(MOCK_PORT, "GET", "/digest?on=1")
+    part_of("questions: the same one in two leads", one)
+
+    def two():
+        qa, qb = "May the archive move to the big disk?", "Which codec should the film use, VP9 or H.264?"
+        long = "I suggest the big disk, " + "because the small one is nearly full and every nightly copy makes it worse, " * 5 + "so SUGGESTION-END."
+        n = len(chat())
+        start(("disk lead", b64(f"PROGRESS-NOTE-D: copied.\n\nQUESTION: {qa} {long}\n\nPROGRESS-NOTE-E: the log is attached.")), ("film lead", b64(f"PROGRESS-NOTE-F: rendered.\n\nQUESTION: {qb} I suggest VP9.")))
+        busy(6)
+        wait(lambda: card("disk lead").get("status") == "blocked" and card("film lead").get("status") == "blocked", 40)
+        settled()
+        a, b = asks(qa, n), asks(qb, n)
+        check("two different questions are two messages, one each", len(a) == 1 and len(b) == 1 and qb not in a[0] and qa not in b[0], [x[:160] for x in chat()[n:]])
+        check("…a long suggestion arrives whole, without the paragraph after it", len(a) == 1 and a[0].strip().endswith("SUGGESTION-END.") and "PROGRESS-NOTE" not in a[0], a[:1])
+    part_of("questions: two different ones", two)
+    req(MOCK_PORT, "GET", "/digest?on=0")
+
+
 def visibility(main_id, say, app_port):
     """SESSION-VISIBILITY (owner 11-30, hands-free with MAIN: "I don't see what you write, I don't see
     if you are working"). The app over the REAL brain — the brain-side contract the fixes stand on, and
@@ -497,7 +564,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
     ap.add_argument("--port-base", type=int, default=0, help="home N, lab N+1, mock N+2, librarian N+3, helper N+4")
-    ap.add_argument("--only", choices=["reach", "visibility"], help="reach: only package 2's checks · visibility: only the app checks (needs --app)")
+    ap.add_argument("--only", choices=["reach", "visibility", "questions"], help="reach: only package 2's checks · visibility: only the app checks (needs --app) · questions: only how a session's question reaches the owner")
     ap.add_argument("--app", help="the built app dir (server.mjs): visibility checks over the home brain")
     ap.add_argument("--long", action="store_true", help="package 2: also a plain POST held for a 130 s turn")
     a = ap.parse_args()
@@ -576,6 +643,10 @@ def main():
                 check("--only visibility needs --app DIR", False)
             else:
                 visibility(main_id, say, APP_PORT)
+            print(f"\n{'GREEN' if not FAILS else 'RED'}: {len(FAILS)} failure(s) {FAILS if FAILS else ''}")
+            sys.exit(1 if FAILS else 0)  # the finally below stops the units
+        if a.only == "questions":
+            questions(main_id, say)
             print(f"\n{'GREEN' if not FAILS else 'RED'}: {len(FAILS)} failure(s) {FAILS if FAILS else ''}")
             sys.exit(1 if FAILS else 0)  # the finally below stops the units
         if a.only == "reach":
@@ -752,7 +823,16 @@ def main():
         req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "claude"})
         info = req(HOME_PORT, "GET", f"/session/{sid}")
         check("switching the engine moves the session onto Claude Code, its role unchanged",
-              info["agent"] == "reader" and info["engine"] == "claude" and info["model"] == {"id": "claude-opus-5-5", "providerID": "claude"} and info["harness"]["kind"] == "claude", (info.get("agent"), info.get("engine"), info["model"], info.get("harness")))
+              info["agent"] == "reader" and info["engine"] == "claude" and info["model"] == {"id": "claude-opus-5-6", "providerID": "claude"} and info["harness"]["kind"] == "claude", (info.get("agent"), info.get("engine"), info["model"], info.get("harness")))
+        # the model tag (owner 12-25): the exact model of the latest turn, and the one before a switch
+        req(HOME_PORT, "POST", f"/api/session/{sid}/model", {"model": {"id": "claude-opus-5-5", "providerID": "claude"}})
+        req(HOME_PORT, "POST", f"/session/{sid}/message", {"parts": [{"type": "text", "text": "reply with exactly: TAG-ONE"}]})
+        one = req(HOME_PORT, "GET", f"/session/{sid}")["runs"]
+        req(HOME_PORT, "POST", f"/api/session/{sid}/model", {"model": {"id": "opus-think-high", "providerID": "claude"}})
+        req(HOME_PORT, "POST", f"/session/{sid}/message", {"parts": [{"type": "text", "text": "reply with exactly: TAG-TWO"}]})
+        two = next(r["runs"] for r in req(HOME_PORT, "GET", "/tree") if r["id"] == sid)
+        check("the model tag: the exact model that answered, then the switch 5.5 → 5.6",
+              one.get("exact") == "claude-opus-5-5" and "was" not in one and two.get("exact") == "claude-opus-5-6" and two.get("was") == "claude-opus-5-5" and two.get("since"), (one, two))
         old_word = req(HOME_PORT, "POST", "/session", {"title": "old word", "agent": "claude", "test": True})
         check("the old word claude: a build on Claude Code", old_word["agent"] == "build" and old_word["engine"] == "claude", (old_word.get("agent"), old_word.get("engine")))
         lead_agy = req(HOME_PORT, "POST", "/session", {"title": "lead on agy", "agent": "lead", "engine": "agy", "test": True})
@@ -880,10 +960,29 @@ def main():
         check("session_start from=term:… starts a copy under MAIN (fork; the original untouched)",
               out.startswith("STARTED") and copy and copy["parentID"] == main_id and cinfo.get("harness", {}).get("fork") is True
               and cinfo["harness"].get("origin") == cc_id, (out, copy, cinfo.get("harness")))
+        # once its turn here has ended it still holds the terminal's conversation (12-25: the fake CLI invented a new
+        # id on --resume, so the check below was red whenever that turn ended before the send)
+        wait(lambda: not next(x for x in req(HOME_PORT, "GET", "/tree") if x["id"] == att["id"])["busy"], 20)
+        held = req(HOME_PORT, "GET", f"/session/{att['id']}")["harness"]
+        check("…after its turn here the session is still on the terminal's conversation", held == {"kind": "claude", "id": cc_id, "attached": True}, held)
         HELPER["rows"][2]["live"] = "cmd"
         out = tool_out(say(tool([["session_send", {"id": att["id"], "message": "hi", "why": ask}]])))
         check("a session here whose conversation is open in a plain terminal: not sent, said plainly", "only they can type" in out, out)
         HELPER["rows"][2]["live"] = None
+        # whether it is open cannot be checked: never sent as if it were not (12-25)
+        for how, broken in (("the helper is down", {"down": True}), ("the helper cannot list Claude Code's sessions", {"error": "claude agents --json failed"})):
+            HELPER.update(broken)
+            out = tool_out(say(tool([["session_send", {"id": att["id"], "message": f"unchecked: {how}", "why": ask}]])))
+            HELPER.update(down=False, error="")
+            got = [m for m in req(HOME_PORT, "GET", f"/session/{att['id']}/message") if f"unchecked: {how}" in json.dumps(m["parts"])]
+            check(f"…{how}: not sent, said plainly", "NOT SENT" in out and "could not be checked" in out and not got, (out, len(got)))
+        HELPER["error"] = "claude agents --json failed"
+        out = tool_out(say(tool([["session_send", {"id": f"term:claude:{cc_id}", "message": "unchecked: by its terminal id", "why": ask}]])))
+        HELPER["error"] = ""
+        got = [m for m in req(HOME_PORT, "GET", f"/session/{att['id']}/message") if "unchecked: by its terminal id" in json.dumps(m["parts"])]
+        check("…the same by its term: id", "NOT SENT" in out and "could not be checked" in out and not got, (out, len(got)))
+        out = tool_out(say(tool([["session_send", {"id": att["id"], "message": "hi again", "why": ask}]])))
+        check("…not open and the helper answers: a normal send", out.startswith("SENT"), out)
 
         # 6c''. what only the owner gives (11-18): a permission question is theirs; approval is never relayed
         r = say(tool([["session_start", {"title": "deploy key", "agent": "build", "brief": "Reply with exactly: QUESTION:permission-to-use-the-signing-key?"}]]))  # (the mock replies one token)
@@ -1036,7 +1135,12 @@ def main():
         t = tree(HOME_PORT)
         lab = {r["title"]: r for r in req(LAB_PORT, "GET", "/tree")}
         check("proxy here, real session there", t["gamma"]["card"].get("root") == "lab" and "gamma" in lab, (t["gamma"].get("card"), list(lab)))
-        home_done = wait(lambda: (tree(HOME_PORT)["gamma"].get("card") or {}).get("status") == "done", 20)
+        # done WITH the result: lab's session.idle can overtake its report (tree.rs peer_turn_idle) and mark the card
+        # done with no headline for a moment (same race as 9a13e60a in trunk-v1-roots-e2e)
+        def gamma_done():
+            c = tree(HOME_PORT)["gamma"].get("card") or {}
+            return c.get("status") == "done" and "GAMMA-ON-LAB" in (c.get("headline") or "")
+        home_done = wait(gamma_done, 20)
         check("the lab root's report reached home", home_done and "GAMMA-ON-LAB" in (tree(HOME_PORT)["gamma"]["card"].get("headline") or ""), tree(HOME_PORT)["gamma"].get("card"))
         msgs = req(HOME_PORT, "GET", f"/session/{t['gamma']['id']}/message")
         check("reading the proxy reads the lab root", any("GAMMA-ON-LAB" in json.dumps(m["parts"]) for m in msgs), msgs[-1:] if msgs else msgs)
@@ -1112,6 +1216,7 @@ def main():
         r = say(tool([["librarian_recent", {"minutes": 10}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         check("recent lists what changed, with keywords", "session(s) changed" in out and "keywords:" in out, out[:300])
+        questions(main_id, say)
         test_traffic(main_id, APP_PORT if a.app else None)
         if a.app:
             visibility(main_id, say, APP_PORT)

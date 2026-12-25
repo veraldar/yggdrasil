@@ -182,6 +182,39 @@ pub fn question_in(text: &str) -> Option<&str> {
     None
 }
 
+/// What one question of a report may hold (a card's `needs` is cut at 300 — see `questions_of`).
+const QUESTION_CHARS: usize = 1200;
+
+/// Every question of a report whole, in the session's own words: each one from its marker (`question_in`'s rule)
+/// to the end of its paragraph, plus the next paragraph when that one is its suggestion. 12-25: 33 of the 75
+/// questions in MAIN's inbox were cut at 300 characters, and the suggestion comes last; and the rest of the report
+/// ("**Root causes and changes:** …") rode along as if it were asked.
+pub fn questions_of(text: &str) -> Vec<String> {
+    let suggests = |l: &str| {
+        let l = l.trim_start_matches(['*', '_', '-', ' ']).to_lowercase();
+        ["i suggest", "i recommend", "i'd ", "i’d ", "my suggestion", "suggestion", "suggested", "recommendation", "recommended"].iter().any(|w| l.starts_with(w))
+    };
+    let mut out: Vec<String> = Vec::new();
+    // inside a question's paragraph; `gap` = a blank line since its last words
+    let (mut open, mut gap) = (false, false);
+    for line in text.lines() {
+        if let Some(rest) = question_in(line) {
+            out.push(rest.to_string());
+            (open, gap) = (true, false);
+        } else if line.trim().is_empty() {
+            gap = true;
+        } else if open && (!gap || suggests(line) || out.last().is_some_and(|q| q.trim().is_empty())) {
+            let q = out.last_mut().unwrap();
+            q.push(' ');
+            q.push_str(line);
+            gap = false;
+        } else {
+            open = false;
+        }
+    }
+    out.iter().map(|q| crate::tree::one_line(q, QUESTION_CHARS)).filter(|q| !q.is_empty()).collect()
+}
+
 /// R1220-13 (12-19 #7816: a lead's report ended "Decision for the owner: replace the live run-4 page
 /// with this candidate? I suggest yes" — not a `QUESTION:` line, so the board showed it as (done), no
 /// question was held, and MAIN's "Yes" went out as a plain order). The headers a session writes when it

@@ -53,9 +53,9 @@ fn part<'a>(note: &'a str, head: &str) -> &'a str {
 /// R1223-17. Both calls are put to the owner. The owner's own words answer the Wi-Fi one: it closes as
 /// answered. A session's message with the same words answers nothing. The z.ai one (the owner's real
 /// 12-20 answer, "remove z aifrom roles …", shares no word with it) is still "asked" a day later — and
-/// then leaves the roll-up's "put to the owner" list: it is no longer waiting for an answer.
+/// (R1225-18) still waits on the owner, "asked …, no answer yet": an ask is no answer, at any age.
 #[tokio::test]
-async fn an_asked_owners_call_closes_when_the_owner_answers_and_leaves_the_list_after_a_day() {
+async fn an_asked_owners_call_closes_when_the_owner_answers_and_waits_until_then() {
     let m = scripted().await;
     let main = m.session("[MAIN]", "coordinator", None);
     let eval = m.session("Coordinator evaluation", "build", Some(&main));
@@ -90,18 +90,17 @@ async fn an_asked_owners_call_closes_when_the_owner_answers_and_leaves_the_list_
     m.set(vec![says("Relayed: z.ai comes out of the role wiring.")]);
     m.turn(&main, "https://omarchy.tail5435b1.ts.net:8447/session/main?id=x msg_90b65c89 remove z aifrom roles and coordinator is on olmx qwen4").await;
     assert_eq!(how(&by_text(&m.st, &main, R1220_1)).1, "asked");
-    // asked an hour ago: still on the "put to the owner" list; the answered one is done
+    // asked an hour ago: waiting, asked with no answer yet; the answered one is done
     let has = |v: &[String], id: &str| v.iter().any(|l| l.starts_with(&format!("{id} ")));
-    let (waiting, _, asked, done) = ledger::rollup_lists(&m.st, &main).unwrap();
-    assert!(has(&asked, &zai.id) && !has(&asked, &wifi.id), "{asked:?}");
+    let (waiting, _, done) = ledger::rollup_lists(&m.st, &main).unwrap();
+    assert!(has(&waiting, &zai.id) && !has(&waiting, &wifi.id), "{waiting:?}");
+    assert!(waiting.iter().any(|l| l.starts_with(&format!("{} ", zai.id)) && l.contains("no answer yet")), "{waiting:?}");
     assert!(done.iter().any(|l| l.starts_with(&format!("{} ", wifi.id)) && l.contains("answered")), "{done:?}");
-    assert!(waiting.is_empty(), "{waiting:?}");
-    // asked 25 hours ago (R1220-1 was asked 12-20 09:57, the roll-up ran 12-22 08:40): history now
+    // asked 25 hours ago (R1220-1 was asked 12-20 09:57, the roll-up ran 12-22 08:40): still unanswered, still waiting
     age_close(&m.st, &main, &zai.id, 25 * 3_600_000);
-    let (waiting, _, asked, done) = ledger::rollup_lists(&m.st, &main).unwrap();
-    assert!(!has(&asked, &zai.id), "an ask with no answer in a day is not waiting: {asked:?}");
-    assert!(!has(&waiting, &zai.id), "{waiting:?}");
-    assert!(done.iter().any(|l| l.starts_with(&format!("{} ", zai.id)) && l.contains("not waiting")), "{done:?}");
+    let (waiting, _, done) = ledger::rollup_lists(&m.st, &main).unwrap();
+    assert!(has(&waiting, &zai.id), "an ask with no answer is still waiting, a day later too: {waiting:?}");
+    assert!(!has(&done, &zai.id), "{done:?}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
@@ -184,11 +183,12 @@ fn a_wake_without_a_report_adds_nothing_to_the_roll_up() {
     assert!(wake_reports(WAKE_8495).starts_with("\"Restore hub brain.env over ssh\" (done): Fixed R1222-41:"), "{}", wake_reports(WAKE_8495));
 }
 
-/// R1223-19, end to end: at 14:19 nothing waited on the owner, the ledger held only asks already put
-/// to the owner, and the roll-up headed them "Waiting on the owner". The roll-up's system text now
-/// says that nothing waits and that the asked ones are not waiting.
+/// R1223-19 / R1225-18, end to end: the ledger holds only asks already put to the owner and not answered.
+/// The roll-up's system text lists them as waiting on the owner, "asked …, no answer yet" — never "NOT
+/// waiting", never "nothing waits" (12-24: four roll-ups wrote "Waiting on the owner: nothing" while
+/// R1224-1/3 were unanswered).
 #[tokio::test]
-async fn the_roll_up_never_calls_an_asked_item_waiting_when_nothing_waits() {
+async fn the_roll_up_lists_an_asked_item_as_waiting_with_no_answer_yet() {
     let (url, mock) = mock_upstream("summary").await;
     let st = brain("rollup-asked", "omarchy", &url);
     let id = crate::new_session(&st, "[MAIN]", None, Some("coordinator"), None, None)["id"].as_str().unwrap().to_string();
@@ -217,15 +217,13 @@ async fn the_roll_up_never_calls_an_asked_item_waiting_when_nothing_waits() {
     let seen = mock.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:?}");
     let sys = seen[0]["messages"][0]["content"].as_str().unwrap();
-    // nothing waits, in words
+    // both wait, asked with no answer yet
     let waiting = part(sys, "Waiting on the owner:");
-    assert!(waiting.contains("Nothing waits on the owner") && waiting.contains("\"Waiting on the owner: nothing\""), "{sys}");
+    assert!(!waiting.contains("Nothing waits on the owner") && !sys.contains("NOT waiting"), "{sys}");
     for i in &items {
-        assert!(!waiting.contains(&i.id), "{sys}");
-        // each ask sits on a list that says it is not waiting, and is never called open
-        let asked = part(sys, "Already put to the owner");
-        assert!(asked.contains(&i.id) && asked.contains("NOT waiting on the owner"), "{sys}");
+        assert!(waiting.contains(&i.id), "{sys}");
     }
+    assert!(waiting.contains("no answer yet") && sys.contains("never as answered"), "{sys}");
     assert!(!sys.contains("open until an OWNER: line answers it"), "an ask is not open: {sys}");
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }

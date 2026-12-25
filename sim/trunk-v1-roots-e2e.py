@@ -437,7 +437,13 @@ def main():
         # the brain names a root by its trunk name in what it tells the model (eb0ae0ad), not by its id
         check("MAIN's session_start ran on root mac", out.startswith("STARTED") and f"on root {name_of[ids['mac']]} " in out, out)
         tree = lambda port: {x["title"]: x for x in req(port, "GET", "/tree")}
-        done = wait(lambda: (tree(hp).get("on mac", {}).get("card") or {}).get("status") == "done", 45)
+
+        def card_done(port, title, word):
+            """The proxy card is done WITH the peer's result. "done" alone can come first, with no headline: the
+            peer's session.idle may overtake its report (tree.rs peer_turn_idle), which then overwrites the card."""
+            c = tree(port).get(title, {}).get("card") or {}
+            return c.get("status") == "done" and word in (c.get("headline") or "")
+        done = wait(lambda: card_done(hp, "on mac", "MAC-DONE"), 45)
         card = tree(hp).get("on mac", {}).get("card") or {}
         check("home's /tree: the proxy on mac is done with mac's result", done and "MAC-DONE" in (card.get("headline") or ""), card)
         proxy = tree(hp)["on mac"]["id"]
@@ -448,7 +454,7 @@ def main():
             [["session_start", {"title": "on lab", "agent": "build", "brief": "Reply with exactly: LAB-DONE", "root": ids["lab"]}]])}]}, timeout=90)
         out2 = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         check("MAIN on mac's session_start ran on root lab", out2.startswith("STARTED") and f"on root {name_of[ids['lab']]} " in out2, out2)
-        done = wait(lambda: (tree(mp).get("on lab", {}).get("card") or {}).get("status") == "done", 45)
+        done = wait(lambda: card_done(mp, "on lab", "LAB-DONE"), 45)
         card = tree(mp).get("on lab", {}).get("card") or {}
         check("MAIN on mac ran a session on lab; lab's report came back to mac", done and "LAB-DONE" in (card.get("headline") or ""), card)
 

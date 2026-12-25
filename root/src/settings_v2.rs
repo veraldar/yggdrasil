@@ -180,7 +180,7 @@ fn row(st: &AppState, name: &str, roles: &std::collections::BTreeMap<String, Vec
         "name": name, "label": label, "installed": installed, "signed_in": signed_in, "account": account,
         "sign_in_hint": sign_in_hint(name),
         "models": if installed { eng["models"].clone() } else { json!([]) },
-        "default_model": eng["model"], "may_use": !crate::engine_off(st, name), "roles": mine, "host": host_id(), "more": more,
+        "default_model": eng["model"], "runs": eng["runs"], "may_use": !crate::engine_off(st, name), "roles": mine, "host": host_id(), "more": more,
     })
 }
 

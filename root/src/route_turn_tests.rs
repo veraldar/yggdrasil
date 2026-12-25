@@ -65,10 +65,16 @@ async fn replay_7723_to_7724_the_route_turn_goes_on_after_its_first_send() {
     m.set(vec![
         text_and_call(LINE_7724, "session_send", json!({ "id": lead, "message": format!("Finish the route: {} {} {} …", ids[0], ids[1], ids[2]) })),
         says("One thing is yours: home Wi-Fi dropped at 06:09 (a DFS channel switch) — should I move omarchy to Ethernet? And should the research role move off qwen4 after two search loops?"),
+        super::claim_guard_tests::calls("route_skip", json!({ "id": ids[5], "reason": "the fixes lead tells the owner itself once they are live" })),
+        says("Done."),
     ]);
     tree::schedule_wake(&m.st, &main, 10);
     let reply = wait_assistant(&m, &main).await;
-    assert_eq!(m.n(), 2, "the first send does not end a turn that still owes the route (base: 1 call)");
+    // R1225-17: the end of the turn is checked too — the MAIN-itself line is still owed after the ask
+    assert_eq!(m.n(), 4, "the first send does not end a turn that still owes the route (base: 1 call)");
+    let end = m.last_user(2);
+    assert!(end.contains("still owes") && end.contains(&ids[5]) && !end.contains(&ids[3]), "{end}");
+    assert_eq!(ledger::items(&m.st, &main).into_iter().find(|i| i.id == ids[5]).unwrap().state, "skipped");
     let nudge = m.last_user(1);
     assert!(nudge.contains("do not say it again") && nudge.contains("still owes"), "{nudge}");
     assert!(nudge.contains(&ids[3]) && nudge.contains(&ids[5]), "the owner's call and the MAIN-itself line are named: {nudge}");

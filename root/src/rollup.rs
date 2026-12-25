@@ -199,14 +199,14 @@ pub fn prompt_for(digests: bool, cutoff: &str, owner_list: Option<&str>) -> Stri
 /// R1222-48 (evaluation 12-22): the owner's open list of a door's roll-up, from the route ledger
 /// (`ledger::rollup_lists`), never from the lines (#8284 copied MAIN's 08:58 list, done research asks
 /// and all, and the boards said "waiting on you" for days). `waiting` = open Owner's calls and alerts,
-/// `owed` = other open items (the agent's to hand off), `asked` = put to the owner, `done` = handed
-/// off, skipped, answered or closed. Each entry is one line `<id> <kind> (<text>)…`.
+/// and calls put to the owner with no answer yet; `owed` = other open items (the agent's to hand off),
+/// `done` = handed off, skipped, answered or closed. Each entry is one line `<id> <kind> (<text>)…`.
+/// It says in words that nothing waits when the waiting list is empty (R1223-19).
 ///
-/// R1223-19 (evaluation 12-23, #8532): the asked list was "Put to the owner, open until an OWNER: line
-/// answers it", next to "Waiting on the owner: none" — and the 14:19 roll-up headed those asks "Waiting
-/// on the owner" while nothing waited. Asked is not waiting: the note says so on that list, and says
-/// in words that nothing waits when the waiting list is empty.
-pub fn owner_list_note(waiting: &[String], owed: &[String], asked: &[String], done: &[String]) -> String {
+/// R1225-18 (evaluation 12-25): R1223-19 listed asked calls apart as "NOT waiting on the owner", and every
+/// roll-up wrote "Waiting on the owner: nothing" while two calls were asked and never answered. An ask is
+/// no answer: an asked call waits, marked "asked …, no answer yet", and is never asked again.
+pub fn owner_list_note(waiting: &[String], owed: &[String], done: &[String]) -> String {
     let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join("; ") };
     let waits = if waiting.is_empty() {
         "nothing. Nothing waits on the owner now: if the summary has an owner's list, it says \"Waiting on the owner: nothing\"".to_string()
@@ -217,13 +217,12 @@ pub fn owner_list_note(waiting: &[String], owed: &[String], asked: &[String], do
         "The owner's open list comes from the route ledger (the brain's record, as it stands now), not from the lines below \
 or an earlier roll-up: list as waiting on the owner ONLY these, never another item.\n\
 Waiting on the owner: {waits}.\n\
+An item marked \"asked …, no answer yet\" was put to the owner and is still waiting on him: list it under \"Waiting on \
+the owner\" as asked <when>, no answer yet — never as answered or settled (only his own words answer it), and never ask it again.\n\
 Owed by the agent (to hand off, not the owner's): {}.\n\
-Already put to the owner, NOT waiting on the owner (never list these under \"Waiting on the owner\" and never as open; \
-if named at all, as \"asked <when>\"): {}.\n\
 Done — never list these as open or waiting on anyone: {}.\n\
 An ask, a \"waiting on you\" or an open item in the lines that is not in this ledger is not waiting on the owner: leave it out (the sessions' own open questions are shown live every turn).",
         list(owed),
-        list(asked),
         list(done)
     )
 }

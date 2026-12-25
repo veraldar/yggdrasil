@@ -9,7 +9,8 @@ served through the extension interface (yggdrasil src/ext.rs), all scope "self":
                                        (roots="all": the brain also asks every other root)
   recent(minutes)                      what happened lately: every session that changed, its agent,
                                        status, headline and keywords
-  remember(topic, fact)                keep a fact for later (a decision, a preference, a path)
+  remember(topic, fact, replaces)      keep a fact for later (a decision, a preference, a path); one on
+                                       the subject of a current fact is refused unless it `replaces` it
   recall(topic)                        the facts kept for a topic, newest first, each with its #id;
                                        superseded and forgotten ones are not shown
   supersede(id, by)                    fact #id is out of date: fact #by replaces it
@@ -62,9 +63,12 @@ MANIFEST = {
          "parameters": {"type": "object", "properties": {
              "minutes": {"type": "integer", "description": "how far back (default 60)"}}}},
         {"name": "remember", "scope": "self",
-         "description": "Keep a fact for later under a topic (a project name, a person, a preference): decisions, choices, paths, conventions.",
+         "description": "Keep a fact for later under a topic (a project name, a person, a preference): decisions, choices, paths, conventions. A fact on the subject of a current one (the same route item id, or nearly the same words) is refused and the older one shown: when yours corrects it, pass its #id in `replaces`.",
          "parameters": {"type": "object", "properties": {
-             "topic": {"type": "string"}, "fact": {"type": "string"}}, "required": ["topic", "fact"]}},
+             "topic": {"type": "string"}, "fact": {"type": "string"},
+             "replaces": {"type": "array", "items": {"type": "integer"},
+                          "description": "#ids of current facts this one corrects or restates: they are superseded by it"}},
+             "required": ["topic", "fact"]}},
         {"name": "recall", "scope": "self",
          "description": "The facts kept for a topic (or containing the words), newest first, each with its #id. Facts superseded or forgotten are not shown.",
          "parameters": {"type": "object", "properties": {
@@ -120,6 +124,30 @@ def who_spoke(m):
     if meta.get("key") or meta.get("person") == "owner" or mi.get("modality") == "voice":
         return "owner"
     return "no sender"
+
+
+ROUTE_ID = re.compile(r"(?<![\w-])R\d{4}-\d+(?![\w-])", re.I)
+FACT_FILLER = set(
+    """the and are has had have was were been its his her our your you they them their this that these those with
+    from into for but not all any can could would should will may might must does did done get got let who what
+    which when where why how than then there here also only just more most some such each every other now off out
+    over under about after before again still very too one two per via see say said since owner main session
+    sessions route item items asked once never""".split()
+)
+
+
+def fact_words(text):
+    return {w for w in re.findall(r"[a-z0-9à-ÿ]+", text.lower()) if len(w) >= 3 and w not in FACT_FILLER}
+
+
+def same_subject(topic_a, fact_a, topic_b, fact_b):
+    """Two facts on one subject: they name the same route item (R1224-32), or most of their words are the
+    same (Jaccard ≥ 0.6 — #511 repeated #507 word for word, #321 restated #320 nine seconds later). A replay
+    of the live 519 facts (12-25) finds six, all a repeat or a correction of the older one."""
+    if {x.upper() for x in ROUTE_ID.findall(fact_a)} & {x.upper() for x in ROUTE_ID.findall(fact_b)}:
+        return True
+    a, b = fact_words(f"{topic_a} {fact_a}"), fact_words(f"{topic_b} {fact_b}")
+    return bool(a and b) and len(a & b) / len(a | b) >= 0.6
 
 
 class Library:
@@ -250,13 +278,39 @@ class Library:
                        f'{head or ""}' + (f" — keywords: {kw}" if kw else "") + f" (id={sid})")
         return "\n".join(out)
 
-    def remember(self, topic, fact, session=""):
+    def remember(self, topic, fact, session="", replaces=None):
+        """R1225-20 (12-24 07:51): #514 was kept 94 s after #512, same topic, and said the opposite (the deploy
+        question "asked once" vs "never actually asked"); both stayed current. A fact on the subject of a current
+        one — it names the same route item (R-id), or nearly repeats it (`same_subject`) — is refused, and the
+        older fact is shown. `replaces` (#ids) says the new one corrects or restates them: it is kept and they
+        are superseded in the same step."""
         topic, fact = (topic or "").strip(), (fact or "").strip()
         if not topic or not fact:
             return "need a topic and a fact"
+        try:
+            gone = sorted({int(x) for x in ([replaces] if isinstance(replaces, (int, str)) else (replaces or []))})
+        except (TypeError, ValueError):
+            return "replaces: the #ids of the facts this one corrects, e.g. [512]"
         with self.lock, self.db:
+            for fid in gone:
+                row = self._fact(fid)
+                if not row:
+                    return f"no fact #{fid} — recall shows the current #ids"
+                if row[1] is not None or row[2] is not None:
+                    return f"fact #{fid} is not current (superseded or forgotten) — nothing to replace"
+            current = self.db.execute("SELECT id, topic, fact, ts FROM facts WHERE superseded_by IS NULL AND forgotten IS NULL").fetchall()
+            clash = [r for r in current if r[0] not in gone and same_subject(topic, fact, r[1], r[2])]
+            if clash:
+                shown = "\n".join(f"- #{i} [{tp}] {f} ({ago(ts)})" for i, tp, f, ts in sorted(clash, key=lambda r: -r[3])[:3])
+                ids = ", ".join(str(r[0]) for r in clash)
+                return (f"not kept: a current fact already holds this subject —\n{shown}\n"
+                        f"If yours corrects or restates it, remember it again with replaces: [{ids}] (the older one is "
+                        "superseded); if they disagree and you do not know which is right, check before keeping either; "
+                        "if it only repeats it, there is nothing to keep.")
             cur = self.db.execute("INSERT INTO facts(topic,fact,ts,session) VALUES(?,?,?,?)", (topic, fact, now_ms(), session))
-        return f"kept under {topic!r} as #{cur.lastrowid}"
+            for fid in gone:
+                self.db.execute("UPDATE facts SET superseded_by=? WHERE id=?", (cur.lastrowid, fid))
+        return f"kept under {topic!r} as #{cur.lastrowid}" + (f"; supersedes #{', #'.join(map(str, gone))}" if gone else "")
 
     def recall(self, topic):
         t = f"%{(topic or '').strip()}%"
@@ -402,7 +456,7 @@ def handler_for(lib):
                 elif tool == "recent":
                     out = lib.recent(a.get("minutes", 60))
                 elif tool == "remember":
-                    out = lib.remember(a.get("topic", ""), a.get("fact", ""), body.get("session", ""))
+                    out = lib.remember(a.get("topic", ""), a.get("fact", ""), body.get("session", ""), a.get("replaces"))
                 elif tool == "recall":
                     out = lib.recall(a.get("topic", ""))
                 elif tool == "supersede":

@@ -60,6 +60,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 CALLS = {"chat": 0, "summary": 0, "summary_with_tools": 0, "a_chat": 0, "a_summary": 0,
          "a_summary_with_tools": 0, "a_rejected": 0, "a_max_tokens": 0, "disconnects": 0}
 OVERFLOWS = {"n": 0}  # GET /overflow: how many OVERFLOW-ME requests were refused 400 (kept out of CALLS)
+DIGEST = {"on": False}  # GET /digest?on=1|0: how MAIN answers a door wake (digest_plan)
 KEYS = {}  # per-key request counts — kept out of CALLS: verify.sh compares /calls whole
 LAST = {"body": None}
 
@@ -117,9 +118,35 @@ def overflow(body):
     return "OVERFLOW-ME" in text and "[yggdrasil roll-up: your work" not in json.dumps(msgs)
 
 
+def digest_plan(msgs):
+    """GET /digest?on=1: MAIN answers a door wake the way it did on 12-25 (#8998, #9006): every report in one
+    message, then every question it can see (the wake's and the [tree]'s), asked or not, then a choice nobody
+    asked for. Asked to write it again, it writes the same."""
+    wake = next((str(m["content"]) for m in reversed(msgs) if m["role"] == "user" and "[inbox] Reports from your sessions" in str(m["content"])), None)
+    last = str(next((m["content"] for m in reversed(msgs) if m["role"] == "user"), ""))
+    if wake is None or not ("[inbox] Reports from your sessions" in last or last.startswith(("Your reply asks the user again", "(quiet) is not an option"))):
+        return None
+    news, asks = [], {}
+    for title, status, rest in re.findall(r'^- "(.+?)" \((\w+)[^)]*\): (.*?)(?: \(id=\S+\))?$', wake, re.M):
+        head, _, q = rest.partition(" — QUESTION for the user")
+        news.append(f"- **{title}** ({status}): {head}")
+        if ": " in q:
+            asks[q.split(": ", 1)[1]] = title
+    for title, q in re.findall(r'"([^"\n]+)"[^\n]*? NEEDS: ([^\n]*?)(?: \((?:already put|id=)[^\n]*)?$', wake, re.M):
+        asks.setdefault(q, title)
+    out = "Here is where everything stands:\n" + "\n".join(news)
+    if asks:
+        out += "\n\nStill waiting on your word:\n" + "\n".join(f'- **{t}** asks "{q}"' for q, t in asks.items()) + '\n\nSay "yes both", or just which one you take.'
+    return {"kind": "text", "text": out, "chunk": 64}
+
+
 def plan(body):
     """Dialect-neutral reply for an OpenAI-shaped body."""
     msgs = body["messages"]
+    if DIGEST["on"]:
+        d = digest_plan(msgs)
+        if d:
+            return d
     if os.environ.get("MOCK_DUMP"):
         with open(os.environ["MOCK_DUMP"], "w") as f:
             json.dump(msgs[:2], f, indent=1)
@@ -333,6 +360,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/last":
             return self.json(200, LAST["body"] or {})
+        if self.path.startswith("/digest?on="):
+            DIGEST["on"] = self.path.endswith("=1")
+            return self.json(200, DIGEST)
         if self.path == "/overflow":
             return self.json(200, OVERFLOWS)
         if self.path == "/keys":

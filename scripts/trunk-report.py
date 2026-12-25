@@ -943,7 +943,9 @@ def cmd_watch(a):
             if (not ups or ups[0]["ts"] - e["ts"] > 120_000) and now - e["ts"] > 120_000:
                 key = f"link:{e['ts']}"
                 if key not in seen:
-                    alerts.append(f"[trunk alert] the channel to the VPS went down at {hhmm(e['ts'])} ({e.get('why')}) and stayed down over 2 minutes")
+                    # R1225-26: no cause recorded is said as nothing, never as Python's "(None)"
+                    why = f" ({e['why']})" if e.get("why") else ""
+                    alerts.append(f"[trunk alert] the channel to the VPS went down at {hhmm(e['ts'])}{why} and stayed down over 2 minutes")
                     seen.add(key)
         if e.get("kind") == "reuse" and e.get("theft"):
             key = f"theft:{e['ts']}"
@@ -953,7 +955,8 @@ def cmd_watch(a):
         if e.get("kind") == "cut" and (e.get("revoke_ms") or 0) > 5000:
             key = f"slowcut:{e['ts']}"
             if key not in seen:
-                alerts.append(f"[trunk alert] a revocation took {e['revoke_ms'] / 1000:.1f} s to cut ({e.get('src')}, target ≤ 1.1 s)")
+                src = f"{e['src']}, " if e.get("src") else ""
+                alerts.append(f"[trunk alert] a revocation took {e['revoke_ms'] / 1000:.1f} s to cut ({src}target ≤ 1.1 s)")
                 seen.add(key)
     state["seen"] = sorted(seen)[-200:]
     write_private(state_f, json.dumps(state))

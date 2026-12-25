@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { usePathname, useRouter } from 'next/navigation';
+import { ModelTag } from '@/components/model-tag';
 import { ContinueTerminal } from '@/components/app/continue-claude';
 import { HomeBand, HomeHead } from '@/components/app/home-parts';
 import { LineIcon } from '@/components/line-icon';
@@ -14,7 +15,7 @@ import { Door } from '@/components/tree-door';
 import { engineWord, roleOf, sessionTag } from '@/lib/agents';
 import { countUnseen, seenInit } from '@/lib/artifact-read';
 import type { ArtifactEntry } from '@/lib/artifacts';
-import { CARD_ST, rowState, type Card, type Runs } from '@/lib/card';
+import { CARD_ST, modelTag, rowState, type Card, type Runs } from '@/lib/card';
 import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
 import { topicAt } from '@/lib/session-list-pick';
@@ -796,7 +797,12 @@ export default function SessionsPage() {
             )}
             <time>{fmtListTime((!depth && topicTime.get(s.id)) || byOwner(s))}</time>
           </div>
-          {(sub || !depth) && <div className="oz-r2">{sub || '\u00a0'}</div>}
+          {(sub || !depth || modelTag(s)) && (
+            <div className="oz-r2w">
+              <div className="oz-r2">{sub || '\u00a0'}</div>
+              <ModelTag row={s} />
+            </div>
+          )}
         </SwipeRow>
         {open && (
           <div className="oz-kids">{group(kids, `closed:${s.id}`, depth + 1, !liveKids)}</div>

@@ -2,6 +2,7 @@
 and the raw-key filter.   python3 -m unittest discover -s lab/yggdrasil/cc-live  (or pytest)"""
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -290,8 +291,31 @@ class Where(unittest.TestCase):
     def test_the_unit_the_hub_runs_the_brain_in(self):
         """hub-units.sh names the brain's unit; a rename there must reach where()."""
         units = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "hub-units.sh")).read()
-        self.assertIn('"$UNITS/hub-brain.service"', units)
-        self.assertIn("hub-brain.service", C.HERE_UNITS)
+        self.assertIn('cat >"$UNITS/$P-brain.service" <<EOF', units, "the brain's unit file is rendered under this name")
+        prefix = re.findall(r"^P=\$\{HUB_PREFIX:-([^}]*)\}$", units, re.M)
+        self.assertEqual(len(prefix), 1, "one default for the units' prefix")
+        self.assertIn(f"{prefix[0]}-brain.service", C.HERE_UNITS)
+
+
+class ClaudeMoved(unittest.TestCase):
+    """12-25: the CLI moved from mise's shims to /usr/bin under the running helper; for days it listed no open
+    Claude Code terminal, and the brain took each one for not open."""
+
+    def test_the_claude_on_path_is_used_when_the_given_one_is_gone(self):
+        d = tempfile.mkdtemp()
+        term = "cb57ab89-0f01-4006-8e21-99a2b645e7a5"
+        fake = os.path.join(d, "claude")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\necho '" + json.dumps([{"sessionId": term, "kind": "interactive", "pid": 1, "cwd": "/x"}]) + "'\n")
+        os.chmod(fake, 0o755)
+        old_claude, old_path = C.CLAUDE, os.environ["PATH"]
+        C.CLAUDE, os.environ["PATH"] = os.path.join(d, "shims", "claude"), d + os.pathsep + old_path
+        try:
+            a = C.Agents()
+            self.assertEqual([r["sessionId"] for r in a.list()], [term])
+            self.assertEqual(a.err, "")
+        finally:
+            C.CLAUDE, os.environ["PATH"] = old_claude, old_path
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
 // the list read it, and a session held for a quota reset says so instead of "working".
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cardLine, rowState } from './card.ts';
+import { SWITCH_SHOWN_MS, cardLine, modelName, modelTag, rowState } from './card.ts';
 
 const NOW = Date.parse('2026-12-01T06:39:59Z');
 
@@ -88,4 +88,18 @@ test('a plain session: its own role and model, its card status', () => {
     true,
     'a run in flight works'
   );
+});
+
+test('the model tag: the exact model, and the switch for a day', () => {
+  assert.deepEqual(
+    ['claude-opus-5-6', 'claude-sonnet-5-5', 'claude-opus-5', 'opus-think-high', 'claude-opus-5-5-high', 'omlx/qwen4-35b-uncensored', 'gemini-4-neon-high', 'default', null].map(modelName),
+    ['opus-5.6', 'sonnet-5.5', 'opus-5', 'opus', 'opus-5.5', 'qwen4-35b-uncensored', 'gemini-4-neon-high', '', '']
+  );
+  const runs = { engine: 'claude', model: 'opus-think-high', exact: 'claude-opus-5-6', was: 'claude-opus-5-5', since: NOW };
+  assert.deepEqual(modelTag({ runs }, NOW + 1000), { name: 'opus-5.6', was: 'opus-5.5' });
+  assert.deepEqual(modelTag({ runs }, NOW + SWITCH_SHOWN_MS), { name: 'opus-5.6', was: '' });
+  // no exact id (another engine, an older brain): the model that served; nothing known: no tag
+  assert.deepEqual(modelTag({ runs: { engine: 'antigravity', model: 'gemini-4-neon-high' } }, NOW), { name: 'gemini-4-neon-high', was: '' });
+  assert.deepEqual(modelTag({ model: { id: 'claude-sonnet-5-6' } }, NOW), { name: 'sonnet-5.6', was: '' });
+  assert.equal(modelTag({ runs: { engine: null, model: null }, model: { id: 'stand-in' } }, NOW), null);
 });

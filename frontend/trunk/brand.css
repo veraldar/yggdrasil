@@ -448,6 +448,12 @@
   .oz-row.unread .oz-r2 { color: color-mix(in srgb, var(--oz-text) 80%, transparent); }
   .oz-row.compact .oz-r1 { font-size: 12px; }
   .oz-row.compact .oz-r2 { font-size: 10px; }
+  /* the model a session runs on, at the right of its second line; lit for a day after a switch */
+  .oz-r2w { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .oz-r2w .oz-r2 { flex: 1; min-width: 0; }
+  .oz-mtag { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 14px; padding: 0 4px; border: 1px solid var(--oz-border); color: var(--oz-dim); }
+  .oz-card > .oz-mtag { display: block; width: fit-content; max-width: 100%; margin: 2px 0; }
+  .oz-mtag.sw { color: var(--oz-info); border-color: var(--oz-info); }
   .oz-subs { flex: none; font-size: 10px; line-height: 16px; padding: 0 7px; border: 1px solid var(--oz-border); color: var(--oz-dim); }
   .oz-subs.live { color: var(--oz-success); border-color: color-mix(in srgb, var(--oz-success) 50%, transparent); }
   .oz-subs.open { color: var(--oz-text); border-color: color-mix(in srgb, var(--oz-text) 30%, transparent); }

@@ -178,6 +178,12 @@ impl Extensions {
 /// Run an extension tool for session `caller` — on every root at once when it takes `roots` and
 /// the call says `roots: "all"`.
 pub async fn call(st: &AppState, caller: &str, name: &str, input: &Value) -> ToolResult {
+    // R1225-22: a fact that misquotes the owner is never kept (the send's quote check, on memory)
+    if name == "librarian_remember" {
+        if let Some(why) = crate::tree::remember_misquote_refusal(st, caller, input) {
+            return ToolResult { ok: false, title: name.to_string(), output: why, metadata: json!({ "misquote": true }) };
+        }
+    }
     let Some(f) = st.config.ext.find(name) else {
         return ToolResult { ok: false, title: name.to_string(), output: format!("no extension tool {name}"), metadata: json!({}) };
     };

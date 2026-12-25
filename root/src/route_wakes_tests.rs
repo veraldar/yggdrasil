@@ -105,7 +105,9 @@ async fn a_question_after_the_owner_answered_or_about_something_else_is_still_fo
     wait_for("the wake", || wake_texts(&m, &main).len() == 1).await;
     let wake = wake_texts(&m, &main).remove(0);
     assert!(wake.contains("QUESTION for the user: ") && !wake.contains("already put"), "{wake}");
-    assert!(wake.contains(tree::OUTCOME_ASK), "{wake}");
+    // (12-25: a question is forced by its own ending, and by the line the brain writes over this "(quiet)")
+    assert!(wake.contains(door_asks::ASK_ALONE), "{wake}");
+    wait_for("the question in the owner's chat", || message_text(m.st.sessions.lock().unwrap()[&main].messages.last().unwrap()).starts_with(door_asks::ASK_OPENS)).await;
     let _ = std::fs::remove_dir_all(&m.dir);
 
     let (m, main, _lead) = at_1316(false, "Do you want the full release list for the week, or only the failed ones?").await;
@@ -113,7 +115,7 @@ async fn a_question_after_the_owner_answered_or_about_something_else_is_still_fo
     tree::schedule_wake(&m.st, &main, 10);
     wait_for("the wake", || wake_texts(&m, &main).len() == 1).await;
     let wake = wake_texts(&m, &main).remove(0);
-    assert!(!wake.contains("already put") && wake.contains(tree::OUTCOME_ASK), "an unrelated question of MAIN's does not count: {wake}");
+    assert!(!wake.contains("already put") && wake.contains(door_asks::ASK_ALONE), "an unrelated question of MAIN's does not count: {wake}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 

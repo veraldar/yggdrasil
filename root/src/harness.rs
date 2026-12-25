@@ -282,6 +282,9 @@ pub fn migrate_session(info: &mut Value) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev {
     Session(String),
+    /// the exact model id at work, as Claude Code names it (its `init` line and each reply of the
+    /// session itself — never a sub-agent's): `--model opus` is asked, `claude-opus-5-6` answers
+    Model(String),
     /// a whole block of text (Claude Code, opencode, Codex)
     Text(String),
     /// a streamed chunk of text, joined as is (Antigravity's `text_delta` chunks)
@@ -343,6 +346,15 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
         Kind::Claude => {
             if let Some(id) = v["session_id"].as_str() {
                 out.push(Ev::Session(id.into()));
+            }
+            let model = match v["type"].as_str() {
+                Some("system") if v["subtype"] == "init" => v["model"].as_str(),
+                Some("assistant") if v["parent_tool_use_id"].is_null() => v["message"]["model"].as_str(),
+                _ => None,
+            };
+            // (`<synthetic>`: a line the CLI wrote itself, no model behind it)
+            if let Some(m) = model.filter(|m| m.starts_with("claude-")) {
+                out.push(Ev::Model(m.into()));
             }
             match v["type"].as_str() {
                 Some("assistant") => {
@@ -731,6 +743,17 @@ fn strip_brain_env(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// Test only: a turn starts a stand-in engine (under the temp folder), never the program installed on
+/// this computer: that one runs on the owner's account.
+#[cfg(test)]
+fn only_a_stand_in(bin: &str) -> Result<(), String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    match std::env::split_paths(&path).map(|d| d.join(bin)).find(|p| p.exists()) {
+        Some(p) if !p.starts_with(std::env::temp_dir()) => Err(format!("{bin} not runnable: a test never starts the real {}", p.display())),
+        _ => Ok(()),
+    }
+}
+
 /// Runs one turn. `on` sees every event as it arrives (stream text, store tools). The child is
 /// stopped when the returned future is dropped (an abort drops it). `wrap_up` (see `drive`) says
 /// when a harness that has answered but is still running should be stopped.
@@ -748,6 +771,8 @@ pub async fn run<W: Future<Output = ()>>(
     on: impl FnMut(&Ev),
 ) -> Result<Outcome, String> {
     let (argv, stdin_prompt) = kind.argv(model, resume, cwd, prompt, system, attach);
+    #[cfg(test)]
+    only_a_stand_in(&argv[0])?;
     let mut cmd = tokio::process::Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(cwd)
@@ -1187,6 +1212,13 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let evs = parse(Kind::Claude, &a);
         assert!(evs.contains(&Ev::Text("hi".into())));
         assert!(matches!(&evs[2], Ev::Tool { name, .. } if name == "Bash"));
+        // the exact model: from init and the session's own replies, never a sub-agent's or the CLI's own line
+        let models = |v: Value| parse(Kind::Claude, &v).into_iter().filter(|e| matches!(e, Ev::Model(_))).collect::<Vec<_>>();
+        let said = |m: &str, parent: Value| json!({"type":"assistant","parent_tool_use_id":parent,"message":{"model":m,"content":[]}});
+        assert_eq!(models(json!({"type":"system","subtype":"init","model":"claude-opus-5-6"})), [Ev::Model("claude-opus-5-6".into())]);
+        assert_eq!(models(said("claude-sonnet-5-6", Value::Null)), [Ev::Model("claude-sonnet-5-6".into())]);
+        assert!(models(said("claude-haiku-5-5", json!("toolu_1"))).is_empty());
+        assert!(models(said("<synthetic>", Value::Null)).is_empty());
         let r = json!({"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"abc"});
         assert!(parse(Kind::Claude, &r).contains(&Ev::Final("done".into())));
     }
@@ -1452,6 +1484,25 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let mut c = json!({"harness":{"kind":"claude","id":"x"},"model":{"id":"opus","providerID":"claude"}});
         assert!(!migrate_session(&mut c));
         assert_eq!(c["harness"]["id"], "x");
+    }
+
+    /// 12-25: five tests ran turns on the owner's own `agy`. A program outside the temp folder is refused
+    /// before it starts; a stand-in, or none at all (the spawn says so itself), goes through.
+    #[tokio::test]
+    async fn a_test_never_starts_an_installed_engine() {
+        let _path_guard = TEST_PATH_LOCK.lock().await;
+        assert!(only_a_stand_in("sh").unwrap_err().contains("a test never starts the real"));
+        assert_eq!(only_a_stand_in("ygg-no-such-engine"), Ok(()));
+        let dir = tmp("standin");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ygg-stand-in"), "").unwrap();
+        let orig = std::env::var("PATH").unwrap_or_default();
+        // SAFETY: serialized by TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", format!("{}:{orig}", dir.display())) };
+        let ok = only_a_stand_in("ygg-stand-in");
+        unsafe { std::env::set_var("PATH", orig) };
+        cleanup(&dir);
+        assert_eq!(ok, Ok(()));
     }
 
     /// run() end to end on a stand-in `agy` (a script replaying REAL output): the stdin line, the
