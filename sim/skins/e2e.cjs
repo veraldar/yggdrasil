@@ -5,6 +5,7 @@
 //   c  a pack whose bytes fail the hash, a stage that never says ready, a drawn stage that is not marked: no stage, app fine
 //   d  theme + words + voice applied while a look is worn, gone when the skin is cleared
 //   e  the look page: install, looks + themes as chips, a pasted line, "none"
+//   q  the registry: a fresh library, the two skins offered by name, a tap installs, a tap wears; GitHub out of reach (E2E_REG_RED)
 //   f  the main slot: a full-page live stage under the UI, scrim, bottom-anchored chat, recede (and the tap that brings the UI back), drops
 //   g  the home slot: MAIN's figure in the roots bar, the header figure when the keyboard is open
 //   y  H7: the header app-wide, flag off (no skin chosen · ?skin=off · key oz-skin=off): per page pixels equal the branch point outside the header's own box; its keys; ⋮; reach of every old key
@@ -179,6 +180,11 @@ const heldSkins = async (base = BRAIN) => {
   const h = await j(`${base}/skins`).catch(() => null);
   return Array.isArray(h) ? h : h?.skins || [];
 };
+/** the field for a registry line stands behind "other skin…" (closed by default) */
+const openOther = async (page) => {
+  await page.locator('[data-testid="skin-other"] summary').click({ timeout: 20000 });
+  await page.locator('[data-testid="skin-line"]').waitFor({ timeout: 5000 });
+};
 /** the real packs are in the home brain's library: through the look page's paste field when missing (a git fetch by the brain) */
 async function ensureReal(b, group) {
   const real = await realPacks();
@@ -190,7 +196,7 @@ async function ensureReal(b, group) {
       ctx = await phone(b);
       page = await ctx.newPage();
       await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
-      await page.locator('[data-testid="skin-line"]').waitFor({ timeout: 20000 });
+      await openOther(page);
     }
     await page.locator('[data-testid="skin-line"]').fill(JSON.stringify(r.line));
     await page.locator('[data-testid="skin-install-go"]').click();
@@ -781,10 +787,9 @@ async function groupE(b) {
   check('e', 'picking a world there is `PUT /root/skin {id:"yggdrasil", theme}`: the brain keeps it as the root\'s world (skin and theme agree)', rt.skin?.id === 'yggdrasil' && rt.skin?.theme === 'terminus' && (rt.theme === undefined || rt.theme === 'terminus'), JSON.stringify({ skin: rt.skin, theme: rt.theme }));
   await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]').click();
   await page.waitForFunction(() => document.querySelector('[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="aether"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 10000 }).catch(() => {});
-  // the brain has no GET /skins/registry (the picker falls back to the field); the install itself is the brain's own route:
-  // `extra` goes in by folder through the door, as the owner's line would bring it in (a git fetch has no place on a rig)
-  const picks = await page.locator('[data-testid="skin-registry-pick"]').count();
-  check('e', 'no registry route on the brain: no picks, the paste field stays', picks === 0 && (await page.locator('[data-testid="skin-line"]').count()) === 1, `picks ${picks}`);
+  // the picks of the registry have a group of their own (q); here only: the field stands behind "other skin…".
+  // `extra` goes in by folder through the door, as the owner's line would bring it in
+  check('e', 'the field for a registry line is there, closed behind "other skin…"', (await page.locator('[data-testid="skin-line"]').count()) === 1 && !(await page.locator('[data-testid="skin-line"]').isVisible()));
   const tok = fs.readFileSync(path.join(RIG, 'door-token'), 'utf8').trim();
   const ins = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': tok }, body: JSON.stringify({ dir: path.join(PACKS, 'extra') }) });
   check('e', 'install by folder through the door (the brain checks and stores it)', ins.status === 200, ins.status);
@@ -794,7 +799,9 @@ async function groupE(b) {
   await page.waitForFunction(() => !!document.querySelector('[data-testid="skin-theme"][data-skin="ink"][data-theme-id="as-the-phone"]'), null, { timeout: 10000 }).catch(() => {}); // the pack's theme files tell light from dark
   const themes = await page.locator('[data-testid="skin-theme"][data-skin="ink"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-theme-id')));
   check('e', 'a plain skin shows its themes as cards (no looks): ink has as-the-phone (a light and a dark theme), ink and paper', themes.join() === 'as-the-phone,ink,paper', themes.join());
-  check('e', 'a pasted registry line is accepted by the field', (await page.locator('[data-testid="skin-line"]').count()) === 1);
+  await openOther(page);
+  await page.locator('[data-testid="skin-line"]').fill('{"id":"x"}');
+  check('e', 'a registry line can be pasted: "other skin…" opens the field and its install key goes on', await page.locator('[data-testid="skin-install-go"]').isEnabled());
   check('e', 'home: choose extra / one', await pickUI(page, 'extra', 'one'));
   const w = await worn();
   check('e', 'the root now wears extra / one; the built-in default theme/skin read as none', w?.id === 'extra' && w.look === 'one');
@@ -4117,12 +4124,130 @@ async function groupT(b) {
   await refusalArm(b);
 }
 
+// ───────────────────────── q · the registry: a fresh library, the skins offered by name ─────────────────────────
+// The rig's brain reads registry.json of a bare ygg-skin beside the skin repos (rig.sh): Mochi, Vanta, the built-in and one line that pins
+// a branch. The home library is set aside for the group (nothing installed, as on a new computer) and put back after it.
+//   E2E_REG_RED=id     the lines lose their names                      → "offered by name" goes red
+//   E2E_REG_RED=bad    the branch line reaches the page                → "the bad line is left out" goes red
+//   E2E_REG_RED=open   "other skin…" starts open                       → "closed by default" goes red
+//   E2E_REG_RED=auto   the first skin is installed as the page loads   → "nothing is installed without a tap" goes red
+//   E2E_REG_RED=shift  the picks have no height of their own           → "nothing below moves" goes red
+//   E2E_REG_RED=mute   the reason is dropped on the way                → "says why" goes red
+async function groupQ(b) {
+  const RED = process.env.E2E_REG_RED || '';
+  const LIB = path.join(RIG, 'data/skins');
+  const ASIDE = path.join(RIG, 'data/skins.aside');
+  const KEPT = path.join(LIB, 'registry.json');
+  const GIT = path.join(RIG, 'git/dweeb-xyz/ygg-skin.git');
+  const REG = /\/api\/skins\/registry$/;
+  await setSkin(null);
+  fs.renameSync(LIB, ASIDE);
+  fs.mkdirSync(LIB);
+  const c = await phone(b);
+  try {
+    const lines = JSON.parse(execFileSync('git', ['-C', GIT, 'show', 'main:registry.json']).toString());
+    const mochi = lines.find((l) => l.id === 'blob');
+    const vanta = lines.find((l) => l.id === 'vanta');
+    check('q', 'the rig: the library is empty, the registry holds two skins, the built-in and a line that pins a branch', (await heldSkins()).length === 0 && !!mochi && !!vanta && lines.length === 4, lines.map((l) => l.id).join());
+    const page = await c.newPage();
+    if (RED === 'open') await page.addInitScript(() => setInterval(() => document.querySelector('[data-testid="skin-other"]')?.setAttribute('open', ''), 50));
+    if (RED === 'shift') await page.addInitScript(() => setInterval(() => { const e = document.querySelector('[data-testid="skin-picks"]'); if (e) e.style.minHeight = '0'; }, 20));
+    let hold = 2500; // GitHub takes its time: the page is up before the list is
+    await page.route(REG, async (rt) => {
+      const resp = await rt.fetch();
+      const d = await resp.json();
+      if (RED === 'id') d.lines.forEach((l) => delete l.name);
+      if (RED === 'bad') d.lines.push(lines.find((l) => l.id === 'broken'));
+      if (RED === 'mute') d.reason = null;
+      if (RED === 'auto') await fetch(`${APP}/api/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ line: d.lines[0] }) });
+      await sleep(hold);
+      await rt.fulfill({ response: resp, json: d });
+    });
+    const picks = page.locator('[data-testid="skin-registry-pick"]');
+    const none = page.locator('[data-testid="skin-no-picks"]');
+    const top = () => page.locator('[data-testid="skin-other"]').evaluate((e) => Math.round(e.getBoundingClientRect().top + scrollY));
+    await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]').first().waitFor({ timeout: 20000 });
+    await none.waitFor({ timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(700);
+    const [saysWait, top0] = [await none.innerText().catch(() => ''), await top()];
+    await picks.first().waitFor({ timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    const top1 = await top();
+    const words = await picks.allInnerTexts();
+    check('q', 'a fresh library: the two skins are offered by name and kind, not by id', words.join(' | ') === `install ${mochi.name} · drawn | install ${vanta.name} · live`, words.join(' | '));
+    check('q', 'the line that pins a branch is left out, and so is the built-in', !(await picks.evaluateAll((els) => els.map((e) => e.dataset.skin))).some((x) => x === 'broken' || x === 'yggdrasil'));
+    check('q', 'the page is up before the list (it says it is reading), and nothing below moves when the picks come', /reading/.test(saysWait) && top0 === top1, JSON.stringify({ saysWait, top0, top1 }));
+    check('q', 'the field for a registry line is closed behind "other skin…"', !(await page.locator('[data-testid="skin-line"]').isVisible()));
+    check('q', 'nothing is installed without a tap', (await heldSkins()).length === 0, (await heldSkins()).map((s) => s.id).join());
+    const noDoor = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ line: mochi }) });
+    check('q', 'an install without the door is refused', noDoor.status === 403, noDoor.status);
+    await page.locator('[data-testid="root-skin-block"]').screenshot({ path: path.join(OUT, 'registry-picks.png') });
+    if (RED && RED !== 'mute') return; // the other red arms are about the page as it opens
+
+    // a tap on Mochi: installed, her row with her theme cards appears, her pick goes, Vanta's stays; one more tap wears her
+    const pick = (id) => page.locator(`[data-testid="skin-registry-pick"][data-skin="${id}"]`);
+    await pick('blob').click({ timeout: 5000 });
+    const busy = await page.waitForFunction((n) => (document.querySelector('[data-testid="skin-registry-pick"][data-skin="blob"]')?.innerText || '').startsWith(`installing ${n}`), mochi.name, { timeout: 3000, polling: 'raf' }).then(() => true, () => false);
+    const row = page.locator('[data-testid="skin-item"][data-skin="blob"]');
+    await row.waitFor({ timeout: 60000 }).catch(() => {});
+    const card = page.locator('[data-testid="skin-theme"][data-skin="blob"][data-theme-id="mochi-day"]');
+    await card.waitFor({ timeout: 15000 }).catch(() => {});
+    check('q', 'a tap installs it: the pick says so meanwhile, then her row and her theme cards are there', busy && (await row.count()) === 1 && (await card.count()) === 1 && (await heldSkins()).some((s) => s.sha256 === mochi.sha256), `busy ${busy} rows ${await row.count()} cards ${await card.count()}`);
+    check('q', 'the installed skin is no pick any more, the other one still is', (await pick('blob').count()) === 0 && (await pick('vanta').count()) === 1 && (await page.locator('[data-testid="skin-note"]').innerText().catch(() => '')) === `${mochi.name} is installed`);
+    check('q', 'installing is not wearing: the root still wears its own look', (await worn()) == null);
+    await card.click({ timeout: 10000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelector('[data-testid="skin-theme"][data-skin="blob"][data-theme-id="mochi-day"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 15000 }).catch(() => {});
+    const w = await worn();
+    check('q', 'a tap on her card wears her', w?.id === 'blob' && w.sha256 === mochi.sha256 && w.theme === 'mochi-day', JSON.stringify(w));
+    await setSkin(null);
+    await pick('vanta').click({ timeout: 5000 });
+    await page.locator('[data-testid="skin-item"][data-skin="vanta"]').waitFor({ timeout: 90000 }).catch(() => {});
+    const last = await none.innerText({ timeout: 5000 }).catch(() => '');
+    check('q', 'both installed: no pick is left and the line says so', (await picks.count()) === 0 && /installed/.test(last), last);
+
+    // GitHub out of reach. A copy that is still kept: the picks stay and the page says why they may be old; none kept: no picks, the reason
+    hold = 0;
+    fs.rmSync(path.join(LIB, mochi.sha256), { recursive: true });
+    fs.renameSync(GIT, `${GIT}.away`);
+    const old = JSON.parse(fs.readFileSync(KEPT, 'utf8'));
+    fs.writeFileSync(KEPT, JSON.stringify({ ...old, at: Date.now() - 11 * 60000 }));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await picks.first().waitFor({ timeout: 20000 }).catch(() => {});
+    const why = await page.locator('[data-testid="skin-registry-reason"]').innerText({ timeout: 5000 }).catch(() => '');
+    check('q', 'GitHub out of reach: the last good list stays, and the block says why it may be old', (await picks.count()) === 1 && /could not be read/.test(why), why);
+    fs.rmSync(KEPT);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => { const t = document.querySelector('[data-testid="skin-no-picks"]')?.innerText || ''; return t && !/reading/.test(t); }, null, { timeout: 20000 }).catch(() => {});
+    const alone = await none.innerText().catch(() => '');
+    check('q', 'GitHub out of reach and no list yet: no pick, it says why, and the rest of the block works', (await picks.count()) === 0 && /could not be read/.test(alone) && (await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]').count()) === 8, alone);
+    fs.renameSync(`${GIT}.away`, GIT);
+
+    // a brain from before the route, and another root's settings
+    await page.unroute(REG);
+    await page.route(REG, (rt) => rt.fulfill({ json: { available: false, lines: [] } }));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => /no skin list/.test(document.querySelector('[data-testid="skin-no-picks"]')?.innerText || ''), null, { timeout: 20000 }).catch(() => {});
+    await openOther(page);
+    check('q', 'a brain without the route: it says so, and the field is still there behind "other skin…"', /no skin list/.test(await none.innerText().catch(() => '')) && (await page.locator('[data-testid="skin-line"]').isVisible()));
+    await page.goto(`${APP}/roots/lab/settings`, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-testid="root-skin-block"] [data-testid="skin-theme"]').first().waitFor({ timeout: 20000 });
+    check('q', 'another root offers no install: the library is the home computer\'s', (await page.locator('[data-testid="skin-install"]').count()) === 0);
+  } finally {
+    if (fs.existsSync(`${GIT}.away`)) fs.renameSync(`${GIT}.away`, GIT);
+    await c.close();
+    await setSkin(null);
+    fs.rmSync(LIB, { recursive: true, force: true });
+    fs.renameSync(ASIDE, LIB);
+  }
+}
+
 (async () => {
   const ARGS = ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
   const b = await chromium.launch({ args: ARGS });
   let live = null; // the GPU browser of groups i and r
-  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW };
-  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 'w', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
+  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW, q: groupQ };
+  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 'w', 't', 'k', 'l', 'm', 'n', 'q', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     const isLive = LIVE_GROUPS.includes(g);

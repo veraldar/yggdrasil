@@ -83,6 +83,25 @@ mkdir -p "$T/git/dweeb-xyz"
 for r in skin-blob skin-vanta; do
   [ -d "${SKIN_REPOS:-$HOME/Work/skins}/$r/.git" ] && git clone -q --bare "${SKIN_REPOS:-$HOME/Work/skins}/$r" "$T/git/dweeb-xyz/$r.git" || true
 done
+# the registry the home brain reads (GET /skins/registry): ygg-skin's own lines for the repos cloned above, each with the pack's display
+# name, plus one line that pins a branch — the brain must leave that one out
+python3 - "${SKIN_REPOS:-$HOME/Work/skins}/ygg-skin/registry.json" "$T/git/dweeb-xyz" <<'PY'
+import json, os, subprocess, sys
+src, base = sys.argv[1:3]
+lines = json.load(open(src)) if os.path.isfile(src) else []
+for l in lines:
+    bare = os.path.join(base, l['repo'].split('/')[1] + '.git')
+    if os.path.isdir(bare):
+        l.setdefault('name', json.loads(subprocess.check_output(['git', '-C', bare, 'show', l['commit'] + ':pack/skin.json']))['name'])
+lines.append({'id': 'broken', 'name': 'Broken', 'repo': 'dweeb-xyz/skin-broken', 'commit': 'main', 'sha256': 'ab' * 32, 'version': '1.0.0', 'kind': 'drawn', 'interface': '>=1.0 <2'})
+work = os.path.join(base, 'ygg-skin.work')
+g = lambda *a: subprocess.run(['git', '-c', 'user.name=rig', '-c', 'user.email=rig@local', '-c', 'commit.gpgsign=false', *a], check=True)
+g('init', '-q', '-b', 'main', work)
+json.dump(lines, open(os.path.join(work, 'registry.json'), 'w'), indent=1)
+g('-C', work, 'add', '-A')
+g('-C', work, 'commit', '-q', '-m', 'registry')
+g('clone', '-q', '--bare', work, os.path.join(base, 'ygg-skin.git'))
+PY
 echo '{"agent":{}}' > "$T/agents.json"
 run ${PFX}brain "$T/brain.log" --working-directory="$T/work" \
   -E PATH="$HERE/fake-harness:$PATH" -E HOME="$T/work" \
