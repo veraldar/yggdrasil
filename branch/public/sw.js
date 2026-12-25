@@ -80,6 +80,7 @@ self.addEventListener('message', (e) => {
   }
   const s = e.data && e.data.bifrostPin;
   if (!s || !e.source) return;
+  silentPins.delete(e.source.id);
   pinStates.set(e.source.id, s);
   if (s === 'pinned') pinnedIds.add(e.source.id);
   else pinnedIds.delete(e.source.id);
@@ -286,6 +287,10 @@ const CARRIER_MS = 4_000;
 /* speech id → { page, ac }, the last few; and the ids given up before their request got here */
 const speeches = new Map();
 const givenUp = new Set();
+/* page id → until when its channel is not asked again: it was just found silent, and the page's own stall
+ * watch may need seconds more to say so. Its next word about the channel (bifrostPin) clears it */
+const silentPins = new Map();
+const SILENT_MS = 15_000;
 const few = (m) => {
   if (m.size > 32) m.delete(m.keys().next().value);
 };
@@ -348,14 +353,22 @@ async function speechAnswer(e, id, gone) {
       return refused('the box key did not match the pairing QR');
     return pinStates.get(page) === 'reconnecting' ? byEdge('the pinned channel is lost') : network();
   }
+  if (Date.now() < (silentPins.get(c.id) || 0)) return byEdge('the pinned channel was just found silent');
 
   const headers = [['x-bifrost-idem', id]];
   e.request.headers.forEach((v, k) => k !== 'x-bifrost-idem' && headers.push([k, v]));
   const body = await e.request.clone().arrayBuffer(); // a clone: the edge may need the original
   const ch = new MessageChannel();
   const drop = () => ch.port1.postMessage({ bifrostTunnelDrop: true });
+  let hush;
+  let open = true; // the wait for this speech's first sound is still on
+  const quiet = () => {
+    open = false;
+    clearTimeout(hush);
+  };
   const stopped = new Promise((_, fail) => {
     const stop = () => {
+      quiet();
       drop();
       fail(new DOMException('given up', 'AbortError'));
     };
@@ -366,17 +379,21 @@ async function speechAnswer(e, id, gone) {
   // the wait is for the first SOUND, not the head: some doors send the head seconds before it
   let answered;
   const answer = new Promise((done) => (answered = done));
-  let hush;
   let silent;
   const silence = new Promise((done) => (silent = done));
   const listen = () => {
     clearTimeout(hush);
-    hush = setTimeout(() => silent({ state: 'silent' }), CARRIER_MS);
+    if (!open) return; // a beat that was on its way when the wait ended
+    hush = setTimeout(() => {
+      silentPins.set(c.id, Date.now() + SILENT_MS);
+      few(silentPins);
+      silent({ state: 'silent' });
+    }, CARRIER_MS);
   };
   ch.port1.onmessage = (m) => (m.data && m.data.beat ? listen() : answered(m.data || {}));
   listen();
   const heard = () => {
-    clearTimeout(hush);
+    quiet();
     ch.port1.postMessage({ bifrostTunnelHeard: true });
   };
   c.postMessage(
@@ -384,6 +401,7 @@ async function speechAnswer(e, id, gone) {
     [ch.port2]
   );
   const a = await Promise.race([answer, silence, stopped]);
+  if (typeof a.status !== 'number') quiet();
   if (a.state === 'refused') return refused('the box key did not match the pairing QR');
   let why = 'the pinned channel was lost';
   if (a.state === 'silent') why = `nothing came over the pinned channel for ${CARRIER_MS / 1000} s`;
@@ -427,7 +445,7 @@ async function speechAnswer(e, id, gone) {
     }
     why = 'the pinned channel was lost before the first sound';
   }
-  clearTimeout(hush);
+  quiet();
   drop();
   return byEdge(why);
 }

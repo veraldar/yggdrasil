@@ -285,3 +285,22 @@ for (const [arm, what] of [
     await expect(page.getByTestId('tts-failed')).toBeVisible({ timeout: 10_000 });
     expect(Date.now() - t0).toBeLessThan(2_000);
   });
+
+test('(p) a reply that was heard, or stopped, says nothing about the channel: the next one is pinned again', async ({ page }) => {
+  await phone(page);
+  door.secs = 1;
+  await speak(page, 'This one is heard to its end.');
+  await expect.poll(ends, { timeout: 10_000 }).toEqual(['done']);
+  await page.waitForTimeout(5_000);
+  door.firstByteMs = 8_000;
+  await page.evaluate(() => (window as unknown as W).__ozSpeak!('This one is stopped while it is made.'));
+  await expect.poll(() => door.gens.length).toBe(2);
+  await page.waitForTimeout(1_200);
+  await page.evaluate(() => (window as unknown as W).__ozVoiceCommand!('stop'));
+  await page.waitForTimeout(5_000);
+  door.firstByteMs = 300;
+  await page.evaluate(() => (window as unknown as W).__ozSpeak!('And this one goes over the same channel.'));
+  await expect.poll(ends, { timeout: 5_000 }).toEqual(['done', 'aborted', 'done']);
+  expect(via(asks())).toEqual(['pinned', 'pinned', 'pinned']);
+  expect(await swLines(page)).toEqual([]);
+});
