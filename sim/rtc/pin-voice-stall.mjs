@@ -18,10 +18,13 @@
  *   V1  the 12-01 case: the loss is reported at 15 s, after the signal's 12 s
  *   V2  the loss is reported at 5 s: the signal's stream is closed under it
  *   V3  nothing ever reports the loss: the page has to find the stall itself
- * V1–V3 pass when voice ends up ready on the new channel and no "voice connect failed" ever
+ *   V4  the 12-25 case: a slow channel that is never lost. The signal's 101 comes, then its
+ *       answers are held 9 s while the channel still trickles: LiveKit gives up by itself after
+ *       5 s ("timed out while waiting for the first message")
+ * V1–V4 pass when voice ends up ready on the new channel and no "voice connect failed" ever
  * shows.
  *
- *   node sim/rtc/pin-voice-stall.mjs        exit 0 = PASS
+ *   node sim/rtc/pin-voice-stall.mjs        exit 0 = PASS   (PINSTALL_ONLY=V0,V4: those steps)
  */
 import { appendFileSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -38,6 +41,8 @@ if (!AP || !BASE || !STATE || !PHONE_CHROME) {
   process.exit(2);
 }
 
+const ALL = ["V0", "V1", "V2", "V3", "V4"];
+const only = (process.env.PINSTALL_ONLY || ALL.join(",")).split(",");
 const steps = [];
 const step = (name, what, ok, extra = "") => {
   steps.push({ name, what, ok, extra });
@@ -53,6 +58,7 @@ const step = (name, what, ok, extra = "") => {
  *  watch for the error line (kept across reloads) */
 function phoneInit() {
   const ARM = "stall-rtc"; // "<hold ms>": the next signal open stalls the channel
+  const SLOW = "slow-rtc"; // "<hold ms>": what follows the next signal's 101 comes that much later
   const dec = new TextDecoder();
   const create = RTCPeerConnection.prototype.createDataChannel;
   RTCPeerConnection.prototype.createDataChannel = function (...a) {
@@ -67,8 +73,32 @@ function phoneInit() {
       get: () => onmsg,
       set: (f) => (onmsg = f),
     });
+    // V4: everything the box sends after the signal's 101 waits in order, then comes at once
+    let slowId = 0; // the signal's stream, until its 101 is in
+    let slowMs = 0;
+    let held = null;
     dc.addEventListener("message", (e) => {
+      if (held) return void held.push(e);
       if (!stalled && onmsg) onmsg.call(dc, e);
+      if (!slowId || new DataView(e.data).getUint32(1) !== slowId) return;
+      slowId = 0;
+      held = [];
+      localStorage.setItem("stall-at", String(Date.now()));
+      console.log(`[stall] the 101 is in; the rest comes in ${slowMs} ms`);
+      // a stream nobody knows: the channel moves, so it is never taken for a stall
+      const drip = setInterval(() => {
+        const f = new Uint8Array(6);
+        f[0] = 2;
+        new DataView(f.buffer).setUint32(1, 0xfffffff0);
+        onmsg?.call(dc, { data: f.buffer });
+      }, 500);
+      setTimeout(() => {
+        clearInterval(drip);
+        const late = held;
+        held = null;
+        console.log(`[stall] ${late.length} held frames come in`);
+        for (const x of late) onmsg?.call(dc, x);
+      }, slowMs);
     });
     dc.send = (b) => {
       if (!stalled) {
@@ -76,6 +106,9 @@ function phoneInit() {
           const u = b instanceof Uint8Array ? b : new Uint8Array(b);
           // OPEN (kind 1) of a stream whose head is the signal's upgrade: GET /rtc…
           if (u[0] === 1 && dec.decode(u.subarray(5, 13)).startsWith("GET /rtc")) {
+            slowMs = Number(localStorage.getItem(SLOW) || 0);
+            localStorage.removeItem(SLOW);
+            if (slowMs > 0) slowId = new DataView(u.buffer, u.byteOffset).getUint32(1);
             const hold = Number(localStorage.getItem(ARM) || 0);
             if (hold > 0) {
               localStorage.removeItem(ARM);
@@ -197,13 +230,19 @@ const errsSince = (since) =>
     since,
   );
 
-/** reload MAIN (a fresh voice warm-up); `hold` > 0 stalls the channel at its signal */
-async function warmUp(name, what, hold, budgetMs) {
+/** reload MAIN (a fresh voice warm-up); `hold` > 0 stalls the channel at its signal, `slow` > 0
+ *  holds back what follows the signal's 101 */
+async function warmUp(name, what, hold, budgetMs, slow = 0) {
+  if (!only.includes(name)) return;
   const t0 = Date.now();
-  await page.evaluate((h) => {
-    if (h > 0) localStorage.setItem("stall-rtc", String(h));
-    else localStorage.removeItem("stall-rtc");
-  }, hold);
+  await page.evaluate(
+    ([h, s]) => {
+      if (h > 0) localStorage.setItem("stall-rtc", String(h));
+      else localStorage.removeItem("stall-rtc");
+      if (s > 0) localStorage.setItem("slow-rtc", String(s));
+    },
+    [hold, slow],
+  );
   await page.reload({ timeout: 60_000 });
   let ready = null;
   // the channel's own story (the indicator): when it was found lost, when it was back
@@ -231,7 +270,7 @@ async function warmUp(name, what, hold, budgetMs) {
   const ev = await voiceSince(t0).catch(() => []);
   const errs = await errsSince(t0).catch(() => []);
   const stallAt = Number((await page.evaluate(() => localStorage.getItem("stall-at"))) || 0);
-  const stalled = hold > 0 ? stallAt >= t0 : true;
+  const stalled = hold > 0 || slow > 0 ? stallAt >= t0 : true;
   const story = ev.map((e) => `${(e.t / 1000).toFixed(1)}s ${e.kind} ${e.msg}`).join(" | ");
   console.log(`${name} voice events: ${story}`);
   if (errs.length) console.log(`${name} error lines: ${JSON.stringify(errs)}`);
@@ -242,7 +281,7 @@ async function warmUp(name, what, hold, budgetMs) {
     ok,
     `${ready ? `ready at ${(ready.t / 1000).toFixed(1)} s` : `not ready in ${budgetMs / 1000} s`}` +
       ` · error lines: ${errs.length ? errs.map((e) => e.msg).join(" / ") : "none"}` +
-      (hold > 0 ? ` · stall ${stalled ? "applied" : "NOT applied"}` : "") +
+      (hold > 0 || slow > 0 ? ` · stall ${stalled ? "applied" : "NOT applied"}` : "") +
       (lostAt ? ` · channel lost ~${(lostAt / 1000).toFixed(1)} s, back ${backAt ? `~${(backAt / 1000).toFixed(1)} s` : "never"}` : ""),
   );
 }
@@ -291,6 +330,13 @@ try {
     600_000,
     60_000,
   );
+  await warmUp(
+    "V4",
+    "the 12-25 silence: LiveKit gives up by itself on a slow channel that is never lost → voice ready, no error line",
+    0,
+    60_000,
+    9_000,
+  );
   if (lines.length) console.log(lines.join("\n"));
 } finally {
   writeFileSync(
@@ -300,4 +346,4 @@ try {
   await phone.close().catch(() => {});
   await box.close().catch(() => {});
 }
-process.exit(steps.length === 4 && steps.every((s) => s.ok) ? 0 : 1);
+process.exit(steps.length === only.length && steps.every((s) => s.ok) ? 0 : 1);
