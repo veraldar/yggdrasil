@@ -1,5 +1,6 @@
 import { join } from 'path';
 import { type Page, expect, test } from '@playwright/test';
+import { tapMore } from './more-menu';
 
 /** Owner 12-25: "we need a tag or something to see when opus/sonnet switch for sessions from 5.5 to
  *  5.6" — each row and the session's card name the exact model; a switch shows both for a day. */
@@ -49,7 +50,7 @@ test('the list names each session\'s model, a switch lights up, and the card say
   // the session's card
   await page.goto('/session/voice-lead?id=ses_a');
   const card = page.getByTestId('session-card');
-  await page.getByRole('button', { name: 'show details' }).click();
+  await tapMore(page, 'head-toggle'); // the details key is behind ⋮
   await expect(card.getByTestId('model-tag')).toHaveText('opus-5.5 → opus-5.6');
   const cut = await card.getByTestId('model-tag').evaluate((el) => el.scrollWidth > el.clientWidth);
   expect(cut, 'the card shows the whole tag').toBe(false);

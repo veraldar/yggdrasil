@@ -3462,6 +3462,8 @@ async function groupY(b) {
     await p.waitForSelector(spec.ready, { timeout: 30000 });
     await dismissAll(p);
     await p.waitForTimeout(4000);
+    // a mic key still dim is a page still connecting to voice: both builds alike get up to 10 s more. One that stays dim is compared as it is
+    await p.waitForFunction(() => { const m = document.querySelector('[data-testid="composer-mic"]'); return !m || !m.classList.contains('opacity-50'); }, null, { timeout: 10000 }).catch(() => {});
     // a live readout that is never the same twice (settings: "reachable 4 ms") is a declared hole in the compare, named in the line
     const hole = spec.volatile
       ? await p.evaluate((src) => { const re = new RegExp(src); const all = []; for (const e of document.querySelectorAll('body *')) { if (e.children.length) continue; if (!re.test(e.textContent || '')) continue; const r = e.getBoundingClientRect(); all.push({ x: Math.floor(r.x) - 2, y: Math.floor(r.y) - 2, w: Math.ceil(r.width) + 4, h: Math.ceil(r.height) + 4 }); } return all; }, spec.volatile.source)
@@ -3689,9 +3691,18 @@ async function groupY(b) {
         const n = await q.locator(sel).count();
         // the block sits at a fractional page offset (the blocks above it differ by builds): the same box paints its text a pixel off. Both builds are
         // snapped to whole pixels first, so the compare is of the block, not of where it happens to stand
-        if (n === 1) await q.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); const dy = Math.ceil(r.top + scrollY) - (r.top + scrollY); const dx = Math.ceil(r.left + scrollX) - (r.left + scrollX); if (dy > 0.001 || dx > 0.001) { e.style.position = 'relative'; e.style.top = dy + 'px'; e.style.left = dx + 'px'; } });
+        const snapBlock = () => q.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); const dy = Math.ceil(r.top + scrollY) - (r.top + scrollY); const dx = Math.ceil(r.left + scrollX) - (r.left + scrollX); if (dy > 0.001 || dx > 0.001) { e.style.position = 'relative'; e.style.top = dy + 'px'; e.style.left = dx + 'px'; } });
+        if (n === 1) await snapBlock();
         if (n === 1 && !base && FLAGOFF_RED === 'setblock') await q.locator(sel).evaluate((e) => { e.style.position = 'relative'; const d = document.createElement('div'); d.style.cssText = 'position:absolute;left:30px;top:8px;width:40px;height:6px;background:#f0f'; e.appendChild(d); });
-        if (n === 1) await q.locator(sel).screenshot({ path: png, animations: 'disabled' });
+        // the page above may still settle after the snap (the block is then a fraction off again and its shot one row taller): snap and shoot again,
+        // both builds alike, until the block stood on whole pixels before and after the shot (5 tries; then it is compared as it is)
+        for (let k = 0; n === 1 && k < 5; k++) {
+          await q.locator(sel).screenshot({ path: png, animations: 'disabled' });
+          const off = await q.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); const f = (v) => Math.abs(v - Math.round(v)); return Math.max(f(r.top + scrollY), f(r.left + scrollX)); });
+          if (off < 0.01) break;
+          await q.locator(sel).evaluate((e) => { e.style.top = ''; e.style.left = ''; });
+          await snapBlock();
+        }
         await c.close();
         return { png: n === 1 ? png : null, n, info };
       };
