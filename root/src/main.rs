@@ -7815,8 +7815,8 @@ fn names_route_id(text: &str) -> bool {
 
 /// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
 fn rollup_owner_list(st: &AppState, id: &str) -> Option<String> {
-    let (waiting, owed, asked, done) = ledger::rollup_lists(st, id)?;
-    Some(rollup::owner_list_note(&waiting, &owed, &asked, &done))
+    let (waiting, owed, done) = ledger::rollup_lists(st, id)?;
+    Some(rollup::owner_list_note(&waiting, &owed, &done))
 }
 
 /// F2 (12-17): folds the run in progress. The stored roll-up cannot fold the exchange being

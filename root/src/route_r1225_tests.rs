@@ -209,3 +209,57 @@ async fn the_end_of_turn_check_never_runs_a_turn_into_its_step_cap() {
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
+fn ask_it(m: &Scripted, main: &str, ev: &Value, call: &Item) {
+    ledger::carried(&m.st, main, &[ev["id"].as_str().unwrap().to_string()], "msg_8709");
+    ledger::turn_ended(&m.st, main, "msg_8709", "One call is yours: a deploy of new work you already said yes to — does it need a second yes from you, or ship on your build go?");
+    let c = item(m, main, &call.id);
+    assert_eq!(c.closed_by.as_ref().map(|b| b.how.as_str()), Some("asked"), "{c:?}");
+}
+
+fn set_asked_at(m: &Scripted, main: &str, id: &str, back: u64) {
+    let p = m.st.data_dir.join("route-ledger.json");
+    let mut book: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    for i in book[main]["items"].as_array_mut().unwrap() {
+        if i["id"] == id {
+            let at = i["closed_by"]["at"].as_u64().unwrap();
+            i["closed_by"]["at"] = json!(at - back);
+            i["opened_at"] = json!(i["opened_at"].as_u64().unwrap() - back);
+        }
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(&book).unwrap()).unwrap();
+}
+
+/// R1225-18. An Owner's call MAIN asked still waits on the owner — "asked HH:MM, no answer yet" — in
+/// the per-turn owner line and in the roll-up's list, and it never ages out. BASE: "waiting on the
+/// owner: nothing", "NOT waiting", and gone a day later.
+#[tokio::test]
+async fn an_asked_owners_call_keeps_waiting_until_he_answers() {
+    let m = scripted().await;
+    let (main, _, ev) = filed(&m).await;
+    let call = by_kind(&m, &main, "Owner's call");
+    ask_it(&m, &main, &ev, &call);
+    let owner_line = || tree::snapshot(&m.st, &main).lines().find(|l| l.starts_with("Owner's list now")).map(String::from).unwrap_or_default();
+    let line = owner_line();
+    assert!(!line.contains("waiting on the owner: nothing"), "an asked call is waiting: {line}");
+    assert!(!line.contains("NOT waiting"), "{line}");
+    let waits = line.split("waiting on the owner:").nth(1).unwrap_or_else(|| panic!("{line}"));
+    assert!(waits.contains(&call.id) && waits.contains("no answer yet"), "{line}");
+    let note = rollup_owner_list(&m.st, &main).unwrap();
+    let waiting = note.split("Waiting on the owner:").nth(1).unwrap().split('\n').next().unwrap();
+    assert!(waiting.contains(&call.id) && waiting.contains("no answer yet"), "the roll-up lists it as waiting: {note}");
+    // the ROUTE open line does not ask it again
+    assert!(ledger::open_line(&m.st, &main).is_none_or(|l| !l.contains(&call.id)), "asked: never asked again");
+    // nor is it skipped away: only his words answer it
+    let r = ledger::skip(&m.st, &main, &call.id, "the owner is busy testing", false);
+    assert!(r.as_ref().is_err_and(|e| e.contains("waits for his answer")), "{r:?}");
+    // two days (and fifteen) later, unanswered: still waiting
+    set_asked_at(&m, &main, &call.id, 2 * 86_400_000);
+    assert!(owner_line().split("waiting on the owner:").nth(1).unwrap().contains(&call.id), "{}", owner_line());
+    set_asked_at(&m, &main, &call.id, 13 * 86_400_000);
+    let fix = by_kind(&m, &main, "Broken");
+    ledger::skip(&m.st, &main, &fix.id, "already on fix/claims-r1224", false).unwrap(); // an edit: the file is pruned
+    assert!(ledger::items(&m.st, &main).iter().any(|i| i.id == call.id), "an unanswered ask is never pruned");
+    assert!(owner_line().contains(&call.id), "{}", owner_line());
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+

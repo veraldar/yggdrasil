@@ -41,11 +41,6 @@ const LABEL_CHARS: usize = 56;
 const TARGET_CHARS: usize = 40;
 /// Closed items older than this leave the file (open ones never do).
 const KEEP_CLOSED_MS: u64 = 14 * 86_400_000;
-/// R1223-17: how long an Owner's call put to the owner stays on the roll-up's "put to the owner"
-/// list with no answer. The evaluation runs daily and routes a call that still matters again; an
-/// older ask is history (12-22 08:40: R1220-1, asked 12-20 and settled by the owner at 20:19, and
-/// R1219-2, asked 12-19, still headed the owner's list).
-pub const ASKED_SHOWN_MS: u64 = 86_400_000;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -127,6 +122,12 @@ impl Item {
     }
     fn is_alert(&self) -> bool {
         self.kind == "Alert"
+    }
+    /// R1225-18: an Owner's call MAIN put to the owner that he has not answered yet. It still WAITS on the
+    /// owner (never "closed, NOT waiting", never aged out): it is off the `ROUTE open:` line so it is not
+    /// asked again, and on every owner list as "asked HH:MM, no answer yet" until his own words answer it.
+    fn is_asked(&self) -> bool {
+        self.kind == "Owner's call" && self.closed_by.as_ref().is_some_and(|c| c.how == "asked")
     }
     /// R1222-55: a "MAIN itself" item whose job is a send (`session_send` / `session_start` named in it,
     /// or its words start with "send" / "relay"): it is done by the send that names its id, never by a
@@ -229,7 +230,7 @@ fn edit<R>(st: &AppState, door: &str, f: impl FnOnce(&mut Door) -> (R, bool)) ->
     let (out, changed) = f(d);
     if changed {
         let cut = now_ms().saturating_sub(KEEP_CLOSED_MS);
-        d.items.retain(|i| i.is_open() || i.wait_slot || i.closed_by.as_ref().is_none_or(|c| c.at >= cut));
+        d.items.retain(|i| i.is_open() || i.wait_slot || i.is_asked() || i.closed_by.as_ref().is_none_or(|c| c.at >= cut));
         save(st, &book);
     }
     out
@@ -1165,6 +1166,17 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
             let open: Vec<String> = d.items.iter().filter(|i| i.is_open()).map(|i| i.id.clone()).collect();
             return (Err(format!("no ledger item {id}; open: {}", if open.is_empty() { "none".into() } else { open.join(", ") })), false);
         };
+        if i.is_asked() {
+            let at = i.closed_by.as_ref().map_or(0, |c| c.at);
+            return (
+                Err(format!(
+                    "{} was put to the owner {} and waits for his answer — it is not skipped: only his own words answer it. Never ask it again.",
+                    i.id,
+                    crate::usage::short_time(at)
+                )),
+                false,
+            );
+        }
         if !i.is_open() {
             return (Err(format!("{} is already {} — nothing to skip", i.id, i.state)), false);
         }
@@ -1284,27 +1296,26 @@ pub fn items(st: &AppState, door: &str) -> Vec<Item> {
 }
 
 /// R1222-48: the door's ledger as a roll-up's owner list (`rollup::owner_list_note`): `(waiting on
-/// the owner, owed by MAIN, put to the owner, done)`, each `<id> <kind> (<text>)` with how and when it
-/// ended. `None` when the door has no items (a session that is no door). Oldest first; the done list
-/// keeps the newest `DONE_SHOWN`.
-pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<String>, Vec<String>, Vec<String>)> {
+/// the owner, owed by MAIN, done)`, each `<id> <kind> (<text>)` with how and when it ended. `None` when
+/// the door has no items (a session that is no door). Oldest first; the done list keeps the newest
+/// `DONE_SHOWN`. R1225-18: an Owner's call put to the owner and not answered is WAITING — "asked HH:MM,
+/// no answer yet" — however old (12-24: R1224-1/3 were asked 07:46, listed "NOT waiting", MAIN told the
+/// owner "nothing waits on you", and a day later they left every list unanswered).
+pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<String>, Vec<String>)> {
     const DONE_SHOWN: usize = 40;
     let mut all = read(st, door, |d| d.items.clone());
     if all.is_empty() {
         return None;
     }
     all.sort_by_key(|i| i.opened_at);
-    let now = now_ms();
     let label = |i: &Item| format!("{} {} ({})", i.id, if i.is_alert() { "alert" } else { i.kind.as_str() }, clip(&i.text, 120));
-    let (mut waiting, mut owed, mut asked, mut done) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut waiting, mut owed, mut done) = (Vec::new(), Vec::new(), Vec::new());
     for i in &all {
         let when = |t: u64| crate::usage::short_time(t);
         match (i.state.as_str(), i.closed_by.as_ref()) {
             ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
             ("open", _) => owed.push(label(i)),
-            // R1223-17: an ask with no answer for a day is no longer waiting for one
-            (_, Some(c)) if c.how == "asked" && now.saturating_sub(c.at) < ASKED_SHOWN_MS => asked.push(format!("{} — asked {}", label(i), when(c.at))),
-            (_, Some(c)) if c.how == "asked" => done.push(format!("{} — asked {}, no answer in a day: not waiting", label(i), when(c.at))),
+            (_, Some(c)) if i.is_asked() => waiting.push(format!("{} — {}", label(i), asked_note(c.at))),
             ("dispatched", _) => done.push(format!("{} — handed to {}", label(i), if i.sessions.is_empty() { "a session".to_string() } else { i.sessions.join(", ") })),
             (state, Some(c)) => {
                 let why = c.reason.as_deref().map(|r| format!(": {}", clip(r, 60))).unwrap_or_default();
@@ -1315,31 +1326,43 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
     }
     let skip = done.len().saturating_sub(DONE_SHOWN);
     done.drain(..skip);
-    Some((waiting, owed, asked, done))
+    Some((waiting, owed, done))
+}
+
+/// How a waiting Owner's call that was put to the owner reads on every owner list (R1225-18).
+fn asked_note(at: u64) -> String {
+    format!("asked {}, no answer yet: it waits on the owner — never ask it again, only his own words answer it", crate::usage::short_time(at))
 }
 
 /// R1224-17 (evaluation 12-24, #8618/#8626/#8662): MAIN's only owner list was the frozen roll-up's,
 /// headed "(route ledger)" — it listed z.ai (R1220-1) as waiting days after the owner settled it, and
 /// the per-turn `ROUTE open:` line shows open items only, so an ask fell out of every live view. Every
-/// MAIN turn now carries the ledger's owner list as it stands (`rollup_lists`): what waits on the owner
-/// and what was put to the owner within a day. `None`: the door has no ledger yet.
+/// MAIN turn now carries the ledger's owner list as it stands (`rollup_lists`): what waits on the owner,
+/// asked or not yet asked (R1225-18: an ask is no answer). `None`: the door has no ledger yet.
 pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
     const SHOWN: usize = 8;
-    let (waiting, _, asked, _) = rollup_lists(st, door)?;
+    let (waiting, _, _) = rollup_lists(st, door)?;
     let list = |v: &[String], empty: &str| {
         if v.is_empty() {
             return empty.to_string();
         }
-        let mut l: Vec<String> = v.iter().take(SHOWN).map(|e| clip(e, 110)).collect();
+        // an ask's "asked HH:MM, no answer yet" is kept whole however much of the item is cut (R1225-18)
+        let mut l: Vec<String> = v
+            .iter()
+            .take(SHOWN)
+            .map(|e| match e.rfind(" — asked ") {
+                Some(at) => format!("{}{}", clip(&e[..at], 110), &e[at..]),
+                None => clip(e, 110),
+            })
+            .collect();
         if v.len() > SHOWN {
             l.push(format!("+{} more", v.len() - SHOWN));
         }
         l.join("; ")
     };
     Some(format!(
-        "Owner's list now (route ledger, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}. Put to the owner within a day, NOT waiting (never ask again unless the owner writes about it): {}.",
-        list(&waiting, "nothing"),
-        list(&asked, "none")
+        "Owner's list now (route ledger, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}.",
+        list(&waiting, "nothing")
     ))
 }
 
