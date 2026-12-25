@@ -112,7 +112,7 @@ fn possessive_grant(m: &str) -> Option<String> {
     const STATES: &[&str] = &["is", "s", "was", "are", "have", "has", "had", "got", "with", "per", "by", "gave", "given", "carries", "holds", "here"];
     const HEDGES: &[&str] = &[
         "wait", "waits", "waiting", "await", "awaits", "awaiting", "for", "until", "till", "without", "before", "need", "needs", "needed", "require", "requires", "ask", "asks", "asking", "get", "gets", "once", "if",
-        "whether", "when", "no", "not", "never", "pending", "seek", "request", "after", "on", "unless", "lacks", "missing",
+        "whether", "when", "no", "not", "never", "pending", "seek", "request", "after", "on", "unless", "lacks", "missing", "only",
     ];
     const MORE: &[&str] = &["second", "further", "other", "more", "extra", "new", "separate", "fresh", "additional", "another"];
     const MORE_NOUNS: &[&str] = &["yes", "approval", "go", "ok", "okay", "signoff", "greenlight", "goahead", "nod", "sayso"];
@@ -140,7 +140,14 @@ fn possessive_grant(m: &str) -> Option<String> {
         }
     }
     // a noun before one of these names a mechanism, not his yes ("no separate approval round-trip", "approval gates")
-    const MECHANISM: &[&str] = &["gate", "gates", "step", "steps", "flow", "round", "roundtrip", "prompt", "prompts", "screen", "dialog", "button", "card", "process", "path", "stage", "policy", "check", "checks", "rule", "rules", "request", "requests"];
+    const MECHANISM: &[&str] = &["gate", "gates", "step", "steps", "flow", "round", "roundtrip", "prompt", "prompts", "screen", "dialog", "button", "card", "process", "path", "stage", "policy", "check", "checks", "rule", "rules", "request", "requests", "question", "questions"];
+    // R1225-13 (12-24 #8841 "Your yes is in — …"): his / their / your stand for the owner's too. MAIN's "your" also
+    // gives a child its own go ("this message is your resume go", "that is your green light" — replay #3987/#4045):
+    // with "your" only the words of an answer to a question (yes, approval …) are his, or a go said to have come in
+    const POSSESSORS: &[&str] = &["his", "their", "your"];
+    const ANSWER_NOUNS: &[&str] = &["yes", "approval", "consent", "signoff", "sayso", "blessing", "okay", "ok"];
+    // "your yes is in", "his go came in": a grant stated after the noun
+    const AFTER: &[&[&str]] = &[&["is", "in"], &["s", "in"], &["came"], &["has", "come"], &["has", "arrived"], &["arrived"], &["landed"], &["is", "here"], &["is", "given"], &["was", "given"], &["stands"]];
     let mut from = 0;
     for sent in low.split_inclusive(['.', '!', '?', ';', '\n']) {
         let base = from;
@@ -192,9 +199,10 @@ fn possessive_grant(m: &str) -> Option<String> {
         let tw = |i: usize| t.get(i).map(|x| x.0.as_str()).unwrap_or_default();
         let said = |a: usize, b: usize| m[t[a].1..t[b].2].to_string();
         for i in 0..t.len() {
-            // the possessive and the first word after it: "owner's" / "user's" (two tokens)
+            // the possessive and the first word after it: "owner's" / "user's" (two tokens), "his" / "their" / "your"
             let first = match tw(i) {
                 "owner" | "user" if tw(i + 1) == "s" => Some(i + 2),
+                x if POSSESSORS.contains(&x) => Some(i + 1),
                 _ => None,
             };
             if let Some(first) = first {
@@ -209,7 +217,12 @@ fn possessive_grant(m: &str) -> Option<String> {
                         break;
                     }
                     if NOUNS.contains(&tw(p)) {
-                        if MECHANISM.contains(&tw(p + 1)) {
+                        // "approval gates"; "builder asks are now your approval to give" hands a call over, it grants none
+                        if MECHANISM.contains(&tw(p + 1)) || (tw(p + 1) == "to" && matches!(tw(p + 2), "give" | "grant" | "make" | "decide" | "take")) {
+                            break;
+                        }
+                        let after = AFTER.iter().find(|a| a.iter().enumerate().all(|(n, x)| tw(p + 1 + n) == *x));
+                        if tw(i) == "your" && !ANSWER_NOUNS.contains(&tw(p)) && after.is_none() {
                             break;
                         }
                         if tw(p + 1) == ":" {
@@ -217,6 +230,9 @@ fn possessive_grant(m: &str) -> Option<String> {
                         }
                         if let Some(&(b, _)) = before.iter().find(|(_, w)| STATES.contains(w)) {
                             return Some(said(b, p));
+                        }
+                        if let Some(a) = after {
+                            return Some(said(i, p + a.len()));
                         }
                         break;
                     }
