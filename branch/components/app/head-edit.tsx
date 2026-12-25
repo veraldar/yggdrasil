@@ -10,8 +10,7 @@
  *  in a dashed "+", ✓ stands where ⋮ was, keys do not navigate, a key drags within or between the rows, and "+" opens a tray of
  *  the keys that are not shown. ✓, the phone's back and a tap outside the header, bar and tray leave edit mode; the layout is
  *  saved on this device at every change (`ygg.hdr.<skin>.<kind>`). */
-import { type ReactNode, useCallback, useEffect,
-  useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MoreKey, SESSION_BAR_ID } from '@/components/app/header-parts';
 import { LineIcon, type LineIconName } from '@/components/line-icon';
 import { useSkinSettled, useWornSkin } from '@/components/skin/skin-provider';
@@ -24,6 +23,7 @@ import {
   type Layout,
   addKey,
   defaultLayout,
+  dropIndex,
   maxOf,
   moveKey,
   parseLayout,
@@ -110,6 +110,17 @@ function useStoredLayout(kind: HeadKind, enabled: boolean) {
 }
 
 type Drag = { id: KeyId; dx: number; dy: number; row: 1 | 2; at: number; ok: boolean };
+/** what a drag keeps from its first move, before the drop slot has moved anything: the dragged wrapper, its place and size,
+ *  its row's gap, and the centres of the other keys of each row */
+type Grip = {
+  el: HTMLElement;
+  left: number;
+  top: number;
+  w: number;
+  gap: number;
+  home: 1 | 2;
+  rows: Record<1 | 2, { x: number; y: number }[]>;
+};
 
 export function HeadRows({
   kind,
@@ -284,26 +295,48 @@ export function HeadRows({
     pid: number;
     x0: number;
     y0: number;
-    moving: boolean;
+    grip: Grip | null;
   } | null>(null);
-  /** where the pointer is over: the row, and how many of that row's other keys sit left of it */
-  const hit = (x: number, y: number, id: KeyId): { row: 1 | 2; at: number } => {
+  const gripOf = (el: HTMLElement, id: KeyId): Grip => {
+    const centres = (row: HTMLElement | null) =>
+      [...(row?.querySelectorAll<HTMLElement>('.oz-hkw') ?? [])]
+        .filter((w) => w.dataset.hkey !== id)
+        .map((w) => {
+          const r = w.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        });
+    return {
+      el,
+      left: el.offsetLeft,
+      top: el.offsetTop,
+      w: el.offsetWidth,
+      gap: parseFloat(getComputedStyle(el.parentElement as HTMLElement).columnGap) || 0,
+      home: barRef.current?.contains(el) ? 2 : 1,
+      rows: { 1: centres(headRef.current), 2: centres(barRef.current) },
+    };
+  };
+  /** where the pointer is over: the row, and how many of that row's other keys come before it */
+  const hit = (x: number, y: number, grip: Grip): { row: 1 | 2; at: number } => {
     const bar = barRef.current?.getBoundingClientRect();
     const row: 1 | 2 = bar && y >= bar.top ? 2 : 1;
-    const el = row === 2 ? barRef.current : headRef.current;
-    let at = 0;
-    el?.querySelectorAll<HTMLElement>('.oz-hkw').forEach((w) => {
-      if (w.dataset.hkey === id) return;
-      const r = w.getBoundingClientRect();
-      if (r.left + r.width / 2 < x) at++;
-    });
-    return { row, at };
+    return { row, at: dropIndex(grip.rows[row], x, y) };
   };
+  // the dragged key stays under the finger while the slot (and its own closed gap) move it about in the row
+  useLayoutEffect(() => {
+    const grip = dragRef.current?.grip;
+    if (!drag || !grip) return;
+    const x = drag.dx - (grip.el.offsetLeft - grip.left);
+    const y = drag.dy - (grip.el.offsetTop - grip.top);
+    grip.el.style.transform = `translate(${x}px, ${y}px)`;
+    return () => {
+      grip.el.style.transform = '';
+    };
+  }, [drag]);
   const wrapProps = (id: KeyId) => ({
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if ((e.target as Element).closest('.oz-hx')) return;
-      dragRef.current = { id, pid: e.pointerId, x0: e.clientX, y0: e.clientY, moving: false };
+      dragRef.current = { id, pid: e.pointerId, x0: e.clientX, y0: e.clientY, grip: null };
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -315,9 +348,9 @@ export function HeadRows({
       if (!d || d.pid !== e.pointerId) return;
       const dx = e.clientX - d.x0;
       const dy = e.clientY - d.y0;
-      if (!d.moving && Math.hypot(dx, dy) < DRAG_SLOP) return;
-      d.moving = true;
-      const { row, at } = hit(e.clientX, e.clientY, id);
+      if (!d.grip && Math.hypot(dx, dy) < DRAG_SLOP) return;
+      d.grip ??= gripOf(e.currentTarget, id);
+      const { row, at } = hit(e.clientX, e.clientY, d.grip);
       setDrag({ id, dx, dy, row, at, ok: moveKey(layout, avail, id, row, at).ok });
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
@@ -330,8 +363,8 @@ export function HeadRows({
         /* already released */
       }
       setDrag(null);
-      if (!d.moving) return;
-      const { row, at } = hit(e.clientX, e.clientY, id);
+      if (!d.grip) return;
+      const { row, at } = hit(e.clientX, e.clientY, d.grip);
       const c = moveKey(layout, avail, id, row, at);
       if (c.ok) commit(c.layout);
       else shakeRow(row);
@@ -347,13 +380,16 @@ export function HeadRows({
    *  without a DOM node being moved — a captured pointer is lost when its node is re-inserted. */
   const wrapped = (id: KeyId, where: KeyWhere, order: number): ReactNode => {
     const dragging = drag?.id === id;
+    const grip = dragging ? dragRef.current?.grip : null;
+    // the slot opened in the key's own row: its old place closes, so the row shows one gap, not two
+    const closed = grip && drag?.ok && drag.row === grip.home;
     return (
       <span
         key={id}
         className="oz-hkw"
         data-hkey={id}
         data-dragging={dragging ? '' : undefined}
-        style={{ order, ...(dragging ? { transform: `translate(${drag.dx}px, ${drag.dy}px)` } : {}) }}
+        style={{ order, ...(closed ? { marginRight: -(grip.w + grip.gap) } : {}) }}
         {...wrapProps(id)}
       >
         {drawKey(id, where)}
@@ -397,7 +433,7 @@ export function HeadRows({
           key="slot"
           className="oz-hslot"
           data-testid="hslot"
-          style={{ order }}
+          style={{ order, width: dragRef.current?.grip?.w }}
           aria-hidden="true"
         />
       );

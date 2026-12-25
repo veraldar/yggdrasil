@@ -4323,6 +4323,7 @@ async function groupZ(b) {
     await hold(p, p.getByTestId('artifacts-key'));
     chk(`${S.set}: a long press on a key enters edit mode (header and bar marked, ✓ shown, ⋮ gone)`, (await editing(p)) === 1 && (await p.getByTestId('hedit-done').count()) === 1 && (await p.getByTestId('more-key').count()) === 0 && (await p.locator('nav[aria-label="session keys"][data-hedit]').count()) === 1, `editing ${await editing(p)}`);
     if (!(await editing(p))) { await c.close(); continue; }
+    await p.screenshot({ path: path.join(OUT, `z-${S.set}-edit.png`) }); // to be looked at beside the frames YE1–YE4
     const hx = await p.locator('.oz-hx').count();
     chk(`${S.set}: an × badge on each of the 6 keys; row 1 starts full, so only row 2 offers a "+" (C4)`, hx === 6 && (await p.getByTestId('hplus-1').count()) === 0 && (await p.getByTestId('hplus-2').count()) === 1, `× ${hx}`);
     chk(`${S.set}: keys do not navigate in edit mode, and the long press itself did not follow the key's link`, await (async () => { await p.getByTestId('artifacts-key').click({ force: true }).catch(() => {}); await p.getByTestId('roots-key').click({ force: true }).catch(() => {}); await p.waitForTimeout(500); return /\/session\/main$/.test(new URL(p.url()).pathname) && (await editing(p)) === 1; })(), new URL(p.url()).pathname);
@@ -4348,6 +4349,36 @@ async function groupZ(b) {
       await p.waitForTimeout(300);
       const inHead = await p.locator('header.oz-head2 [data-testid="session-name-link"]').count();
       chk(`${S.set}: dragging the title moves nothing (it stays in row 1, the layout is not stored)`, inHead === 1 && Object.keys(await store(p)).length === 0 && /\/session\/main$/.test(new URL(p.url()).pathname), JSON.stringify(await store(p)));
+    }
+    // a drag within its own row: the key stays under the finger, one gap only, and brought back to where it started it is where it was
+    {
+      const a = await wrapOf(p, 'search').boundingBox();
+      const far = await wrapOf(p, 'sessions').boundingBox();
+      const x0 = a.x + a.width / 2;
+      const y0 = a.y + a.height / 2;
+      const x1 = far.x + far.width / 2 + 6;
+      const titleRight = () => p.evaluate(() => Math.round(document.querySelector('header.oz-head2 .oz-hl + *').getBoundingClientRect().right));
+      const t0 = await titleRight();
+      const before = JSON.stringify(await store(p));
+      await p.mouse.move(x0, y0);
+      await p.mouse.down();
+      const off = [];
+      for (const x of [x0 + 12, x1, x1 + 1, x0 - 14, x1]) {
+        await p.mouse.move(x, y0, { steps: 6 });
+        await p.waitForTimeout(150);
+        const w = await wrapOf(p, 'search').boundingBox();
+        off.push(Math.round(Math.abs(w.x + w.width / 2 - x)));
+      }
+      const t1 = await titleRight();
+      await p.screenshot({ path: path.join(OUT, `z-${S.set}-drag.png`) }); // to be looked at beside the frames YE1–YE4
+      chk(`${S.set}: a dragged key stays under the finger (≤ 2 px) while the drop slot moves the others`, off.every((d) => d <= 2), `off by ${off.join(', ')} px`);
+      chk(`${S.set}: a drag within the row opens one gap, not two (the title keeps its width)`, Math.abs(t1 - t0) <= 6 && (await p.locator('[data-testid="hslot"]').count()) === 1, JSON.stringify({ t0, t1 }));
+      await p.mouse.move(x0, y0, { steps: 8 });
+      await p.waitForTimeout(150);
+      await p.mouse.up();
+      await p.waitForTimeout(300);
+      ids = await rowIds(p);
+      chk(`${S.set}: dragged away, brought back and let go where it started: the order is unchanged and nothing is stored`, same_(ids.head, DEF_HEAD) && same_(ids.bar, DEF_BAR) && JSON.stringify(await store(p)) === before, JSON.stringify({ ids, st: await store(p) }));
     }
     // C7: a drag onto a full row 1 opens no gap and the key goes back to where it came from
     const headBoxes = () => p.evaluate(() => [...document.querySelectorAll('header.oz-head2 .oz-hkw')].map((w) => { const r = w.getBoundingClientRect(); return `${w.dataset.hkey}:${Math.round(r.x)},${Math.round(r.width)}`; }));
@@ -4379,6 +4410,7 @@ async function groupZ(b) {
     chk(`${S.set}: × takes the key out of the header`, same_(ids.bar, ['search-key']), JSON.stringify(ids));
     if (RED !== 'notray') await p.getByTestId('hplus-2').click();
     await p.waitForTimeout(250);
+    await p.screenshot({ path: path.join(OUT, `z-${S.set}-tray.png`) }); // to be looked at beside the frames YE1–YE4
     const tray = await p.getByTestId('hedit-tray').count();
     const trayKeys = await p.locator('[data-testid^="htray-"]').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')));
     chk(`${S.set}: "+" opens the tray: the keys not shown (log, requests, refresh) and "back to the skin's layout"`, tray === 1 && ['htray-log', 'htray-requests', 'htray-refresh', 'htray-reset'].every((t) => trayKeys.includes(t)) && ['htray-roots', 'htray-artifacts', 'htray-sessions', 'htray-context', 'htray-search'].every((t) => !trayKeys.includes(t)), JSON.stringify(trayKeys));

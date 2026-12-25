@@ -175,3 +175,18 @@ export function addKey(l: Layout, avail: ReadonlySet<string>, id: string, toRow:
 
 /** ⋮ shows only while row 2 has at least one key */
 export const showsMore = (s: Shown): boolean => s.row2.length > 0;
+
+/** where a dragged key drops: how many of the target row's OTHER keys come before the pointer, in reading order.
+ *  `at` = those keys' centres AS THEY STOOD WHEN THE DRAG BEGAN — the drop slot moves the keys, so measuring them live
+ *  made a key brought back to its own place land somewhere else. A wrapped row: the line nearest the pointer counts. */
+export function dropIndex(at: ReadonlyArray<{ x: number; y: number }>, x: number, y: number): number {
+  let line = 0;
+  let best = Infinity;
+  for (const c of at) {
+    const d = Math.abs(c.y - y);
+    if (d < best) (best = d), (line = c.y);
+  }
+  return at.filter((c) => c.y < line - LINE || (Math.abs(c.y - line) <= LINE && c.x < x)).length;
+}
+/** centres this close are on one line (px) */
+const LINE = 8;

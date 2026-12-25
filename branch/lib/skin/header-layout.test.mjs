@@ -14,7 +14,7 @@ registerHooks({
   },
 });
 const L = await import(process.env.HDR_LAYOUT_SRC || './header-layout.ts');
-const { defaultLayout, parseLayout, serializeLayout, shown, trayKeys, moveKey, removeKey, addKey, showsMore, storeKey, KEY_IDS, MAX_ROW1 } = L;
+const { defaultLayout, parseLayout, serializeLayout, shown, trayKeys, moveKey, removeKey, addKey, showsMore, storeKey, KEY_IDS, MAX_ROW1, dropIndex } = L;
 const { HEADER_DEFAULT, LIST_DEFAULT } = await import('./header-default.ts');
 
 const ALL = new Set(KEY_IDS);
@@ -176,4 +176,16 @@ test('removing or moving an unknown id by name is refused (nothing but known key
   const l = mk(['roots', 'mod:x'], []);
   assert.equal(removeKey(l, 'mod:x').ok, false);
   assert.equal(moveKey(l, MAIN, 'mod:x', 2, 0).ok, false);
+});
+
+test('drop index: the other keys\' places at the start of the drag, in reading order; a key let go where it started is where it was', () => {
+  const row = [{ x: 29, y: 30 }, { x: 216, y: 30 }, { x: 294, y: 30 }]; // roots · artifacts · [search was at 256] · sessions
+  assert.equal(dropIndex(row, 256, 30), 2);
+  assert.equal(dropIndex(row, 300, 30), 3);
+  assert.equal(dropIndex(row, 10, 30), 0);
+  assert.equal(dropIndex(row, 256, 4), 2, 'a finger that drifts above the row keeps its place in it');
+  assert.equal(dropIndex([], 100, 30), 0);
+  const wrapped = [{ x: 40, y: 100 }, { x: 200, y: 100 }, { x: 40, y: 140 }]; // a bar on two lines
+  assert.equal(dropIndex(wrapped, 10, 141), 2, 'left end of the second line comes after the first line');
+  assert.equal(dropIndex(wrapped, 300, 99), 2, 'right end of the first line comes before the second');
 });
