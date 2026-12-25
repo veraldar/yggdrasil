@@ -1288,11 +1288,11 @@ async def entrypoint(ctx: JobContext) -> None:
         if m is None:
             return False
         prev = conv["mode"]
+        if m != "new" and duck["on"]:
+            _duck(False, "the chip went to classic")  # while it is still "new": the phone is told
         conv["mode"] = m
         if m != prev:
             logger.info("[voice] conv=%s (was %s, %s)", m, prev, why)
-        if m != "new":
-            duck["on"] = False
         return True
 
     def _conv_attr() -> str | None:

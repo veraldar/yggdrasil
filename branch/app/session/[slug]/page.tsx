@@ -783,7 +783,7 @@ export default function SessionView({
     convRef.current = next; // the very next turn uses it, mid-conversation too
     setConv(next);
     writeConv(next);
-    duckSpeech(false); // the agent forgets a reply it had lowered at a flip: full volume again
+    duckSpeech(false); // a reply lowered when it is flipped: full volume at once (the agent says so too)
     showNote({ glyph: '→', text: CONV_TOAST[next] }, 2_400);
     diagEvent('voice', convLine(next, 'chip flipped'));
     void tellConvMode(roomRef.current, next);
@@ -2252,7 +2252,7 @@ export default function SessionView({
       room.localParticipant.registerRpcMethod('duck', async (data) => {
         try {
           const o = JSON.parse(data.payload);
-          if (convRef.current !== 'new') return 'ignored';
+          if (o.on && convRef.current !== 'new') return 'ignored'; // "back to full" is taken in either mode
           duckSpeech(!!o.on && !micMutedRef.current); // (a push that crosses his mute lowers nothing)
           diagEvent('voice', convLine('new', `duck ${o.on ? 'on' : 'off'}`));
         } catch {

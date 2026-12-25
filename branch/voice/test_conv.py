@@ -300,6 +300,15 @@ async def t4_arm():
     st(s8, "listening")
     await emit(s8, "faster")
     check("T4j 'faster' goes on playing: the duck ends, the reply is at full volume", ducks() == [True, False] and len(sent("voice_command", cmd="faster")) == 1, (ducks(), RPCS))
+    # the chip flipped to classic while the reply is lowered: the phone is told to put it back, at once
+    s9, rpc9 = await boot_as(MODE)
+    await speak(rpc9, True)
+    RPCS.clear()
+    st(s9, "speaking")
+    await settle()
+    await call(rpc9, "conv_mode", json.dumps({"mode": "classic"}))
+    await settle()
+    check("T4s flipped to classic under a duck: back to full at once", ducks() == [True, False], ducks())
 
 
 async def cl_arm():

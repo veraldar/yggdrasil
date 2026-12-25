@@ -12,7 +12,7 @@ import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touch
  *   CV-1 the chip: always on the hands-free dock, `classic` by default, one tap flips it (a one-line toast), it persists on
  *        this device, the agent is told on every flip and with every room
  *   CV-1b flipping mid-reply does not touch the reply
- *   CV-3b flipping the chip while a reply is lowered puts it back to full volume (the agent sends no "off" for it)
+ *   CV-3b flipping the chip while a reply is lowered puts it back to full volume — the page by itself, and the agent's own "off" is taken too
  *   CV-2 an agent from before the switch (no conv_mode): flipping is harmless — hands-free goes on, no error
  *   CV-3 T4 the duck: the agent's `duck` lowers the playing reply to 30 % within 0.3 s, off puts it back; real words pause it
  *        (CV_MODE=classic runs the arm against a classic phone: it must go RED — the phone ignores the duck)
@@ -226,4 +226,7 @@ test('CV-3b: flipping the chip while a reply is lowered puts it back to full vol
   await expect(page.getByTestId('conv-chip')).toHaveAttribute('data-conv', 'classic');
   await expect.poll(() => volume(page), { timeout: 1_000, message: 'classic: full volume' }).toBe(1);
   await expect(speaking(page), 'and it plays on').toBeVisible();
+  expect(await agent!.call('duck', { on: false, seq: 2 }), "the agent's \"off\" is taken in classic").toBe('ok');
+  expect(await agent!.call('duck', { on: true, seq: 3 }), 'an "on" is not').toBe('ignored');
+  expect(await volume(page)).toBe(1);
 });
