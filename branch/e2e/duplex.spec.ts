@@ -476,7 +476,9 @@ test('DX-17: talked over, the old early reply never finishes — the new turn\'s
   brain.endTurn(run2, 'DX-17 second one answers you whole.');
   await expect.poll(() => said.filter((t) => t.includes('second one answers')).length, { timeout: 20_000, message: 'the new reply is said, not left unspoken' }).toBe(1);
   console.log(`  [DX-17] finished reply → asked for after ${asked - t0} ms`);
-  // (above one 2.5 s message poll — a finished reply can wait for the next tick — and half the 8 s none-wait)
+  // the bound is the page's poll, not the guard: session.idle asks for the messages at once, but that ask is dropped
+  // while a poll is already in flight (loadMsgs), so a finished reply can wait for the next 2.5 s tick (2396 ms seen).
+  // 4 s = one tick and its request, half the 8 s none-wait this arm is there to catch
   expect(asked - t0, 'not held for the none-wait behind the reply he talked over').toBeLessThan(4_000);
   await page.waitForTimeout(4_000);
   expect(said.filter((t) => t.includes('quite different final')), 'the old reply is not read out behind it').toHaveLength(0);

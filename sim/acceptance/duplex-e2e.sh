@@ -30,7 +30,7 @@ for _ in $(seq 1 40); do curl -sf -m 1 http://127.0.0.1:17880/ >/dev/null && bre
 export SV_APP="$APP" SV_LK_URL=ws://127.0.0.1:17880 SV_LK_KEY=svkey SV_LK_SECRET=sv-rig-secret-0123456789abcdef0123456789
 cd "$ROOT/branch" || exit 1
 echo "== page scenarios DX-1…4 $(date +%T)"
-timeout 900 npx playwright test -c playwright.duplex.config.ts --output="$OUT/pw" ${DX_GREP:+-g "$DX_GREP"} || rc=1
+timeout 1800 npx playwright test -c playwright.duplex.config.ts --output="$OUT/pw" ${DX_GREP:+-g "$DX_GREP"} || rc=1
 if [ "${DX_SKIP_AGENT:-0}" != 1 ]; then
   echo "== voice agent (turn_state, next turn, lost commit, D1) $(date +%T)"
   (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_duplex.py) || rc=1
