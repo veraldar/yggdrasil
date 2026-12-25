@@ -117,6 +117,8 @@ seal('silentmain', mini('silentmain', 'silentmain', 'live', ['main'], echo().rep
 
 // 7. a stage that loads and never says ready (live), and a drawn stage that does not mark itself drawn
 seal('neverready', mini('neverready', 'neverready', 'live', ['presence'], '<!doctype html><html><body><canvas></canvas><script>/* draws nothing, says nothing */</script></body></html>'));
+// C8 (addendum 22): a live stage that says ready exactly ONCE, 800 ms after the hello; the e2e stalls the page across that moment
+seal('oncelate', mini('oncelate', 'oncelate', 'live', ['presence'], '<!doctype html><html><body style="margin:0;background:#232"><canvas></canvas><script>var said=0;addEventListener("message",function(e){if(said||!e.data||e.data.ygg!=="skin/1"||e.data.kind!=="hello")return;said=1;setTimeout(function(){parent.postMessage({ygg:"skin/1",kind:"ready"},"*")},800)})</script></body></html>'));
 seal('nokind', mini('nokind', 'nokind', 'drawn', ['presence'], '<!doctype html><html><body style="background:red">no data-kind</body></html>'));
 
 // 8. one to install through the look page (a registry line)

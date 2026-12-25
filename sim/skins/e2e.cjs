@@ -536,7 +536,8 @@ async function storyVanta(b) {
 
 // ───────────────────────── c · a pack that cannot be worn ─────────────────────────
 async function groupC(b) {
-  for (const [name, why] of [['badhash', 'bytes that do not hash to their name'], ['neverready', 'a live stage that never says ready'], ['nokind', 'a drawn stage not marked data-kind="drawn"']]) {
+  const packArms = process.env.E2E_C_PART === 'stall' ? [] : [['badhash', 'bytes that do not hash to their name'], ['neverready', 'a live stage that never says ready'], ['nokind', 'a drawn stage not marked data-kind="drawn"']];
+  for (const [name, why] of packArms) {
     const p = packs[name];
     const r = await j(`${APP}/api/roots/${ROOT}/skin`, { method: 'PUT', body: JSON.stringify({ id: p.id, sha256: p.sha }) });
     const cx = await phone(b);
@@ -571,7 +572,53 @@ async function groupC(b) {
     check('c', `${why}: the theme stays (the root's own world), no skin variable on <html>`, !/--oz-bg/.test(await page.evaluate(() => document.documentElement.getAttribute('style') || '')));
     await cx.close();
   }
+  await stalled(b);
   await setSkin(null);
+}
+
+/** C8 (addendum 22): the page's main thread is blocked for 4 s from 100 ms after the stage frame's `load` (a sealed frame shares that
+ *  thread), so the host's 3 s limit is over before anything that waits is handled. `oncelate` says ready ONCE, 800 ms after the hello:
+ *  in time, and it must be kept, never called off; `neverready` under the same stall is still dropped. The stall is measured (a 50 ms
+ *  beat), so an arm without one does not pass. E2E_C_PART=stall runs these arms alone. */
+async function stalled(b) {
+  for (const name of ['oncelate', 'neverready']) {
+    await ensureInstalled(name);
+    await setSkin(name);
+    const cx = await phone(b);
+    await cx.addInitScript(() => {
+      if (window !== top) return;
+      window.__gap = 0;
+      let last = performance.now();
+      setInterval(() => {
+        const t = performance.now();
+        window.__gap = Math.max(window.__gap, t - last);
+        last = t;
+      }, 50);
+      let done = false;
+      // a frame's `load` never reaches window: listen on the document, on the way down
+      document.addEventListener('load', (e) => {
+        if (done || e.target?.tagName !== 'IFRAME' || !e.target.closest('[data-testid="skin-stage"]')) return;
+        done = true;
+        setTimeout(() => {
+          const end = performance.now() + 4000;
+          while (performance.now() < end);
+          window.__stalled = true;
+        }, 100);
+      }, true);
+    });
+    const page = await cx.newPage();
+    await openMain(page);
+    await page.waitForFunction(() => window.__stalled, null, { timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(2500);
+    const gap = await page.evaluate(() => Math.round(window.__gap));
+    const state = await page.evaluate((s) => document.querySelector(s)?.getAttribute('data-state') ?? 'gone', stageSel);
+    const said = await page.evaluate((id) => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => e.kind === 'skin' && e.msg.startsWith(id)).map((e) => e.msg), packs[name].id);
+    const off = said.filter((m) => /stage off/.test(m));
+    check('c', `stall (${name}): the page's main thread was blocked for more than 3 s`, gap > 3000, `longest gap ${gap} ms`);
+    if (name === 'neverready') check('c', 'a stage that never says ready is still dropped after a stall (C8)', state === 'gone' && off.some((m) => /not ready 3000 ms after load/.test(m)), `state ${state} · ${said.join(' | ')}`);
+    else check('c', 'a stage that said ready ONCE, in time, is kept through a stall and never called off (C8)', state === 'ready' && off.length === 0 && said.some((m) => /stage ready in/.test(m)), `state ${state} · ${said.join(' | ')}`);
+    await cx.close();
+  }
 }
 
 // ───────────────────────── d · theme, words, voice ─────────────────────────
