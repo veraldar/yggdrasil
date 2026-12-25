@@ -8,7 +8,7 @@ http
   .createServer(async (req, res) => {
     const path = new URL(req.url, 'http://door').pathname;
     if (path === '/favicon.ico') return res.writeHead(204).end(); // the app has its own
-    const r = views.has(path) ? await pass(path, 'text/html') : new Response('not found\n', { status: 404 });
+    const r = views.has(path) ? await pass(path) : new Response('not found\n', { status: 404 });
     res.writeHead(r.status, Object.fromEntries(r.headers));
     res.end(Buffer.from(await r.arrayBuffer()));
   })
