@@ -539,7 +539,14 @@ test('d) a computer on an older brain: one plain line instead of an error; what 
   const res = await answered;
   expect([404, 409]).toContain(res.status()); // an older brain has no /skin route (rev 2.9: the world is a chip of the look block)
   await expect(page.getByTestId('skin-root-old')).toBeVisible();
-  await expect(page.getByText(/404|Not Found|502|failed/i)).toHaveCount(0);
+  // no error word in the blocks that speak about the skin (the MAIN block below has its own words: the steps chips read "50200500…", which holds "502")
+  await expect(
+    page
+      .getByTestId('root-skin-block')
+      .or(page.getByTestId('root-rows-block'))
+      .or(page.getByTestId('root-info-block'))
+      .getByText(/404|Not Found|502|failed/i)
+  ).toHaveCount(0);
   // nothing changed: the page is back in the app's world, nothing is kept anywhere
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'utopia');
   await expect(utopia).toHaveAttribute('aria-pressed', 'true');

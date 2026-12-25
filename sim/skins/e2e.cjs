@@ -97,10 +97,15 @@ async function worn(root = ROOT) {
   const r = root === ROOT ? t.home : t.roots.find((x) => x.id === root);
   return r?.skin && r.skin.id !== 'yggdrasil' ? r.skin : null; // every root wears yggdrasil until another skin is chosen
 }
-/** choose through the look page (the UI), then check the tree took it */
+/** choose through the skin block (the UI): a tap on that skin's first card wears it (with its first look) — `id` null: a tap on yggdrasil's card
+ *  of the root's own world wears yggdrasil again. Then check the tree took it. (rev 3.x: no look chips, no "none" key) */
 async function pickUI(page, id, look) {
   await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
-  const sel = id == null ? '[data-testid="skin-none"]' : `[data-testid="skin-look"][data-skin="${id}"][data-look="${look}"]`;
+  let sel;
+  if (id == null) {
+    const world = (await j(`${APP}/api/roots`)).home?.theme || 'aether';
+    sel = `[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="${world}"]`;
+  } else sel = `[data-testid="skin-theme"][data-skin="${id}"]`;
   await page.locator(sel).first().waitFor({ timeout: 20000 });
   await page.locator(sel).first().scrollIntoViewIfNeeded();
   await page.locator(sel).first().click();
@@ -650,7 +655,7 @@ async function groupD(b) {
   check('d', 'beta theme: --oz-bg #1b0f1f, rule dashed, tick 0 — nothing of alpha left', (await css('--oz-bg')) === '#1b0f1f' && (await css('--oz-rule')) === 'dashed' && (await css('--oz-tick')) === '0', `${await css('--oz-bg')} ${await css('--oz-rule')} ${await css('--oz-tick')}`);
 
   // a plain skin: no stage at all, a theme (light, so the colour scheme flips), its words
-  const pl = await setSkin('ink', '');
+  const pl = await setSkin('ink', '', 'ink'); // theme named: a null one follows the phone (rule (a)) and Playwright's phone is light
   check('d', 'ink (plain skin): chosen', !pl.error && pl.skin?.id === 'ink', JSON.stringify(pl));
   await page.evaluate(() => window.dispatchEvent(new Event('ygg:skin-changed')));
   await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '#05060a', null, { timeout: 15000 }).catch(() => {});
@@ -692,10 +697,11 @@ async function groupE(b) {
   await page.waitForFunction((q) => { const i = document.querySelector(q); return !!i && i.complete; }, prevSel, { timeout: 10000 }).catch(() => {});
   const prevOk = await page.locator(prevSel).first().evaluate((i) => i.complete && i.naturalWidth > 0);
   check('e', 'a preview image is shown for a skin (served by hash through the host)', prevOk);
-  const looks = await page.locator('[data-testid="skin-look"][data-skin="duo"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-look')));
-  check('e', 'looks are chips: duo has alpha and beta', looks.join() === 'alpha,beta', looks.join());
-  const none = await page.locator('[data-testid="skin-none"]').getAttribute('aria-pressed');
-  check('e', '"none" is pressed when no skin is chosen', none === 'true');
+  // rev 3.x: no look chips and no "none" key (retired); a skin's row is its themes as cards, yggdrasil is the worn row when no skin is chosen
+  const duoCards = await page.locator('[data-testid="skin-theme"][data-skin="duo"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-theme-id')));
+  check('e', 'a pack\'s row is its themes as cards (duo: alpha, beta) — no look chips', duoCards.join().replace('as-the-phone,', '') === 'alpha,beta' && (await page.locator('[data-testid="skin-look"]').count()) === 0, duoCards.join());
+  const wornFirst = await page.evaluate(() => { const r = document.querySelector('[data-testid="skin-list"] > li'); return { id: r?.getAttribute('data-skin') ?? null, worn: r?.hasAttribute('data-worn') ?? false, none: document.querySelectorAll('[data-testid="skin-none"]').length }; });
+  check('e', 'no skin chosen: yggdrasil\'s row is the worn one (first), and there is no "none" key', wornFirst.id === 'yggdrasil' && wornFirst.worn && wornFirst.none === 0, JSON.stringify(wornFirst));
   // addendum 3: today's look is the built-in skin `yggdrasil`; its themes are the root's eight worlds, picked on the look page
   const worlds = await page.locator('[data-testid="skin-theme"][data-skin="yggdrasil"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-theme-id')));
   check('e', 'the built-in yggdrasil row lists today\'s eight worlds as its themes', worlds.join() === 'aether,terminus,drift,divergence,transcendence,control,utopia,stagnation', worlds.join());
@@ -715,8 +721,9 @@ async function groupE(b) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   const got = await page.locator('[data-testid="skin-item"][data-skin="extra"]').waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
   check('e', 'install: the new skin is in the list after the install', got);
+  await page.waitForFunction(() => !!document.querySelector('[data-testid="skin-theme"][data-skin="ink"][data-theme-id="as-the-phone"]'), null, { timeout: 10000 }).catch(() => {}); // the pack's theme files tell light from dark
   const themes = await page.locator('[data-testid="skin-theme"][data-skin="ink"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-theme-id')));
-  check('e', 'a plain skin shows its themes as chips and a "wear" chip (no looks): ink has ink and paper', themes.join() === 'ink,paper' && (await page.locator('[data-testid="skin-look"][data-skin="ink"][data-look=""]').count()) === 1, themes.join());
+  check('e', 'a plain skin shows its themes as cards (no looks): ink has as-the-phone (a light and a dark theme), ink and paper', themes.join() === 'as-the-phone,ink,paper', themes.join());
   check('e', 'a pasted registry line is accepted by the field', (await page.locator('[data-testid="skin-line"]').count()) === 1);
   check('e', 'home: choose extra / one', await pickUI(page, 'extra', 'one'));
   const w = await worn();
@@ -726,10 +733,7 @@ async function groupE(b) {
   const bad = await j(`${APP}/api/roots/${ROOT}/skin`, { method: 'PUT', body: JSON.stringify({ id: 'ghost', sha256: 'cd'.repeat(32), look: 'x' }) });
   check('e', 'a pack the home does not hold is refused by the brain, not worn', !!bad.error, JSON.stringify(bad));
   await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
-  await page.locator('[data-testid="skin-none"]').waitFor({ timeout: 20000 });
-  await page.locator('[data-testid="skin-none"]').click();
-  await page.waitForTimeout(1000);
-  check('e', '"none" clears the choice', (await worn()) == null);
+  check('e', 'a tap on yggdrasil\'s own world card wears yggdrasil again: the choice is cleared', await pickUI(page, null));
   await page.locator('[data-testid="root-skin-block"]').scrollIntoViewIfNeeded();
   await page.waitForTimeout(500);
   await page.locator('[data-testid="root-skin-block"]').screenshot({ path: path.join(OUT, 'look-page.png') });
@@ -743,12 +747,12 @@ async function groupE(b) {
   const mt = await rowText('blob');
   const vt = await rowText('vanta');
   check('e', 'real packs: the look page names them (Mochi, Vanta) with their kind (drawn / live)', /Mochi/.test(mt) && /drawn/i.test(mt) && /Vanta/.test(vt) && /live/i.test(vt), `${mt.slice(0, 80)} // ${vt.slice(0, 80)}`);
-  const mLooks = await chips('blob', 'look');
+  await page.waitForFunction(() => !!document.querySelector('[data-testid="skin-theme"][data-skin="blob"][data-theme-id="as-the-phone"]'), null, { timeout: 10000 }).catch(() => {}); // the theme files tell light from dark
   const mThemes = await chips('blob', 'theme');
-  check('e', 'real Mochi: the look and the themes chips are the manifest\'s own', mLooks.join() === real.blob.m.looks.join() && real.blob.m.themes.every((t) => mThemes.includes(t)), `${mLooks} / ${mThemes}`);
-  const vLooks = await chips('vanta', 'look');
-  check('e', 'real Vanta: the look chips are the manifest\'s own', vLooks.join() === real.vanta.m.looks.join(), vLooks.join());
-  const prevReal = await page.locator('[data-testid="skin-item"][data-skin="blob"] [data-testid="skin-preview"]').last().evaluate((i) => new Promise((ok) => (i.complete ? ok(i.naturalWidth > 0) : (i.onload = () => ok(true), i.onerror = () => ok(false), setTimeout(() => ok(false), 8000)))));
+  check('e', 'real Mochi: the cards are the manifest\'s own themes, "as the phone" first (a light and a dark theme)', mThemes.join() === ['as-the-phone', ...real.blob.m.themes].join(), `${mThemes}`);
+  const vThemes = await chips('vanta', 'theme');
+  check('e', 'real Vanta: the cards are the manifest\'s own themes (both dark: no "as the phone")', vThemes.join() === real.vanta.m.themes.join(), vThemes.join());
+  const prevReal = await page.locator('[data-testid="skin-item"][data-skin="blob"] [data-testid="skin-row-preview"]').last().evaluate((i) => new Promise((ok) => (i.complete ? ok(i.naturalWidth > 0) : (i.onload = () => ok(true), i.onerror = () => ok(false), setTimeout(() => ok(false), 8000)))));
   check('e', 'real Mochi: her preview image is served by hash through the host', prevReal);
   check('e', 'real Mochi: choose her look through the page → the root wears blob / mochi', await pickUI(page, 'blob', real.blob.m.looks[0]));
   const th = real.blob.m.themes.find((t) => t !== real.blob.m.default) || real.blob.m.themes[0];
@@ -758,10 +762,7 @@ async function groupE(b) {
   check('e', `real Mochi: a theme chip (${th}) is the root's theme`, w1?.id === 'blob' && w1.theme === th, JSON.stringify(w1));
   check('e', 'real Vanta: choose her through the page → the root wears vanta', await pickUI(page, 'vanta', real.vanta.m.looks[0]));
   await page.goto(`${APP}/roots/${ROOT}/settings`, { waitUntil: 'domcontentloaded' });
-  await page.locator('[data-testid="skin-none"]').waitFor({ timeout: 20000 });
-  await page.locator('[data-testid="skin-none"]').click();
-  await page.waitForTimeout(1000);
-  check('e', 'real packs: "none" clears the choice again', (await worn()) == null);
+  check('e', 'real packs: a tap on yggdrasil\'s world card clears the choice again', await pickUI(page, null));
   await cx.close();
 }
 
@@ -1420,6 +1421,8 @@ async function groupL(b) {
   const c = await phone(b);
   await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
   await c.addInitScript(echoInit);
+  // E2E_L_RED=mainwrite: a write meant for lab's MAIN block reaches home's MAIN (the proxy slug swapped for "main" on the way out)
+  if (process.env.E2E_L_RED === 'mainwrite') await c.route(/\/api\/session\/main-[^/?]+/, (rt) => { const r = rt.request(); return r.method() === 'GET' ? rt.continue() : rt.continue({ url: r.url().replace(/\/api\/session\/main-[^/?]+/, '/api/session/main') }); });
   const p = await c.newPage();
   await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
   await p.waitForSelector('[data-testid="root-row"][data-root="lab"]', { timeout: 30000 });
@@ -1436,19 +1439,37 @@ async function groupL(b) {
   const hello = await p.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
   check('l', 'her stage is told hello slot "main" at full size', hello && hello.slot === 'main' && hello.w === 360, JSON.stringify(hello));
   check('l', 'the sessions icon is in that MAIN\'s header and leads to the lab root\'s own list', (await p.getByTestId('sessions-key-header').getAttribute('href')) === '/roots/lab', await p.getByTestId('sessions-key-header').getAttribute('href'));
-  // rev 3.0 (item 7): another root's MAIN names its root; the name is still the link to MAIN's own session settings, whose last row leads to that root's settings
+  // rev 3.1 (P1/P5): another root's MAIN names its root; the name is a link to THAT root's settings page at #main, whose last block is that MAIN's
+  // own settings (its proxy main-lab); the old /session/main-lab/settings address replaces itself with that page; a write lands on lab
   {
     const slugL = pathOf(p).replace(/^\/session\//, '');
     const nl = await p.evaluate(() => { const a = document.querySelector('header.oz-head a[aria-label="session settings"]'); return a ? { href: a.getAttribute('href'), text: a.textContent.trim() } : null; });
-    check('l', '(r7) the lab MAIN\'s header says "lab" (not its slug) and is a link to that MAIN\'s own session settings', !!nl && nl.text === 'lab' && nl.href === `/session/${slugL}/settings`, JSON.stringify({ nl, slugL }));
+    check('l', '(r7) the lab MAIN\'s header says "lab" (not its slug) and is a link to lab\'s settings page at #main', !!nl && nl.text === 'lab' && nl.href === '/roots/lab/settings#main', JSON.stringify({ nl, slugL }));
+    await p.getByRole('link', { name: 'session settings', exact: true }).click();
+    await p.waitForSelector('[data-testid="main-block"] h2', { timeout: 30000 }).catch(() => {});
+    await p.waitForTimeout(2500);
+    const at = await p.evaluate(() => { const e = document.querySelector('[data-testid="main-block"]'); const r = e?.getBoundingClientRect(); return { path: location.pathname, hash: location.hash, slug: e?.getAttribute('data-main-slug'), top: r ? Math.round(r.top) : null, h: innerHeight, y: Math.round(scrollY) }; });
+    check('l', '(r7) a tap on it opens /roots/lab/settings#main with lab\'s MAIN block (its proxy) in view', at.path === '/roots/lab/settings' && at.hash === '#main' && at.slug === slugL && at.top != null && at.top >= -4 && at.top < at.h - 80 && at.y > 50, JSON.stringify({ at, slugL }));
+    // a write in that block lands on THAT root: the steps cap of lab's MAIN, read back from lab's own brain
+    const labMain = JSON.parse(fs.readFileSync(path.join(RIG, 'lab/main.json'), 'utf8')).id;
+    const stepsOf = async (base, id, h = {}) => (await j(`${base}/session/${id}`, { headers: h }))?.steps ?? null;
+    const before = await stepsOf(LAB, labMain, { 'x-ygg-door': LAB_TOK });
+    await p.locator('[data-testid="steps-block"] button', { hasText: /^200$/ }).first().click();
+    let got = null;
+    for (let i = 0; i < 20 && got !== 200; i++) { await sleep(500); got = await stepsOf(LAB, labMain, { 'x-ygg-door': LAB_TOK }); }
+    const homeSteps = await stepsOf(BRAIN, SID);
+    check('l', '(r7) a write in lab\'s MAIN block (steps 200) lands on lab\'s own brain, not home\'s MAIN', got === 200 && homeSteps !== 200, JSON.stringify({ before, got, homeSteps }));
+    await p.locator('[data-testid="steps-block"] button', { hasText: /default/ }).first().click().catch(() => {});
     const q = await p.context().newPage();
-    await q.goto(p.url().replace(/^(https?:\/\/[^/]+)\/session\/[^/?#]+/, `$1/session/${slugL}/settings`), { waitUntil: 'domcontentloaded' });
-    await q.waitForSelector('[data-testid="root-settings-link"]', { timeout: 30000 }).catch(() => {});
-    const rl = await q.evaluate(() => { const a = document.querySelector('[data-testid="root-settings-link"]'); const secs = [...document.querySelectorAll('main > section')]; return a ? { text: a.querySelector('[data-testid="root-settings-name"]')?.textContent.trim(), sub: a.querySelector('[data-testid="root-settings-sub"]')?.textContent.trim(), href: a.getAttribute('href'), last: secs[secs.length - 1]?.getAttribute('data-testid') } : null; });
-    check('l', '(r7) the lab MAIN\'s session settings end with "lab · settings ›" → /roots/lab/settings', !!rl && rl.text === 'lab · settings ›' && rl.sub === 'skin and theme · voice · harnesses · roles' && rl.href === '/roots/lab/settings' && rl.last === 'main-root-block', JSON.stringify({ rl, url: q.url() }));
-    await q.getByTestId('root-settings-link').click();
-    check('l', '(r7) …and it opens lab\'s own settings, whose first block is its look', await urlIs(q, /^\/roots\/lab\/settings\/?$/) && (await q.waitForSelector('[data-testid="root-skin-block"]', { timeout: 20000 }).then(() => true, () => false)), pathOf(q));
+    await q.goto(`${APP}/session/${slugL}/settings`, { waitUntil: 'domcontentloaded' });
+    await urlIs(q, /^\/roots\/lab\/settings\/?$/);
+    await q.waitForSelector('[data-testid="main-block"]', { timeout: 30000 }).catch(() => {});
+    check('l', '(r7) /session/main-lab/settings replaces itself with /roots/lab/settings#main', q.url().endsWith('/roots/lab/settings#main'), q.url());
     await q.close();
+    await p.goBack(); // back to lab's MAIN
+    await p.waitForSelector('[data-testid="sessions-key-header"]', { timeout: 30000 });
+    await dismissAll(p);
+    await p.waitForTimeout(1500);
   }
   await p.getByTestId('sessions-key-header').click();
   const onList = await urlIs(p, /^\/roots\/lab\/?$/);
@@ -1729,7 +1750,7 @@ async function groupR(b) {
     await p1.waitForSelector('[data-testid="skin-theme"][data-skin="blob"]', { timeout: 30000 });
     await p1.waitForTimeout(2500);
     const l8r = await p1.evaluate(() => ({ on: [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"]')].filter((e) => e.getAttribute('aria-pressed') === 'true').map((e) => e.dataset.themeId), all: [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"]')].map((e) => e.dataset.themeId), bg: document.documentElement.style.getPropertyValue('--oz-bg').trim().toLowerCase() }));
-    check('r', '(l8) a root storing well-day on Mochi 1.3 wears mochi-day: exactly the mochi-day chip is on, the page paints #ffeaf0, no well-day chip', l8r.on.length === 1 && l8r.on[0] === 'mochi-day' && l8r.bg === '#ffeaf0' && !l8r.all.includes('well-day'), JSON.stringify({ l8r, brainWouldStoreIt: refused.error ? 'refused' : 'stored' }));
+    check('r', '(l8) a root storing well-day on Mochi 1.3 (a lost id) wears rule (a): on a light phone mochi-day paints #ffeaf0, and the card on is "as the phone" (exactly one), no well-day card', l8r.on.length === 1 && l8r.on[0] === 'as-the-phone' && l8r.bg === '#ffeaf0' && !l8r.all.includes('well-day'), JSON.stringify({ l8r, brainWouldStoreIt: refused.error ? 'refused' : 'stored' }));
     await p1.unroute(treeRe8);
     await c1.close();
 
@@ -2296,7 +2317,7 @@ async function groupX(b) {
     chk(`(b3, ${set}) the first message's top moves down by the bar's height (scroll offset accounted for), and sits below the bar`, go.hasMsg && dm != null && Math.abs(dm - (go.bar.h + go.mg)) <= 1.5, JSON.stringify({ msgClosed: gc.msg?.t, msgOpen: go.msg?.t, scroll: [gc.st, go.st], barH: go.bar?.h, moved: dm }));
   };
   // ── rev 3.0 (owner 12-24, audit M1–M14): the taps that already worked are back; rev 2.9's gear, key 4, look page, "look · per root" and MAIN's row are gone.
-  //    Test-side red flags: E2E_L_RED = namelink | listlink | gear | key4 | norequests | look | nocards | nofirst | mainname | rootrow | agents | rootstitle | trunkhref | trunkskin | hdrsearch | computers | trunkaria | rowwrap | nosub | oldmsg | offput | skinhead
+  //    Test-side red flags: E2E_L_RED = namelink | listlink | gear | key4 | norequests | look | nocards | nofirst | mainname | rootrow | agents | rootstitle | trunkhref | trunkskin | hdrsearch | computers | trunkaria | rowwrap | nosub | oldmsg | offput | skinhead | sethead | setorder | mainfield | hometitle | mainhref | skincard | noyggtree | skinsorder | histpush | mainwrite
   const L_RED = process.env.E2E_L_RED || '';
   const lRedInit = (mode) => {
     if (!mode) return;
@@ -2323,7 +2344,17 @@ async function groupX(b) {
       if (mode === 'offput') document.querySelectorAll('[data-testid="skin-theme"]').forEach((e) => e.removeAttribute('disabled'));
       if (mode === 'skinhead') document.querySelectorAll('[data-testid="root-skin-block"] > h2').forEach((e) => { e.textContent = 'look'; });
       if (mode === 'trunkskin' && path === '/trunk') document.documentElement.setAttribute('data-ui', 'soft');
+      // rev 3.x (settings pages, MAIN block, per-skin cards)
+      if (mode === 'sethead' && /^\/(settings|roots\/[^/]+\/settings)$/.test(path)) { const h = document.querySelector('header.oz-head'); if (h && !h.querySelector('.red-k')) { const a = document.createElement('a'); a.className = 'red-k oz-k sm'; a.href = '/roots'; a.setAttribute('data-testid', 'roots-key'); a.textContent = 'roots'; h.appendChild(a); } }
+      if (mode === 'setorder') document.querySelectorAll('[data-testid="main-block"]').forEach((e) => { const par = e.parentElement; par.style.display = 'flex'; par.style.flexDirection = 'column'; e.style.order = '-1'; });
+      if (mode === 'mainfield') document.querySelectorAll('[data-testid="main-block"] section').forEach((e) => { if (e.querySelector(':scope > h2')?.textContent.trim() === 'notifications') e.remove(); });
+      if (mode === 'hometitle') document.querySelectorAll('[data-testid="home-title"] h1').forEach((e) => { e.textContent = 'BIFROST'; });
+      if (mode === 'mainhref' && path.startsWith('/session/main')) document.querySelectorAll('header a[aria-label="session settings"]').forEach((e) => e.setAttribute('href', '/session/main/settings'));
+      if (mode === 'skincard') document.querySelectorAll('[data-testid="skin-theme"]:not([data-skin="yggdrasil"])').forEach((e) => { if (!e.querySelector('svg')) e.insertAdjacentHTML('afterbegin', '<svg width="8" height="8"></svg>'); });
+      if (mode === 'noyggtree') document.querySelectorAll('[data-testid="skin-theme"][data-skin="yggdrasil"] svg').forEach((e) => e.remove());
+      if (mode === 'skinsorder') { const b = document.querySelector('[data-testid="root-skin-block"] [data-testid="skin-list"]'); if (b) { b.style.display = 'flex'; b.style.flexDirection = 'column-reverse'; } }
     };
+    if (mode === 'histpush') history.replaceState = function (st, t, u) { return history.pushState.call(history, st, t, u); };
     setInterval(tick, 40);
   };
   const L_CFG = {
@@ -2345,19 +2376,36 @@ async function groupX(b) {
     };
     const uiOf = (q) => q.evaluate(() => document.documentElement.getAttribute('data-ui') ?? 'plain');
     const nameLink = () => p.evaluate(() => { const h = document.querySelector('header.oz-head'); const a = h && h.querySelector('a[aria-label="session settings"]'); return a ? { href: a.getAttribute('href'), text: a.textContent.trim(), aria: a.getAttribute('aria-label'), inH1: !!a.closest('h1') || !!a.querySelector('h1') } : null; });
-    const titleLink = () => p.evaluate(() => { const a = document.querySelector('[data-testid="home-title"]'); return a ? { tag: a.tagName, href: a.getAttribute('href'), text: a.textContent.trim().toLowerCase(), aria: a.getAttribute('aria-label'), h1: !!a.querySelector('h1') } : null; });
-    // (r1, M1/M2) the session name and the list title are links again
+    const titleLink = () => p.evaluate(() => { const a = document.querySelector('[data-testid="home-title"]'); return a ? { tag: a.tagName, href: a.getAttribute('href'), text: a.textContent.trim().toLowerCase(), aria: a.getAttribute('aria-label'), h1: !!a.querySelector('h1'), name: (a.querySelector('h1')?.textContent || '').trim().toLowerCase() } : null; });
+    // (r1, M1/M2) the session name and the list title are links again; on a MAIN page the name shows the root's display name and opens the root's
+    //     settings page at #main (rev 3.1), every other session keeps its slug and its own settings
     await go('/session/main', 'textarea');
     const mainL = await nameLink();
-    chk(`(r1, ${tag}) MAIN's name is a link to MAIN's own session settings, aria "session settings", and it shows the root's name (${ROOT}), not "main"`, !!mainL && mainL.href === '/session/main/settings' && mainL.aria === 'session settings' && mainL.text === ROOT, JSON.stringify(mainL));
+    chk(`(r1, ${tag}) MAIN's name is a link to the root's settings page at #main (/settings#main), aria "session settings", and it shows the root's display name (${ROOT}), not "main"`, !!mainL && mainL.href === '/settings#main' && mainL.aria === 'session settings' && mainL.text === ROOT, JSON.stringify(mainL));
     await go(`/session/${sidL}`, 'textarea');
     const sessL = await nameLink();
     chk(`(r1, ${tag}) a normal session's name is a link to /session/<slug>/settings, aria "session settings", and it keeps its slug`, !!sessL && sessL.href === `/session/${sidL}/settings` && sessL.aria === 'session settings' && sessL.text === sidL, JSON.stringify(sessL));
     await p.getByRole('link', { name: 'session settings', exact: true }).click();
-    chk(`(r1, ${tag}) …and a tap on it opens that session's settings`, await urlIs(p, new RegExp(`^/session/${sidL}/settings/?$`)), pathOf(p));
+    chk(`(r1, ${tag}) …and a tap on it opens that session's own settings`, await urlIs(p, new RegExp(`^/session/${sidL}/settings/?$`)), pathOf(p));
+    // a tap on MAIN's name lands on the root page with its MAIN block IN VIEW (the page opened at #main)
+    await go('/session/main', 'textarea');
+    await p.getByRole('link', { name: 'session settings', exact: true }).click();
+    await p.waitForSelector('[data-testid="main-block"]', { timeout: 30000 }).catch(() => {});
+    await p.waitForTimeout(2500);
+    const inView = await p.evaluate(() => { const e = document.querySelector('[data-testid="main-block"]'); const r = e?.getBoundingClientRect(); return r ? { top: Math.round(r.top), h: innerHeight, hash: location.hash, y: Math.round(scrollY), path: location.pathname } : null; });
+    chk(`(r1, ${tag}) …and lands on /settings with the MAIN block in view (its top on screen, the page scrolled to it)`, !!inView && inView.path === '/settings' && inView.hash === '#main' && inView.top >= -4 && inView.top < inView.h - 80 && inView.y > 100, JSON.stringify(inView));
+    // the old addresses REPLACE themselves: phone back does not return to them
+    await go('/roots', '[data-testid="root-row"]');
+    await p.goto(`${APP}/session/main/settings`, { waitUntil: 'domcontentloaded' });
+    await urlIs(p, /^\/settings\/?$/);
+    await p.waitForTimeout(800);
+    const redirU = p.url();
+    await p.goBack();
+    await p.waitForTimeout(1200);
+    chk(`(r1, ${tag}) /session/main/settings lands on /settings#main and the phone's back does not return to it (it is replaced: back is /roots)`, /\/settings#main$/.test(redirU) && (await urlIs(p, /^\/roots\/?$/)), `${redirU} → ${pathOf(p)}`);
     await go(`/${ROOT}`, '.oz-r1 .t');
     const homeT = await titleLink();
-    chk(`(r1, ${tag}) home's list: the title is a link to /settings`, !!homeT && homeT.tag === 'A' && homeT.href === '/settings' && /settings/.test(homeT.aria || ''), JSON.stringify(homeT));
+    chk(`(r1, ${tag}) home's list: the title is a link to /settings and reads the home root's own name (${ROOT}), never BIFROST`, !!homeT && homeT.tag === 'A' && homeT.href === '/settings' && /settings/.test(homeT.aria || '') && homeT.name === ROOT.toLowerCase() && !/bifrost/i.test(homeT.text), JSON.stringify(homeT));
     // (r4, M12) the home list header keeps requests and refresh
     const hk = await p.evaluate(() => { const r = (id) => { const e = document.querySelector(`header.oz-head [data-testid="${id}"]`); const b = e?.getBoundingClientRect(); return e && b.width > 0 ? { href: e.getAttribute('href'), aria: e.getAttribute('aria-label'), x: Math.round(b.x), r: Math.round(b.right), tag: e.tagName } : null; }; const t = document.querySelector('header.oz-head [data-testid="home-title"]')?.getBoundingClientRect(); return { req: r('requests-key'), ref: r('refresh-key'), art: r('artifacts-key'), roots: r('roots-key'), titleR: t ? Math.round(t.right) : 0, cut: (() => { const h = document.querySelector('header.oz-head [data-testid="home-title"] h1, header.oz-head [data-testid="home-title"] .t'); return h ? h.scrollWidth > h.clientWidth + 1 : null; })(), vw: innerWidth }; });
     const hs2 = await p.evaluate(() => ({ inHead: !!document.querySelector('header.oz-head [aria-label="search all sessions"], header.oz-head [data-testid="list-search"]'), inRow: !!document.querySelector('main [aria-label="search all sessions"]:not(header *)') }));
@@ -2402,43 +2450,77 @@ async function groupX(b) {
     const nf = async (u) => { const r = await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' }); await p.waitForTimeout(1800); return { status: r.status(), text: (await p.evaluate(() => document.body.innerText)).trim().slice(0, 160), skin: await p.getByTestId('root-skin-block').count() }; };
     const lk = await nf(`/roots/${ROOT}/look`), lk2 = await nf('/roots/lab/look'), no = await nf(`/roots/${ROOT}/nowhere-xyz`);
     chk(`(r5, ${tag}) /roots/<root>/look is the app's normal not-found (same status and words as any unknown page under a root; no skin block)`, lk.status === 404 && lk2.status === 404 && no.status === 404 && lk.text === no.text && lk.skin === 0 && lk2.skin === 0, JSON.stringify({ lk, lk2, no }));
+    // the settings page of a root (rev 3.1): its blocks by test id, top to bottom, and where the rows sit
     const blocks = () => p.evaluate(() => {
-      const secs = [...document.querySelectorAll('main > section')];
-      const top = secs.slice().sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
-      const pos = (sel) => { const e = document.querySelector(sel); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : null; };
-      const h2 = (t) => { const e = [...document.querySelectorAll('main h2')].find((x) => x.textContent.trim() === t); return e ? Math.round(e.getBoundingClientRect().top + scrollY) : null; };
-      return { skinHead: document.querySelector('[data-testid="root-skin-block"] h2')?.textContent.trim(), first: secs[0]?.getAttribute('data-testid'), visualFirst: top?.getAttribute('data-testid'), skin: pos('[data-testid="root-skin-block"]'), harn: pos('[data-testid="harnesses-link"]'), roles: pos('[data-testid="agents-link"], [data-testid="roles-link"]'), host: h2('this host'), about: h2('about'), walk: pos('[data-testid="walk-again"]'), vt: pos('[data-testid="voice-test-toggle"]'), look: document.querySelectorAll('[data-testid="look-block"], [data-testid="look-row"], [data-testid="main-session-link"]').length, harnHref: document.querySelector('[data-testid="harnesses-link"]')?.getAttribute('href'), rolesHref: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.getAttribute('href'), rolesText: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.textContent.trim(), root: document.querySelector('[data-testid="root-settings"]')?.getAttribute('data-root') };
+      const top = (e) => (e ? Math.round(e.getBoundingClientRect().top + scrollY) : null);
+      const pos = (sel) => top(document.querySelector(sel));
+      const main = document.querySelector('main');
+      // the page's own blocks (children of <main>), in document order, by test id (the MAIN block's inner sections are inside main-block)
+      const order = [...main.children].map((e) => ({ id: e.getAttribute('data-testid') || e.tagName.toLowerCase(), top: top(e) })).filter((x) => x.id !== 'header' && x.id !== 'settings-head');
+      const heads = [...document.querySelectorAll('[data-testid="main-block"] h2')].map((x) => x.textContent.trim());
+      const sec0 = [...main.children].filter((e) => e.tagName === 'SECTION');
+      return {
+        skinHead: document.querySelector('[data-testid="root-skin-block"] > h2')?.textContent.trim(),
+        first: sec0[0]?.getAttribute('data-testid'), order, heads,
+        skin: pos('[data-testid="root-skin-block"]'), harn: pos('[data-testid="harnesses-link"]'), roles: pos('[data-testid="agents-link"], [data-testid="roles-link"]'),
+        host: top([...document.querySelectorAll('main h2')].find((x) => x.textContent.trim() === 'this host')), about: top([...document.querySelectorAll('main h2')].find((x) => x.textContent.trim() === 'about')),
+        walk: pos('[data-testid="walk-again"]'), vt: pos('[data-testid="voice-test-toggle"]'), mainBlock: pos('[data-testid="main-block"]'),
+        look: document.querySelectorAll('[data-testid="look-block"], [data-testid="look-row"], [data-testid="main-session-link"], [data-testid="root-settings-link"], [data-testid="main-root-block"]').length,
+        harnHref: document.querySelector('[data-testid="harnesses-link"]')?.getAttribute('href'), rolesHref: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.getAttribute('href'),
+        rolesText: document.querySelector('[data-testid="agents-link"], [data-testid="roles-link"]')?.textContent.trim(), root: document.querySelector('[data-testid="root-settings"]')?.getAttribute('data-root'),
+        settingsRowsSlug: document.querySelector('[data-testid="main-block"]')?.getAttribute('data-main-slug'),
+      };
     });
+    const hdrOf = () => p.evaluate(() => { const h = document.querySelector('header.oz-head'); return { keys: h ? h.querySelectorAll('a, button').length : -1, roots: document.querySelectorAll('header.oz-head [data-testid="roots-key"]').length, title: (() => { const t = document.querySelector('[data-testid="settings-title"]'); return t ? { text: t.textContent.trim(), link: !!t.closest('a') || !!t.querySelector('a'), tag: t.tagName } : null; })(), more: document.querySelectorAll('[data-testid="more-key"]').length }; });
     const cardParts = () => p.evaluate(() => [...document.querySelectorAll('[data-testid="skin-theme"]')].map((c) => {
       const sub = c.querySelector('small')?.textContent.trim() || '';
-      const prev = c.querySelector('[data-testid="theme-preview"] svg') || c.querySelector('img[data-testid="skin-preview"][src]');
+      const tree = !!c.querySelector('svg, .oz-ygg, [data-testid="theme-preview"]');
+      const prev = c.querySelector('[data-testid="theme-preview"] svg') || c.querySelector('[data-testid="card-mark"]') || c.querySelector('img[data-testid="skin-preview"][src]');
       const cur = c.querySelector('.cur');
-      return { skin: c.dataset.skin, id: c.dataset.themeId, prev: !!prev, name: c.querySelector('b')?.textContent.trim() === c.dataset.themeId, sub: sub.length > 0, sw: c.querySelectorAll('.sw6 i').length, cur: cur?.textContent.trim() === 'current', hidden: cur ? getComputedStyle(cur).visibility : null, pressed: c.getAttribute('aria-pressed'), cls: c.className };
+      return { skin: c.dataset.skin, id: c.dataset.themeId, prev: !!prev, tree, name: c.querySelector('b')?.textContent.trim() === c.dataset.themeId, sub: sub.length > 0, sw: c.querySelectorAll('.sw6 i').length, cur: /^(current|kept)$/.test(cur?.textContent.trim() || ''), word: cur?.textContent.trim(), hidden: cur ? getComputedStyle(cur).visibility : null, pressed: c.getAttribute('aria-pressed'), cls: c.className };
     }));
     for (const u of ['/settings', `/roots/${ROOT}/settings`, '/roots/lab/settings']) {
       await go(u, '[data-testid="skin-theme"]');
-      await p.waitForTimeout(2500);
+      await p.waitForSelector('[data-testid="main-block"] h2', { timeout: 30000 }).catch(() => {});
+      await p.waitForTimeout(3500);
       const bl = await blocks();
-      if (u === '/settings') chk(`(r5, ${tag}) /settings: "skin and theme" comes right after "about" and before every row`, bl.about != null && bl.skin != null && bl.about < bl.skin && bl.skinHead === 'skin and theme', JSON.stringify({ about: bl.about, skin: bl.skin, head: bl.skinHead }));
-      else chk(`(r5, ${tag}) ${u}: "skin and theme" is the first block (first in the page and top-most on screen)`, bl.first === 'root-skin-block' && bl.visualFirst === 'root-skin-block' && bl.skinHead === 'skin and theme', JSON.stringify({ first: bl.first, visualFirst: bl.visualFirst, head: bl.skinHead }));
-      chk(`(r5, ${tag}) ${u}: the header title "settings…" is not a link`, (await p.evaluate(() => { const t = document.querySelector('[data-testid="settings-title"]'); return !!t && !t.closest('a') && !t.querySelector('a'); })), '');
-      chk(`(r6, ${tag}) ${u}: no "look · per root" block, no look row, no "MAIN's session ›" row`, bl.look === 0 && !(await p.getByText(/look · per root|MAIN.s session/).count()), JSON.stringify(bl));
+      const ids = bl.order.map((x) => x.id);
+      const ascending = (l) => l.every((v, i) => v != null && (i === 0 || v > l[i - 1]));
+      // (r5/rev 3.1 S1) the skin block is headed `skin`, on every settings page
+      chk(`(r5, ${tag}) ${u}: the skin block is headed "skin" (not "skin and theme", not "theme")`, bl.skinHead === 'skin', String(bl.skinHead));
+      // (rev 3.1 P3/P4) block order by test id
+      if (u === '/settings') {
+        const want = ['settings-about', 'root-skin-block', 'settings-rows', 'main-block'];
+        const at = want.map((id) => bl.order.find((x) => x.id === id)?.top);
+        chk(`(r5, ${tag}) /settings: about · skin · the rows · MAIN, in that order (by test id: ${ids.join(' › ')})`, ascending(at) && bl.mainBlock != null && bl.skin != null, JSON.stringify({ at, ids }));
+        chk(`(r5, ${tag}) /settings: the rows in the app's own order — harnesses ›, roles ›, walk-through, voice tests (all before MAIN, after the skin block)`, bl.skin < bl.harn && bl.roles > bl.harn && bl.walk > bl.roles && bl.vt > bl.walk && bl.vt < bl.mainBlock && /\/harnesses$/.test(bl.harnHref || '') && /\/roles$/.test(bl.rolesHref || ''), JSON.stringify(bl));
+      } else {
+        const want = u === '/roots/lab/settings' ? ['root-skin-block', 'root-rows-block', 'root-info-block', 'main-block', 'root-danger-block'] : ['root-skin-block', 'root-rows-block', 'root-info-block', 'main-block'];
+        const at = want.map((id) => bl.order.find((x) => x.id === id)?.top);
+        chk(`(r5, ${tag}) ${u}: skin · harnesses ›/roles › · this host · MAIN${u === '/roots/lab/settings' ? ' · remove lab (last)' : ' (no remove: home)'}, in that order (by test id: ${ids.join(' › ')})`, ascending(at) && bl.first === 'root-skin-block' && bl.harnHref === `/roots/${bl.root}/harnesses` && bl.rolesHref === `/roots/${bl.root}/roles` && bl.host > bl.roles, JSON.stringify({ at, ids, bl }));
+        chk(`(r5, ${tag}) ${u}: the MAIN block is that root's MAIN (${u === '/roots/lab/settings' ? 'its proxy main-lab' : 'main'})`, bl.settingsRowsSlug === (u === '/roots/lab/settings' ? 'main-lab' : 'main'), String(bl.settingsRowsSlug));
+      }
+      // (rev 3.1 P2) the header is the title only: no a, no button, no roots key, no back key, no ⋮, not a link
+      const hd = await hdrOf();
+      chk(`(r9, ${tag}) ${u}: the header is the title only — no a, no button, no roots key, no ⋮, no back key of any shape; the title "settings…" is no link`, hd.keys === 0 && hd.roots === 0 && hd.more === 0 && (await backCount(p)) === 0 && !!hd.title && !hd.title.link && /^settings/.test(hd.title.text), JSON.stringify({ hd, back: await backList(p) }));
+      chk(`(r6, ${tag}) ${u}: no "look · per root" block, no look row, no "MAIN's session ›" row, no "· settings ›" row anywhere`, bl.look === 0 && !(await p.getByText(/look · per root|MAIN.s session|· settings ›/).count()), JSON.stringify(bl.look));
+      // the MAIN block: its own session settings, in MAIN's order, with MAIN's locks and no delete block
+      const mh = bl.heads.filter((h) => h !== 'think' && h !== 'what changes');
+      chk(`(r6, ${tag}) ${u}: the MAIN block shows MAIN · name · role · runs on · if it runs out · model · steps · notifications, in that order (think and "what changes" only when there is something), and no "session" (delete) block`, JSON.stringify(mh) === JSON.stringify(['MAIN', 'name', 'role', 'runs on', 'if it runs out', 'model', 'steps', 'notifications']), JSON.stringify(bl.heads));
+      const mm = await p.evaluate(() => { const b = document.querySelector('[data-testid="main-block"]'); const nameIn = b.querySelector('input[aria-label="session name"]'); return { ro: nameIn?.readOnly === true, role: b.querySelector('[data-testid="role-block"]')?.innerText.replace(/\s+/g, ' ') || '', del: [...b.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'session'), fb: b.querySelector('[data-testid="session-fallback-block"]')?.innerText.replace(/\s+/g, ' ') || '', engine: b.querySelector('[data-testid="engine-block"]')?.innerText.replace(/\s+/g, ' ') || '' }; });
+      chk(`(r6, ${tag}) ${u}: MAIN's name is read-only, its role is locked ("MAIN is the coordinator"), it never falls back, and it runs on the root`, mm.ro && /locked: MAIN is the coordinator/.test(mm.role) && /coordinator never falls back/.test(mm.fb) && /locked: MAIN always runs on the root/.test(mm.engine) && !mm.del, JSON.stringify(mm).slice(0, 400));
       const cards = await cardParts();
       const bad = cards.filter((c) => !(c.prev && c.name && c.sub && c.sw === 6 && c.cur && /oz-world/.test(c.cls)));
-      chk(`(r5, ${tag}) ${u}: every theme is a card of today's world-card shape — picture, name, one line, six swatches, "current" (${cards.length} cards)`, cards.length >= 8 && bad.length === 0, JSON.stringify(bad.slice(0, 3)));
-      chk(`(r5, ${tag}) ${u}: yggdrasil's themes and the pack's themes are cards of the same shape (${cards.filter((c) => c.skin === 'yggdrasil').length} + ${cards.filter((c) => c.skin !== 'yggdrasil').length})`, cards.some((c) => c.skin === 'yggdrasil') && cards.some((c) => c.skin !== 'yggdrasil') && cards.filter((c) => c.pressed === 'true').every((c) => c.hidden === 'visible') && cards.filter((c) => c.pressed !== 'true').every((c) => c.hidden === 'hidden'), JSON.stringify(cards.map((c) => c.skin + '/' + c.id + ':' + c.pressed + ':' + c.hidden).slice(0, 14)));
-      if (u === '/settings') {
-        chk(`(r5, ${tag}) /settings: in the addendum's order — about, skin and theme, harnesses ›, roles ›, walk-through, voice tests`, bl.skin != null && bl.about < bl.skin && bl.harn > bl.skin && bl.roles > bl.harn && bl.walk > bl.roles && bl.vt > bl.walk && /\/harnesses$/.test(bl.harnHref || '') && /\/roles$/.test(bl.rolesHref || ''), JSON.stringify(bl));
-      } else {
-        chk(`(r5, ${tag}) ${u}: below the SkinPicker — harnesses ›, roles ›, then "this host"`, bl.skin != null && bl.harn > bl.skin && bl.roles > bl.harn && bl.host > bl.roles && bl.harnHref === `/roots/${bl.root}/harnesses` && bl.rolesHref === `/roots/${bl.root}/roles`, JSON.stringify(bl));
-      }
-      chk(`(r8, ${tag}) ${u}: the row says "roles ›"`, bl.rolesText === 'roles ›', bl.rolesText);
-      chk(`(r9, ${tag}) ${u}: no back key of any shape, no ⋮; the header has the roots key`, (await backCount(p)) === 0 && (await p.getByTestId('more-key').count()) === 0 && (await p.locator('header.oz-head [data-testid="roots-key"]').count()) === 1, JSON.stringify(await backList(p)));
-      if (!flagOff && u !== '/roots/lab/settings') chk(`(l6, ${tag}) ${u} wears the home root's set (${set}) and its first block is dressed: ${set === 'soft' ? 'radius 20, no rule' : set === 'edge' ? 'cut 12, no rule' : 'square, 1 px rule'}`, await p.evaluate((s) => {
+      chk(`(r5, ${tag}) ${u}: every theme is a card of today's world-card shape — picture, name, one line, six swatches, "current" or "kept" (${cards.length} cards)`, cards.length >= 8 && bad.length === 0, JSON.stringify(bad.slice(0, 3)));
+      chk(`(r5, ${tag}) ${u}: exactly one card is "current" (aria-pressed), the words "current" / "kept" show only there, every other card says nothing`, cards.filter((c) => c.pressed === 'true').length === 1 && cards.filter((c) => c.pressed === 'true').every((c) => c.hidden === 'visible' && c.word === 'current') && cards.filter((c) => c.pressed !== 'true' && c.word === 'kept').every((c) => c.hidden === 'visible') && cards.filter((c) => c.pressed !== 'true' && c.word !== 'kept').every((c) => c.hidden === 'hidden'), JSON.stringify(cards.map((c) => c.skin + '/' + c.id + ':' + c.pressed + ':' + c.word + ':' + c.hidden).slice(0, 24)));
+      // (rev 3.3, owner 12-24 16:54) the tree is yggdrasil's alone: no tree svg in any other skin's card; every yggdrasil card keeps its tree
+      chk(`(r11, ${tag}) ${u}: no tree inside any Mochi / Vanta / other skin's theme card (${cards.filter((c) => c.skin !== 'yggdrasil').length} cards), and every yggdrasil card keeps its tree (${cards.filter((c) => c.skin === 'yggdrasil').length})`, cards.some((c) => c.skin !== 'yggdrasil') && cards.filter((c) => c.skin !== 'yggdrasil').every((c) => !c.tree) && cards.filter((c) => c.skin === 'yggdrasil').length === 8 && cards.filter((c) => c.skin === 'yggdrasil').every((c) => c.tree), JSON.stringify(cards.filter((c) => (c.skin !== 'yggdrasil') === c.tree).map((c) => c.skin + '/' + c.id)));
+      if (!flagOff && u !== '/roots/lab/settings') chk(`(l6, ${tag}) ${u} wears the home root's set (${set}) and its skin block is dressed: ${set === 'soft' ? 'radius 20, no rule' : set === 'edge' ? 'cut 12, no rule' : 'square, 1 px rule'}`, await p.evaluate((s) => {
         const b = document.querySelector('[data-testid="root-skin-block"]'); const c = getComputedStyle(b);
         const ui = document.documentElement.getAttribute('data-ui') ?? 'plain';
         return ui === s && (s === 'soft' ? c.borderTopLeftRadius === '20px' && c.borderTopWidth === '1px' && /rgba\(0, 0, 0, 0\)|transparent/.test(c.borderTopColor) : s === 'edge' ? /12px/.test(c.clipPath) && c.borderTopWidth === '0px' : c.borderTopLeftRadius === '0px' && c.borderTopWidth === '1px' && c.clipPath === 'none');
       }, set), `ui ${await uiOf(p)}`);
+      chk(`(r8, ${tag}) ${u}: the row says "roles ›"`, bl.rolesText === 'roles ›', bl.rolesText);
       if (u === `/roots/${ROOT}/settings`) await p.screenshot({ path: path.join(OUT, `x-${tag.replace(/\W+/g, '-')}-root-settings.png`) });
       if (u === '/settings') await p.screenshot({ path: path.join(OUT, `x-${tag.replace(/\W+/g, '-')}-settings.png`) });
     }
@@ -2458,13 +2540,13 @@ async function groupX(b) {
           preview: !!li?.querySelector('[data-testid="skin-row-preview"]'), head: li?.querySelector('[data-testid="skin-none"], [data-testid="skin-look"]') ? true : null,
           liText: (li?.innerText || '').replace(/\s+/g, ' ').slice(0, 160),
           dt: cs.filter((c) => c.dataset.skin === 'yggdrasil').every((c) => c.getAttribute('data-theme') === c.dataset.themeId),
-          vars: cs.filter((c) => c.dataset.skin !== 'yggdrasil').every((c) => /--oz-bg/.test(c.getAttribute('style') || '')),
+          vars: cs.filter((c) => c.dataset.skin !== 'yggdrasil' && c.dataset.themeId !== 'wear').every((c) => /--oz-bg/.test(c.getAttribute('style') || '')), // a pack with no themes has one `wear` card and no tokens to draw
         };
       });
-      const lisA = [...document.querySelectorAll('[data-testid="skin-builtin"], [data-testid="skin-item"]')]; return { rows, lis: lisA.length, allPrev: lisA.filter((l) => l.querySelector('[data-testid="skin-row-preview"]')).length };
+      const lisA = [...document.querySelectorAll('[data-testid="skin-builtin"], [data-testid="skin-item"]')]; return { rows, lis: lisA.length, allPrev: lisA.filter((l) => l.querySelector('[data-testid="skin-row-preview"]')).length, firstWorn: lisA[0]?.hasAttribute('data-worn') === true, worn: lisA.filter((l) => l.hasAttribute('data-worn')).length };
     });
     const ygg = k3.rows.find((r) => r.skin === 'yggdrasil');
-    chk(`(r10, ${tag}) one row per installed skin (${k3.lis} rows), each with its small preview, and a card row under every skin that has themes (${k3.rows.length})`, k3.lis >= 2 && k3.allPrev === k3.lis && k3.rows.length >= 2 && k3.rows[0].skin === 'yggdrasil', JSON.stringify(k3.rows.map((r) => [r.skin, r.n, r.preview])));
+    chk(`(r10, ${tag}) one row per installed skin (${k3.lis} rows), each with its small preview, a card row under every skin that has themes (${k3.rows.length}), and the worn skin's row first (one row is \`worn\`)`, k3.lis >= 2 && k3.allPrev === k3.lis && k3.rows.length >= 2 && k3.firstWorn && k3.worn === 1, JSON.stringify(k3.rows.map((r) => [r.skin, r.n, r.preview])));
     chk(`(r10, ${tag}) yggdrasil's row has its eight worlds as cards, each wearing its own theme (data-theme = its id); a pack's cards carry that theme's own colours`, !!ygg && ygg.n === 8 && ygg.dt && k3.rows.filter((r) => r.skin !== 'yggdrasil').every((r) => r.vars), JSON.stringify(k3.rows));
     chk(`(r10, ${tag}) a row scrolls sideways (one line, wider than the screen, overflow-x auto) and never wraps`, !!ygg && ygg.ox === 'auto' && ygg.wrap === 'nowrap' && ygg.sw > ygg.cw, JSON.stringify(ygg));
     chk(`(r10, ${tag}) the row that wears a card opens on it: that card is inside the row's visible bounds`, k3.rows.filter((r) => r.hasCur).length >= 1 && k3.rows.filter((r) => r.hasCur).every((r) => r.curIn), JSON.stringify(k3.rows.map((r) => [r.skin, r.hasCur, r.curIn])));
@@ -2504,23 +2586,22 @@ async function groupX(b) {
       chk(`(r8, ${tag}) /trunk is unskinned while lab wears a skin too (home wears ${set})`, !tk2.ui && tk2.skinAttr === 0 && !tk2.inline && tk2.els === 0, JSON.stringify(tk2));
       await setLabSkin({ id: null });
     }
-    // (r8, M5) "roles", never "agents", in what the three settings pages say (the feed's speaker pill "agent" is not one of them)
+    // (r8, M5) "roles", never "agents", in what the settings pages say (the feed's speaker pill "agent" is not one of them)
     const said = {};
-    for (const u of ['/settings', `/roots/${ROOT}/settings`, '/session/main/settings', `/session/${sidL}/settings`]) {
+    for (const u of ['/settings', `/roots/${ROOT}/settings`, `/session/${sidL}/settings`]) {
       await go(u, 'main h2, header');
       await p.waitForTimeout(2500);
       said[u] = await p.evaluate(() => [...document.body.innerText.matchAll(/.{0,24}\bagents?\b.{0,24}/gi)].map((m) => m[0].replace(/\s+/g, ' ')));
     }
-    chk(`(r8, ${tag}) no "agents" in the visible text of /settings, a root's settings and a session's settings (MAIN's and another's)`, Object.values(said).every((a) => a.length === 0), JSON.stringify(said));
-    // (r7, M1/§4) MAIN's session settings end with "<root> · settings ›" → that root's settings (home: /settings)
-    await go('/session/main/settings', 'main h2');
-    await p.waitForTimeout(1500);
-    const mr = await p.evaluate(() => { const a = document.querySelector('[data-testid="root-settings-link"]'); const secs = [...document.querySelectorAll('main > section')]; const last = secs[secs.length - 1]; return a ? { text: a.querySelector('[data-testid="root-settings-name"]')?.textContent.trim(), sub: a.querySelector('[data-testid="root-settings-sub"]')?.textContent.trim(), href: a.getAttribute('href'), lastBlock: last?.getAttribute('data-testid'), n: document.querySelectorAll('[data-testid="root-settings-link"]').length } : null; });
-    chk(`(r7, ${tag}) MAIN's session settings: one row at the bottom, "${ROOT} · settings ›", → /settings (home)`, !!mr && mr.text === `${ROOT} · settings ›` && mr.sub === 'skin and theme · voice · harnesses · roles' && mr.href === '/settings' && mr.n === 1 && mr.lastBlock === 'main-root-block', JSON.stringify(mr));
-    await p.getByTestId('root-settings-link').click();
-    chk(`(r7, ${tag}) …and it opens home's settings /settings`, await urlIs(p, /^\/settings\/?$/), pathOf(p));
+    chk(`(r8, ${tag}) no "agents" in the visible text of /settings (MAIN's block included), a root's settings and a session's settings`, Object.values(said).every((a) => a.length === 0), JSON.stringify(said));
+    // (r7, rev 3.1 P1/P6) MAIN's session settings are no page and no row any more: the old address replaces itself with the root's page at #main
+    await go('/roots', '[data-testid="root-row"]');
+    await p.goto(`${APP}/session/main/settings`, { waitUntil: 'domcontentloaded' });
+    await urlIs(p, /^\/settings\/?$/);
+    await p.waitForSelector('[data-testid="main-block"] h2', { timeout: 30000 }).catch(() => {});
+    chk(`(r7, ${tag}) /session/main/settings opens the root's page /settings#main, and no "${ROOT} · settings ›" row exists on it`, /\/settings#main$/.test(p.url()) && (await p.getByText(/· settings ›/).count()) === 0 && (await p.getByTestId('root-settings-link').count()) === 0, p.url());
     await go(`/session/${sidL}/settings`, 'main h2');
-    chk(`(r7, ${tag}) a normal session's settings have no such row`, (await p.getByTestId('root-settings-link').count()) === 0);
+    chk(`(r7, ${tag}) a normal session's settings stay its own page: name, role, runs on … and a delete block, no MAIN block, no such row`, (await p.getByTestId('main-block').count()) === 0 && (await p.getByTestId('root-settings-link').count()) === 0 && (await p.locator('main h2').allTextContents()).includes('session'), String(await p.locator('main h2').allTextContents()));
   };
   /** (r5) a card tap on /settings wears the home root at once — last in the arm: it changes home's world, which the arms above read */
   const homeCardArm = async (p, chk, { set }) => {
@@ -2535,6 +2616,11 @@ async function groupX(b) {
     await p.waitForFunction((a) => document.querySelector(`[data-testid="skin-theme"][data-skin="${a.skin}"][data-theme-id="${a.t}"]`)?.getAttribute('aria-pressed') === 'true', { skin: cfg.world ? 'yggdrasil' : cfg.pack, t: cfg.world || cfg.theme }, { timeout: 10000 }).catch(() => {});
     chk(`(r5, ${tag}) /settings: a tap on a theme card wears it on the home root at once (the card is current)`, (await chipT(p).getAttribute('aria-pressed')) === 'true', `before ${before}`);
   };
+  // the settings pages have no roots key (rev 3.x): the phone gets to /roots through the router (no reload), else a plain load
+  const gotoRoots = async (q) => {
+    const ok = await q.evaluate(() => { try { window.next.router.push('/roots'); return true; } catch { return false; } });
+    if (!ok) await q.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
+  };
   const lArms = async (p, chk, { set, label, settle, skinName, sidL }) => {
     const cfg = L_CFG[set];
     for (const n of [cfg.pack]) {
@@ -2547,6 +2633,8 @@ async function groupX(b) {
     // (l3) a chip tap wears skin + theme on THAT root at once; the root list's tile follows (the whole page when it is home)
     const bgOf = (q, sel) => q.evaluate((s) => getComputedStyle(document.querySelector(s)).getPropertyValue('--oz-bg').trim().toLowerCase(), sel);
     const chip = (q) => cfg.world ? q.locator(`[data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="${cfg.world}"]`) : q.locator(`[data-testid="skin-theme"][data-skin="${cfg.pack}"][data-theme-id="${cfg.theme}"]`);
+    // the world is kept across skins (rev 3.x), so lab's own world is set to another one first: the tap below has to change something
+    if (cfg.world) await setLabSkin({ id: 'yggdrasil', theme: cfg.world === 'aether' ? 'drift' : 'aether' });
     await setLabSkin({ id: null });
     await p.goto(`${APP}/roots/lab/settings`, { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('[data-testid="skin-theme"]', { timeout: 30000 });
@@ -2558,7 +2646,7 @@ async function groupX(b) {
     const t6 = Date.now();
     await p.waitForFunction((x) => (document.documentElement.getAttribute('data-ui') ?? 'plain') === x, set, { timeout: 6000 }).catch(() => {});
     chk(`(l6) lab's settings wears lab's own set (${set}) after the tap, no reload`, set === 'plain' || (await uiOf(p)) === set, `${await uiOf(p)} after ${Date.now() - t6} ms`);
-    await p.getByTestId('roots-key').first().click();
+    await gotoRoots(p);
     await p.waitForSelector('[data-testid="root-row"][data-root="lab"]', { timeout: 30000 });
     await p.waitForTimeout(1200);
     const tile = await p.evaluate(() => { const r = document.querySelector('[data-testid="root-row"][data-root="lab"]'); return { tileUi: r?.dataset.tileUi ?? null, theme: r?.getAttribute('data-theme') ?? null, bg: r ? getComputedStyle(r).getPropertyValue('--oz-bg').trim().toLowerCase() : null }; });
@@ -2571,7 +2659,7 @@ async function groupX(b) {
     await chip(p).click();
     await p.waitForFunction((a) => document.querySelector(`[data-testid="skin-theme"][data-skin="${a.skin}"][data-theme-id="${a.t}"]`)?.getAttribute('aria-pressed') === 'true', { skin: cfg.world ? 'yggdrasil' : cfg.pack, t: cfg.world || cfg.theme }, { timeout: 10000 }).catch(() => {});
     await p.waitForTimeout(800);
-    await p.getByTestId('roots-key').first().click();
+    await gotoRoots(p);
     await p.waitForSelector('[data-testid="root-row"]', { timeout: 30000 });
     await p.waitForTimeout(1500);
     const page = { ui: await uiOf(p), bg: await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--oz-bg').trim().toLowerCase()), whiteish: await p.evaluate(() => !!document.querySelector('.oz-white')) };
@@ -2580,8 +2668,11 @@ async function groupX(b) {
     // (l8) a root that stores a theme its pack does not have (the old well-day) wears the pack's default, and that chip is on (no alias, no map).
     //      The brain refuses to STORE an unknown theme (400), so the stored word reaches the phone the way an older save would: in the tree answer.
     await setSkin(cfg.pack, set === 'plain' ? null : lookOf(cfg.pack), null);
-    const dflt = { plain: 'ink', soft: 'cream', edge: 'night' }[set];
-    const dfltBg = { plain: '#05060a', soft: '#fdf5ea', edge: '#0a0a10' }[set];
+    // rev 3.2: a stored id the pack lacks is worn by rule (a) — the pack's default when it fits this phone (light, here), else its first light theme: ink's
+    // default is dark, so a light phone wears `paper` and the card on is "as the phone"; the one-theme packs wear their only theme
+    await p.emulateMedia({ colorScheme: 'light' });
+    const dflt = { plain: 'as-the-phone', soft: 'cream', edge: 'night' }[set];
+    const dfltBg = { plain: '#f3efe6', soft: '#fdf5ea', edge: '#0a0a10' }[set];
     const treeRe = /\/api\/roots(\?.*)?$/;
     const wellDay = 'well-day';
     await p.route(treeRe, async (rt) => {
@@ -2594,7 +2685,7 @@ async function groupX(b) {
     await p.waitForSelector(`[data-testid="skin-theme"][data-skin="${cfg.pack}"]`, { timeout: 30000 });
     await p.waitForTimeout(2500);
     const l8 = await p.evaluate((pk) => ({ on: [...document.querySelectorAll(`[data-testid="skin-theme"][data-skin="${pk}"]`)].filter((e) => e.getAttribute('aria-pressed') === 'true').map((e) => e.dataset.themeId), bg: getComputedStyle(document.documentElement).getPropertyValue('--oz-bg').trim().toLowerCase() }), cfg.pack);
-    chk(`(l8) a root storing well-day on ${cfg.pack} wears its default (${dflt}, ${dfltBg}): exactly that chip is on and the page paints it`, l8.on.length === 1 && l8.on[0] === dflt && l8.bg === dfltBg, JSON.stringify(l8));
+    chk(`(l8) a root storing well-day on ${cfg.pack} wears the theme rule (a) picks (${dflt}, ${dfltBg}): exactly that card is on and the page paints it`, l8.on.length === 1 && l8.on[0] === dflt && l8.bg === dfltBg, JSON.stringify(l8));
     await p.unroute(treeRe);
     await homeCardArm(p, chk, { set });
     // restore the arm's own state
@@ -2726,7 +2817,7 @@ async function groupX(b) {
     await p.keyboard.press('Escape');
     // (r1) rev 3.0: MAIN's name is the way into MAIN's own session settings (there is no settings key in the bar)
     await p.getByRole('link', { name: 'session settings', exact: true }).click();
-    chk('(r1) on MAIN the name opens MAIN\'s own session settings /session/main/settings', await urlIs(p, /^\/session\/main\/settings\/?$/), pathOf(p));
+    chk('(r1) on MAIN the name opens the root\'s settings page /settings at #main (rev 3.1: one page per root, MAIN\'s settings its last block)', await urlIs(p, /^\/settings\/?$/) && new URL(p.url()).hash === '#main', p.url());
     await p.goBack();
     await settle();
     chk('(b4) …and the bar is folded when the page comes back', (await BAR(p).count()) === 0);
@@ -2756,7 +2847,7 @@ async function groupX(b) {
     chk('(n1) list header: the roots key, and no back key or pill of any shape (soft/edge/plain)', lx['roots-key'] != null && (await backCount(p)) === 0, JSON.stringify(lx) + ' back-ish ' + JSON.stringify(await backList(p)));
     chk('the list has no sessions key and no ⋮', (await p.getByTestId('sessions-key-header').count()) === 0 && (await p.getByTestId('more-key').count()) === 0);
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-list.png`) });
-    await p.getByTestId('roots-key').first().click();
+    await p.getByTestId("roots-key").first().click();
     chk('the roots key on the list → the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
     // ── a session
     await p.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
@@ -2780,7 +2871,7 @@ async function groupX(b) {
     await barFlow(p, chk, { set });
     await p.goto(`${APP}/session/${sid}`, { waitUntil: 'domcontentloaded' });
     await settle();
-    await p.getByTestId('roots-key').first().click();
+    await p.getByTestId("roots-key").first().click();
     chk('the roots key in a session → the root list', await urlIs(p, /^\/roots\/?$/), pathOf(p));
     // (n1) the app's own pages (ADDENDUM-16 a): settings, profiles, devices, artifacts, requests, a root's settings / harnesses / roles, a session's settings — none draws a back key
     for (const u of ['/settings', '/settings/profiles', '/devices', '/artifacts', '/requests', `/roots/${ROOT}/settings`, `/roots/${ROOT}/harnesses`, `/roots/${ROOT}/roles`, `/session/${sid}/settings`]) {
@@ -2991,9 +3082,14 @@ async function groupX(b) {
 //   E2E_HEADER_RED=outside (a session key drawn outside ⋮ → (3) fails; same flag as group x),
 //   E2E_FLAGOFF_RED=chip (the old bare `.oz-chip` rule back in the candidate → the pixel arm fails where the app's own chips are: MAIN's listen chip, the transcript's file chip),
 //   E2E_FLAGOFF_RED=band (a 40×6 px mark INSIDE the live tree band's box, candidate only → the session-list pixel arm fails: the band is in the compare, not a hole),
+//   E2E_FLAGOFF_RED=flicker (a 10×10 box outside the header whose colour alternates per load between the page's own ground and magenta, candidate only → the arm "the page paints stably (≤ 64 noise pixels)" fails: a flicker is never masked as noise),
+//   E2E_FLAGOFF_RED=setblock (a 40×6 px mark inside each compared settings block, candidate only → every block arm of /settings and the root pages fails),
+//   E2E_FLAGOFF_RED=named (the MAIN block taken out in the candidate → the named-differences arm of the settings pages fails),
 //   E2E_FLAGOFF_RED=content (a 40×6 px mark at the foot of the page, outside every allowed box (header, ⋮, tile list), in the candidate only → (1) fails: the pixel arm has teeth).
 const BAND_PAD = Number(process.env.E2E_BAND_PAD || 0);
+const NOISE_MAX = 64;
 const FLAGOFF_RED = process.env.E2E_FLAGOFF_RED || '';
+let flickN = 0;
 async function groupY(b) {
   await setSkin(null);
   // the app serves its roots tree from a short cache: the candidate must see NO skin before the first page loads (the branch point never sees one)
@@ -3090,6 +3186,10 @@ async function groupY(b) {
       // a mark INSIDE the live tree band's box (the region this group once declared a hole): the compare has teeth there
       if (FLAGOFF_RED === 'band')
         await c.addInitScript(() => setInterval(() => { const b = document.querySelector('.oz-band'); if (b && !b.querySelector('.red-mark')) { const d = document.createElement('div'); d.className = 'red-mark'; d.style.cssText = 'position:absolute;left:30px;top:30px;width:40px;height:6px;background:#f0f;pointer-events:none'; b.appendChild(d); } }, 50));
+      // item 16: a 10×10 box outside the header whose colour alternates per load between the page's own background (what the base paints there)
+      // and magenta: the self-disagreement sets would mask it (some load of the candidate equals some load of the base) — the noise cap must not
+      if (FLAGOFF_RED === 'flicker')
+        await c.addInitScript((on) => addEventListener('DOMContentLoaded', () => { const d = document.createElement('div'); d.style.cssText = `position:fixed;left:150px;top:560px;width:10px;height:10px;z-index:99999;pointer-events:none;${on ? 'background:#f0f' : 'background:transparent'}`; document.body.appendChild(d); }), ++flickN % 2 === 1);
       if (FLAGOFF_RED === 'content')
         await c.addInitScript(() => addEventListener('DOMContentLoaded', () => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:150px;top:606px;width:40px;height:6px;background:#f0f;z-index:99999;pointer-events:none'; document.body.appendChild(d); }));
     }
@@ -3201,7 +3301,10 @@ async function groupY(b) {
     { name: 'artifacts', url: '/artifacts', ready: 'header.oz-head', keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
     // (/settings is left out on purpose: it prints the build's own version line, which differs between the two builds by definition)
     { name: 'devices', url: '/devices', ready: 'header.oz-head', keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
-    { name: 'session settings', url: '/session/main/settings', ready: 'header.oz-head', volatile: /reachable \d+\s?ms/, regions: ['[data-testid="main-root-block"]'], /* rev 3.0 item 7: the one new row at the bottom of MAIN's settings ("<root> · settings ›") is the page's allowed difference, named here */ keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
+    // a root's own list (rev 3.x: its title is a link; no back key): the compare is the header box and nothing else
+    { name: 'a root\'s list', url: '/roots/lab', ready: '.oz-r1 .t, [data-testid="root-view"]', keys: { has: ['roots-key'], not: ['back-key', 'list-back', 'sessions-key-header', 'more-key'], order: ['roots-key'], more: false } },
+    // a session's own settings page (rev 3.1: the component is shared with MAIN's block; a normal session's page is the same page as before)
+    { name: 'session settings', url: `/session/${sid}/settings`, ready: 'header.oz-head', volatile: /reachable \d+\s?ms/, keys: { has: [], not: ['roots-key', 'more-key', 'sessions-key-header'], order: [], more: false } },
   ];
   try {
     // the three flag-off paths: no skin chosen · a skin chosen, `?skin=off` · a skin chosen, the device key oz-skin=off (the control below: nothing off)
@@ -3211,8 +3314,10 @@ async function groupY(b) {
       { label: 'skin chosen, device key oz-skin=off', via: { key: 'off' }, setup: async () => {} },
     ];
     for (const fp of flagOffPaths) {
+    if (process.env.E2E_Y_PATHS && !process.env.E2E_Y_PATHS.split(',').includes(fp.label)) continue;
     await fp.setup();
     for (const spec of pages) {
+      if (process.env.E2E_Y_PAGES && !process.env.E2E_Y_PAGES.split(',').includes(spec.name)) continue;
       const chk = (name, ok, detail = '') => check('y', `[${fp.label}] [${spec.name}] ${name}`, ok, detail);
       const base = await shot(true, spec);
       await base.c.close();
@@ -3242,7 +3347,13 @@ async function groupY(b) {
         }
         const noise = new Set([...noisePixels(bs[0], bs[1], bands), ...noisePixels(cs[0], cs[1], bands), ...matchedPixels(bs, cs, bands)]);
         noisy = noise.size;
-        px = pixOutside(base.png, cand.png, bands, noise);
+        // the cap (master item 16): more than NOISE_MAX such pixels on one page is a flicker or an animation, never "renderer noise" — it is not masked, it fails
+        const calm = noise.size <= NOISE_MAX;
+        const rowsN = [...new Set([...noise].map((i) => Math.floor(i / 360)))].sort((a, b) => a - b);
+        chk(`the page paints stably (≤ ${NOISE_MAX} noise pixels)`, calm, `${noise.size} pixel${noise.size === 1 ? '' : 's'} that some load of a build paints two ways${noise.size ? `; first rows ${rowsN.slice(0, 8).join(',')}${rowsN.length > 8 ? '…' : ''}` : ''}`);
+        px = pixOutside(base.png, cand.png, bands, calm ? noise : null);
+      } else {
+        chk(`the page paints stably (≤ ${NOISE_MAX} noise pixels)`, true, '0 pixels: the first two loads agree');
       }
       chk('pixels outside the header band equal the branch point', px.frac === 0, `geo base ${JSON.stringify(base.geo)} cand ${JSON.stringify(cand.geo)} · ${px.n} of ${px.outside} differ by more than 2 levels${noisy ? ` (after taking out ${noisy} pixels a build paints two ways on two loads)` : ''} (${(px.frac * 100).toFixed(3)} %; ${px.soft} more by 1-2 levels, anti-aliasing, not counted), band ${JSON.stringify(bands)}${' · cand wears ' + JSON.stringify(cand.wear)}${holes.length ? ' (the last ' + holes.length + ' are live latency readouts, not the header)' : ''}${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') + '…' : ''}`);
       chk('the text outside the header equals the branch point', base.text === cand.text, base.text === cand.text ? '' : (() => { const A = base.text.split('\n'), B = cand.text.split('\n'); const i = A.findIndex((l, k) => l !== B[k]); return `line ${i}: ${JSON.stringify(A[i])} vs ${JSON.stringify(B[i])}`; })());
@@ -3282,6 +3393,66 @@ async function groupY(b) {
         chk('no ⋮ on this page', (await p.getByTestId('more-key').count()) === 0);
       }
       await cand.c.close();
+    }
+    // the settings pages (rev 3.1, master "Group y"): the blocks the two builds SHARE are pixel-equal, one element at a time (the page below the
+    // skin block shifts by the new blocks' heights, so a whole-page compare cannot align). The named differences: the header (the title only, no
+    // roots key — the same band as every page), the skin block (it replaces the base's `theme` block) and the MAIN block (new, last). The version
+    // line ("bifrost · <version>") differs between two builds by definition and is hidden in both.
+    if (!process.env.E2E_Y_PAGES || process.env.E2E_Y_PAGES.split(',').includes('settings')) {
+      const rowsSel = '[data-testid="root-rows-block"]';
+      const settingsPages = [
+        { name: '/settings', url: '/settings', ready: 'header.oz-head', theme: 'theme', blocks: [{ name: 'about', sel: 'main section:has(> h2:text-is("about"))' }, { name: 'rows', sel: 'main section:has([data-testid="harnesses-link"])' }] },
+        { name: `/roots/${ROOT}/settings`, url: `/roots/${ROOT}/settings`, ready: '[data-testid="root-settings"]', theme: 'theme', blocks: [{ name: 'rows', sel: rowsSel }, { name: 'this host', sel: '[data-testid="root-info-block"]' }] },
+        { name: '/roots/lab/settings', url: '/roots/lab/settings', ready: '[data-testid="root-settings"]', theme: 'theme', blocks: [{ name: 'rows', sel: rowsSel }, { name: 'this host', sel: '[data-testid="root-info-block"]' }, { name: 'remove', sel: '[data-testid="root-danger-block"]' }] },
+      ];
+      const take = async (base, sp, sel, via) => {
+        const c = await phone(b);
+        await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+        if (!base && via?.key) await c.addInitScript((k) => localStorage.setItem('oz-skin', k), via.key);
+        const q = await c.newPage();
+        await q.goto((base ? BASE : APP) + sp.url + (!base && via?.suffix ? '?' + via.suffix : ''), { waitUntil: 'domcontentloaded' });
+        await q.waitForSelector(sp.ready, { timeout: 30000 });
+        await q.waitForTimeout(4500);
+        await q.addStyleTag({ content: '*, *::before, *::after { animation: none !important; transition: none !important; caret-color: transparent !important; }' });
+        // reds, candidate only: `named` takes the MAIN block out (the named-differences arm must see it gone); `setblock` is a 40×6 mark inside the compared block
+        if (!base && FLAGOFF_RED === 'named') await q.evaluate(() => document.querySelector('[data-testid="main-block"]')?.remove());
+        const info = await q.evaluate(() => {
+          for (const li of document.querySelectorAll('.oz-kv li')) if (/bifrost/i.test(li.textContent || '')) li.style.visibility = 'hidden';
+          const h2 = [...document.querySelectorAll('main > section > h2, main > div > section > h2')].map((x) => x.textContent.trim());
+          return { h2, skin: document.querySelector('[data-testid="root-skin-block"] > h2')?.textContent.trim() ?? null, main: !!document.querySelector('[data-testid="main-block"]'), keys: document.querySelector('header.oz-head')?.querySelectorAll('a, button').length ?? -1, ui: document.documentElement.getAttribute('data-ui') };
+        });
+        const png = path.join(OUT, `y-set-${base ? 'base' : 'cand'}-${(sp.name + '-' + sel).replace(/\W+/g, '-').slice(0, 60)}-${Date.now()}.png`);
+        const n = await q.locator(sel).count();
+        // the block sits at a fractional page offset (the blocks above it differ by builds): the same box paints its text a pixel off. Both builds are
+        // snapped to whole pixels first, so the compare is of the block, not of where it happens to stand
+        if (n === 1) await q.locator(sel).evaluate((e) => { const r = e.getBoundingClientRect(); const dy = Math.ceil(r.top + scrollY) - (r.top + scrollY); const dx = Math.ceil(r.left + scrollX) - (r.left + scrollX); if (dy > 0.001 || dx > 0.001) { e.style.position = 'relative'; e.style.top = dy + 'px'; e.style.left = dx + 'px'; } });
+        if (n === 1 && !base && FLAGOFF_RED === 'setblock') await q.locator(sel).evaluate((e) => { e.style.position = 'relative'; const d = document.createElement('div'); d.style.cssText = 'position:absolute;left:30px;top:8px;width:40px;height:6px;background:#f0f'; e.appendChild(d); });
+        if (n === 1) await q.locator(sel).screenshot({ path: png, animations: 'disabled' });
+        await c.close();
+        return { png: n === 1 ? png : null, n, info };
+      };
+      for (const sp of settingsPages) {
+        const chk = (name, ok, detail = '') => check('y', `[${fp.label}] [${sp.name}] ${name}`, ok, detail);
+        let first = null;
+        for (const bl of sp.blocks) {
+          const bs = await take(true, sp, bl.sel, null);
+          const cs = await take(false, sp, bl.sel, fp.via);
+          first = first || { b: bs.info, c: cs.info };
+          const both = bs.png && cs.png;
+          let px = both ? pixOutside(bs.png, cs.png, []) : { frac: 1, n: -1, outside: 0, soft: 0, rows: new Set() };
+          let noisy = 0;
+          if (both && px.n > 0) {
+            const B = [bs.png], C = [cs.png];
+            for (let k = 0; k < 3; k++) { B.push((await take(true, sp, bl.sel, null)).png); C.push((await take(false, sp, bl.sel, fp.via)).png); }
+            const noise = new Set([...noisePixels(B[0], B[1], []), ...noisePixels(C[0], C[1], []), ...matchedPixels(B, C, [])]);
+            noisy = noise.size;
+            chk(`${bl.name}: the block paints stably (≤ ${NOISE_MAX} noise pixels)`, noise.size <= NOISE_MAX, `${noise.size} pixels`);
+            px = pixOutside(bs.png, cs.png, [], noise.size <= NOISE_MAX ? noise : null);
+          }
+          chk(`${bl.name}: the block both builds share is pixel-equal to the branch point (2-level tolerance)`, !!both && px.frac === 0, `${bs.n}/${cs.n} element(s); ${px.n} of ${px.outside} px differ by more than 2 levels${noisy ? ` (after taking out ${noisy} noise pixels)` : ''}; ${px.soft} more by 1-2 levels${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') : ''}`);
+        }
+        chk(`the named differences, and only those: the skin block (heading "skin", replaces "theme"), the MAIN block (new, last), a header with no key`, first.b.h2.includes(sp.theme) && !first.b.main && first.c.skin === 'skin' && !first.c.h2.includes('theme') && first.c.main && first.c.keys === 0, JSON.stringify(first));
+      }
     }
     }
     // control: skins on still differs from the branch point (the stage, the set)
@@ -3345,6 +3516,161 @@ async function groupY(b) {
     await setSkin(null);
     for (const id of [sid, askY?.id]) if (id) await j(`${APP}/api/session/${id}`, { method: 'DELETE' }).catch(() => {});
   }
+}
+
+// ── group w: rev 3.x's skin block and per-skin themes on the REAL packs (Mochi 1.3.0 soft, Vanta 1.3.1 edge) ──
+//   counts · scrolled to current · Mochi under a light/dark phone · Vanta's ember · the kept world · tree art is yggdrasil's alone
+//   E2E_W_RED=count|tree|bg|world|store|art makes its arms go red (test-side: DOM or request edits)
+async function groupW(b) {
+  await setSkin(null);
+  const real = await ensureReal(b, 'w');
+  const RED = process.env.E2E_W_RED || '';
+  const BG = { mochiDay: '#ffeaf0', mochiNight: '#33263a', ember: '#140a09' };
+  const tree = () => j(`${APP}/api/roots`);
+  const cssBg = (p) => p.evaluate(() => document.documentElement.style.getPropertyValue('--oz-bg').trim().toLowerCase());
+  const bgIs = (p, v) => p.waitForFunction((x) => document.documentElement.style.getPropertyValue('--oz-bg').trim().toLowerCase() === x, v, { timeout: 8000 }).then(() => true, () => false);
+  const putSkin = (body) => j(`${APP}/api/roots/${ROOT}/skin`, { method: 'PUT', body: JSON.stringify(body) });
+  const start = await tree();
+  const world0 = start.home?.theme || null;
+  const putWorld = (w) => putSkin({ id: 'yggdrasil', theme: w });
+  const redInit = (mode) => {
+    if (!mode) return;
+    setInterval(() => {
+      if (mode === 'count') document.querySelectorAll('[data-testid="skin-theme"][data-skin="vanta"][data-theme-id="ember"], [data-testid="skin-theme"][data-skin="yggdrasil"][data-theme-id="drift"]').forEach((e) => e.remove());
+      if (mode === 'tree') document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]').forEach((e) => { if (!e.querySelector('svg')) e.insertAdjacentHTML('afterbegin', '<span class="oz-ygg"><svg width="8" height="8"></svg></span>'); });
+      if (mode === 'bg') document.documentElement.style.setProperty('--oz-bg', '#000000');
+      if (mode === 'art') document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]').forEach((e) => e.setAttribute('data-ui-card', 'plain'));
+    }, 50);
+  };
+  const phoneW = async (scheme) => {
+    const c = await phone(b, { colorScheme: scheme });
+    await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    await c.addInitScript(redInit, RED);
+    // world: the keep-world tap on yggdrasil reaches the brain with another world; store: Vanta's tap reaches it without its theme
+    if (RED === 'world') await c.route(/\/api\/roots\/[^/]+\/skin$/, (rt) => { const r = rt.request(); const bd = r.method() === 'PUT' ? JSON.parse(r.postData() || '{}') : null; if (bd && bd.id === 'yggdrasil' && bd.theme) bd.theme = 'aether'; return rt.continue(bd ? { postData: JSON.stringify(bd) } : {}); });
+    if (RED === 'store') await c.route(/\/api\/roots\/[^/]+\/skin$/, (rt) => { const r = rt.request(); const bd = r.method() === 'PUT' ? JSON.parse(r.postData() || '{}') : null; if (bd && bd.id === 'vanta') delete bd.theme; return rt.continue(bd ? { postData: JSON.stringify(bd) } : {}); });
+    return c;
+  };
+  const settle = async (p) => {
+    await p.waitForSelector('[data-testid="skin-theme"]', { timeout: 30000 });
+    await p.waitForTimeout(1200);
+  };
+  const ids = (p, skin) => p.evaluate((sk) => [...document.querySelectorAll(`[data-testid="skin-theme"][data-skin="${sk}"]`)].map((e) => e.dataset.themeId), skin);
+  const card = (p, skin, id) => p.locator(`[data-testid="skin-theme"][data-skin="${skin}"][data-theme-id="${id}"]`);
+  const on = (p, skin, id) => card(p, skin, id).getAttribute('aria-pressed');
+
+  // ── the counts, and the yggdrasil row opened on the card that is current (a late world, so a row left at 0 would show it)
+  await putWorld('stagnation');
+  {
+    const c = await phoneW('dark');
+    const p = await c.newPage();
+    await p.goto(`${APP}/settings`, { waitUntil: 'domcontentloaded' });
+    await settle(p);
+    const y = await ids(p, 'yggdrasil');
+    const m = await ids(p, 'blob');
+    const v = await ids(p, 'vanta');
+    check('w', '(w1) yggdrasil\'s row has its 8 worlds', y.length === 8, y.join());
+    check('w', '(w2) Mochi\'s row has 3 cards: as the phone, mochi-day, mochi-night', m.join() === 'as-the-phone,mochi-day,mochi-night', m.join());
+    check('w', '(w3) Vanta\'s row has 2 cards: vanta, ember', v.join() === 'vanta,ember', v.join());
+    check('w', '(w4) ember is in Vanta\'s row and in no other', (await p.locator('[data-testid="skin-theme"][data-theme-id="ember"]').count()) === 1 && v.includes('ember'), String(await p.locator('[data-testid="skin-theme"][data-theme-id="ember"]').count()));
+    const vis = await p.evaluate(() => {
+      const cur = document.querySelector('[data-testid="skin-theme"][data-skin="yggdrasil"][aria-pressed="true"]');
+      const row = cur?.closest('[data-testid="theme-row"]');
+      if (!cur || !row) return null;
+      const a = cur.getBoundingClientRect();
+      const r = row.getBoundingClientRect();
+      return { id: cur.dataset.themeId, left: Math.round(a.left - r.left), right: Math.round(a.right - r.right), scrollLeft: Math.round(row.scrollLeft) };
+    });
+    check('w', '(w5) yggdrasil\'s row is scrolled to the current world (stagnation, the last card): fully inside its row', !!vis && vis.id === 'stagnation' && vis.left >= -1 && vis.right <= 1 && vis.scrollLeft > 0, JSON.stringify(vis));
+    // tree art is yggdrasil's alone (owner 16:54): none in a Mochi / Vanta card, one in every yggdrasil card
+    const art = await p.evaluate(() => {
+      const q = (sk) => [...document.querySelectorAll(`[data-testid="skin-theme"][data-skin="${sk}"]`)];
+      const tree = (e) => !!e.querySelector('svg, .oz-ygg, [data-testid="theme-preview"]');
+      return { yggAll: q('yggdrasil').every(tree), yggN: q('yggdrasil').length, mochi: q('blob').filter(tree).length, vanta: q('vanta').filter(tree).length };
+    });
+    check('w', '(w6) no tree svg in any Mochi or Vanta card; every yggdrasil card keeps its tree', art.yggAll && art.yggN === 8 && art.mochi === 0 && art.vanta === 0, JSON.stringify(art));
+    const look = await p.evaluate(() => {
+      const q = (sk) => [...document.querySelectorAll(`[data-testid="skin-theme"][data-skin="${sk}"]`)];
+      const sw = (e) => [...e.querySelectorAll('[data-testid="theme-swatches"] i')].map((i) => { const cs = getComputedStyle(i); const r = i.getBoundingClientRect(); return { rad: cs.borderRadius, w: Math.round(r.width), h: Math.round(r.height) }; });
+      const mk = (e) => e.querySelector('[data-testid="card-mark"]')?.getAttribute('data-ui-card') ?? null;
+      return { mochi: q('blob').map((e) => ({ ui: e.dataset.uiCard, mark: mk(e), rad: getComputedStyle(e).borderRadius, round: sw(e).every((s) => s.rad.includes('50%') || parseFloat(s.rad) >= s.w / 2) })), vanta: q('vanta').map((e) => ({ ui: e.dataset.uiCard, mark: mk(e), clip: getComputedStyle(e).clipPath !== 'none', bars: sw(e).every((s) => s.h > s.w * 2), caps: getComputedStyle(e.querySelector('b')).textTransform })) };
+    });
+    check('w', '(w7) Mochi\'s cards are ui soft: rounded, a bead mark, round swatches', look.mochi.length === 3 && look.mochi.every((e) => e.ui === 'soft' && e.mark === 'soft' && parseFloat(e.rad) >= 12 && e.round), JSON.stringify(look.mochi));
+    check('w', '(w8) Vanta\'s cards are ui edge: cut corner, an edge line mark, spaced caps, bar swatches', look.vanta.length === 2 && look.vanta.every((e) => e.ui === 'edge' && e.mark === 'edge' && e.clip && e.bars && e.caps === 'uppercase'), JSON.stringify(look.vanta));
+    await p.screenshot({ path: path.join(OUT, 'w-skin-block.png'), fullPage: false });
+    await c.close();
+  }
+
+  // ── Mochi on the phone's own scheme: a stored theme wins over the phone; null follows it, live
+  {
+    const page = (c) => c.newPage();
+    await putWorld(world0 || 'aether');
+    const set1 = await setReal('blob', 'mochi', 'mochi-night');
+    const cL = await phoneW('light');
+    const pL = await page(cL);
+    await pL.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+    await pL.waitForSelector('.oz-r1 .t', { timeout: 30000 });
+    const ok1 = await bgIs(pL, BG.mochiNight);
+    check('w', '(w9) Mochi with mochi-night stored, on a LIGHT phone → mochi-night (#33263a)', !set1.error && ok1, `${await cssBg(pL)} stored ${JSON.stringify(set1.skin?.theme ?? set1.error)}`);
+    await cL.close();
+    const set2 = await setReal('blob', 'mochi', null);
+    const cD = await phoneW('dark');
+    const pD = await page(cD);
+    await pD.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+    await pD.waitForSelector('.oz-r1 .t', { timeout: 30000 });
+    await pD.evaluate(() => { window.__same = 1; });
+    const ok2 = await bgIs(pD, BG.mochiNight);
+    check('w', '(w10) Mochi with no theme chosen (as the phone), on a DARK phone → mochi-night (#33263a)', !set2.error && ok2, `${await cssBg(pD)} stored ${JSON.stringify(set2.skin?.theme ?? null)}`);
+    await pD.emulateMedia({ colorScheme: 'light' });
+    const ok3 = await bgIs(pD, BG.mochiDay);
+    check('w', '(w11) …the phone turns LIGHT with the page open: mochi-day (#ffeaf0), no reload', ok3 && (await pD.evaluate(() => window.__same ?? null)) === 1, `${await cssBg(pD)}`);
+    await pD.emulateMedia({ colorScheme: 'dark' });
+    check('w', '(w12) …and dark again: mochi-night, live', await bgIs(pD, BG.mochiNight), await cssBg(pD));
+    await cD.close();
+  }
+
+  // ── Vanta's ember by a tap; the root stores it; then the kept world
+  {
+    // Vanta's kept entry starts at null (its default), so the ember tap has to STORE something; Mochi is the skin worn
+    await setReal('vanta', real.vanta.m.looks[0], null);
+    await setReal('blob', 'mochi', 'mochi-day');
+    const c = await phoneW('dark');
+    const p = await c.newPage();
+    await p.goto(`${APP}/settings`, { waitUntil: 'domcontentloaded' });
+    await settle(p);
+    await card(p, 'vanta', 'ember').scrollIntoViewIfNeeded().catch(() => {});
+    await card(p, 'vanta', 'ember').click().catch(() => {});
+    await p.waitForFunction(() => document.querySelector('[data-testid="skin-theme"][data-skin="vanta"][data-theme-id="ember"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 8000 }).catch(() => {});
+    const okBg = await bgIs(p, BG.ember);
+    const t1 = (await tree()).home;
+    check('w', '(w13) Vanta: tap ember → the page paints #140a09 and the root stores vanta: ember', okBg && t1.skin?.id === 'vanta' && t1.skin_themes?.vanta === 'ember', `${await cssBg(p)} skin ${t1.skin?.id} themes ${JSON.stringify(t1.skin_themes)}`);
+    // keep-world: terminus → Mochi (night) → yggdrasil → terminus is back → Mochi again brings its theme back
+    await putWorld('terminus');
+    await p.reload({ waitUntil: 'domcontentloaded' });
+    await settle(p);
+    await card(p, 'blob', 'mochi-night').scrollIntoViewIfNeeded().catch(() => {});
+    await card(p, 'blob', 'mochi-night').click().catch(() => {});
+    const m1 = await bgIs(p, BG.mochiNight);
+    const t2 = (await tree()).home;
+    check('w', '(w14) keep-world: tap Mochi\'s mochi-night → she wears it (#33263a) and terminus stays on the root as the kept world', m1 && t2.skin?.id === 'blob' && t2.theme === 'terminus' && t2.skin_themes?.blob === 'mochi-night' && t2.skin_themes?.vanta === 'ember', `${await cssBg(p)} ${JSON.stringify({ skin: t2.skin?.id, theme: t2.theme, st: t2.skin_themes })}`);
+    await card(p, 'yggdrasil', 'terminus').scrollIntoViewIfNeeded().catch(() => {});
+    await card(p, 'yggdrasil', 'terminus').click().catch(() => {});
+    await p.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'terminus', null, { timeout: 8000 }).catch(() => {});
+    const t3 = (await tree()).home;
+    const pageWorld = await p.evaluate(() => document.documentElement.getAttribute('data-theme'));
+    check('w', '(w15) …tap yggdrasil\'s terminus → terminus is worn again (the page and the root), no skin worn, and the other skins\' themes are untouched', pageWorld === 'terminus' && t3.theme === 'terminus' && (!t3.skin || t3.skin.id === 'yggdrasil') && t3.skin_themes?.blob === 'mochi-night' && t3.skin_themes?.vanta === 'ember', `${pageWorld} ${JSON.stringify({ skin: t3.skin?.id, theme: t3.theme, st: t3.skin_themes })}`);
+    await p.waitForFunction(() => /kept/i.test(document.querySelector('[data-testid="skin-theme"][data-skin="blob"][data-theme-id="mochi-night"]')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+    const keptWord = await card(p, 'blob', 'mochi-night').innerText().catch(() => '');
+    check('w', '(w16) …Mochi\'s mochi-night card now says kept', /kept/i.test(keptWord), keptWord.replace(/\n/g, ' | '));
+    await card(p, 'blob', 'mochi-night').scrollIntoViewIfNeeded().catch(() => {});
+    await card(p, 'blob', 'mochi-night').click().catch(() => {});
+    const back = await bgIs(p, BG.mochiNight);
+    const t4 = (await tree()).home;
+    check('w', '(w17) …tap Mochi again → her mochi-night is back (#33263a), no re-choosing, terminus still the kept world', back && t4.skin?.id === 'blob' && t4.theme === 'terminus', `${await cssBg(p)} ${JSON.stringify({ skin: t4.skin?.id, theme: t4.theme })}`);
+    await c.close();
+  }
+  await setSkin(null);
+  if (world0) await putWorld(world0);
 }
 
 async function groupT(b) {
@@ -3470,8 +3796,8 @@ async function groupT(b) {
 
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
-  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY };
-  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
+  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW };
+  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 'w', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {

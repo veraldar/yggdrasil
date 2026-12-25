@@ -124,10 +124,18 @@ async function load(page: Page, path: string) {
 test.beforeAll(async ({ request }) => {
   test.setTimeout(120_000);
   // lab's world, picked through the app (as the settings tab does) — idempotent
-  const r = await request.put('/api/roots/lab/theme', {
+  // the app answers 429 when the theme route was hit a lot in the last minute (the spec before this one picks lab's world too): wait it out
+  let r = await request.put('/api/roots/lab/theme', {
     data: { theme: LAB_WORLD },
     headers: { Cookie: `bifrost_device=${TOKEN}` },
   });
+  for (let i = 0; i < 14 && r.status() === 429; i++) {
+    await new Promise((ok) => setTimeout(ok, 5_000));
+    r = await request.put('/api/roots/lab/theme', {
+      data: { theme: LAB_WORLD },
+      headers: { Cookie: `bifrost_device=${TOKEN}` },
+    });
+  }
   expect(r.status(), await r.text()).toBe(200);
   await expect
     .poll(async () => {
