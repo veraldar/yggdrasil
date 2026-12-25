@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-12-25.1';
+const SW_VERSION = '2026-12-04.1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -84,12 +84,8 @@ self.addEventListener('message', (e) => {
   if (s === 'pinned') pinWaiters.delete('*');
 });
 
-/* not /api/layer: the /layer page is a plain document without the app (app/layer) — it never announces
- * a channel, so its refresh would wait ~10 s here each time. It goes as the page itself came. */
 const tunnelled = (p) =>
-  (p.startsWith('/api/') && !p.startsWith('/api/pair') && p !== '/api/layer') ||
-  p === '/rtc' ||
-  p.startsWith('/rtc/');
+  (p.startsWith('/api/') && !p.startsWith('/api/pair')) || p === '/rtc' || p.startsWith('/rtc/');
 
 function waitState(id, ms) {
   return new Promise((done) => {

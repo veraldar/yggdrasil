@@ -1,8 +1,8 @@
-// The app's door to the Omarchy layer (app/layer, app/api/layer): the pass-through against a small fake
+// The app's door to the Omarchy layer (app/layer): the pass-through against a small fake
 // service, and who the gate (lib/gate.ts) lets to it in tailnet, devices and trunk mode.
 // Run (from branch/): node --test app/layer/layer.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -50,7 +50,6 @@ after(() => {
 const { NextRequest } = await import('next/server');
 const { pass, MAX_BYTES } = await import('./pass.ts');
 const views = await import('./[[...view]]/route.ts');
-const api = await import('../api/layer/route.ts');
 const gate = await import('../../lib/gate.ts');
 const devices = await import('../../lib/devices.ts');
 const ta = await import('../../lib/trunk-auth.ts');
@@ -64,13 +63,10 @@ const visit = (view) =>
   );
 const GONE = 'The layer is not running on this computer';
 
-test('the four views and /api/layer reach their own path, GET, carrying nothing of the visitor', async () => {
+test('the four views reach their own path, GET, carrying nothing of the visitor', async () => {
   seen.length = 0;
   how = (req, res) =>
-    send(res, 200, req.url === '/v1.json' ? 'application/json' : 'text/html', req.url, {
-      'set-cookie': 'a=b',
-      'x-theirs': '1',
-    });
+    send(res, 200, 'text/html', req.url, { 'set-cookie': 'a=b', 'x-theirs': '1' });
   for (const [view, to] of [
     [undefined, '/layer'],
     [['network'], '/layer/network'],
@@ -83,12 +79,9 @@ test('the four views and /api/layer reach their own path, GET, carrying nothing 
     assert.equal(r.headers.get('set-cookie'), null);
     assert.equal(r.headers.get('x-theirs'), null);
   }
-  const j = await api.GET();
-  assert.equal(j.headers.get('content-type'), 'application/json; charset=utf-8');
-  assert.equal(await j.text(), '/v1.json');
   assert.deepEqual(
     seen.map((s) => s.url),
-    ['/layer', '/layer/network', '/layer/tokens', '/layer/trunk', '/v1.json']
+    ['/layer', '/layer/network', '/layer/tokens', '/layer/trunk']
   );
   for (const s of seen) {
     assert.equal(s.method, 'GET');
@@ -109,7 +102,7 @@ test('the headers: own scripts only, no frame, nothing outside, never stored', a
   const h = (await visit()).headers;
   const csp = h.get('content-security-policy');
   assert.match(csp, /default-src 'none'/);
-  assert.match(csp, /script-src 'unsafe-inline';/);
+  assert.match(csp, /script-src 'none';/); // it named no hash
   assert.match(csp, /frame-ancestors 'none'/);
   assert.match(csp, /connect-src 'self'/);
   assert.doesNotMatch(csp, /https?:/);
@@ -166,17 +159,14 @@ test('a service that hangs is given up on after 3 s', async () => {
   fake.closeAllConnections();
 });
 
-test('no service at all: 503 at once, a plain page or a JSON error', async () => {
+test('no service at all: 503 at once, a plain page', async () => {
   process.env.YGG_LAYER_URL = 'http://127.0.0.1:1';
   const t0 = Date.now();
-  const page = await pass('/layer', 'text/html');
-  const json = await pass('/v1.json', 'application/json');
+  const page = await pass('/layer');
   assert.ok(Date.now() - t0 < 1_000);
   assert.equal(page.status, 503);
   assert.match(page.headers.get('content-type'), /^text\/html/);
   assert.match(await page.text(), new RegExp(GONE));
-  assert.equal(json.status, 503);
-  assert.deepEqual(await json.json(), { error: GONE });
   process.env.YGG_LAYER_URL = URL_;
 });
 
@@ -201,7 +191,6 @@ const PAGES = ['/layer', '/layer/network', '/layer/tokens', '/layer/trunk'];
 test('tailnet: everyone on the tailnet is let through, as for every page', async () => {
   process.env.BIFROST_AUTH = 'tailnet';
   for (const p of PAGES) assert.ok(through(await gate.pageGate(req(p))), p);
-  assert.ok(through(await gate.deviceGate(req('/api/layer'))));
 });
 
 test('devices: an unpaired visitor gets exactly what other pages give; a paired one gets through', async () => {
@@ -212,19 +201,13 @@ test('devices: an unpaired visitor gets exactly what other pages give; a paired 
     for (const cookie of [undefined, 'bfnd-' + 'x'.repeat(40)])
       assert.deepEqual(what(await gate.pageGate(req(p, { cookie }))), other, p);
   }
-  const j = await gate.deviceGate(req('/api/layer'));
-  assert.equal(j.status, 401);
-  assert.equal((await j.json()).reauth, 'pair');
-
   const cookie = (await devices.mintDevice('phone', RGN)).accessToken;
   for (const p of PAGES) assert.ok(through(await gate.pageGate(req(p, { cookie }))), p);
-  assert.ok(through(await gate.deviceGate(req('/api/layer', { cookie }))));
 
   // a token that only needs a refresh opens the app's shell, but not a page with the data in it
   const roamed = { cookie, peer: ELSEWHERE };
   assert.ok(through(await gate.pageGate(req('/settings', roamed))));
   for (const p of PAGES) assert.deepEqual(what(await gate.pageGate(req(p, roamed))), other, p);
-  assert.equal((await gate.deviceGate(req('/api/layer', roamed))).status, 401);
   // a page that only starts with the same letters is not one of them
   assert.ok(through(await gate.pageGate(req('/layers', roamed))));
 });
@@ -252,7 +235,6 @@ test('trunk: unpaired → /login as every page; a token to refresh → /login an
   assert.equal(other.status, 302);
   assert.equal(new URL(other.location).pathname + new URL(other.location).search, '/login');
   for (const p of PAGES) assert.deepEqual(what(await gate.pageGate(req(p))), other, p);
-  assert.equal((await gate.deviceGate(req('/api/layer'))).status, 401);
 
   const good = ta.mintToken(key, { did: 'dev_phone', rgn: RGN });
   for (const p of PAGES) assert.ok(through(await gate.pageGate(req(p, { cookie: good }))), p);
@@ -266,4 +248,26 @@ test('trunk: unpaired → /login as every page; a token to refresh → /login an
     assert.equal(to.pathname, '/login');
     assert.equal(to.searchParams.get('next'), p);
   }
+});
+
+// the snapshot holds the texts of the questions: no address of the app may give it
+test('there is no /api/layer: it answers like any unknown address, and /v1.json is never passed', async () => {
+  assert.ok(!existsSync(new URL('../api/layer', import.meta.url)));
+  const answered = async (r) => ({ ...what(r), body: await r.text() });
+  for (const mode of ['tailnet', 'devices', 'trunk']) {
+    process.env.BIFROST_AUTH = mode;
+    assert.deepEqual(
+      await answered(await gate.deviceGate(req('/api/layer'))),
+      await answered(await gate.deviceGate(req('/api/no-such-address'))),
+      mode
+    );
+  }
+  seen.length = 0;
+  how = (req, res) => send(res, 200, 'application/json', '{"secret":1}');
+  assert.equal((await visit(['v1.json'])).status, 404);
+  assert.equal(seen.length, 0);
+  // and a snapshot answered where a page is asked for does not get through either
+  const r = await visit();
+  assert.equal(r.status, 503);
+  assert.doesNotMatch(await r.text(), /secret/);
 });
