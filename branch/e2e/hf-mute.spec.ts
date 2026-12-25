@@ -299,19 +299,20 @@ test('MU-7: label, state, size, 360 px with the chip; no tap reaches the key tha
   for (const b of [x, s, m]) expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(40);
   await mute(page);
   await expect(key(page)).toHaveAccessibleName('unmute microphone');
-  // the "classic | new" chip of duplex-ab (its own size there): between the bars and the key
+  // the "classic | new" chip of duplex-ab, with the look it has there: between the bars and the key
   const fit = await page.evaluate(() => {
     const k = document.querySelector('[data-testid=free-mute]')!;
     const c = document.createElement('button');
-    c.style.cssText = 'flex:none;height:40px;padding:0 8px;border:1px solid;font-size:11px;white-space:nowrap';
-    c.textContent = 'classic|new';
+    c.style.cssText = 'flex:none;display:flex;align-items:center;gap:5px;height:40px;padding:0 9px;border:1px solid;font-family:var(--mono);font-size:10.5px;line-height:1;white-space:nowrap';
+    c.innerHTML = '<span>classic</span><span>|</span><span style="font-weight:700">new</span>';
     k.before(c);
     const st = document.querySelector('[data-testid=free-strip]')!;
-    const r = { over: st.scrollWidth - st.clientWidth, right: k.getBoundingClientRect().right, chip: c.getBoundingClientRect().width };
+    const r = { words: st.querySelector('.oz-micoff')!.scrollWidth, room: st.clientWidth, right: k.getBoundingClientRect().right, chip: Math.round(c.getBoundingClientRect().width) };
     c.remove();
     return r;
   });
-  expect(fit.over, `"mic off" fits beside a ${Math.round(fit.chip)} px chip`).toBeLessThanOrEqual(0);
+  console.log(`  [MU-7] beside the ${fit.chip} px chip: "mic off" takes ${fit.words} of ${fit.room} px`);
+  expect(fit.words, 'the flat line and "mic off" fit').toBeLessThanOrEqual(fit.room - 4);
   expect(fit.right).toBeLessThanOrEqual(360);
   // out: the red square is where the attach key comes up. A hasty second tap must not open the file picker
   const cdp = await page.context().newCDPSession(page);

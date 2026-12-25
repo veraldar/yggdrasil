@@ -632,12 +632,12 @@
   .oz-pill.drop { border-color: var(--oz-danger); color: var(--oz-danger); }
   .oz-pill.strip { cursor: pointer; }
   .oz-pill.strip.wait { cursor: default; }
-  .oz-pill.strip.muted { border-color: var(--oz-border); color: var(--oz-dim); cursor: pointer; }
+  .oz-pill.strip.muted { border-color: var(--oz-border); color: var(--oz-dim); cursor: pointer; padding: 0 4px; }
   .oz-bars { display: flex; align-items: center; gap: 3px; height: 24px; }
   .oz-bars i { width: 4px; background: currentColor; transition: height .14s ease-out; }
   .oz-bars.flat i { height: 2px; }
-  .oz-micoff { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
-  .oz-micoff.on-stage { position: relative; padding: 0 10px; background: var(--oz-surface); }
+  .oz-micoff { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .oz-micoff.on-stage { position: relative; padding: 0 6px; background: var(--oz-surface); }
   .oz-htime { align-self: center; font-size: 11px; color: var(--oz-dim); font-variant-numeric: tabular-nums; }
 
   /* ── tts deck ── */
