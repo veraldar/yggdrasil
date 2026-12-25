@@ -74,6 +74,8 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
         f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept. A New item (a pitch) is never skipped on a reason: a `review` started with its id writes the pitch; only the owner's own no, quoted in the reason, drops it.",
           json!({ "id": s("the item's id, e.g. R1217-2"), "reason": s("why it is not dispatched — one sentence") }), &["id", "reason"]),
+        f("route_answered", "Record the owner's answer to an Owner's call (the owner's list marks it \"asked …, no answer yet\"): his own words, quoted word for word from a message HE wrote after it was put to him. A session's report, a relay or your own paraphrase is refused. Without his answer it keeps waiting — never ask it again.",
+          json!({ "id": s("the Owner's call's id, e.g. R1224-1"), "quote": s("the owner's own words that answer it, word for word (three words or more, or his whole short message)") }), &["id", "quote"]),
         f("session_hold", "Take back an order that was misread: HOLD a session and everything under it. The brain refuses their release/deploy at once (even while they are busy) and queues a HOLD note; the [tree] card shows HELD. Use it in the same turn the user says they did not ask for it. release=true lifts it — only on the user's explicit yes.",
           json!({ "id": s("session id (or exact title)"), "reason": s("why it is held (default: the user did not order this)"),
                   "release": { "type": "boolean", "description": "true = lift the hold" } }), &["id"]),
@@ -84,7 +86,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
 }
 
 pub fn is_tree_tool(name: &str) -> bool {
-    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "session_hold" | "switch_root" | "route_skip")
+    matches!(name, "sessions_find" | "session_start" | "session_send" | "session_read" | "session_close" | "session_hold" | "switch_root" | "route_skip" | "route_answered")
 }
 
 // ── tree geometry ────────────────────────────────────────────────────────────
@@ -346,6 +348,10 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
         "session_hold" => hold(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
         "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default(), at_cap(st, caller)) {
+            Ok(m) => ok(m),
+            Err(e) => err(e),
+        },
+        "route_answered" => match crate::ledger::answered(st, caller, input["id"].as_str().unwrap_or_default(), input["quote"].as_str().unwrap_or_default()) {
             Ok(m) => ok(m),
             Err(e) => err(e),
         },

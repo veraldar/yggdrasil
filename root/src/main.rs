@@ -8051,7 +8051,7 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
             list.extend(tree_tools.into_iter().filter(|t| {
                 let name = t["function"]["name"].as_str();
                 // switch_root moves the owner's phone: MAIN's (the coordinator's) alone
-                if name == Some("switch_root") || name == Some("route_skip") {
+                if name == Some("switch_root") || name == Some("route_skip") || name == Some("route_answered") {
                     return prof.name == "coordinator";
                 }
                 prof.sessions || matches!(name, Some("sessions_find" | "session_read"))

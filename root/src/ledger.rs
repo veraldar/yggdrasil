@@ -954,6 +954,53 @@ pub fn owner_said(st: &AppState, door: &str, text: &str) {
     });
 }
 
+/// R1225-19: `route_answered <id> <quote>` — MAIN records the owner's answer to an Owner's call, which no word
+/// rule can link (12-24 09:58, #8716: "I never said duplex was ready and should be deployed" answered R1224-1
+/// in meaning, 0 of its 2 content words). The quote must be his own words, word for word, from a message he
+/// wrote after the call was put to him (after it was opened, if it never was) — a session's report, a relay
+/// or MAIN's own paraphrase answers nothing (`tree::owner_wrote`: owner turns only).
+pub fn answered(st: &AppState, door: &str, id: &str, quote: &str) -> Result<String, String> {
+    let id = id.trim();
+    let quote = quote.trim().trim_matches(['"', '“', '”', '«', '»', '\'']).trim();
+    if id.is_empty() || quote.is_empty() {
+        return Err("route_answered needs the Owner's call's id (R1224-1) and the owner's own words that answer it, quoted word for word".into());
+    }
+    let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
+    let now = now_ms();
+    edit(st, door, |d| {
+        let Some(i) = d.items.iter_mut().find(|i| i.id.eq_ignore_ascii_case(id)) else {
+            let calls: Vec<String> = d.items.iter().filter(|i| i.is_asked() || (i.is_open() && i.kind == "Owner's call")).map(|i| i.id.clone()).collect();
+            return (Err(format!("no ledger item {id}; Owner's calls waiting: {}", if calls.is_empty() { "none".into() } else { calls.join(", ") })), false);
+        };
+        if i.kind != "Owner's call" {
+            return (Err(format!("{} is a {} item, not an Owner's call: route_answered records the owner's answer to a question put to him", i.id, i.kind)), false);
+        }
+        let since = if i.is_asked() {
+            i.closed_by.as_ref().map_or(0, |c| c.at)
+        } else if i.is_open() {
+            i.opened_at
+        } else {
+            let how = i.closed_by.as_ref().map_or(i.state.as_str(), |c| c.how.as_str());
+            return (Err(format!("{} is already {how} — nothing to record", i.id)), false);
+        };
+        let q = quote.replace('"', "'");
+        if !crate::tree::owner_wrote(&his, &format!("\"{q}\""), since) {
+            return (
+                Err(format!(
+                    "not recorded: \"{}\" is not the owner's own words from a message he wrote after {} ({}). route_answered needs a quote, word for word (three words or more, or a whole short message), of the owner himself — never a session's report, a relay or your paraphrase. If he has not answered, it keeps waiting: never ask it again.",
+                    clip(quote, 120),
+                    if i.is_asked() { "it was put to him" } else { "it was opened" },
+                    crate::usage::short_time(since)
+                )),
+                false,
+            );
+        }
+        i.state = "closed".into();
+        i.closed_by = Some(ClosedBy { how: "answered".into(), reason: Some(format!("the owner: {}", clip(quote, 80))), at: now, ..Default::default() });
+        (Ok(format!("recorded: {} is answered by the owner: \"{}\"", i.id, clip(quote, 120))), true)
+    })
+}
+
 /// Words that say nothing about WHICH question it is: grammar words and the route's own
 /// vocabulary. R1221-5: R1220-1 was closed as "asked" on `has, and, are, the` — two shared
 /// filler words are no question asked.
@@ -1170,9 +1217,10 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
             let at = i.closed_by.as_ref().map_or(0, |c| c.at);
             return (
                 Err(format!(
-                    "{} was put to the owner {} and waits for his answer — it is not skipped: only his own words answer it. Never ask it again.",
+                    "{} was put to the owner {} and waits for his answer — it is not skipped: when he answers it, route_answered {} with his own words, quoted. Never ask it again.",
                     i.id,
-                    crate::usage::short_time(at)
+                    crate::usage::short_time(at),
+                    i.id
                 )),
                 false,
             );
@@ -1331,7 +1379,7 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
 
 /// How a waiting Owner's call that was put to the owner reads on every owner list (R1225-18).
 fn asked_note(at: u64) -> String {
-    format!("asked {}, no answer yet: it waits on the owner — never ask it again, only his own words answer it", crate::usage::short_time(at))
+    format!("asked {}, no answer yet: it waits on the owner — never ask it again, only his own words answer it (route_answered)", crate::usage::short_time(at))
 }
 
 /// R1224-17 (evaluation 12-24, #8618/#8626/#8662): MAIN's only owner list was the frozen roll-up's,

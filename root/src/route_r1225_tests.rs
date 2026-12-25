@@ -263,3 +263,53 @@ async fn an_asked_owners_call_keeps_waiting_until_he_answers() {
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
+/// R1225-19. `route_answered <id> <quote>` records the owner's answer to an Owner's call — only with his
+/// own words, written after the ask. BASE: no such tool.
+#[tokio::test]
+async fn route_answered_needs_the_owners_own_words_after_the_ask() {
+    let m = scripted().await;
+    let (main, eval, ev) = filed(&m).await;
+    let call = by_kind(&m, &main, "Owner's call");
+    let before = now_ms() - 60_000;
+    owner_says(&m, &main, "I never said duplex was ready and should be deployed", before);
+    ask_it(&m, &main, &ev, &call);
+    let cid = call.id.clone();
+    let answered = |quote: &'static str| {
+        let (st, main, id) = (m.st.clone(), main.clone(), cid.clone());
+        async move { tree::run(&st, &main, "route_answered", &json!({ "id": id, "quote": quote })).await }
+    };
+    // the coordinator has the tool
+    let schemas = tree::schemas(&m.st.config.profiles.read().unwrap());
+    assert!(tree::is_tree_tool("route_answered") && schemas.iter().any(|t| t["function"]["name"] == "route_answered"), "MAIN has route_answered");
+    {
+        let profs = m.st.config.profiles.read().unwrap();
+        assert!(profs.get("coordinator").unwrap().check("route_answered", &json!({})).is_ok());
+        assert!(profs.get("build").unwrap().check("route_answered", &json!({})).is_err(), "MAIN's alone");
+    }
+    // his words, but from before the ask
+    let out = answered("I never said duplex was ready and should be deployed").await;
+    assert!(!out.ok, "words before the ask answer nothing: {}", out.output);
+    // a session's paraphrase after the ask
+    let t = now_ms() + 1_000;
+    session_says(&m, &main, &eval, "the owner says a deploy needs his second yes", t);
+    let out = answered("the owner says a deploy needs his second yes").await;
+    assert!(!out.ok, "a session's words are not his: {}", out.output);
+    assert!(out.output.contains("owner"), "{}", out.output);
+    // his words after the ask, but not the ones quoted
+    owner_says(&m, &main, "every deploy needs my own second yes, ask me each time", t + 1);
+    let out = answered("deploys ship on my build go").await;
+    assert!(!out.ok, "a paraphrase is no quote: {}", out.output);
+    assert_eq!(item(&m, &main, &call.id).closed_by.unwrap().how, "asked");
+    // his words, quoted
+    let out = answered("every deploy needs my own second yes").await;
+    assert!(out.ok, "{}", out.output);
+    let c = item(&m, &main, &call.id);
+    assert_eq!(c.closed_by.as_ref().unwrap().how, "answered", "{c:?}");
+    assert!(c.closed_by.as_ref().unwrap().reason.as_deref().unwrap_or_default().contains("every deploy needs my own second yes"), "{c:?}");
+    let line = tree::snapshot(&m.st, &main);
+    let owner = line.lines().find(|l| l.starts_with("Owner's list now")).unwrap_or_default();
+    assert!(!owner.contains(&call.id), "answered: off the waiting list: {owner}");
+    // answered once: a second answer is refused
+    assert!(!answered("every deploy needs my own second yes").await.ok);
+    let _ = std::fs::remove_dir_all(&m.dir);
+}

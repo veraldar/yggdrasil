@@ -1720,7 +1720,7 @@ impl Profile {
 
     /// May this profile call `tool` with `input`? `Err` carries the refusal the model reads.
     pub fn check(&self, tool: &str, input: &Value) -> Result<(), String> {
-        if tool == "route_skip" {
+        if tool == "route_skip" || tool == "route_answered" {
             // it lets a ROUTE-ledger item go: MAIN's (the coordinator's) alone (ledger.rs)
             return if self.name == "coordinator" { Ok(()) } else { Err(format!("the {} profile has no route ledger", self.name)) };
         }
