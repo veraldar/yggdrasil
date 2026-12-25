@@ -136,6 +136,11 @@ export class EarlyReply {
     return this.spokenLog.length;
   }
 
+  /** one of its units is on the deck now (playing, paused or loading) */
+  onDeck(): boolean {
+    return !this.dead && this.playing;
+  }
+
   /** a reply is in progress here: sentences were taken, and it is not over */
   active(): boolean {
     return !this.dead && (this.started || this.open.length > 0 || this.queue.length > 0 || this.said !== '');
