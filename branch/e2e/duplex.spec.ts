@@ -49,7 +49,7 @@ test.afterEach(async ({ page }, info) => {
   if (info.status === 'passed' || !process.env.DX_DIAG) return;
   const ev = await page.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]')).catch(() => []);
   const t0 = ev[0]?.t || 0;
-  console.log((ev as { t: number; kind: string; msg: string }[]).filter((e) => /voice|tts|busy/.test(e.kind)).slice(-40).map((e) => `  ${((e.t - t0) / 1000).toFixed(1)}s ${e.kind}: ${e.msg}`).join('\n'));
+  console.log((ev as { t: number; kind: string; msg: string }[]).filter((e) => /voice|tts|busy|net-fail|error|console/.test(e.kind)).slice(-40).map((e) => `  ${((e.t - t0) / 1000).toFixed(1)}s ${e.kind}: ${e.msg}`).join('\n'));
 });
 test.afterAll(async () => {
   await agent?.close();
@@ -369,6 +369,33 @@ test('DX-9: a finished reply waits to be said — the newer reply\'s early sente
   expect(nine, 'oldest first, each once').toEqual(['DX-9 older reply first.', 'DX-9 newer reply second.']);
 });
 
+// ── DX-15: replay R2 (12-25): his words land in the gap between two units of a reply that was already playing ──────────────
+test('DX-15: his words come while the next unit of a playing early reply is being made — it pauses (not "wants to speak"), and goes on at "over"', async ({ page }) => {
+  const said = await recordSpeech(page, 3, 1_500);
+  await enterHandsFree(page);
+  await allHeard(page);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run = brain.startTurn('');
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  expect(await agent!.early('T15', 1, 'DX-15 one is playing.')).toBe('ok');
+  await expect(speaking(page)).toBeVisible({ timeout: 8_000 });
+  // unit 1 is said; the next sentence of the same reply lands after it (the model was slow): its audio is made from
+  // scratch, and his words open the turn while that is going on
+  await expect(speaking(page)).toBeHidden({ timeout: 12_000 });
+  expect(await agent!.early('T15', 2, 'DX-15 two follows it.')).toBe('ok');
+  await expect.poll(() => said.filter((t) => t.includes('two follows')).length, { timeout: 15_000 }).toBe(1);
+  await agent!.pushTurn(true);
+  await expect(paused(page), 'the reply was playing a moment ago: it pauses under his words').toBeVisible({ timeout: 8_000 });
+  await expect(page.getByTestId('wants-to-speak'), 'not the "wants to speak" card of a reply that never started').toHaveCount(0);
+  await page.waitForTimeout(1_000);
+  await expect(paused(page), 'silence without "over" keeps it paused').toBeVisible();
+  await agent!.pushTurn(false);
+  await expect(speaking(page), 'at "over" it goes on').toBeVisible({ timeout: 5_000 });
+  brain.endTurn(run, 'DX-15 one is playing. DX-15 two follows it.');
+  await expect.poll(() => said.filter((t) => t.includes('DX-15')).length, { timeout: 20_000 }).toBeGreaterThan(1);
+});
+
 // ---- the audible cues (owner 12-24: "can try 2"): E1 the tick, E2 the line notes — lib/cues.ts, lib/tone.ts -------------------
 const notes = (page: Page) => page.evaluate(() => (window as unknown as { __notes: number[] }).__notes.length);
 /** the line to the voice room, cut and given back the way the SDK reports it (the room the page hands the rig) */
@@ -450,4 +477,53 @@ test('DX-13: E2 — oz-cues=0 silences the line notes too; and no line cue outsi
   await lineEvent(page, 'reconnected');
   await page.waitForTimeout(600);
   expect(await notes(page), 'oz-cues=0: silence').toBe(n0);
+});
+
+// ── DX-14: replay c05/R5 (12-25): the owner talks over an early-start reply and sends a new turn ──────────────────────────
+test('DX-14: talk-over of an early reply, then a new turn — the old reply\'s rest is said, the new reply follows at once (not 8 s late)', async ({ page }) => {
+  const said = await recordSpeech(page, 3, 300);
+  const at: Record<string, number> = {};
+  page.on('request', (r) => {
+    if (!r.url().includes('/api/tts/stream')) return;
+    try {
+      const t = String(JSON.parse(r.postData() || '{}').text || '');
+      for (const k of ['first reply', 'rest of the first', 'second reply']) if (t.includes(k) && !at[k]) at[k] = Date.now();
+    } catch {
+      /* not json */
+    }
+  });
+  await enterHandsFree(page);
+  await allHeard(page);
+  // turn 1 is sent, its run starts, its first sentence is spoken early
+  brain.ask('DX-14 owner turn one');
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run1 = brain.startTurn('');
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  expect(await agent!.early('T14a', 1, 'DX-14 first reply starts here.')).toBe('ok');
+  await expect.poll(() => said.filter((t) => t.includes('first reply')).length, { timeout: 8_000 }).toBe(1);
+  await expect(speaking(page)).toBeVisible({ timeout: 4_000 });
+  // the run of turn 1 ends right behind its first sentence (the replay's short reply), then he talks over the playing
+  // reply: real words open his turn, the phone pauses it
+  await page.waitForTimeout(700);
+  await agent!.pushTurn(true);
+  await page.waitForTimeout(1_800);
+  // he says "over": turn 2 is sent while turn 1's run is still going (the brain queues it: the page stays
+  // 'processing'); turn 1's run ends right after, then turn 2's starts and its first sentence is forwarded early
+  brain.ask('DX-14 owner turn two, a correction');
+  await agent!.pushTurn(false);
+  await page.waitForTimeout(500);
+  brain.endTurn(run1, 'DX-14 first reply starts here. And the rest of the first goes on.');
+  await page.waitForTimeout(500);
+  const run2 = brain.startTurn('');
+  await page.waitForTimeout(800);
+  const tOver = Date.now();
+  await agent!.early('T14b', 1, 'DX-14 second reply answers you.'); // the page may take it or ask for the whole reply
+  await page.waitForTimeout(1_500);
+  brain.endTurn(run2, 'DX-14 second reply answers you. Nothing more.');
+  await expect.poll(() => said.filter((t) => t.includes('second reply')).length, { timeout: 30_000, message: 'the second reply is said' }).toBeGreaterThan(0);
+  const late = at['second reply'] - tOver;
+  console.log(`  [DX-14] over → second reply asked for after ${late} ms; first-reply rest said: ${!!at['rest of the first']}`);
+  expect(late, 'the new reply is not held for seconds behind a reply the owner talked over').toBeLessThan(8_000);
+  expect(said.filter((t) => t.includes('second reply')), 'the second reply once, whole').toHaveLength(1);
 });

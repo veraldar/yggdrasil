@@ -150,6 +150,10 @@ export async function standInBrain(count = 90) {
       emit({ type: 'message.updated', properties: { sessionID: SID, info: m?.info } });
       emit({ type: 'session.idle', properties: { sessionID: SID } });
     },
+    /** the owner's turn reaches the brain (typed or said: its own message with a send key) — the run starts right after */
+    ask(text: string) {
+      return push(message(state.msgs.length, 'user', text, stamp(), true, typed()));
+    },
     /** one finished exchange: a turn (the owner's — typed on the phone, with its send key — or,
      *  with `meta`, the brain's own wake) and its one reply */
     exchange(ask: string, reply: string, meta?: Record<string, unknown>) {
@@ -198,6 +202,10 @@ export async function serveApp(brainUrl: string, extra: Record<string, string> =
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  // the pipes are never read: a 64 KB pipe full of the app's request log stalls the server — a long spec file
+  // (15 scenarios of polling) hung its LAST scenario with every call to the brain timing out
+  child.stdout?.resume();
+  child.stderr?.resume();
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 120; i++) {
     const ok = await fetch(`${base}/api/build`).then((r) => r.ok).catch(() => false);

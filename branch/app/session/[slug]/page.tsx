@@ -2697,6 +2697,7 @@ export default function SessionView({
   // the mic is not handed back. EARLY_SPEECH off (the app: localStorage oz-early-speech=0; the agent: its env)
   // = today's behaviour verbatim.
   const [earlyTick, setEarlyTick] = useState(0);
+  const earlyAskedRef = useRef(0); // the time of the owner's message the early reply answers (0 = not known)
   const earlyNoneSinceRef = useRef(0); // since when the newest reply does not read as this early reply's
   const earlyPortRef = useRef<{
     speak: (u: { text: string; cues?: import('@/lib/feel-plan').Cue[] }) => boolean;
@@ -2718,12 +2719,15 @@ export default function SessionView({
       // the once-only guards see this reply as spoken from its first sentence (the message itself is
       // bound when the run ends): the on-open auto-play and "catch up" never say it again
       if (!freeSpokeMsgRef.current) freeSpokeMsgRef.current = Date.now();
+      // a reply that has already been audible is never "held" between its units (replay R2, 12-25): his words over
+      // the gap before its next unit pause it like any playing reply — the first unit alone is held for an open turn
+      const hold = turnOpenRef.current && earlyRef.current!.unitCount() === 0;
       const ok = startSpeech(u.text, slug, {
-        hold: turnOpenRef.current,
+        hold,
         gated: true,
         ...(u.cues ? { shaped: { cues: u.cues } } : {}),
       });
-      if (ok && turnOpenRef.current) diagEvent('voice', 'a reply is due while your turn is open — synthesized, held');
+      if (ok && hold) diagEvent('voice', 'a reply is due while your turn is open — synthesized, held');
       return ok;
     },
     prefetch: (u) => prefetchSpeech(u.text, slug, { shaped: !!u.cues }),
@@ -2788,7 +2792,11 @@ export default function SessionView({
     }
     const ok = earlyRef.current!.feed(turn, seq, text, done);
     if (!ok) diagEvent('voice', `early speech: turn ${turn} waits for the full reply (another early reply is still being said)`);
-    else if (seq === 1) diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
+    else if (seq === 1) {
+      diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
+      // the owner's message this reply answers (the newest one now): its own finished reply is the first one after it
+      earlyAskedRef.current = [...msgs].reverse().find((m) => m.role === 'user')?.time ?? 0;
+    }
     return ok;
   };
   /** the agent says whether the owner's turn is open (words since the last "over", or speaking);
@@ -2866,7 +2874,9 @@ export default function SessionView({
   // the owner may open their turn while a reply is being made: its first audio asks again (speech.ts)
   useEffect(() => {
     setPlayGate(() => {
-      const hold = modeRef.current === 'free' && turnOpenRef.current && !playNowRef.current;
+      // …nor at the first audio of a later unit of an early reply that was already playing: it starts and pauses
+      const midReply = !!earlyRef.current?.busy() && earlyRef.current.unitCount() >= 2;
+      const hold = modeRef.current === 'free' && turnOpenRef.current && !playNowRef.current && !midReply;
       if (hold) diagEvent('voice', 'your turn opened while the reply was being made — held at its first audio');
       return hold;
     });
@@ -3011,7 +3021,18 @@ export default function SessionView({
     // over: the rest of the finished reply follows, and the guards below never see it again.
     const early = earlyRef.current!;
     if (early.active()) {
-      const la = lastAssistant;
+      let la = lastAssistant;
+      // a QUEUED turn (replay c05, 12-25): he said "over" again while this reply's run was still going, so his next
+      // message is already in the transcript when this run ends — the "newer than his last message" test below would
+      // never accept this reply, the early reply would stay unfinished (and busy) and hold the next turn for its 8 s
+      // none-wait. This turn's own reply is the first finished one after the message it answers that reads as the
+      // continuation of what was said: bind that one.
+      if (!early.finished && earlyAskedRef.current) {
+        const own = msgs.find(
+          (m) => m.role === 'assistant' && m.done !== false && m.time > earlyAskedRef.current && !!m.text.trim() && early.peek(m.text) !== 'none',
+        );
+        if (own) la = own;
+      }
       if (early.finished && la && early.boundTime !== la.time) {
         // a newer reply than the early one: it waits for the early one to be said, then goes the normal way
         if (early.busy()) return;
@@ -3021,7 +3042,8 @@ export default function SessionView({
         // the finished reply of THIS turn: created after the owner's turn and after "over" (a poll that has
         // not caught up yet still shows the last turn's — that one is never matched against these sentences)
         const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
-        if ((lastUser && la.time <= lastUser.time) || la.time < speakFloorRef.current) return;
+        const own = early.peek(la.text) !== 'none' && la.time > earlyAskedRef.current && earlyAskedRef.current > 0;
+        if ((!own && lastUser && la.time <= lastUser.time) || la.time < speakFloorRef.current) return;
         // …and it must read as the continuation of what was said. One that does not is most likely the last
         // turn's reply while this turn's has not been polled yet: wait for the real one (a few seconds),
         // and only then take it whole — a reply that was never matched is said in full, never dropped

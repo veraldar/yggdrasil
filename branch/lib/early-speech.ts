@@ -131,6 +131,11 @@ export class EarlyReply {
     this.deck = deck;
   }
 
+  /** units of this reply handed to the deck so far: more than 0 = the owner has been (or is being) given its voice */
+  unitCount(): number {
+    return this.spokenLog.length;
+  }
+
   /** a reply is in progress here: sentences were taken, and it is not over */
   active(): boolean {
     return !this.dead && (this.started || this.open.length > 0 || this.queue.length > 0 || this.said !== '');
