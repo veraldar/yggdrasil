@@ -170,8 +170,12 @@ async def j1_arm():
     check("J1e a real Chinese sentence over the reply opens the turn too", states() == [True], states())
     s, rpc = await boot_as()
     RPCS.clear()
+    await emit(s, "Also,")
+    check("J1f nothing is playing: a real single word is an ordinary turn word (as today)", states() == [True], states())
+    s, rpc = await boot_as()
+    RPCS.clear()
     await emit(s, "Oh.")
-    check("J1f nothing is playing: the same word is an ordinary turn word (as today)", states() == [True], states())
+    check("J1f2 (J3, replay c04) nothing is playing: pure filler opens no turn — it would hold the next reply", states() == [], states())
     # a yes / no an armed question waits for is an answer, whatever it sounds like to the filter
     for w, then in (("Yes.", "yes"), ("No.", "no")):
         s, rpc = await boot_as()
@@ -213,7 +217,7 @@ async def j2_arm():
     # junk left in the turn by an earlier junk (nothing was playing then): the next junk over the reply cleans it and the
     # turn closes — it never stays open on filler (replay c04: open at the end in 4/4 runs, both modes)
     s, rpc = await boot_as()
-    await emit(s, "Oh.")  # nothing plays: an ordinary turn word, as today (J1f)
+    await emit(s, "Also,")  # nothing plays: a real word, an ordinary turn word (J1f; pure filler is dropped there, J3)
     check("J2d0 …it opens a turn (nothing plays)", states() == [True], states())
     await speak(rpc, True)
     await emit(s, "The same.")
@@ -243,8 +247,8 @@ async def j2_arm():
     s, rpc = await boot_as()
     s.llm.active = 0
     RPCS.clear()
-    await emit(s, "Oh.")
-    check("J2g no reply on its way and none playing: filler is an ordinary turn word (as today)", states() == [True], states())
+    await emit(s, "Also,")
+    check("J2g no reply on its way and none playing: a real single word is an ordinary turn word (as today)", states() == [True], states())
     s, rpc = await boot_as()
     s.llm.active = 1
     await call(rpc, "expect_yes", json.dumps({"then": "send", "ttl_ms": 60_000}))

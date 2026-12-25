@@ -18,7 +18,7 @@ O3_WINDOW_S = 5.0  # a backchannel / thanks this soon after a reply ends opens n
 THANKS_WORDS = {"thanks", "thank", "you", "merci", "beaucoup", "cheers", "ta"}
 _CJK = re.compile(r"[\u4e00-\u9fff]+")
 # J2: what the Mac STT writes for a Chinese 嗯 / 哦 clip or a hum (replay c03/c04 logs): function words and fillers
-JUNK_WORDS = {"oh", "the", "so", "then", "a", "uh", "um", "umm", "er", "eh", "ah", "huh", "hm", "hmm", "mm", "mmm",
+JUNK_WORDS = {"oh", "the", "so", "then", "a", "uh", "um", "umm", "er", "eh", "ah", "huh", "hm", "hmm", "mm", "mmm", "m", "mhm",
               "嗯", "哦", "啊", "呃", "额"}
 JUNK_PHRASES = {"the same"}
 JUNK_MAX_WORDS = 3

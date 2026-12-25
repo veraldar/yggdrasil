@@ -785,7 +785,7 @@ async def test_Y3_other_speech_disarms_and_goes_on():
     assert r.s.commits == [] and POSTS == [], (r.s.commits, POSTS)
     r.say("over")
     await settle(lambda: POSTS)
-    assert POSTS == ["hmm tell me more yes"], POSTS
+    assert POSTS == ["tell me more yes"], POSTS  # J3: the "hmm" is filler said into silence — dropped, never part of the turn
     # a switch command while armed: disarms, and switches
     await r.rpc("expect_yes", {"then": "send", "ttl_ms": 20000})
     r.say("switch to thor")

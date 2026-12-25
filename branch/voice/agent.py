@@ -2132,6 +2132,11 @@ async def entrypoint(ctx: JobContext) -> None:
                     # nothing audible yet: only true filler — a single real word may start a real turn
                     or (not over_reply and oc_llm.active > 0 and turn_fixes.is_filler(heard)
                         and (not residue or turn_fixes.is_filler(residue)))
+                    # J3 (replay c04, 12-25): the same filler said into SILENCE (the reply ended a moment ago, nothing is
+                    # being made): his onset opened the turn, the filler must not keep it open — it is no words, the
+                    # turn closes again (hands-free only: elsewhere the buffer is the session's own)
+                    or (not over_reply and oc_llm.active == 0 and mode_state["mode"] == "free" and turn_fixes.is_filler(heard)
+                        and (not residue or turn_fixes.is_filler(residue)))
                 )
             ):
                 if residue:
