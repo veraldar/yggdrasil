@@ -42,6 +42,8 @@ import {
   startSpeech,
   prefetchSpeech,
   onSpeechEnd,
+  onSpeechSounded,
+  speechSoundedAt,
   stopSpeech,
   subscribeSpeech,
   setPlayFailHandler,
@@ -51,7 +53,7 @@ import {
   unsaidRest,
   applyVoiceCommand,
 } from '@/lib/speech';
-import { noteMic, quietFor, quietWait } from '@/lib/quiet-gate';
+import { noteMic, quietFor, quietWait, voiceAt } from '@/lib/quiet-gate';
 import { TONE_PAUSE_MS, slice2On, toneHoldMs } from '@/lib/slice2';
 import { LineCue, cuesOn } from '@/lib/cues';
 import { playLineBack, playLineDrop, playTick, playTone } from '@/lib/tone';
@@ -328,7 +330,7 @@ function useMicLevels(active: boolean, roomRef: RefObject<Room | null>) {
         return Math.min(1, (n ? sum / n : 0) / 255) * 2.2;
       });
       // S2: the quiet gate reads the owner's last sound off the same bars
-      if (Math.max(...lv) > 0.3) noteMic();
+      noteMic(Math.max(...lv));
       setLevels(lv);
       raf = requestAnimationFrame(() => tick(analyser, bins, lo, width));
     };
@@ -2704,6 +2706,8 @@ export default function SessionView({
   const earlyAskedRef = useRef(0); // the time of the owner's message the early reply answers (0 = not known)
   // his turn opened while the early reply was being said or awaited: he talked over it — the time of HIS newest message then
   const talkedOverRef = useRef<number | null>(null);
+  // …and whether that was OVER it (his voice after its first audio): taken when the turn closes, null while it is open
+  const earlyOverRef = useRef<boolean | null>(null);
   const earlyHeardRef = useRef(0); // the heard watermark when the early reply began: every reply at or under it is not this one
   // a talked-over reply that was not in the transcript yet when it was superseded: marked heard when it shows up
   const droppedRef = useRef<EarlyAsk | null>(null);
@@ -2742,6 +2746,14 @@ export default function SessionView({
     prefetch: (u) => prefetchSpeech(u.text, slug, { shaped: !!u.cues }),
   };
   useEffect(() => onSpeechEnd((natural) => earlyRef.current?.deckEnded(natural)), []);
+  useEffect(
+    () =>
+      onSpeechSounded((at) => {
+        const ev = earlyRef.current;
+        if (ev?.onDeck() && !ev.soundedAt) ev.soundedAt = at;
+      }),
+    [],
+  );
   useEffect(() => {
     const ev = earlyRef.current;
     return () => ev?.cancel('left the page');
@@ -2766,13 +2778,20 @@ export default function SessionView({
   const sayRef = useRef<{ text: string; time: number; autoReply?: boolean } | null>(null);
   const [backlogTick, setBacklogTick] = useState(0);
   // A reply on the deck that is not the early one — a report, a "catch up" reply, the count line — is never cut and lost
-  // by his answer (replay s01, 12-25). His turn opened while those words were there = he talked over it.
-  const talkedDeckRef = useRef<{ words: string; since: number } | null>(null); // since: HIS newest message then
+  // by his answer (replay s01, 12-25). His turn opened while those words were there, and he made a sound after their
+  // first audio = he talked over it. The push alone says nothing: it comes 2-3 s after his last sound (the
+  // recogniser's time), and the reply may have begun in between (replay s01 on db913cf0).
+  const talkedDeckRef = useRef<{ words: string; since: number; over: boolean | null } | null>(null); // since: HIS newest message then
+  const spokeOver = (soundedAt: number) => soundedAt > 0 && voiceAt() > soundedAt;
+  const earlyTalkedOver = () => talkedOverRef.current !== null && (earlyOverRef.current ?? spokeOver(earlyRef.current!.soundedAt));
   const countLineRef = useRef(''); // the skipped-count line as the deck says it
   useEffect(() => onSpeechEnd(() => { talkedDeckRef.current = null; }), []);
   const spokenForm = (text: string) => buildSpeechRequest(stripMarkers(text)).text; // as startSpeech says it
   const deckForeign = () => getSpeech().phase !== 'idle' && !earlyRef.current!.onDeck();
-  const deckTalkedOver = () => deckForeign() && talkedDeckRef.current?.words === lastSpoken().text;
+  const deckTalkedOver = () => {
+    const t = talkedDeckRef.current;
+    return deckForeign() && t?.words === lastSpoken().text && (t.over ?? spokeOver(speechSoundedAt()));
+  };
   const turnRpcRef = useRef<(open: boolean, seq: number, then?: 'answer' | 'resume') => void>(() => {});
   const earlyRpcRef = useRef<(turn: string, seq: number, text: string, done: boolean) => boolean>(() => false);
   /** a message of HIS as the server has it: typed or said — never a session's, the brain's own wake (a report), an
@@ -2865,7 +2884,7 @@ export default function SessionView({
     ev.reset();
     freeSpokeMsgRef.current = 0;
     earlyNoneSinceRef.current = 0;
-    talkedOverRef.current = null;
+    talkedOverRef.current = earlyOverRef.current = null;
     diagEvent('voice', `early speech: ${why} — the new reply goes first`);
   }
   earlyRpcRef.current = (turn, seq, text, done) => {
@@ -2925,7 +2944,7 @@ export default function SessionView({
     settleDropped();
     if (foreign) yieldDeck();
     let ok = earlyRef.current!.feed(turn, seq, text, done);
-    if (!ok && talkedOverRef.current !== null) {
+    if (!ok && earlyTalkedOver()) {
       // he talked over the old reply and has sent a new turn since: this one answers him, the old rest is dropped
       supersedeEarly('talked over — a newer turn is being answered');
       ok = earlyRef.current!.feed(turn, seq, text, done);
@@ -2933,7 +2952,7 @@ export default function SessionView({
     if (!ok) diagEvent('voice', `early speech: turn ${turn} waits for the full reply (another early reply is still being said)`);
     else if (seq === 1) {
       diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
-      talkedOverRef.current = null;
+      talkedOverRef.current = earlyOverRef.current = null;
       // the owner's message this reply answers (his newest now): its own finished reply comes after it
       earlyAskedRef.current = hisNewest(msgs);
       earlyHeardRef.current = lastHeard(slug);
@@ -2999,8 +3018,20 @@ export default function SessionView({
     if (turnOpenRef.current === open) return;
     turnOpenRef.current = open;
     setTurnOpen(open);
-    if (open && earlyRef.current?.busy() && talkedOverRef.current === null) talkedOverRef.current = hisNewest(msgsRef.current);
-    if (open && deckForeign() && talkedDeckRef.current?.words !== lastSpoken().text) talkedDeckRef.current = { words: lastSpoken().text, since: hisNewest(msgsRef.current) };
+    if (open) {
+      if (earlyRef.current?.busy()) {
+        talkedOverRef.current ??= hisNewest(msgsRef.current);
+        if (!earlyOverRef.current) earlyOverRef.current = null; // a new turn: judged anew
+      }
+      const t = talkedDeckRef.current;
+      if (deckForeign() && !(t?.words === lastSpoken().text && t.over)) talkedDeckRef.current = { words: lastSpoken().text, since: hisNewest(msgsRef.current), over: null };
+    } else {
+      // judged at the close: all he said is in, and what sounds from here on is another matter
+      if (talkedOverRef.current !== null) earlyOverRef.current ??= spokeOver(earlyRef.current!.soundedAt);
+      const t = talkedDeckRef.current;
+      if (t && t.words === lastSpoken().text) t.over ??= spokeOver(speechSoundedAt());
+      if (t?.over === false || earlyOverRef.current === false) diagEvent('voice', 'your turn was not over the reply (silent since before it sounded) — it plays to its end');
+    }
     diagEvent('voice', `your turn ${open ? 'opened' : 'closed'} (${why})`);
     if (!open) {
       toneTurnRef.current = false; // T2 (slice 2): one tone per turn
@@ -3167,10 +3198,10 @@ export default function SessionView({
     // a line the arrival path queued (the skipped-count line, a "catch up" reply) once the early reply has said all it
     // had: the finished early reply stayed "active" until a newer reply came and swallowed it — it goes the normal way
     if (early.complete() && sayRef.current) early.reset();
-    if (early.active() && !early.finished && talkedOverRef.current !== null) {
+    if (early.active() && !early.finished && earlyTalkedOver()) {
       // a newer turn's finished reply while the one he talked over is still unfinished — only one that answers something
       // HE has sent since (a report landing after words he never sent, or behind what he did send, drops nothing)
-      const since = Math.max(talkedOverRef.current, earlyAskedRef.current);
+      const since = Math.max(talkedOverRef.current!, earlyAskedRef.current);
       const newer = msgs.find((m) => m.role === 'assistant' && m.done !== false && !!m.text.trim() && answersSince(msgs, m, since) && early.peek(m.text) === 'none');
       if (newer) supersedeEarly('talked over — the newer turn\'s finished reply is here', newer.time);
     }
@@ -3183,7 +3214,9 @@ export default function SessionView({
       // none-wait. This turn's own reply is the first finished one after the message it answers that reads as the
       // continuation of what was said, else the one the brain says answers it: bind that one (a report that landed
       // behind it is never taken for its rest).
-      const ask: EarlyAsk = { asked: earlyAskedRef.current, heard: earlyHeardRef.current, upTo: talkedOverRef.current ?? Infinity, said: early.said };
+      // (bounded only by a real talk-over: a push alone may come before the poll has even the message this one answers —
+      // "his newest then" was an older one and the reply was never matched, DX-26d)
+      const ask: EarlyAsk = { asked: earlyAskedRef.current, heard: earlyHeardRef.current, upTo: earlyTalkedOver() ? talkedOverRef.current! : Infinity, said: early.said };
       if (!early.finished) {
         const own = replyOfEarly(msgs, ask);
         if (own) {

@@ -126,6 +126,7 @@ export class EarlyReply {
   private later = new Map<number, { text: string; done: boolean }>();
   firstAt = 0; // when the first sentence arrived
   firstSoundMs = 0; // …and how long until the deck started it
+  soundedAt = 0; // when its first unit was first audible (the page says it): a talk-over comes after this
   private deck: DeckPort;
   constructor(deck: DeckPort) {
     this.deck = deck;
@@ -172,7 +173,7 @@ export class EarlyReply {
     this.nextSeq = 1;
     this.spokenLog = [];
     this.later.clear();
-    this.firstAt = this.firstSoundMs = 0;
+    this.firstAt = this.firstSoundMs = this.soundedAt = 0;
   }
 
   /** the owner's stop, a failure, another voice taking the deck, leaving hands-free: nothing more of it is said */

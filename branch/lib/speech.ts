@@ -35,6 +35,20 @@ export type SpeechState = {
   ready?: boolean;
 };
 
+/** when this speech's first audio really began (0 = not yet: loading, held, or nothing on the deck). His words
+ *  count as said OVER a reply only when he made a sound after this */
+let soundedAt = 0;
+const soundedSubs = new Set<(at: number) => void>();
+export function speechSoundedAt(): number {
+  return soundedAt;
+}
+export function onSpeechSounded(f: (at: number) => void): () => void {
+  soundedSubs.add(f);
+  return () => {
+    soundedSubs.delete(f);
+  };
+}
+
 /** ECHO LEDGER (pwa-flow-fix, 11-03): the phone's own voice, on record.
  *  While the deck speaks (hands-free) the mic is hot for keywords, so the
  *  agent hears OUR reply too — a transcribed segment that matches the
@@ -579,6 +593,10 @@ function playPiece(idx: number, offsetSec = 0): void {
   void e0.play().then(() => {
     if (gen !== myGen) return; // this speech was stopped meanwhile
     startSkin();
+    if (!soundedAt) {
+      soundedAt = Date.now();
+      soundedSubs.forEach((f) => f(soundedAt));
+    }
     if (state.phase === 'loading') {
       setPhase('playing');
       if (startedAt) {
@@ -1026,6 +1044,7 @@ export function stopSpeech(): void {
   abort?.abort();
   abort = null;
   clearSpokenLedger(); // echo evidence dies with the audio
+  soundedAt = 0;
   if (stallTimer) {
     clearTimeout(stallTimer);
     stallTimer = null;
