@@ -448,12 +448,14 @@ def test_a_number_the_recogniser_writes_as_digits_is_still_the_word():
     assert rs.heard_sentences(["It opens at 8."], [{"a": 1, "text": "it opens at eight"}]) == [[1]]
 
 
-def test_s04_is_not_that_case_when_reply_1_sounds_while_he_is_still_saying_message_2():
-    """12-25 red arm: reply 1 began 0.7 s after he started message 2 and he went on over it — a real talk-over, its rest rightly dropped"""
+def test_s04_keeps_a_play_where_reply_1_barges_into_message_2():
+    """12-25: he had begun message 2 before reply 1 made a sound and reply 1 then started over his words — the product's doing, judged, never thrown out"""
     case = {"replies": [{"text": "One.", "ttfb_s": 2.0, "run_s": 2.5}, {"text": "Two.", "ttfb_s": 1.5, "run_s": 3.0}]}
-    tr = {"steps": [{"do": "say", "t0": T0, "t1": T0 + 3000}, {"do": "say", "t0": T0 + 7200, "t1": T0 + 11700}],
-          "brain": [{"t": T0 + 4800}, {"t": T0 + 12000}], "tts": [{"t": T0 + 7100, "text": "One."}], "spans": [{"a": T0 + 8200, "b": T0 + 9600}]}
-    assert not rs.second_while_loading(case, tr, "new")[0]
+    tr = {"steps": [{"do": "say", "t0": T0, "t1": T0 + 3000}, {"do": "say", "t0": T0 + 7000, "t1": T0 + 11500}],
+          "brain": [{"t": T0 + 4800}, {"t": T0 + 13300}], "tts": [{"t": T0 + 6900, "text": "One."}], "spans": [{"a": T0 + 10100, "b": T0 + 11400}]}
+    ok, ms = rs.second_while_loading(case, tr, "new")
+    assert ok and ms["sound_before_he_finished_ms"] == 1000
+    assert not rs.second_while_loading(case, dict(tr, spans=[{"a": T0 + 7200, "b": T0 + 9000}]), "new")[0]  # it sounded before he began
 
 
 def test_the_gate_holds_one_named_sentence_once(tmp_path):

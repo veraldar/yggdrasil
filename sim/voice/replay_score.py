@@ -172,8 +172,8 @@ def play_checks(sc, pressure, slow, tts_repeated):
 
 
 def second_while_loading(case, tr, mode, begun_ms=4000):
-    """s04's validity: he said all of message 2 before reply 1 made a sound (speaking over it is a talk-over, another case), and its
-    text reached the brain while reply 1 existed and had not gone past its beginning → (happened, times). A reply 1 that never sounds, or a message 2 never sent, is the product's doing"""
+    """s04's validity: he began message 2 before reply 1 made a sound, and its text reached the brain while reply 1 existed and had
+    not gone past its beginning. Reply 1 starting over his words afterwards is the product's doing and is judged, not thrown out → (happened, times). A reply 1 that never sounds, or a message 2 never sent, is the product's doing"""
     says = [x for x in tr["steps"] if x["do"] == "say"]
     if len(says) < 2:
         return False, {}
@@ -184,8 +184,9 @@ def second_while_loading(case, tr, mode, begun_ms=4000):
     ready = calls[0] + (r["run_s"] if mode == "classic" else r["ttfb_s"]) * 1000 if calls else None
     ms = {"sound_after_second_start_ms": None if on is None else int(on - says[1]["t0"]),
           "second_landed_after_reply_ready_ms": None if landed is None or ready is None else int(landed - ready),
-          "second_landed_after_sound_ms": None if landed is None or on is None else int(landed - on)}
-    ok = (on is None or says[1]["t1"] - 400 <= on + 200) and (landed is None or (landed >= ready - 500 and (on is None or landed <= on + begun_ms)))
+          "second_landed_after_sound_ms": None if landed is None or on is None else int(landed - on),
+          "sound_before_he_finished_ms": None if on is None else max(0, int(says[1]["t1"] - 400 - on))}
+    ok = (on is None or says[1]["t0"] + 300 < on) and (landed is None or (landed >= ready - 500 and (on is None or landed <= on + begun_ms)))
     return ok, ms
 
 
