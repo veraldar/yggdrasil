@@ -24,6 +24,7 @@ import { ArtifactsKey } from '@/components/app/home-parts';
 import { RootsKey, SearchKey } from '@/components/app/header-parts';
 import { HeadRows, type KeyDraw } from '@/components/app/head-edit';
 import type { KeyId } from '@/lib/skin/header-layout';
+import { learnHomeName } from '@/lib/learn-home-name';
 import { useRootAsks } from '@/lib/needs-count';
 import { headKeys, useNewHeader } from '@/lib/skin/header';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
@@ -1205,10 +1206,9 @@ export default function SessionView({
     setHomeRoot(known);
     if (known) return;
     // a phone that opens this page first (no root list visited yet) has no name for its home root: the brain's tree has it,
-    // so the `sessions` icon opens this root's list in every entry path
+    // so the `sessions` icon opens this root's list in every entry path (asked again while it does not answer)
     let live = true;
-    void rootsTree(60_000).then((t) => {
-      const n = t?.home?.name;
+    void learnHomeName(() => rootsTree(60_000), () => live).then((n) => {
       if (!live || !n) return;
       setHomeRoot(n);
       try {

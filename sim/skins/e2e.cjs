@@ -2879,6 +2879,20 @@ async function groupX(b) {
     const proxy = await proxyOf();
     chk('setup: the lab root has a MAIN proxy', !!proxy, String(proxy));
     await caps("another root's MAIN", `/session/main-lab?id=${proxy}`, NAME, 'lab', 'session settings');
+    // a browser that has never opened a list or the roots page: the home root's name is asked of the tree, and asked again when that fails
+    // (here nobody answers /api/roots for 5 s). E2E_X_RED=onename: nobody ever answers → the name stays "main".
+    if (set === 'plain') {
+      const cx = await b.newContext({ ...devices['Pixel 7'], serviceWorkers: 'block' });
+      const q = await cx.newPage();
+      const t0 = Date.now();
+      await q.route(/\/api\/roots(\?|$)/, (r) => (process.env.E2E_X_RED === 'onename' || Date.now() - t0 < 5000 ? r.fulfill({ status: 429, body: '{}' }) : r.continue()));
+      await q.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      await q.waitForSelector(NAME, { timeout: 30000 }).catch(() => {});
+      const early = await q.evaluate((s) => document.querySelector(s)?.textContent, NAME);
+      const named = await q.waitForFunction(([s, n]) => document.querySelector(s)?.textContent === n, [NAME, ROOT], { timeout: 20000 }).then(() => true, () => false);
+      chk('a fresh browser opens MAIN first and the roots do not answer at once: its name comes as soon as they do', early === 'main' && named, JSON.stringify({ early, now: await q.evaluate((s) => document.querySelector(s)?.textContent, NAME), ms: Date.now() - t0 }));
+      await cx.close();
+    }
     // owner 12-25 21:03: "should have same css as main session page" — a list's trunk key and name stand where its MAIN's stand, in the same
     // type, under a header of the same height. E2E_X_RED=listname: the list's name in the type it had before (20 px).
     const headOf = async (url, sel) => {
