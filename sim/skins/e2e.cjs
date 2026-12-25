@@ -518,7 +518,7 @@ async function storyVanta(b) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   await openMain(page);
-  const up = () => page.evaluate(() => ({ n: document.querySelectorAll('[data-testid="skin-main"]').length, st: document.querySelector('[data-testid="skin-main"]')?.getAttribute('data-state'), sb: document.querySelector('[data-testid="skin-main"] iframe')?.getAttribute('sandbox') }));
+  const up = () => page.evaluate(() => ({ n: document.querySelectorAll('[data-testid="skin-main"]').length, st: document.querySelector('[data-testid="skin-main"]')?.getAttribute('data-state'), sb: document.querySelector('[data-testid="skin-main"] iframe')?.contentDocument?.querySelector('iframe')?.getAttribute('sandbox') }));
   const ready = await page.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }).then(() => true, () => false);
   check('b:vanta', 'her stage shows (ready), one sealed frame (sandbox allow-scripts)', ready && (await up()).sb === 'allow-scripts');
   await dismissAll(page);
