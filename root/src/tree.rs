@@ -4922,6 +4922,27 @@ async fn term_rows(st: &AppState) -> Result<Vec<Value>, String> {
     helper_call(st, None, "/harness").await.map(|v| v["sessions"].as_array().cloned().unwrap_or_default())
 }
 
+/// Is this conversation open in the owner's terminal, by the helper's `/harness` answer? `Err` = not
+/// known: the helper did not answer, or could not list Claude Code's sessions (its `error`). Unknown is
+/// never "not open" (12-25: a failed lookup sent the message into a conversation the owner may have open).
+/// A conversation the helper does not list is not among the ones it knows to be open.
+fn open_in_terminal(listing: Result<Value, String>, kind: &str, id: &str) -> Result<bool, String> {
+    let v = listing?;
+    let live = v["sessions"].as_array().and_then(|rows| rows.iter().find(|r| r["kind"] == kind && r["id"] == id)).and_then(|r| r["live"].as_str());
+    match (live, v["error"].as_str().map(str::trim).filter(|e| !e.is_empty())) {
+        (Some(how), _) => Ok(how != "here"),
+        (None, Some(e)) if kind == "claude" => Err(e.to_string()),
+        (None, _) => Ok(false),
+    }
+}
+
+fn open_unknown(kind: &str, why: &str) -> String {
+    format!(
+        "NOT SENT: this is a {} conversation from the owner's terminal, and whether it is open there right now could not be checked ({why}). Try again in a moment.",
+        term_label(kind)
+    )
+}
+
 async fn term_row(st: &AppState, kind: &str, id: &str) -> Result<Value, String> {
     term_rows(st)
         .await?
@@ -5036,7 +5057,10 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
                 }
                 // open in a terminal right now (tmux / background / a plain terminal): the user's own
                 // screen — typed into only when their message asks; one open nowhere continues here
-                let open = term_row(st, kind, id).await.ok().and_then(|r| r["live"].as_str().map(String::from)).is_some_and(|l| l != "here");
+                let open = match term_row(st, kind, id).await {
+                    Ok(r) => r["live"].as_str().is_some_and(|l| l != "here"),
+                    Err(e) => return Some(err(e)),
+                };
                 if open && !user_asked_for_terminal(st, caller) {
                     return Some(err(format!(
                         "term:{kind}:{id} is open in the user's terminal right now: read it (session_read) or offer a copy (session_start from=…); type into it only when the user's message asks for that"
@@ -5046,9 +5070,11 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
             }
             // a session here whose conversation is open in the terminal right now: typed in there
             let (kind, id) = attached_conv(st, key)?;
-            let row = term_row(st, &kind, &id).await.ok()?;
-            row["live"].as_str().filter(|l| *l != "here")?;
-            Some(term_send(st, caller, &kind, &id, message).await)
+            match open_in_terminal(helper_call(st, None, "/harness").await, &kind, &id) {
+                Ok(true) => Some(term_send(st, caller, &kind, &id, message).await),
+                Ok(false) => None, // a normal send
+                Err(e) => Some(err(open_unknown(&kind, &e))),
+            }
         }
         "session_start" => {
             let from = input["from"].as_str().map(str::trim).filter(|f| !f.is_empty())?;
@@ -5089,6 +5115,9 @@ fn attached_conv(st: &AppState, key: &str) -> Option<(String, String)> {
 }
 
 async fn term_send(st: &AppState, caller: &str, kind: &str, id: &str, message: &str) -> Out {
+    if let Err(e) = open_in_terminal(helper_call(st, None, "/harness").await, kind, id) {
+        return err(open_unknown(kind, &e));
+    }
     let row = match term_row(st, kind, id).await {
         Ok(r) => r,
         Err(e) => return err(e),
@@ -5224,6 +5253,9 @@ mod put_reword_tests;
 #[cfg(test)]
 #[path = "claims_1224_tests.rs"]
 mod claims_1224_tests;
+#[cfg(test)]
+#[path = "term_open_1225_tests.rs"]
+mod term_open_1225_tests;
 #[cfg(test)]
 #[path = "memory_1225_tree_tests.rs"]
 mod memory_1225_tree_tests;
