@@ -108,9 +108,11 @@ async fn replay_7345_to_7346_the_route_stays_open() {
     assert!(wake.contains(ledger::ROUTE_ASK) && !wake.contains(tree::OUTCOME_ASK), "{wake}");
     let ids = open_ids(&m, &main);
     assert!(wake.contains("ROUTE open:") && wake.contains(&ids[0]) && wake.contains(&ids[6]), "{wake}");
-    // the passive claim is caught: one retry, then the mark
-    assert_eq!(m.n(), 2, "claim, then exactly one retry");
+    // the passive claim is caught: one retry, then the mark — and (R1225-17) the turn's end is checked for
+    // the items it owes: one nudge, which changed nothing, so the turn ends
+    assert_eq!(m.n(), 3, "claim, one retry, then one owed-route nudge");
     assert!(m.last_user(1).contains("no session_send or session_start went through"), "{}", m.last_user(1));
+    assert!(m.last_user(2).contains("still owes") && m.last_user(2).contains(&ids[0]), "{}", m.last_user(2));
     let text = message_text(&reply);
     assert!(text.contains("they're queued for fixing") && text.contains("(not sent yet)"), "{text}");
     // nothing closed by a reply
@@ -223,8 +225,12 @@ async fn an_evaluation_with_open_items_cannot_be_closed() {
     // another session closes as before
     let o = tree::run(&m.st, &main, "session_close", &json!({ "id": other, "reason": "done" })).await;
     assert!(o.output.starts_with("closed "), "{}", o.output);
-    // dispatch or skip every item and it closes
-    for id in &ids {
+    // dispatch or skip every item and it closes (R1225-15: a New item — a pitch — by a review started with its id)
+    for (n, id) in ids.iter().enumerate() {
+        if ledger::items(&m.st, &main).iter().any(|i| &i.id == id && i.kind == "New") {
+            ledger::after_tool(&m.st, &main, "session_start", &json!({ "title": "Pitch", "agent": "review", "brief": format!("{id}: write the pitch") }), &format!("STARTED \"Pitch\" (id=ses_pitch_{n})"));
+            continue;
+        }
         let o = tree::run(&m.st, &main, "route_skip", &json!({ "id": id, "reason": "handled in another way" })).await;
         assert!(o.ok, "{}", o.output);
     }
@@ -664,9 +670,10 @@ async fn a_final_report_after_a_midrun_note_is_not_told_before() {
     ev["body_chars"] = json!(3914);
     file(&m, &main, &ev);
     m.set(vec![says("Held the release.")]);
+    let k = m.n();
     tree::schedule_wake(&m.st, &main, 10);
     wait_assistants(&m, &main, 2).await;
-    let wake = m.last_user(m.n() - 1);
+    let wake = m.last_user(k);
     assert!(!wake.contains("told before"), "{wake}");
     assert!(wake.contains(ledger::ROUTE_ASK), "{wake}");
     let _ = std::fs::remove_dir_all(&m.dir);

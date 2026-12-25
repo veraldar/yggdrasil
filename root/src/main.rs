@@ -123,6 +123,9 @@ mod route_ledger_1222_tests;
 #[path = "route_r1223_tests.rs"]
 mod route_r1223_tests;
 #[cfg(test)]
+#[path = "route_r1225_tests.rs"]
+mod route_r1225_tests;
+#[cfg(test)]
 #[path = "rollup_facts_tests.rs"]
 mod rollup_facts_tests;
 #[cfg(test)]
@@ -6915,6 +6918,8 @@ async fn agent_loop(
     let route_turn = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).and_then(|m| m["info"]["id"].as_str()).unwrap_or_default().to_string();
     let mut route_extra = 0usize;
     let mut route_cap: Option<usize> = None;
+    // R1225-17: the ids the last owed nudge named (the end-of-turn check stops when a nudge changed nothing)
+    let mut route_last: Vec<String> = Vec::new();
     // R1220-17: the orders this turn only QUEUED behind a running turn (by target title), and whether the one extra step was given
     let mut queued_turn: Vec<String> = Vec::new();
     let mut queued_nudged = false;
@@ -7072,6 +7077,20 @@ async fn agent_loop(
         // speech shaping only when this reply will be spoken (a voice turn), never brain-wide
         run.flush_text(Some((st.config.voice && run.voice_note, st.config.voice_max_words)));
         if calls.is_empty() {
+            // R1225-17 (12-24 07:46, #8709): the owed check ran only on the "line, then hand-off" fast end
+            // above; a turn that opened with a tool call and ended on plain text ("Everything else routed
+            // itself") ended with 8 route items owed and no nudge. The end of every door turn is checked too,
+            // bounded by the same extra-step cap.
+            if door && !run.voice_note {
+                let room = max.is_none_or(|m| step < m);
+                if let Some(nudge) = owed_route_nudge(st, id, run, &route_turn, (&mut route_extra, &mut route_cap, &mut route_last), room, true, "at the turn's end") {
+                    if !text.trim().is_empty() {
+                        convo.push(json!({ "role": "assistant", "content": text }));
+                    }
+                    convo.push(json!({ "role": "user", "content": nudge }));
+                    continue;
+                }
+            }
             return Ok(());
         }
         let calls: Vec<ToolCall> = calls
@@ -7131,22 +7150,15 @@ async fn agent_loop(
             // were never reached. Another step, at most open items + 1 of them, and the step caps
             // above still apply; with nothing owed the fast end stays.
             if door && !run.voice_note {
-                let said_so_far = run.msg["parts"].as_array().map(|ps| ps.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-                let owed_items = ledger::owed_in_turn(st, id, &route_turn, &said_so_far);
-                if !owed_items.is_empty() {
-                    let cap = *route_cap.get_or_insert(owed_items.len() + 1);
-                    if route_extra < cap {
-                        route_extra += 1;
-                        eprintln!("LAT-DISPATCH-ROUTE session={id} {} route item(s) still owed after the first hand-off — step {route_extra}/{cap} more", owed_items.len());
-                        // R1220-17: the same step also says what only queued (one more step, never two)
-                        let mut nudge = ledger::owed_nudge(&owed_items);
-                        if !queued_turn.is_empty() && !queued_nudged {
-                            queued_nudged = true;
-                            nudge = format!("{nudge}\n\n{}", queued_nudge(&queued_turn));
-                        }
-                        convo.push(json!({ "role": "user", "content": nudge }));
-                        continue;
+                let room = max.is_none_or(|m| step < m);
+                if let Some(mut nudge) = owed_route_nudge(st, id, run, &route_turn, (&mut route_extra, &mut route_cap, &mut route_last), room, false, "after the first hand-off") {
+                    // R1220-17: the same step also says what only queued (one more step, never two)
+                    if !queued_turn.is_empty() && !queued_nudged {
+                        queued_nudged = true;
+                        nudge = format!("{nudge}\n\n{}", queued_nudge(&queued_turn));
                     }
+                    convo.push(json!({ "role": "user", "content": nudge }));
+                    continue;
                 }
             }
             // R1220-17 (12-19 #7790–#7793, friction-vanta-scope-queued-orders): a QUEUED send counted as the hand-off
@@ -7172,6 +7184,33 @@ async fn agent_loop(
     let text = loopguard::step_cap_text(max.unwrap_or(0));
     note_stop(st, id, tx, run, &text).await;
     Err(text)
+}
+
+/// R1219-7 / R1225-17: the route items the door turn `route_turn` still owes, given everything it has said so
+/// far, as the nudge for one more step — `None` when nothing is owed, the extra steps (open items + 1, set at
+/// the first check of the turn) are spent, or the step cap leaves no `room` for one more call (the turn would
+/// end as "stopped at the step cap"). At the turn's `end`, a nudge that changed nothing (the same items owed
+/// as at the last one) is not given again: the model has had its say.
+#[allow(clippy::too_many_arguments)]
+fn owed_route_nudge(st: &AppState, id: &str, run: &Run, route_turn: &str, (route_extra, route_cap, last): (&mut usize, &mut Option<usize>, &mut Vec<String>), room: bool, end: bool, when: &str) -> Option<String> {
+    let said_so_far = run.msg["parts"].as_array().map(|ps| ps.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    let owed_items = ledger::owed_in_turn(st, id, route_turn, &said_so_far);
+    if owed_items.is_empty() || !room {
+        return None;
+    }
+    let ids: Vec<String> = owed_items.iter().map(|i| i.id.clone()).collect();
+    if end && *last == ids {
+        eprintln!("LAT-DISPATCH-ROUTE session={id} {} route item(s) still owed at the turn's end — the last nudge changed nothing: ends", ids.len());
+        return None;
+    }
+    let cap = *route_cap.get_or_insert(owed_items.len() + 1);
+    if *route_extra >= cap {
+        return None;
+    }
+    *route_extra += 1;
+    *last = ids;
+    eprintln!("LAT-DISPATCH-ROUTE session={id} {} route item(s) still owed {when} — step {route_extra}/{cap} more", owed_items.len());
+    Some(ledger::owed_nudge(&owed_items))
 }
 
 /// A visible line in the run's message (the transcript) saying why the loop stopped.
@@ -7795,8 +7834,8 @@ fn names_route_id(text: &str) -> bool {
 
 /// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
 fn rollup_owner_list(st: &AppState, id: &str) -> Option<String> {
-    let (waiting, owed, asked, done) = ledger::rollup_lists(st, id)?;
-    Some(rollup::owner_list_note(&waiting, &owed, &asked, &done))
+    let (waiting, owed, done) = ledger::rollup_lists(st, id)?;
+    Some(rollup::owner_list_note(&waiting, &owed, &done))
 }
 
 /// F2 (12-17): folds the run in progress. The stored roll-up cannot fold the exchange being
@@ -8031,7 +8070,7 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
             list.extend(tree_tools.into_iter().filter(|t| {
                 let name = t["function"]["name"].as_str();
                 // switch_root moves the owner's phone: MAIN's (the coordinator's) alone
-                if name == Some("switch_root") || name == Some("route_skip") {
+                if name == Some("switch_root") || name == Some("route_skip") || name == Some("route_answered") {
                     return prof.name == "coordinator";
                 }
                 prof.sessions || matches!(name, Some("sessions_find" | "session_read"))

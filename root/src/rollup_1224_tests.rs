@@ -249,8 +249,8 @@ fn age_close(st: &AppState, main: &str, id: &str, ms: u64) {
 }
 
 /// R1224-17. MAIN's turn carries the ledger's owner list live, next to the roll-up's frozen one: an
-/// ask put to the owner today is listed as NOT waiting, an ask a day old is gone, a new open Owner's
-/// call waits — and the newest turn MAIN's model gets holds that line. A broken brain shows no owner
+/// open Owner's call waits, and (R1225-18) so does one put to the owner and not answered, today or a
+/// day later, marked "asked …, no answer yet" — and the newest turn MAIN's model gets holds that line. A broken brain shows no owner
 /// list at all once the asks are closed (the `ROUTE open:` line lists open items only).
 #[tokio::test]
 async fn every_main_turn_carries_the_live_owner_list() {
@@ -266,22 +266,22 @@ async fn every_main_turn_carries_the_live_owner_list() {
     // both open: both wait on the owner
     let t = snap(&st);
     let line = t.lines().find(|l| l.starts_with("Owner's list now")).unwrap_or_else(|| panic!("{t}"));
-    let waits = line.split("Put to the owner").next().unwrap();
-    assert!(waits.contains(&zai) && waits.contains(&wifi), "{line}");
-    // MAIN puts both to the owner: nothing waits, both asked
+    let waits = line.split("waiting on the owner:").nth(1).unwrap();
+    assert!(waits.contains(&zai) && waits.contains(&wifi) && !waits.contains("no answer yet"), "{line}");
+    // MAIN puts both to the owner: both still wait, asked (R1225-18: an ask is no answer)
     crate::ledger::carried(&st, &main, &[ev["id"].as_str().unwrap().to_string()], "msg_turn");
     crate::ledger::turn_ended(&st, &main, "msg_turn", "z.ai has no coding plan: renew the plan, or put in another key? Wi-Fi dropped on a DFS switch: move omarchy to Ethernet, or the router to channels 36–48?");
     let t = snap(&st);
     assert!(crate::ledger::open_line(&st, &main).is_none(), "nothing open: no ROUTE open: line");
     let line = t.lines().find(|l| l.starts_with("Owner's list now")).unwrap_or_else(|| panic!("the asks fell out of the live view: {t}"));
-    assert!(line.contains("waiting on the owner: nothing."), "{line}");
-    let asked = line.split("NOT waiting").nth(1).unwrap();
-    assert!(asked.contains(&zai) && asked.contains(&wifi), "{line}");
+    assert!(!line.contains("waiting on the owner: nothing") && !line.contains("NOT waiting"), "{line}");
+    let waits = line.split("waiting on the owner:").nth(1).unwrap();
+    assert!(waits.contains(&zai) && waits.contains(&wifi) && waits.contains("no answer yet"), "{line}");
     assert!(line.contains("overrides any owner list in the roll-up"), "{line}");
-    // the z.ai ask is a day old: off the list
-    age_close(&st, &main, &zai, crate::ledger::ASKED_SHOWN_MS + 60_000);
+    // the z.ai ask is a day old and still unanswered: still waiting
+    age_close(&st, &main, &zai, 86_400_000 + 60_000);
     let line = snap(&st).lines().find(|l| l.starts_with("Owner's list now")).unwrap().to_string();
-    assert!(!line.contains(&zai) && line.contains(&wifi), "{line}");
+    assert!(line.contains(&zai) && line.contains(&wifi), "{line}");
     // and it reaches MAIN's model in the newest turn
     with_session(&st, &main, |s| s.messages.push(make_message(&main, "user", vec![text_part("What needs me?")])));
     let msgs = st.sessions.lock().unwrap()[&main].messages.clone();
