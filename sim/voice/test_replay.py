@@ -423,3 +423,20 @@ def test_a_reply_does_not_start_with_the_sound_already_playing_when_it_was_asked
     tr = {"tts": [{"t": T0 + 20700, "text": "Understood."}], "spans": [{"a": T0 + 19200, "b": T0 + 20750}, {"a": T0 + 22000, "b": T0 + 22700}]}
     assert rs.reply_onset(case, tr, 0) == T0 + 22000
     assert rs.reply_onset(case, dict(tr, spans=tr["spans"][:1]), 0) == T0 + 19200  # one unbroken stretch: all there is to go by
+
+
+def test_s04_happened_only_if_the_second_message_landed_while_the_first_reply_was_loading():
+    """12-25, the lead's s04: he sends message 2 before reply 1 has made a sound; its text lands while reply 1 is loading or just begun"""
+    case = {"replies": [{"text": "One.", "ttfb_s": 2.0, "run_s": 2.5}, {"text": "Two.", "ttfb_s": 1.5, "run_s": 3.0}]}
+    def tr(second_start, landed, sound):
+        return {"steps": [{"do": "say", "t0": T0, "t1": T0 + 3000}, {"do": "say", "t0": T0 + second_start, "t1": T0 + second_start + 4000}],
+                "brain": [{"t": T0 + 4000}] + ([{"t": T0 + landed}] if landed else []), "tts": [{"t": T0 + 7000, "text": "One."}] if sound else [],
+                "spans": [{"a": T0 + sound, "b": T0 + sound + 3000}] if sound else []}
+    assert rs.second_while_loading(case, tr(4500, 9800, 9000), "new")[0]
+    assert rs.second_while_loading(case, tr(4500, 6200, 9000), "new")[0]  # still loading
+    assert rs.second_while_loading(case, tr(4500, 9800, None), "new")[0]  # reply 1 never sounded: the product's doing, judged
+    assert rs.second_while_loading(case, tr(4500, None, None), "new")[0]  # message 2 never sent: lost, judged
+    assert not rs.second_while_loading(case, tr(9500, 14000, 9000), "new")[0]  # it sounded before he began message 2
+    assert not rs.second_while_loading(case, tr(4500, 5000, 9000), "new")[0]  # nothing of reply 1 existed yet: that is s02
+    assert not rs.second_while_loading(case, tr(4500, 14000, 9000), "new")[0]  # well into reply 1
+    assert not rs.second_while_loading(case, tr(4500, 6200, 9000), "classic")[0] is False  # classic: the reply exists when the run ends

@@ -1,0 +1,76 @@
+{
+ "schema": "duplex-replay/1",
+ "id": "s04-second-while-loading",
+ "family": "queue",
+ "title": "SYNTHETIC (invented words): message 2 is sent before reply 1 has made a sound and lands while reply 1 is loading or just begun; both replies whole, in order, once each",
+ "source": {
+  "session": "synthetic",
+  "at": null
+ },
+ "by_reply": true,
+ "second_while_loading": true,
+ "replies": [
+  {
+   "name": "first",
+   "text": "The bakery order is ready. The flour arrived this morning. The ovens were cleaned last night.",
+   "ttfb_s": 2.0,
+   "run_s": 2.5
+  },
+  {
+   "name": "second",
+   "text": "Yes, the market stall is booked. It opens on Saturday at eight.",
+   "ttfb_s": 1.5,
+   "run_s": 3.0
+  }
+ ],
+ "steps": [
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Please read me the bakery order.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": true,
+   "tag": "owner",
+   "content": true,
+   "anchor": {
+    "on": "start",
+    "dt_s": 0.5
+   }
+  },
+  {
+   "do": "say",
+   "segments": [
+    {
+     "text": "Also tell me whether the market stall is booked for Saturday.",
+     "gap_s": 0.0
+    }
+   ],
+   "over": true,
+   "tag": "owner",
+   "content": true,
+   "anchor": {
+    "on": "prev_end",
+    "dt_s": 1.0
+   }
+  },
+  {
+   "do": "wait_reply",
+   "reply": 0,
+   "s": 90
+  },
+  {
+   "do": "wait_reply",
+   "reply": 1,
+   "s": 90
+  }
+ ],
+ "expect": {
+  "turns_to_brain": 2,
+  "talkover": false,
+  "reply_paused": false,
+  "reply_plays_out": true
+ }
+}

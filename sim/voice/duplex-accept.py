@@ -830,6 +830,13 @@ class RRun(DRun):
             if len(says) < 2 or (on is None and done[0] is None) or (on is not None and on < says[1]["t1"]):
                 sc["rig_invalid"] = 1
                 fault["second-message-late"] = True
+        if case.get("second_while_loading"):  # s04: message 2 lands while reply 1 is loading or has just begun
+            ok, sc["second_message"] = RS.second_while_loading(case, tr, mode)
+            if not ok:
+                sc["rig_invalid"] = 1
+                fault["second-message-not-while-loading"] = sc["second_message"]
+        # the page's own word that a turn of his was not over what sounds (counted from the whole diag, the trace keeps only its tail)
+        sc["not_over_reply"] = [int(d["t"] - t_case) for d in sn["diag"] if "your turn was not over the reply" in d["msg"]]
         if case.get("answer_during_report"):  # s03: the answer must reach the phone while the report sounds
             ok, sc["answer_arrives_after_report_start_ms"] = RS.answer_during_report(case, tr, mode)
             # no time = the report never sounded though the answer is there: the product's doing, judged by the report rule
@@ -848,7 +855,7 @@ class RRun(DRun):
                          "tts": [{"t": x["t"] - t_case, "text": x["text"][:100], "status": x.get("status"), "head_ms": (x.get("tHead") or x["t"]) - x["t"]} for x in sn["tts"]][:30],
                          "spans": [[x["a"] - t_case, x["b"] - t_case] for x in sn["reply"]][:60],
                          "env": ({"t0": env["t0"] - t_case, "hop_s": env["hop_s"], "v": [round(v) for v in env["v"]]} if env else None),
-                         "page": [f"{(d['t'] - t_case) // 1000}s {d['msg'][:110]}" for d in sn["diag"] if re.search(r"voice\]|early|reply|deck|hold|turn|speak|tts|mic|echo|pause|duck", d["msg"])][-40:],
+                         "page": [f"{(d['t'] - t_case) // 1000}s {d['msg'][:110]}" for d in sn["diag"] if re.search(r"voice\]|early|reply|deck|hold|turn|speak|tts|mic|echo|pause|duck", d["msg"])][-90:],
                          "agent": [[t - t_case, m[:140]] for t, m in agent][:80]}}
         if clip and clip_paths:
             out["clip"] = self.save_clip(case["id"], mode, *clip_paths, tag=clip)
