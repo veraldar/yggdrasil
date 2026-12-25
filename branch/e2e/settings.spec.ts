@@ -79,7 +79,8 @@ test('header slug opens settings — NAME/ROLE/RUNS ON/MODEL/THINK tiles render'
   page,
 }) => {
   await page.goto(`/session/${BASE_NAME}?id=${sessionId}`);
-  await page.getByLabel('session settings').click();
+  await page.getByTestId('more-key').click();
+  await page.getByRole('button', { name: 'session settings', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/session/${BASE_NAME}/settings`));
   for (const tile of ['name', 'role', 'runs on', 'model']) {
     await expect(page.getByRole('heading', { name: tile, exact: true })).toBeVisible();

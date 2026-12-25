@@ -1,5 +1,6 @@
 import { devices, expect, test } from '@playwright/test';
 import { slugify } from '../lib/slug';
+import { tapMore } from './more-menu';
 
 /** Who wrote it (owner 11-18: "I see (you) like if I wrote the message"). A message another
  *  session wrote names it — "(← MAIN)", a tap opens MAIN — and the owner's own stay "(you)"; with
@@ -68,16 +69,15 @@ test('a message from MAIN says so; the filter shows one writer and the replies t
   // the strip hides with the rest of the header block (owner 12-02): closed on open, the list
   // button shows it, a second tap hides it again
   const chips = page.getByTestId('who-filter');
-  const toggle = page.getByTestId('head-toggle');
   await expect(chips).toHaveCount(0);
-  await toggle.tap();
+  await tapMore(page, 'head-toggle');
   await expect(chips).toBeVisible();
   const fits = () =>
     page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   expect(await fits()).toBe(true); // 360 px: nothing scrolls sideways
-  await toggle.tap();
+  await tapMore(page, 'head-toggle');
   await expect(chips).toHaveCount(0);
-  await toggle.tap();
+  await tapMore(page, 'head-toggle');
   await expect(chips.getByRole('button')).toHaveText(['all', 'you', 'MAIN', 'auto']);
   await chips.getByRole('button', { name: 'MAIN', exact: true }).tap();
   await expect(mains).toBeVisible();
@@ -134,7 +134,7 @@ test('MAIN shows no who-filter strip (owner 11-20); a session turn shows only in
   expect(bareTurn.auto, 'tagged as the machine, not the owner').toBe(true);
 
   await page.goto('/session/main');
-  await page.getByTestId('head-toggle').tap(); // open the block: even then MAIN has no strip
+  await tapMore(page, 'head-toggle'); // open the block: even then MAIN has no strip
   await expect(page.getByTestId('first-turn')).toHaveCount(0);
   const fromSession = page.locator('[data-from]:not([data-from="you"])', {
     hasText: `main-filter-${tag}`,

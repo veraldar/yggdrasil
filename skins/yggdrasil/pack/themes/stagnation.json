@@ -1,0 +1,20 @@
+{
+  "id": "stagnation",
+  "desc": "the winter · bare grey",
+  "scheme": "dark",
+  "tone": "dry, deadpan",
+  "tokens": {
+    "bg": "#1d2126",
+    "surface": "#24292f",
+    "surface-hover": "#2c3239",
+    "border": "rgba(170,182,198,.16)",
+    "text": "#d6dce3",
+    "dim": "#97a1ac",
+    "success": "#8fb0a0",
+    "active": "#cfa968",
+    "danger": "#d8899a",
+    "info": "#93a9c0",
+    "rule": "solid",
+    "tick": 0
+  }
+}

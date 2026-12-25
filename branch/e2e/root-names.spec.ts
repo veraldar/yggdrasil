@@ -39,7 +39,7 @@ test('an old link by id lands on the name, with its sub-page, query and all', as
   await expect(page).toHaveURL(/\/roots\/thor\/settings\?x=1$/);
   await expect(page.getByTestId('harnesses-link')).toHaveAttribute('href', '/roots/thor/harnesses');
   await expect(page.getByTestId('roles-link')).toHaveAttribute('href', '/roots/thor/roles');
-  await expect(page.getByTestId('settings-back')).toHaveAttribute('href', '/roots/thor');
+  await expect(page.getByTestId('settings-back')).toHaveCount(0); // no back key (rev 2.8)
   await expect(page.locator('main')).toContainText('settings · thor');
   await expect(page.locator('body')).not.toContainText('thor-2');
   await page.goto('/roots/rt_mNHY_KilD2NGfq0F/harnesses');
