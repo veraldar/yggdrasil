@@ -181,11 +181,11 @@ struct Peer {
     ip: IpAddr,
     ufrag: String,
     /// the pinned HTTP tunnel: its data channel, live streams, and the frames
-    /// the streams answer with (written in order; a full buffer waits)
+    /// the streams answer with (written in turn; a full buffer waits)
     tun: Option<str0m::channel::ChannelId>,
     tun_streams: HashMap<u32, tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>>,
     tun_out: (crate::ap::Frames, tokio::sync::mpsc::UnboundedReceiver<(u8, Vec<u8>)>),
-    tun_pending: VecDeque<Vec<u8>>,
+    tun_pending: TunQueue,
     /// DTLS-QUEUE-FIX: what arrived for this peer this turn of the loop (proto, source,
     /// destination, bytes), fed FEED_BATCH at a time with a poll between batches
     inbound: VecDeque<(Protocol, SocketAddr, SocketAddr, Vec<u8>)>,
@@ -195,6 +195,71 @@ struct Peer {
     opened: bool,
     in_udp: u64,
     in_tcp: u64,
+}
+
+/// The tunnel's answers waiting for the "tun" channel: one queue per stream, one frame of each in
+/// turn. All of a phone's answers share that one ordered channel, and the box reads its apps far
+/// faster than a phone's link drains. In one queue a small answer waited behind every big one asked
+/// before it (live 12-25: the voice signal's 101, ready in 37 ms, behind ~5 MB of /api/tree and
+/// files: "voice connect failed: signal timeout (12s)").
+#[derive(Default)]
+struct TunQueue {
+    streams: HashMap<u32, VecDeque<Vec<u8>>>,
+    /// the streams with frames waiting, the next to send first
+    turn: VecDeque<u32>,
+    /// streams the phone closed: what their apps still say goes nowhere
+    cut: HashSet<u32>,
+    len: usize,
+}
+
+impl TunQueue {
+    fn push(&mut self, frame: Vec<u8>) {
+        let Some((kind, id, _)) = crate::ap::unmux(&frame) else { return };
+        if self.cut.contains(&id) {
+            if kind == crate::ap::CLOSE {
+                self.cut.remove(&id); // its last frame
+            }
+            return;
+        }
+        let q = self.streams.entry(id).or_default();
+        if q.is_empty() {
+            self.turn.push_back(id);
+        }
+        q.push_back(frame);
+        self.len += 1;
+    }
+
+    /// the frame to send next
+    fn front(&self) -> Option<&Vec<u8>> {
+        self.streams.get(self.turn.front()?)?.front()
+    }
+
+    /// `front` went out: the next stream's turn
+    fn sent(&mut self) {
+        let Some(id) = self.turn.pop_front() else { return };
+        let Some(q) = self.streams.get_mut(&id) else { return };
+        if q.pop_front().is_some() {
+            self.len -= 1;
+        }
+        if q.is_empty() {
+            self.streams.remove(&id);
+        } else {
+            self.turn.push_back(id);
+        }
+    }
+
+    /// the phone closed stream `id` (it gave up, or has it all): nothing more of it is sent
+    fn cut(&mut self, id: u32) {
+        if let Some(q) = self.streams.remove(&id) {
+            self.len -= q.len();
+            self.turn.retain(|t| *t != id);
+        }
+        self.cut.insert(id);
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
 }
 
 impl Peer {
@@ -761,7 +826,7 @@ pub fn start(cfg: BridgeConfig) -> Result<BridgeHandle, String> {
                                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                                 (tx, rx)
                             },
-                            tun_pending: VecDeque::new(),
+                            tun_pending: TunQueue::default(),
                             inbound: VecDeque::new(),
                             admitted: Instant::now(),
                             opened: false,
@@ -989,18 +1054,18 @@ pub fn start(cfg: BridgeConfig) -> Result<BridgeHandle, String> {
                     }
                 }
 
-                // the tunnel's answers → the "tun" channel, in order (a full SCTP
-                // buffer keeps the rest queued for the next turn of the loop)
+                // the tunnel's answers → the "tun" channel, the streams in turn (a full
+                // SCTP buffer keeps the rest queued for the next turn of the loop)
                 for p in peers.values_mut() {
                     let Some(cid) = p.tun else { continue };
                     while let Ok((_, frame)) = p.tun_out.1.try_recv() {
-                        p.tun_pending.push_back(frame);
+                        p.tun_pending.push(frame);
                     }
                     while let Some(frame) = p.tun_pending.front() {
                         let Some(mut ch) = p.rtc.channel(cid) else { break };
                         match ch.write(true, frame) {
                             Ok(true) => {
-                                p.tun_pending.pop_front();
+                                p.tun_pending.sent();
                             }
                             _ => break,
                         }
@@ -1134,6 +1199,7 @@ fn tunnel_frame(
             if let Some(tx) = p.tun_streams.remove(&id) {
                 let _ = tx.send(None);
             }
+            p.tun_pending.cut(id);
         }
         AUTH => {
             let raw = String::from_utf8_lossy(body).trim().to_string();
@@ -2938,6 +3004,10 @@ mod dtls_load {
                             len = v.trim().parse().unwrap_or(0);
                         }
                     }
+                    if first.starts_with("GET /small") {
+                        let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nsmall");
+                        return;
+                    }
                     if first.starts_with("GET") {
                         let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Length: {TOTAL}\r\nConnection: close\r\n\r\n");
                         let block = vec![0x5a_u8; 64 * 1024];
@@ -2979,6 +3049,8 @@ mod dtls_load {
         tun: str0m::channel::ChannelId,
         open: bool,
         got: Vec<u8>,
+        /// every DATA frame as it came: (stream, payload bytes)
+        frames: Vec<(u32, usize)>,
         closed: bool,
         /// Firefox's default (`media.peerconnection.ice.loopback=false`): a binding success whose
         /// XOR-MAPPED-ADDRESS is loopback is dropped, so that check never succeeds
@@ -3048,6 +3120,7 @@ mod dtls_load {
                 tun,
                 open: false,
                 got: vec![],
+                frames: vec![],
                 closed: false,
                 drop_loopback_mapped: false,
                 mapped: vec![],
@@ -3127,9 +3200,12 @@ mod dtls_load {
                     },
                     Ok(Output::Event(Event::ChannelOpen(cid, _))) if cid == self.tun => self.open = true,
                     Ok(Output::Event(Event::ChannelData(cd))) if cd.id == self.tun => {
-                        if let Some((kind, _, body)) = unmux(&cd.data) {
+                        if let Some((kind, id, body)) = unmux(&cd.data) {
                             match kind {
-                                DATA => self.got.extend_from_slice(body),
+                                DATA => {
+                                    self.frames.push((id, body.len()));
+                                    self.got.extend_from_slice(body);
+                                }
                                 CLOSE => self.closed = true,
                                 _ => {}
                             }
@@ -3281,6 +3357,120 @@ mod dtls_load {
         let _one = serial();
         let (_, refused) = run(false, false);
         assert_eq!(refused, 0, "the bridge's DTLS engine refused {refused} records under load");
+    }
+
+    /// The queue alone: streams take turns, each stream's frames keep their order, a cut stream says
+    /// nothing more.
+    #[test]
+    fn the_tunnel_queue_takes_turns_and_forgets_a_cut_stream() {
+        let f = |id: u32, n: u8| mux(DATA, id, &[n]).1;
+        let mut q = TunQueue::default();
+        for n in 0..3 {
+            q.push(f(1, n));
+        }
+        q.push(f(2, 0));
+        q.push(f(3, 0));
+        q.push(f(3, 1));
+        assert_eq!(q.len(), 6);
+        let mut got = vec![];
+        while let Some(x) = q.front().cloned() {
+            let (_, id, b) = unmux(&x).unwrap();
+            got.push((id, b[0]));
+            q.sent();
+        }
+        assert_eq!(got, [(1, 0), (2, 0), (3, 0), (1, 1), (3, 1), (1, 2)]);
+        assert_eq!(q.len(), 0);
+
+        q.push(f(4, 0));
+        q.push(f(5, 0));
+        q.cut(4);
+        q.push(f(4, 1)); // its app was still talking
+        q.push(mux(CLOSE, 4, &[]).1);
+        assert_eq!(q.len(), 1);
+        assert_eq!(q.front(), Some(&f(5, 0)));
+        q.sent();
+        assert!(q.front().is_none() && q.len() == 0 && q.streams.is_empty() && q.cut.is_empty());
+    }
+
+    /// A phone at the start of a TOTAL-byte download on stream 1. The bridge reads its app far faster
+    /// than the channel drains, so nearly all of it waits in the bridge (12-25: a slow phone link).
+    fn mid_download() -> (BridgeHandle, Phone, std::path::PathBuf) {
+        let (h, tok, dir, _) = rig(false);
+        let mut phone = Phone::connect(h.http, &tok, None);
+        let t_open = Instant::now();
+        while !phone.open {
+            assert!(t_open.elapsed() < Duration::from_secs(15), "the tun channel never opened");
+            phone.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        while !phone.send(&mux(OPEN, 1, b"GET /download HTTP/1.1\r\nHost: box\r\n\r\n").1) {
+            phone.pump();
+        }
+        while phone.frames.is_empty() {
+            assert!(t_open.elapsed() < Duration::from_secs(20), "the download never started");
+            phone.pump();
+        }
+        while t_open.elapsed() < Duration::from_secs(20) && phone.got.len() < TOTAL / 16 {
+            phone.pump();
+        }
+        (h, phone, dir) // the handle: a dropped one ends the bridge
+    }
+
+    /// Bytes of stream 1 that may still be on their way when the bridge changes its mind: what SCTP
+    /// already holds (128 KB in str0m) and what the phone's side has yet to read — far from TOTAL.
+    const IN_FLIGHT: usize = 1 << 20;
+
+    /// Live 12-25 10:00:47Z: LiveKit answered the voice signal in 37 ms, the bridge put that answer
+    /// behind ~5 MB of /api/tree and files of the same phone, and the page gave up: "voice connect
+    /// failed: signal timeout (12s)". A small answer must not wait for the big ones before it.
+    #[test]
+    fn a_small_answer_does_not_wait_behind_a_big_one() {
+        let _one = serial();
+        let (_h, mut phone, dir) = mid_download();
+        while !phone.send(&mux(OPEN, 2, b"GET /small HTTP/1.1\r\nHost: box\r\n\r\n").1) {
+            phone.pump();
+        }
+        let asked = phone.frames.len();
+        let t0 = Instant::now();
+        while !phone.frames.iter().any(|(id, _)| *id == 2) {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the small answer never came");
+            phone.pump();
+        }
+        let ahead: usize = phone.frames[asked..].iter().filter(|(id, _)| *id == 1).map(|(_, n)| n).sum();
+        eprintln!("small answer: {ahead} B of the download came first (of {TOTAL})");
+        assert!(ahead < IN_FLIGHT, "the small answer waited behind {ahead} B of another stream");
+        // and the big one still arrives whole
+        while phone.frames.iter().filter(|(id, _)| *id == 1).map(|(_, n)| n).sum::<usize>() < TOTAL {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the download never finished");
+            phone.pump();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The page gives up on a slow answer (its 10 s timeout) and asks again: what is left of the one
+    /// it gave up on must not be sent, or every retry on a slow link queues behind the last one.
+    #[test]
+    fn an_answer_the_phone_gave_up_on_is_not_sent() {
+        let _one = serial();
+        let (_h, mut phone, dir) = mid_download();
+        while !phone.send(&mux(CLOSE, 1, &[]).1) {
+            phone.pump();
+        }
+        let gave_up = phone.frames.len();
+        let (t0, mut last) = (Instant::now(), Instant::now());
+        // until nothing has come for a second
+        while last.elapsed() < Duration::from_secs(1) {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the abandoned download never ended");
+            let n = phone.frames.len();
+            phone.pump();
+            if phone.frames.len() > n {
+                last = Instant::now();
+            }
+        }
+        let after: usize = phone.frames[gave_up..].iter().map(|(_, n)| n).sum();
+        eprintln!("abandoned answer: {after} B came after the phone gave up (of {TOTAL})");
+        assert!(after < IN_FLIGHT, "{after} B of an abandoned answer were still sent");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// ljoolq 12-03: relayed ICE-TCP reaches the bridge from a LOOPBACK socket (the trunk link, the

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { mock, test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 // lib/pinned.ts uses TypeScript parameter properties, which node's type stripping refuses:
 // transpile it (and lib/p2p.ts) with the repo's own typescript
@@ -65,6 +66,7 @@ function makeBox() {
     delay: () => 0,
     opens: [], // every request head that reached it: [path, at]
     pcs: [],
+    raw: null, // (request head) → the whole answer's bytes, sent in 16 KB frames
   };
   box.onFrame = (dc, f) => {
     if (f[0] !== OPEN) return;
@@ -75,6 +77,11 @@ function makeBox() {
     if (ms === null) return;
     setTimeout(() => {
       if (dc.readyState !== 'open') return;
+      if (box.raw) {
+        const b = box.raw(dec.decode(f.subarray(5)));
+        for (let o = 0; o < b.length; o += 16384) dc.deliver(frame(DATA, id, b.subarray(o, o + 16384)));
+        return dc.deliver(frame(CLOSE, id));
+      }
       const head = path.startsWith('/rtc')
         ? 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'
         : 'HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok';
@@ -318,5 +325,31 @@ test(
     await run(120_000);
     assert.equal(P.pinState().state, 'pinned');
     assert.equal(box.opens.length, before, 'no probe on a channel nobody waits on');
+  })
+);
+
+test(
+  'a gzipped, chunked /api/tree (12-25: 1.25 MB → 353 KB) is asked for as gzip and reads as plain JSON',
+  timed(async () => {
+    const { P } = await page();
+    const rows = Array.from({ length: 900 }, (_, i) => ({ id: `ses_${i}`, card: Array.from({ length: 60 }, (_, k) => `é${((i * 60 + k) * 2654435761) % 2 ** 32}`).join(' ') }));
+    let asked = '';
+    box.raw = (head) => {
+      asked = head;
+      const gz = gzipSync(JSON.stringify(rows));
+      assert.ok(gz.length > 10 * 16384, 'many frames, as the real one');
+      // chunk sizes that never line up with the frames
+      const parts = [Buffer.from('HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\ntransfer-encoding: chunked\r\n\r\n')];
+      for (let o = 0; o < gz.length; o += 10_007) {
+        const c = gz.subarray(o, o + 10_007);
+        parts.push(Buffer.from(`${c.length.toString(16)}\r\n`), c, Buffer.from('\r\n'));
+      }
+      return new Uint8Array(Buffer.concat([...parts, Buffer.from('0\r\n\r\n')]));
+    };
+    const res = await settle(P.tunnelFetch(req('/api/tree')), 1_000);
+    assert.match(asked, /accept-encoding: gzip/i);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-encoding'), null, 'the page sees it unpacked');
+    assert.deepEqual(await res.json(), rows);
   })
 );

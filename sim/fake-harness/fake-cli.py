@@ -7,6 +7,8 @@ the owner's policy bars the root's mock model for every role but the coordinator
 
 The prompt is the turn's message (claude: stdin; agy: one JSON user line on stdin):
   "Reply with exactly: X" / "reply: X"   answers X (as the root mock does)
+  "reply b64: <base64>"                   answers the decoded text, newlines and all (a report that ends on
+                                          a `QUESTION:` line), as the root mock does
   "sleep N"                               naps N seconds first (a long tool run)
   "BASH-SLEEP N PIDFILE=<p>"              runs `sleep N` as a child of the CLI and waits for it (a Bash tool
                                           call); pids in <p>.child and <p>.cli
@@ -19,7 +21,7 @@ The prompt is the turn's message (claude: stdin; agy: one JSON user line on stdi
   anything else                           answers "OK"
 Hits are appended to $FAKE_CLI_LOG (name + prompt head) when set.
 """
-import json, os, re, subprocess, sys, time, urllib.request
+import base64, json, os, re, subprocess, sys, time, urllib.request
 
 NAME = os.path.basename(sys.argv[0])
 # the brain to call (tree-e2e sets it on the brain, which passes it down). Not a YGG_* name: a brain
@@ -109,6 +111,9 @@ def answer(text):
         time.sleep(int(nap.group(1)))
     if re.search(r"(^|\n)tool:", text) and API:
         return run_script(text)
+    b64 = re.search(r"reply b64:\s*([A-Za-z0-9+/=]+)", text, re.I)
+    if b64:
+        return base64.b64decode(b64.group(1)).decode("utf-8")
     exact = re.search(r"reply(?: with exactly)?:\s*(\S+)", text, re.I)
     if exact:
         return exact.group(1)
