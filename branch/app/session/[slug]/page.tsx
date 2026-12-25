@@ -3255,6 +3255,9 @@ export default function SessionView({
   useEffect(() => {
     if (speech.phase === 'idle') playNowRef.current = false;
     if (mode !== 'free' || !turnOpen || micMuted || speech.phase !== 'playing' || playNowRef.current) return;
+    // a turn that opened and closed again right away: this render still says open, the close has already run and found
+    // nothing paused — pausing now would leave the reply silent until the 3 s query below
+    if (!turnHolds()) return;
     diagEvent('voice', 'your words over the reply — it pauses until you say over');
     talkPausedRef.current = true;
     pauseSpeech();

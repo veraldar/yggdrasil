@@ -184,6 +184,29 @@ test('DX-2: D1 — real words over a playing reply pause it; silence keeps it wa
   expect.soft(await mutes() - m0).toBe(0);
 });
 
+test('DX-2b: his turn opens and closes again at once over a playing reply — the reply is not left paused', async ({ page }) => {
+  const said = await recordSpeech(page, 60);
+  await enterHandsFree(page);
+  brain.reply('DX-2b reply: a long one.');
+  await expect.poll(() => said.filter((t) => t.includes('DX-2b')).length, { timeout: 25_000 }).toBe(1);
+  await expect(speaking(page)).toBeVisible({ timeout: 10_000 });
+  const stuck: number[] = [];
+  for (let i = 0; i < 20; i++) {
+    await Promise.all([agent!.pushTurn(true), agent!.pushTurn(false)]);
+    await page.waitForTimeout(500);
+    if (await paused(page).isVisible()) {
+      stuck.push(i);
+      await expect(speaking(page), 'the 3 s query lets it go on').toBeVisible({ timeout: 8_000 });
+    }
+  }
+  expect(stuck, 'pairs that left the reply paused under a closed turn').toEqual([]);
+  // and a turn that stays open still pauses it
+  await agent!.pushTurn(true);
+  await expect(paused(page)).toBeVisible({ timeout: 1_500 });
+  await agent!.pushTurn(false);
+  await expect(speaking(page)).toBeVisible({ timeout: 1_500 });
+});
+
 test('DX-3: the tap on the bars while a turn is open sends it and never shuts the mic', async ({ page }) => {
   await recordSpeech(page, 3);
   await enterHandsFree(page);
