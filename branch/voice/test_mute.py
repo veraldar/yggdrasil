@@ -151,7 +151,9 @@ async def ma7():
     lines: list[str] = []
     h = logging.Handler()
     h.emit = lambda r: lines.append(r.getMessage())
+    level = agent.logger.level
     agent.logger.addHandler(h)
+    agent.logger.setLevel(logging.INFO)
 
     def ducks():
         return [p["on"] for _, m, p in RPCS if m == "duck"]
@@ -187,6 +189,7 @@ async def ma7():
         check("MA7f muted: the reply's own end is not timed as a pause", told == [], told)
     finally:
         agent.logger.removeHandler(h)
+        agent.logger.setLevel(level)
 
 
 async def main():
