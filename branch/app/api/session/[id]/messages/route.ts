@@ -24,6 +24,7 @@ import { enqueue, queuedItems } from '@/lib/oc-queue';
 import { bustSearchResults, bustTranscript, stripCtx } from '@/lib/oc-transcript';
 import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { runStepMessage } from '@/lib/run-step';
+import { readTranscript } from '@/lib/transcript-tail';
 import { idem } from '@/lib/idem';
 import { brainFailure, offlineAge, offlineRunState, peerStall } from '@/lib/peer-error';
 
@@ -114,7 +115,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     // ones an inbox report woke, a voice turn the agent committed, another device's — which the
     // proxy's tracker (X-Run-Live) never sees. A failed read only means "not known busy"
     const [read, status] = await Promise.all([
-      ocFetchH(`/session/${sid}/message${log ? '?internal=1' : ''}`),
+      readTranscript(ocFetchH, sid, log), // only its tail crosses from the brain (lib/transcript-tail.ts)
       (ocFetch('/session/status') as Promise<Record<string, unknown>>).catch(() => ({})),
     ]);
     const msgs = read.data;
