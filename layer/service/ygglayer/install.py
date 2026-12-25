@@ -1,6 +1,10 @@
 """Install, update, roll back, uninstall. Every user file touched is backed up first with a date,
 and uninstall puts back exactly what was there.
 
+The one rule: uninstall never loses a later change of the user's. So every change is recorded in
+installed.json before it is made (a broken-off install can then be undone), and a user file that
+was changed since keeps its changes and loses only what is ours.
+
 With --root the whole thing happens in a scratch home: no systemd, no running shell."""
 import argparse
 import hashlib
@@ -35,6 +39,22 @@ def read_bytes(path):
         return None
 
 
+def present(path):
+    return path.exists() or path.is_symlink()
+
+
+def clear(path):
+    """Take away a file, a folder, or a link (never what it points to)."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def files_of(folder):
+    return {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file() and "__pycache__" not in f.parts}
+
+
 class Installer:
     def __init__(self, paths, real):
         self.paths, self.real = paths, real  # real: the live desktop, not a scratch home
@@ -45,22 +65,67 @@ class Installer:
 
     # ------------------------------------------------------------ helpers
 
-    def backup(self, path):
-        """A dated copy of a user file before it is touched; its path, or None."""
-        if not path.exists():
+    def save(self, record):
+        write_json(self.record_file, record)
+
+    def backup(self, path, link=False):
+        """A dated copy of a user file before it is touched; its path, or None.
+        `link`: a linked folder is kept as the link it is."""
+        if not (present(path) if link else path.exists()):
             return None
         folder = self.paths.backups / self.stamp
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = folder / path.name
         n = 1
-        while target.exists():
+        while present(target):
             n += 1
             target = folder / f"{path.name}.{n}"
-        if path.is_dir():
+        if link and path.is_symlink():
+            target.symlink_to(os.readlink(path))
+        elif path.is_dir():
             shutil.copytree(path, target, symlinks=True)
         else:
             shutil.copy2(path, target)
         return str(target)
+
+    # ------------------------------------------------------------ user files
+
+    def seen(self, record, key, raw):
+        """Look at a file we changed before. `ours`: its states that are the original plus our changes
+        only; found in another one, the user changed it. Gone: they removed it, and that stands."""
+        entry = record.get(key)
+        if entry and raw is None:
+            del record[key]
+        elif entry and sha(raw) not in entry["ours"]:
+            entry["edited"] = True
+
+    def change(self, record, key, path, raw, new, mode):
+        """Back up, record, then write: uninstall can undo it however far this got."""
+        saved = self.backup(path)
+        entry = record.setdefault(
+            key, {"existed": raw is not None, "backup": saved, "ours": [] if raw is None else [sha(raw)], "edited": False}
+        )
+        if sha(new) not in entry["ours"]:
+            entry["ours"].append(sha(new))
+        self.save(record)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(path, new, mode)
+
+    def restore(self, record, key, path, take_out):
+        """Undo `change`: the very bytes from before, or, after the user changed it, `take_out` ours."""
+        entry, raw = record.get(key), read_bytes(path)
+        if not entry or raw is None:
+            return
+        untouched = not entry["edited"] and sha(raw) in entry["ours"]
+        if entry["existed"] and sha(raw) == entry["ours"][0]:
+            return  # it already is what it was
+        self.backup(path)
+        if not untouched:
+            take_out(entry, raw)
+        elif entry["existed"]:
+            write_atomic(path, Path(entry["backup"]).read_bytes(), path.stat().st_mode & 0o777)
+        else:
+            Path(os.path.realpath(path)).unlink()  # a link of the user's stays
 
     def missing_dirs(self):
         """Folders that are not there yet: uninstall takes them away again."""
@@ -145,13 +210,42 @@ class Installer:
             shutil.copyfile(mark, target / "mark.svg")
         return release
 
-    def copy_panel(self, release):
+    # ------------------------------------------------------------ the panel
+
+    def panel_is_ours(self):
+        """A panel we put there, unchanged. Anything else in that place is the user's."""
+        plugin = self.paths.plugin
+        if plugin.is_symlink() or not plugin.is_dir():
+            return False
+        found = files_of(plugin)
+        return any(found == files_of(source) for source in self.releases.glob("*/omarchy/plugin"))
+
+    def put_panel(self, source):
+        """Swap the panel folder for a copy of `source` (None: take it away). Built beside it and
+        renamed in, so that a break leaves no half panel; Omarchy ignores folders that start with a dot."""
+        plugin = self.paths.plugin
+        new, old = plugin.with_name(f".{PANEL_ID}.new"), plugin.with_name(f".{PANEL_ID}.old")
+        clear(new), clear(old)
+        if source is not None:
+            plugin.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_symlink():
+                new.symlink_to(os.readlink(source))
+            else:
+                shutil.copytree(source, new, symlinks=True)
+        if present(plugin):
+            os.rename(plugin, old)
+        if source is not None:
+            os.rename(new, plugin)
+        clear(old)
+
+    def copy_panel(self, record, release):
         source = self.releases / release / "omarchy/plugin"
         if not source.is_dir():
             return False
-        if self.paths.plugin.is_dir():
-            shutil.rmtree(self.paths.plugin)
-        shutil.copytree(source, self.paths.plugin)
+        if present(self.paths.plugin) and not self.panel_is_ours():
+            record["panel_before"] = self.backup(self.paths.plugin, link=True)  # theirs: uninstall brings it back
+            self.save(record)
+        self.put_panel(source)
         return True
 
     # ------------------------------------------------------------ shell.json
@@ -172,6 +266,9 @@ class Installer:
     def place_bar(self, record, cfg, widget):
         """Put the mark on the bar beside Agents (`widget`) and turn Omarchy's own Agents sync on."""
         raw, data = self.shell_source()
+        self.seen(record, "shell", read_bytes(self.paths.shell_json))
+        if "shell" not in record and raw is None:
+            record.pop("sync", None)
         if data is None:
             print("note: shell.json could not be read; put the widget on the bar yourself: omarchy bar put yggdrasil.roots")
             return
@@ -194,66 +291,115 @@ class Installer:
                     s[i] = {"id": x}
         entry = agents.agents_entry(data)
         if entry is not None:
-            # the collector's folder: the config's `sync_dir`, else the one already set, else ours
-            ours = self.paths.state / "agents-sync"
-            folder = str(cfg.get("sync_dir") or entry.get("syncDir") or "").strip() or str(ours)
-            if (entry.get("syncMode"), entry.get("syncDir")) != ("On", folder):
-                before_sync = {"mode": entry.get("syncMode"), "dir": entry.get("syncDir")}
-                record.setdefault("sync", before_sync)["set"] = folder
-                if folder == str(ours):
-                    ours.mkdir(parents=True, exist_ok=True)
-                entry.update(syncMode="On", syncDir=folder)
+            self.turn_sync_on(record, cfg, entry)
         if json.dumps(data, sort_keys=True) == before and raw is not None:
             return  # already in place: a file the user arranged stays as it is
-        saved = self.backup(self.paths.shell_json)
-        record.setdefault("shell", {"existed": raw is not None, "backup": saved})
         new = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-        write_atomic(self.paths.shell_json, new, self.paths.shell_json.stat().st_mode & 0o777 if raw is not None else 0o644)
-        record["shell"]["written"] = sha(new)
+        mode = self.paths.shell_json.stat().st_mode & 0o777 if raw is not None else 0o644
+        self.change(record, "shell", self.paths.shell_json, read_bytes(self.paths.shell_json), new, mode)
 
-    def unplace_panel(self, record):
-        shell, path = record.get("shell"), self.paths.shell_json
-        raw = read_bytes(path)
-        if not shell or raw is None:
-            return
-        self.backup(path)
-        if sha(raw) == shell.get("written"):  # nothing changed since: the very bytes from before
-            if not shell["existed"]:
-                path.unlink()
-            else:
-                write_atomic(path, Path(shell["backup"]).read_bytes(), path.stat().st_mode & 0o777)
-            return
+    def turn_sync_on(self, record, cfg, entry):
+        """The collector's folder: the config's `sync_dir`, else the one already set, else ours.
+        `sync` in the record: the user's own values (they come back) and the folders we set."""
+        ours = str(self.paths.state / "agents-sync")
+        mode, now = entry.get("syncMode"), entry.get("syncDir")
+        folder = str(cfg.get("sync_dir") or now or "").strip() or ours
+        sync = record.get("sync")
+        if sync:  # a value that is not one we set is the user's later choice
+            if mode != "On":
+                sync["mode"] = mode
+            if now not in sync["sets"]:
+                sync["dir"] = now
+        if (mode, now) != ("On", folder):
+            sync = record.setdefault("sync", {"mode": mode, "dir": now, "sets": []})
+            sync["set"] = folder
+            if folder not in sync["sets"]:
+                sync["sets"].append(folder)
+            if folder == ours:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+            entry.update(syncMode="On", syncDir=folder)
+
+    def shell_without_ours(self, record, raw):
+        path = self.paths.shell_json
         try:  # changed since (the user, or Omarchy): take out only what is ours
             data = json.loads(raw)
+            before = json.dumps(data, sort_keys=True)
             for section in data["bar"]["layout"].values():
                 section[:] = [x for x in section if (x.get("id") if isinstance(x, dict) else x) != PANEL_ID]
         except (ValueError, KeyError, TypeError, AttributeError):
             print("note: shell.json could not be read; left as it is")
             return
         entry, sync = agents.agents_entry(data), record.get("sync")
-        if sync and entry and (entry.get("syncMode"), entry.get("syncDir")) == ("On", sync.get("set")):
-            for key, old in (("syncMode", sync.get("mode")), ("syncDir", sync.get("dir"))):
+        if sync and entry and entry.get("syncDir") == sync["set"]:  # still our folder
+            keys = [("syncDir", sync["dir"])] + ([("syncMode", sync["mode"])] if entry.get("syncMode") == "On" else [])
+            for key, old in keys:
                 if old is None:
                     entry.pop(key, None)
                 else:
                     entry[key] = old
-        write_atomic(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"), path.stat().st_mode & 0o777)
+        if json.dumps(data, sort_keys=True) != before:
+            write_atomic(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"), path.stat().st_mode & 0o777)
 
     # ------------------------------------------------------------ the four commands
+
+    def preflight(self):
+        """What would stop an install halfway is looked at before the first change."""
+        path, plugin = self.paths.config, self.paths.plugin
+        if present(path):
+            try:
+                user = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                where = f" (line {error.lineno})" if isinstance(error, json.JSONDecodeError) else ""
+                fail(f"{path} cannot be read as JSON{where}; fix or move it first. Nothing was changed.")
+            if not isinstance(user, dict):
+                fail(f"{path} is not a JSON object; fix or move it first. Nothing was changed.")
+        if plugin.exists() and not plugin.is_dir():
+            fail(f"{plugin} is not a folder; move it away first. Nothing was changed.")
 
     def write_config(self, record, options):
         path = self.paths.config
         raw = read_bytes(path)
-        user = read_json(path) if raw is not None else {}
-        if not isinstance(user, dict):
-            fail(f"{path} is not a JSON object; fix or move it first")
-        new = dict(user, desktop=True, **{k: v for k, v in options.items() if v})
+        user = json.loads(raw) if raw is not None else {}
+        self.seen(record, "config", raw)
+        if raw is None:
+            record.pop("config_mode", None)
+        else:
+            record.setdefault("config_mode", path.stat().st_mode & 0o777)
+        self.save(record)
+        new = dict(user, desktop=True, **options)
         if new != user:
-            saved = self.backup(path)
-            record.setdefault("config", {"existed": raw is not None, "backup": saved})
-            write_json(path, new)
-            record["config"]["written"] = sha(path.read_bytes())
+            # key -> [was it there, the user's value, ours]
+            changed = record.get("config", {}).get("changed", {})
+            for key, value in new.items():
+                if key in user and user[key] == value:
+                    continue
+                had, old = key in user, user.get(key)
+                if had and key in changed and old == changed[key][2]:
+                    had, old = changed[key][:2]  # it was still a value of ours
+                changed[key] = [had, old, value]
+            data = (json.dumps(new, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+            record.setdefault("config", {"existed": raw is not None, "backup": self.backup(path),
+                                         "ours": [] if raw is None else [sha(raw)], "edited": False})["changed"] = changed
+            self.change(record, "config", path, raw, data, 0o600)
         os.chmod(path, 0o600)
+
+    def config_without_ours(self, entry, raw):
+        path = self.paths.config
+        try:
+            data = json.loads(raw)
+            for key, (had, old, ours) in entry["changed"].items():
+                if key in data and data[key] == ours:
+                    if had:
+                        data[key] = old
+                    else:
+                        del data[key]
+        except (ValueError, TypeError):
+            print(f"note: {path} could not be read; left as it is")
+            return
+        if data or entry["existed"]:
+            write_json(path, data)
+        else:
+            path.unlink()
 
     def write_unit_and_hook(self, record):
         program = self.current / "service/ygg-layer"
@@ -266,38 +412,53 @@ class Installer:
         for key, path, text, mode in (("unit", self.paths.unit, unit, 0o644), ("hook", self.paths.hook, hook, 0o755)):
             old = read_bytes(path)
             if old != text.encode():
-                saved = self.backup(path)
-                record.setdefault(key, {"existed": old is not None, "backup": saved})
-                path.parent.mkdir(parents=True, exist_ok=True)
-                write_atomic(path, text, mode)
+                self.change(record, key, path, old, text.encode(), mode)
+
+    def forget(self, record):
+        """Our own folders and the record, which goes last: until then uninstall can be run again."""
+        shutil.rmtree(self.paths.state, ignore_errors=True)
+        shutil.rmtree(self.releases, ignore_errors=True)
+        self.current.unlink(missing_ok=True), self.previous.unlink(missing_ok=True)
+        self.record_file.unlink(missing_ok=True)
+        shutil.rmtree(self.paths.data, ignore_errors=True)
+        for made in sorted(record["dirs"], key=len, reverse=True):
+            try:
+                os.rmdir(made)
+            except OSError:
+                pass  # not empty: someone else uses it now
 
     def install(self, options, panel):
+        self.preflight()
+        options = {k: v for k, v in options.items() if v}
         record = read_json(self.record_file)
         first = record is None
         missing = self.missing_dirs()
-        record = record or {"dirs": [], "menu_existed": self.paths.menu.exists(), "panel_before": None}
-        cfg = load_config(self.paths)
-        cfg.update({k: v for k, v in options.items() if v})
-        self.releases.mkdir(parents=True, exist_ok=True)
-        release = self.make_release(cfg, panel)  # everything that can fail on the source comes first
+        record = record or {"dirs": [], "menu_existed": self.paths.menu.exists()}
         record["dirs"] = sorted(set(record["dirs"]) | missing)
+        cfg = load_config(self.paths)
+        cfg.update(options)
+        self.save(record)  # before the first change
+        try:
+            self.releases.mkdir(parents=True, exist_ok=True)
+            release = self.make_release(cfg, panel)  # everything that can fail on the source comes first
+        except SystemExit:
+            if first:
+                self.forget(record)
+            raise
         old = self.release_of(self.current)
         if old:
             self.point(self.previous, old)
         self.point(self.current, release)
         self.paths.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.write_config(record, options)
-        if panel:
-            if first and self.paths.plugin.exists():
-                record["panel_before"] = self.backup(self.paths.plugin)
-        self.place_bar(record, cfg, widget=panel and self.copy_panel(release))
+        self.place_bar(record, cfg, widget=panel and self.copy_panel(record, release))
         if not self.paths.menu.exists() or menu.check(self.paths.menu)[0]:
             self.backup(self.paths.menu)
         ok, note = menu.write_rows(self.paths.menu, menu.rows_for(read_json(self.paths.snapshot), page_url(load_config(self.paths))))
         if not ok:
             print(f"note: {note}")
         self.write_unit_and_hook(record)
-        write_json(self.record_file, record)
+        self.save(record)
         keep = {release, old}
         for stale in sorted((p.name for p in self.releases.iterdir()), reverse=True)[KEEP_RELEASES:]:
             if stale not in keep:
@@ -311,13 +472,14 @@ class Installer:
             print("scratch home: nothing started, the running desktop was not touched")
 
     def rollback(self):
+        record = read_json(self.record_file)
         now, before = self.release_of(self.current), self.release_of(self.previous)
-        if not before or not (self.releases / before).is_dir():
+        if record is None or not before or not (self.releases / before).is_dir():
             fail("there is no earlier release to go back to")
         self.point(self.current, before)
         self.point(self.previous, now)
-        if self.paths.plugin.exists() or (self.releases / before / "omarchy/plugin").is_dir():
-            self.copy_panel(before)
+        self.copy_panel(record, before)
+        self.save(record)
         self.rescan_shell()
         self.systemctl("restart", "ygg-layer.service")
         print(f"back on release {before} (was {now})")
@@ -328,35 +490,37 @@ class Installer:
             fail("nothing installed here")
         self.systemctl("disable", "--now", "ygg-layer.service")
         # where the collector may have written, read before the config and shell.json go back
-        set_up = [agents.sync_dir(self.paths, on_only=False), load_config(self.paths).get("sync_dir")]
-        for key, path in (("unit", self.paths.unit), ("hook", self.paths.hook), ("config", self.paths.config)):
-            entry = record.get(key)
+        set_up = [agents.sync_dir(self.paths, on_only=False), load_config(self.paths).get("sync_dir"),
+                  *record.get("sync", {}).get("sets", [])]
+        for key, path in (("unit", self.paths.unit), ("hook", self.paths.hook)):
+            entry, raw = record.get(key), read_bytes(path)
             if not entry:
                 continue
-            if key == "config":
-                self.backup(path)  # it may hold the user's own settings by now
+            if raw is not None and sha(raw) not in entry["ours"]:
+                self.backup(path)  # the user edited our file: kept with the backups
             if entry["existed"]:
                 shutil.copy2(entry["backup"], path)
             else:
                 path.unlink(missing_ok=True)
-        if self.paths.plugin.is_dir():
-            shutil.rmtree(self.paths.plugin)
-        if record.get("panel_before"):
-            shutil.copytree(record["panel_before"], self.paths.plugin, symlinks=True)
-        self.unplace_panel(record)
+        config = self.paths.config
+        self.restore(record, "config", config, self.config_without_ours)
+        if "config_mode" in record and config.exists():
+            os.chmod(config, record["config_mode"])
+        before = record.get("panel_before")
+        if self.panel_is_ours() or not present(self.paths.plugin):
+            self.put_panel(Path(before) if before else None)
+        elif not (before and self.paths.plugin.is_dir() and files_of(self.paths.plugin) == files_of(Path(before))):
+            print(f"note: {self.paths.plugin} is not as it was installed; left as it is")
+        clear(self.paths.plugin.with_name(f".{PANEL_ID}.new")), clear(self.paths.plugin.with_name(f".{PANEL_ID}.old"))
+        self.restore(record, "shell", self.paths.shell_json, lambda _, raw: self.shell_without_ours(record, raw))
         for folder in filter(None, set_up):
-            for f in Path(folder).expanduser().glob(agents.PREFIX + "*.json"):
-                f.unlink()
+            for f in agents.expand(self.paths, str(folder)).glob(agents.PREFIX + "*.json"):
+                if agents.is_ours(f):
+                    f.unlink()
         self.backup(self.paths.menu)
         if not menu.remove_rows(self.paths.menu, created=not record["menu_existed"]):
             print("note: the menu block is damaged; remove the yggdrasil lines from omarchy-menu.jsonc by hand")
-        shutil.rmtree(self.paths.data, ignore_errors=True)
-        shutil.rmtree(self.paths.state, ignore_errors=True)
-        for made in sorted(record["dirs"], key=len, reverse=True):
-            try:
-                os.rmdir(made)
-            except OSError:
-                pass  # not empty: someone else uses it now
+        self.forget(record)
         self.rescan_shell()
         self.systemctl("daemon-reload")
         print(f"removed; backups are in {self.paths.backups}")

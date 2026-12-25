@@ -19,6 +19,20 @@ def agents_entry(shell):
     return None
 
 
+def expand(paths, folder):
+    """A folder as it is written in shell.json or layer.json."""
+    for prefix in ("~/", "$HOME/"):
+        if folder.startswith(prefix):
+            return paths.home / folder[len(prefix):]
+    return Path(folder) if folder.startswith("/") else paths.home / folder
+
+
+def is_ours(snapshot):
+    """One of the collector's snapshot files: the name alone could be the user's own."""
+    data = read_json(snapshot)
+    return isinstance(data, dict) and str(data.get("deviceId", "")).startswith(PREFIX)
+
+
 def sync_dir(paths, on_only=True):
     """The folder Omarchy merges; `on_only`: None unless its sync is on."""
     entry = agents_entry(read_json(paths.shell_json, {})) or {}
@@ -26,10 +40,7 @@ def sync_dir(paths, on_only=True):
     folder = str(entry.get("syncDir") or "").strip()
     if not folder or (on_only and mode not in ("on", "true", "enabled", "yes", "1")):
         return None
-    for prefix in ("~/", "$HOME/"):
-        if folder.startswith(prefix):
-            return paths.home / folder[len(prefix):]
-    return Path(folder) if folder.startswith("/") else paths.home / folder
+    return expand(paths, folder)
 
 
 def check(paths):
