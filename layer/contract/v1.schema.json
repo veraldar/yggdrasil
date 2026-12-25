@@ -1,0 +1,748 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "ygg-layer contract v1",
+ "description": "Times are milliseconds since 1970. null = not known. Readers ignore fields they do not know.",
+ "type": "object",
+ "required": [
+  "contract",
+  "at",
+  "layer",
+  "counts",
+  "computers",
+  "roots",
+  "tokens",
+  "limits",
+  "links",
+  "health"
+ ],
+ "properties": {
+  "contract": {
+   "const": 1
+  },
+  "at": {
+   "type": "integer",
+   "minimum": 0
+  },
+  "layer": {
+   "type": "object",
+   "required": [
+    "version"
+   ],
+   "properties": {
+    "version": {
+     "type": "string",
+     "maxLength": 40
+    }
+   }
+  },
+  "counts": {
+   "type": "object",
+   "required": [
+    "roots",
+    "answering",
+    "working",
+    "asking",
+    "asking_unknown"
+   ],
+   "properties": {
+    "roots": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "answering": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "working": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "asking": {
+     "description": "roots with at least one open question, not the number of questions; null when none is known to ask and some answering root's questions are not known",
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "asking_unknown": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "answering roots whose questions are not known"
+    }
+   }
+  },
+  "computers": {
+   "type": "array",
+   "maxItems": 32,
+   "items": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "here",
+     "os",
+     "cpus",
+     "mem_gb",
+     "link"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[A-Za-z0-9._-]{1,80}$"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 64
+     },
+     "here": {
+      "type": "boolean"
+     },
+     "os": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 20
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "arch": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 20
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "cpus": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "mem_gb": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "link": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "roots": {
+   "type": "array",
+   "maxItems": 64,
+   "items": {
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "home",
+     "computer",
+     "state",
+     "reachable",
+     "seen_at",
+     "off_reason",
+     "working",
+     "questions",
+     "questions_total",
+     "release",
+     "behind",
+     "network",
+     "world",
+     "models",
+     "url"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[A-Za-z0-9._-]{1,80}$"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 64
+     },
+     "home": {
+      "type": "boolean"
+     },
+     "computer": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[A-Za-z0-9._-]{1,80}$"
+     },
+     "state": {
+      "enum": [
+       "working",
+       "quiet",
+       "off"
+      ]
+     },
+     "reachable": {
+      "type": "boolean"
+     },
+     "seen_at": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "off_reason": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "working": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "questions": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+       "type": "object",
+       "required": [
+        "session",
+        "title",
+        "text",
+        "asked_at",
+        "url"
+       ],
+       "properties": {
+        "session": {
+         "type": "string",
+         "maxLength": 80,
+         "pattern": "^[A-Za-z0-9._-]{1,80}$"
+        },
+        "title": {
+         "type": "string",
+         "maxLength": 120
+        },
+        "text": {
+         "type": "string",
+         "maxLength": 300
+        },
+        "asked_at": {
+         "anyOf": [
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "url": {
+         "type": "string",
+         "maxLength": 400,
+         "pattern": "^https?://"
+        }
+       }
+      }
+     },
+     "questions_total": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "oldest_question_at": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "release": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "behind": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "network": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "world": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "models": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "url": {
+      "type": "string",
+      "maxLength": 400,
+      "pattern": "^https?://"
+     },
+     "main_url": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 400,
+        "pattern": "^https?://"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "tokens": {
+   "anyOf": [
+    {
+     "type": "object",
+     "required": [
+      "at",
+      "today",
+      "week",
+      "computers",
+      "roots",
+      "not_counted"
+     ],
+     "properties": {
+      "at": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "today": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "week": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 0
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "computers": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "id",
+         "today",
+         "week",
+         "at"
+        ],
+        "properties": {
+         "id": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[A-Za-z0-9._-]{1,80}$"
+         },
+         "today": {
+          "anyOf": [
+           {
+            "type": "integer",
+            "minimum": 0
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "week": {
+          "anyOf": [
+           {
+            "type": "integer",
+            "minimum": 0
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "at": {
+          "anyOf": [
+           {
+            "type": "integer",
+            "minimum": 0
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        }
+       }
+      },
+      "roots": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "id",
+         "today",
+         "week"
+        ],
+        "properties": {
+         "id": {
+          "type": "string",
+          "maxLength": 90
+         },
+         "today": {
+          "anyOf": [
+           {
+            "type": "integer",
+            "minimum": 0
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "week": {
+          "anyOf": [
+           {
+            "type": "integer",
+            "minimum": 0
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        }
+       }
+      },
+      "models": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "name",
+         "week"
+        ],
+        "properties": {
+         "name": {
+          "type": "string",
+          "maxLength": 80
+         },
+         "week": {
+          "anyOf": [
+           {
+            "type": "integer",
+            "minimum": 0
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        }
+       }
+      },
+      "not_counted": {
+       "type": "array",
+       "items": {
+        "type": "string",
+        "maxLength": 160
+       }
+      }
+     }
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "limits": {
+   "type": "array",
+   "maxItems": 12,
+   "items": {
+    "type": "object",
+    "required": [
+     "name",
+     "percent",
+     "resets_at"
+    ],
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 60
+     },
+     "percent": {
+      "anyOf": [
+       {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "resets_at": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "links": {
+   "type": "object",
+   "required": [
+    "page",
+    "trunk"
+   ],
+   "properties": {
+    "page": {
+     "type": "string",
+     "maxLength": 400,
+     "pattern": "^https?://"
+    },
+    "trunk": {
+     "anyOf": [
+      {
+       "type": "string",
+       "maxLength": 400,
+       "pattern": "^https?://"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "relay": {
+     "anyOf": [
+      {
+       "type": "string",
+       "maxLength": 400,
+       "pattern": "^https?://"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "health": {
+   "type": "object",
+   "required": [
+    "ok",
+    "total",
+    "checks",
+    "paused"
+   ],
+   "properties": {
+    "ok": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "total": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "checks": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "id",
+       "ok",
+       "at",
+       "note"
+      ],
+      "properties": {
+       "id": {
+        "enum": [
+         "roots",
+         "panel",
+         "menu",
+         "agents",
+         "page"
+        ]
+       },
+       "ok": {
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "at": {
+        "anyOf": [
+         {
+          "type": "integer",
+          "minimum": 0
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "note": {
+        "type": "string",
+        "maxLength": 200
+       }
+      }
+     }
+    },
+    "paused": {
+     "type": "array",
+     "items": {
+      "enum": [
+       "panel",
+       "menu",
+       "agents",
+       "page"
+      ]
+     }
+    },
+    "omarchy": {
+     "anyOf": [
+      {
+       "type": "string",
+       "maxLength": 40
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "home_release": {
+     "anyOf": [
+      {
+       "type": "string",
+       "maxLength": 80
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  }
+ }
+}

@@ -16,6 +16,6 @@ test('T1: settings shows the frozen release version', async ({ page }) => {
 
   // the settings door is the BIFROST brand link in the header (app/page.tsx)
   await gotoHome(page);
-  await page.locator('a.oz-brand[href="/settings"]').click();
+  await page.getByTestId('home-title').click();
   await expect(page.getByText(`${want} · a Veraldar product.`)).toBeVisible();
 });
