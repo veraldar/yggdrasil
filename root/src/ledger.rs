@@ -1164,20 +1164,81 @@ fn says_sent(reason: &str) -> bool {
 /// MAIN kept a fact with `librarian_remember`: a "MAIN itself" item the fact names by its id is done —
 /// unless the item asks for a send (R1222-55: the wrong fact #496 named R1221-9, a `session_send`, and
 /// closed it; a fact is no send).
-pub fn remembered(st: &AppState, door: &str, input: &Value) {
+///
+/// R1225-21 (12-24 07:51): the id alone closed it, whatever the fact said — #514 named R1224-21 "asked once" on
+/// the subject its item recorded as R1223-21 "never asked". The fact must carry the item's own words
+/// (`fact_carries`) and every route id the item names; else the item stays open and the answer says why.
+pub fn remembered(st: &AppState, door: &str, input: &Value) -> Option<String> {
     let fact = format!("{} {}", input["topic"].as_str().unwrap_or_default(), input["fact"].as_str().unwrap_or_default());
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
+        let mut open = Vec::new();
         for i in d.items.iter_mut().filter(|i| i.is_open() && i.kind == "MAIN itself" && !i.asks_send() && !i.asks_tell()) {
-            if mentions_id(&fact, &i.id) {
-                i.state = "closed".into();
-                i.closed_by = Some(ClosedBy { how: "remembered".into(), at: now, ..Default::default() });
-                any = true;
+            if !mentions_id(&fact, &i.id) {
+                continue;
+            }
+            match fact_carries(&i.id, &i.text, &fact) {
+                Ok(()) => {
+                    i.state = "closed".into();
+                    i.closed_by = Some(ClosedBy { how: "remembered".into(), at: now, ..Default::default() });
+                    any = true;
+                }
+                Err(why) => open.push(format!("{} stays open: {why}. It asks: \u{201c}{}\u{201d}", i.id, remember_words(&i.text))),
             }
         }
-        ((), any)
-    });
+        let note = (!open.is_empty()).then(|| format!("[route] {} — keep the item's own fact (supersede or forget this one if it is wrong)", open.join("; ")));
+        (note, any)
+    })
+}
+
+/// What a "remember: …" item asks to keep, without "remember:" and the "— librarian_remember" ending.
+fn remember_words(text: &str) -> String {
+    let mut t = text.trim().trim_end_matches('…').trim_end();
+    for end in ["librarian_remember", "remember"] {
+        if let Some(head) = t.strip_suffix(end) {
+            t = head.trim_end().trim_end_matches(['—', '–', '-']).trim_end();
+        }
+    }
+    let low = t.to_ascii_lowercase();
+    for start in ["remember:", "remember that", "remember"] {
+        if low.starts_with(start) {
+            t = t[start.len()..].trim_start_matches([':', ' ']);
+            break;
+        }
+    }
+    t.to_string()
+}
+
+/// The route ids (`R1223-21`) named in `text`.
+fn route_ids(text: &str) -> Vec<String> {
+    let w = tokens(text);
+    let mut out = Vec::new();
+    for k in 0..w.len().saturating_sub(1) {
+        let (a, b) = (&w[k], &w[k + 1]);
+        if a.len() == 5 && a.starts_with('r') && a[1..].chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()) {
+            let id = format!("R{}-{}", &a[1..], b);
+            if mentions_id(text, &id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// R1225-21: does a fact carry what item `id` asks to keep — every other route id it names, and its words
+/// (`shares_words`: half its content words, three at least)?
+fn fact_carries(id: &str, text: &str, fact: &str) -> Result<(), String> {
+    let want = remember_words(text);
+    let missing: Vec<String> = route_ids(&want).into_iter().filter(|r| !r.eq_ignore_ascii_case(id) && !mentions_id(fact, r)).collect();
+    if !missing.is_empty() {
+        return Err(format!("the fact does not name {}", missing.join(", ")));
+    }
+    let have: HashSet<String> = tokens(fact).into_iter().collect();
+    if !shares_words(&have, &want) {
+        return Err("the fact does not carry its words".into());
+    }
+    Ok(())
 }
 
 /// R1225-15: does a skip's reason carry the owner's own "no", quoted — a quote of a message of his (never a

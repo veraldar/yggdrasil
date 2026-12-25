@@ -105,6 +105,9 @@ mod ledger;
 #[path = "ledger_tests.rs"]
 mod ledger_tests;
 #[cfg(test)]
+#[path = "memory_1225_tests.rs"]
+mod memory_1225_tests;
+#[cfg(test)]
 #[path = "claim_conditional_tests.rs"]
 mod claim_conditional_tests;
 #[cfg(test)]
@@ -4234,6 +4237,7 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     let from_peer = from.as_ref().is_some_and(|f| f["root"].is_string());
     // a bare post on this box (`bare_local_sender`): it is no owner, so it takes no owner inbox
     let from_script = from.as_ref().is_some_and(|f| f["session"] == "" && !f["root"].is_string());
+    let from_owner = from.is_none();
     // L6: how often the work of this turn has passed between roots (roots.rs `hops_here`)
     let turn_hops = roots::turn_hops(st, id, from.as_ref(), auto_turn && internal);
     // Text parts go upstream; file parts (data: URLs) are stored so the transcript keeps them.
@@ -4334,7 +4338,9 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // RE: its place in the order — a close made after this point drops it (tree::closed_since)
     let queued_mark = tree::queue_mark();
     let gate = st.run_locks.lock().unwrap().entry(id.to_string()).or_default().clone();
-    let ticket = gate.ticket(auto_turn);
+    // R1225-25: a session's send (a lead, a peer root, a script) waits while an owner message is queued
+    let class = if auto_turn { gate::Class::Auto } else if from_owner { gate::Class::Owner } else { gate::Class::Session };
+    let ticket = gate.ticket_as(class);
     let (tx, rx) = mpsc::channel::<Event>(64);
     let (done_tx, done_rx) = oneshot::channel::<Result<Value, String>>();
     let (st, id, turn_id) = (st.clone(), id.to_string(), user_msg["info"]["id"].as_str().unwrap_or_default().to_string());
@@ -4356,8 +4362,17 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
                 let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
                 permit.finish(&result);
                 let _ = done_tx.send(result.clone());
-                // roll-up runs AFTER the reply, still inside the run slot (item 2)
-                rollup_after_reply(&st, &id, &tx).await;
+                // roll-up runs AFTER the reply, still inside the run slot (item 2). R1225-24 (12-24 13:14:17-13:19:50):
+                // a 5.5 min roll-up on MAIN's own model held the slot while the owner's question waited 10.5 min —
+                // it stops the moment a message (his, or a session's send) waits; a later turn rolls up
+                let rolled = tokio::select! {
+                    _ = rollup_after_reply(&st, &id, &tx) => true,
+                    _ = gate.owner_waiting(class) => false,
+                };
+                if !rolled {
+                    eprintln!("roll-up {id}: stopped, a message is waiting for the run slot (a later turn rolls up)");
+                    digest_rollup_uncool(&id);
+                }
                 result
             }
             gate::Admit::Coalesced(rx) => {
@@ -4767,6 +4782,9 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
             continue;
         }
         let (mut text, mut calls, mut results) = (String::new(), Vec::new(), Vec::new());
+        // R1225-26 (12-24 19:15, #8870): a line the brain itself wrote into this chat (`tree::post_alert_lines`) went
+        // upstream as the model's own reply, unmarked. It says whose it is — a pure function of the stored meta (cache law)
+        let mut mark = m["info"]["meta"]["brain_said"].as_str().map(|what| format!("{BRAIN_SAID_MARK} ({what}): "));
         for p in m["parts"].as_array().into_iter().flatten() {
             match p["type"].as_str() {
                 Some("text") => {
@@ -4776,6 +4794,11 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     let t = p["text"].as_str().unwrap_or_default();
                     if !text.is_empty() && !t.is_empty() {
                         text.push('\n');
+                    }
+                    if !t.is_empty() {
+                        if let Some(mk) = mark.take() {
+                            text.push_str(&mk);
+                        }
                     }
                     text.push_str(t);
                 }
@@ -4797,6 +4820,9 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
     lead_with_user(&mut out, &messages[start..]);
     out
 }
+
+/// R1225-26: how a line the brain wrote into the chat (`meta.brain_said`) is marked for the model.
+pub(crate) const BRAIN_SAID_MARK: &str = "[posted in this chat by the brain, not written by you]";
 
 /// What stands ahead of a history that starts with the session's own words: a MAIN whose first
 /// message is the line it said at a switch (C3). A strict upstream refuses a conversation whose
@@ -4823,6 +4849,11 @@ const STATION_KEEP: usize = 2;
 /// Owner exchanges (owner user message + its reply, tool steps included) kept verbatim.
 /// fold-tighten-r1: 3 -> 2.
 const OWNER_KEEP: usize = 2;
+/// R1225-23: the most user messages (owner and sessions) the owner window keeps whole — session sends to MAIN
+/// ran up to 8 in a row between two owner lines (12-16..12-25).
+const OWNER_CLASS_KEEP_MAX: usize = 6;
+/// R1225-23: an unanswered message stays whole this long (its turn may wait behind others: 10.5 min on 12-24).
+const UNANSWERED_KEEP_MS: u64 = 60 * 60_000;
 
 fn first_line(s: &str, max: usize) -> String {
     let l = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
@@ -4979,10 +5010,19 @@ fn mark_migration(dir: &std::path::Path, mark: &str) {
 }
 
 /// p95-fold-r1 (cache law): same mechanism for owner/coordinator exchanges older than the last
-/// `OWNER_KEEP`. The user message gets a frozen `info.meta.digest` line and its reply is marked
+/// `OWNER_KEEP` owner messages. The user message gets a frozen `info.meta.digest` line and its reply is marked
 /// `info.meta.folded` (skipped by `upstream_history`; the stored transcript stays whole). Runs at
 /// store time only; a fold is written once and never reversed, so each aging exchange costs one
 /// cache miss, then the prefix is stable again.
+///
+/// R1225-23 (12-24 13:15:55): the Skin app-map lead's correction (#8756) was cut to its first 160 characters
+/// (`first_line(&owner_text, 160)` below) when the Settings lead's report (#8758) was stored — its own turn had
+/// not even run, and the cut fell before "So my reading is about the session LIST". Two causes: session
+/// messages counted in `OWNER_KEEP` (two of them pushed the owner's lines out), and the fold never asked if
+/// the message was answered. Now the window is the last `OWNER_KEEP` OWNER messages (at most
+/// `OWNER_CLASS_KEEP_MAX` messages in it), and a message with no finished reply (`parentID` = it) stays whole
+/// while it is younger than `UNANSWERED_KEEP_MS` and no reply naming no message came after it. A reply is the one whose `parentID` is the message, wherever it
+/// was stored (a queued turn's reply lands after later messages); one with no `parentID` is the next reply.
 fn collapse_stale_owner(messages: &mut [Value]) {
     let owners: Vec<usize> = (0..messages.len())
         .filter(|&i| {
@@ -4991,21 +5031,43 @@ fn collapse_stale_owner(messages: &mut [Value]) {
                 && !is_compaction(&messages[i])
         })
         .collect();
-    if owners.len() <= OWNER_KEEP {
+    let by_owner: Vec<usize> = owners.iter().copied().filter(|&i| speaker_of(&messages[i]) == "OWNER").collect();
+    // the window: from the OWNER_KEEP-th last owner message on, never more than OWNER_CLASS_KEEP_MAX messages
+    let from = by_owner.len().checked_sub(OWNER_KEEP).map_or(0, |k| by_owner[k]);
+    let kept = owners.iter().filter(|&&i| i >= from).count().clamp(OWNER_KEEP.min(owners.len()), OWNER_CLASS_KEEP_MAX);
+    if owners.len() <= kept {
         return;
     }
-    let aged = owners.len() - OWNER_KEEP;
+    let newest = messages.iter().filter_map(|m| m["info"]["time"]["created"].as_u64()).max().unwrap_or(0);
+    let aged = owners.len() - kept;
     for k in 0..aged {
         let i = owners[k];
         if messages[i]["info"]["meta"]["digest"].is_string() {
             continue;
         }
-        // everything this owner turn caused: up to (not including) the next owner turn
+        let mid = messages[i]["info"]["id"].as_str().unwrap_or_default().to_string();
+        let parent = |j: usize| messages[j]["info"]["parentID"].as_str().unwrap_or_default().to_string();
+        let reply_of = |j: usize| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["meta"]["autoReply"] != true;
+        // everything this owner turn caused: its replies by parentID, else up to (not including) the next owner turn
         let end = owners[k + 1];
-        let replies: Vec<usize> = (i + 1..end)
-            .filter(|&j| messages[j]["info"]["role"] == "assistant" && messages[j]["info"]["meta"]["autoReply"] != true)
-            .collect();
+        let by_parent: Vec<usize> = if mid.is_empty() { Vec::new() } else { (i + 1..messages.len()).filter(|&j| reply_of(j) && parent(j) == mid).collect() };
+        let replies: Vec<usize> = if by_parent.is_empty() {
+            (i + 1..end).filter(|&j| reply_of(j) && (parent(j).is_empty() || parent(j) == mid)).collect()
+        } else {
+            by_parent
+        };
         let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
+        // R1225-23: not answered yet (its turn is queued or running): it stays whole. It is dead, and folds as before
+        // ("(no reply recorded)"), once it is an hour old or a reply that names no message (a burst answered by one
+        // turn, an interrupted ask, records from before parentIDs) came after it
+        let at = messages[i]["info"]["time"]["created"].as_u64().unwrap_or(0);
+        let passed = (i + 1..messages.len()).any(|j| {
+            let mj = &messages[j]["info"];
+            reply_of(j) && mj["time"]["completed"].is_number() && mj["meta"]["internal"] != true && mj["meta"]["brain_said"].is_null() && parent(j).is_empty()
+        });
+        if first_done.is_none() && !passed && newest.saturating_sub(at) < UNANSWERED_KEEP_MS {
+            continue;
+        }
         let tag = fold_tag(messages, &replies);
         // R1220-11: a numbered list in the reply, or a numbered answer of the owner's, keeps every item's head
         // (R1222-47: a session's report folds here too; its sender is rendered with the line — `labeled_digest` —
@@ -7475,14 +7537,22 @@ const ROLLUP_DROPPED_LINES: u64 = 24;
 const DIGEST_ROLLUP_COOLDOWN_MS: u64 = 30 * 60_000;
 
 fn digest_rollup_cooled(id: &str) -> bool {
-    static LAST: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
-    let mut last = LAST.get_or_init(Default::default).lock().unwrap();
+    let mut last = DIGEST_ROLLUP_LAST.get_or_init(Default::default).lock().unwrap();
     let now = now_ms();
     if last.get(id).is_some_and(|&t| now.saturating_sub(t) < DIGEST_ROLLUP_COOLDOWN_MS) {
         return false;
     }
     last.insert(id.to_string(), now);
     true
+}
+
+static DIGEST_ROLLUP_LAST: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
+
+/// R1225-24: a digest roll-up stopped for a waiting message did not happen: the next turn may roll up.
+fn digest_rollup_uncool(id: &str) {
+    if let Some(m) = DIGEST_ROLLUP_LAST.get() {
+        m.lock().unwrap().remove(id);
+    }
 }
 
 /// Has `messages` dropped `threshold` or more digest lines since its last compaction? (0 = never.)
@@ -7603,7 +7673,8 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
 }
 
 /// Roll-up moved out of the turn (item 2): the reply is already delivered, so the
-/// synchronous summarize call never sits in the owner's latency.
+/// synchronous summarize call never sits in the latency of the turn it follows. It still holds the run slot:
+/// the caller stops it when a message waits (R1225-24).
 async fn rollup_after_reply(st: &AppState, id: &str, tx: &mpsc::Sender<Event>) {
     // R1224-14 (evaluation 12-24, #8590): the 09:02 deploy's drain let the outgoing binary write MAIN's
     // roll-up with its old owner-list note, and the new binary carried that summary on. A brain on its
@@ -8029,7 +8100,9 @@ async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
     let mut res = res;
     res.output = secrets::scrub(&res.output);
     if call.name == "librarian_remember" && res.ok && res.output.starts_with("kept under ") && prof_is_door(st, id) {
-        ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments));
+        if let Some(note) = ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments)) {
+            res.output = format!("{}\n{note}", res.output);
+        }
     }
     if call.name == "todowrite" && res.ok {
         let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
@@ -9919,12 +9992,23 @@ mod law_tests {
         assert_eq!(harness_prompt(&h, "msg_unknown", false), "report b", "no message of its own: the newest");
     }
 
+    /// R1225-23 (deliberate change, eval 12-25): queued messages whose turns have not run yet are no longer folded
+    /// — 12-24 13:15:55 the Skin app-map lead's queued correction was cut to 160 characters that way. Reply-less
+    /// turns still fold with the marker once they are dead: here, over an hour old.
     #[test]
     fn reply_less_owner_turns_fold_with_marker_but_tail_stays() {
-        let mut msgs: Vec<Value> = vec![];
-        for n in 0..5 {
-            msgs.push(make_message("s", "user", vec![text_part(&format!("queued {n}"))]));
-        }
+        let queued = |n: u64, at: u64| {
+            let mut m = make_message("s", "user", vec![text_part(&format!("queued {n}"))]);
+            m["info"]["time"]["created"] = json!(at);
+            m
+        };
+        let t0 = 1_798_114_402_000u64;
+        // five messages still queued (one minute apart, no reply yet): all stay whole
+        let mut msgs: Vec<Value> = (0..5).map(|n| queued(n, t0 + n * 60_000)).collect();
+        fold_all(&mut msgs);
+        assert!(msgs.iter().all(|m| m["info"]["meta"]["digest"].is_null()), "queued turns are not folded before they run");
+        // the same five, the first three over an hour older: dead, folded with the marker
+        let mut msgs: Vec<Value> = (0..5).map(|n| queued(n, if n < 3 { t0 + n * 60_000 } else { t0 + 2 * 3_600_000 + n * 60_000 })).collect();
         fold_all(&mut msgs);
         let h = upstream_history(&msgs);
         assert_eq!(h.len(), 5);

@@ -1,7 +1,10 @@
-//! Two-class run gate (coordinator ≤5s law, item 3i). One per session. Owner messages
-//! run first, in arrival order; auto turns (`info.meta.auto`) wait while any owner turn is
+//! Run gate (coordinator ≤5s law, item 3i). One per session. Owner messages run first, in
+//! arrival order; auto turns (`info.meta.auto`) wait while any owner or session turn is
 //! queued or running, and N pending autos coalesce into ONE turn (the turn snapshots the
 //! whole stored history, so every stored auto message is answered by it).
+//! R1225-25 (12-24 13:14:35/13:14:44): a session's send (`meta.from`: a lead, a peer root, a script) ran in
+//! the owner's class, first come first served — the Skin app-map lead's message, 9 s earlier, ran before the
+//! owner's question. It is its own class now: it waits while any owner message is queued or running.
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -18,10 +21,20 @@ pub struct RunGate {
     arrived: Notify,
 }
 
+/// Who a turn is for: the owner's own message, a session's send (`meta.from`), or an automation's report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Owner,
+    Session,
+    Auto,
+}
+
 #[derive(Default)]
 struct State {
     /// owner turns queued or running
     owners: usize,
+    /// R1225-25: session sends queued or running
+    sessions: usize,
     /// Some = an auto leader is waiting for its slot; followers park their senders here.
     autos: Option<Vec<oneshot::Sender<TurnResult>>>,
     /// tickets alive, both classes: the running turn's and every one waiting behind it
@@ -31,18 +44,20 @@ struct State {
 /// Counted at post time (synchronously) so a queued owner turn is visible at once.
 pub struct Ticket {
     gate: Arc<RunGate>,
-    auto: bool,
+    class: Class,
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
         let mut s = self.gate.state.lock().unwrap();
         s.tickets -= 1;
-        if !self.auto {
-            s.owners -= 1;
-            drop(s);
-            self.gate.notify.notify_waiters();
+        match self.class {
+            Class::Owner => s.owners -= 1,
+            Class::Session => s.sessions -= 1,
+            Class::Auto => return,
         }
+        drop(s);
+        self.gate.notify.notify_waiters();
     }
 }
 
@@ -68,15 +83,21 @@ pub enum Admit {
 
 impl RunGate {
     pub fn ticket(self: &Arc<Self>, auto: bool) -> Ticket {
+        self.ticket_as(if auto { Class::Auto } else { Class::Owner })
+    }
+
+    pub fn ticket_as(self: &Arc<Self>, class: Class) -> Ticket {
         {
             let mut s = self.state.lock().unwrap();
             s.tickets += 1;
-            if !auto {
-                s.owners += 1;
+            match class {
+                Class::Owner => s.owners += 1,
+                Class::Session => s.sessions += 1,
+                Class::Auto => {}
             }
         }
         self.arrived.notify_waiters();
-        Ticket { gate: self.clone(), auto }
+        Ticket { gate: self.clone(), class }
     }
 
     /// Resolves once a turn other than the running one holds a ticket: a message sent to this
@@ -94,9 +115,51 @@ impl RunGate {
         }
     }
 
+    /// R1225-24: resolves once a non-auto turn (an owner message, or a session's send to this door) waits behind
+    /// the running one, of class `running` — its own ticket is still counted while its roll-up runs after the reply.
+    pub async fn owner_waiting(&self, running: Class) {
+        let base = usize::from(running != Class::Auto);
+        loop {
+            let arrived = self.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if self.non_auto() > base {
+                return;
+            }
+            arrived.await;
+        }
+    }
+
+    /// Owner and session turns queued or running.
+    fn non_auto(&self) -> usize {
+        let s = self.state.lock().unwrap();
+        s.owners + s.sessions
+    }
+
+    /// An owner or a session turn is queued or running: an auto turn waits.
+    fn others_first(&self) -> bool {
+        self.non_auto() > 0
+    }
+
     pub async fn admit(self: &Arc<Self>, t: &Ticket) -> Admit {
-        if !t.auto {
-            return Admit::Go(Permit { _guard: self.lock.clone().lock_owned().await, followers: vec![] });
+        match t.class {
+            Class::Owner => return Admit::Go(Permit { _guard: self.lock.clone().lock_owned().await, followers: vec![] }),
+            // R1225-25: a session's send waits while any owner message is queued or running
+            Class::Session => loop {
+                let notified = self.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.state.lock().unwrap().owners > 0 {
+                    notified.await;
+                    continue;
+                }
+                let guard = self.lock.clone().lock_owned().await;
+                if self.state.lock().unwrap().owners > 0 {
+                    continue; // an owner slipped in while we queued for the lock: let it go first
+                }
+                return Admit::Go(Permit { _guard: guard, followers: vec![] });
+            },
+            Class::Auto => {}
         }
         let mut leader = false;
         let rx = {
@@ -121,15 +184,15 @@ impl RunGate {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.state.lock().unwrap().owners > 0 {
+            if self.others_first() {
                 notified.await;
                 continue;
             }
             let guard = self.lock.clone().lock_owned().await;
-            let mut s = self.state.lock().unwrap();
-            if s.owners > 0 {
-                continue; // an owner slipped in while we queued for the lock: let it go first
+            if self.others_first() {
+                continue; // an owner or a session slipped in while we queued for the lock: let it go first
             }
+            let mut s = self.state.lock().unwrap();
             let followers = s.autos.take().unwrap_or_default();
             return Admit::Go(Permit { _guard: guard, followers });
         }

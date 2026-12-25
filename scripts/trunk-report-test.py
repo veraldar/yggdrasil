@@ -622,6 +622,22 @@ check("one restart reads in the singular", "2 failed: 2 in deploy restart (11:43
 
 # the real 12-16 meter files, when they are still on this machine (the machine's own zone: CET)
 real = os.path.expanduser("~/.local/share/yggdrasil/hub/obs")
+# ---- R1225-26 (12-24 19:15, #8870): "[trunk alert] the channel to the VPS went down at 19:08 (None) and stayed
+# down over 2 minutes" — a link.down with no `why` printed Python's None raw into the owner's chat.
+with tempfile.TemporaryDirectory() as tmp:
+    d = night(tmp, T0, T0, T0 + 3_600_000)  # a trunk that answers all night: only the link event below
+    day = dt.datetime.fromtimestamp((T0 + 600_000) / 1000, dt.timezone.utc).date().isoformat()
+    with open(os.path.join(d, f"bridge-events-{day}.jsonl"), "a") as f:
+        f.write(json.dumps({"kind": "link.down", "ts": T0 + 600_000, "why": None, "up_s": 3971}) + "\n")
+        f.write(json.dumps({"kind": "link.down", "ts": T0 + 900_000, "why": "silent", "up_s": 12}) + "\n")
+    said = [l for l in watch_at(d, T0 + 1_500_000) if "went down at" in l]
+    at = lambda ms: dt.datetime.fromtimestamp(ms / 1000).strftime("%H:%M")
+    check("a link drop with no recorded cause says no '(None)'",
+          f"[trunk alert] the channel to the VPS went down at {at(T0 + 600_000)} and stayed down over 2 minutes" in said
+          and not any("None" in l for l in said), str(said))
+    check("…and one with a cause still names it",
+          f"[trunk alert] the channel to the VPS went down at {at(T0 + 900_000)} (silent) and stayed down over 2 minutes" in said, str(said))
+
 real_deploys = os.path.expanduser("~/.local/share/yggdrasil/hub/logs/deploys.jsonl")
 if os.path.exists(os.path.join(real, "bridge-events-2026-12-16.jsonl")) and os.path.exists(real_deploys):
     with tempfile.TemporaryDirectory() as out:
