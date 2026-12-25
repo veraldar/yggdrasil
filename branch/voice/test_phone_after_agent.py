@@ -55,7 +55,8 @@ def stack():
                 time.sleep(0.2)
         env = dict(os.environ, LIVEKIT_URL=f"ws://127.0.0.1:{port}", LIVEKIT_API_KEY=KEY, LIVEKIT_API_SECRET=SECRET,
                    AGENT_NAME="fae-agent", OPENCODE_URL="http://127.0.0.1:9", SPEACHES_URL="http://127.0.0.1:9/v1",
-                   AGENT_HTTP_PORT=str(http), AGENT_TTS="off")
+                   AGENT_HTTP_PORT=str(http), AGENT_TTS="off",
+                   AGENT_LOAD="off")  # as live: on a busy box livekit calls the worker full and dispatches nothing
         agent = subprocess.Popen([sys.executable, "agent.py", "start"], cwd=HERE, env=env, stdout=log, stderr=log)
         for _ in range(120):
             if "registered worker" in open(log.name).read():
