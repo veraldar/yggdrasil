@@ -1,0 +1,92 @@
+// the skin pre-paint script: what it paints, from which scope, and that it never throws
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import vm from 'node:vm';
+
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (/^\.\.?\//.test(spec) && !/\.[a-z]+$/.test(spec)) {
+      try {
+        return next(spec + '.ts', ctx);
+      } catch {}
+    }
+    return next(spec, ctx);
+  },
+});
+const { skinPaintScript } = await import('./paint.ts');
+
+const run = (pathname, store, search = '') => {
+  const props = {};
+  const attrs = {};
+  const meta = { content: '', setAttribute(k, v) { this[k] = v; } };
+  const win = {};
+  const ctx = vm.createContext({
+    window: win,
+    location: { pathname, search },
+    URLSearchParams,
+    localStorage: { getItem: (k) => (k in store ? store[k] : null) },
+    document: { documentElement: { style: { setProperty: (k, v) => (props[k] = v) }, setAttribute: (k, v) => (attrs[k] = v) }, querySelector: () => meta },
+    decodeURIComponent, encodeURIComponent, JSON, RegExp,
+  });
+  vm.runInContext(skinPaintScript('oz-home-root', 'oz-session-roots'), ctx);
+  return { props, attrs, meta, win };
+};
+const entry = { vars: { '--oz-bg': '#fdf5ea', '--oz-text': '#222', '--evil': 'x' }, scheme: 'light' };
+const store = {
+  'oz-skin-paint': JSON.stringify({ home: entry, 'r:thor': { vars: { '--oz-bg': '#000000' }, scheme: 'dark' } }),
+  'oz-home-root': 'omarchy',
+  'oz-session-roots': JSON.stringify({ 'on-thor': 'thor' }),
+};
+
+test('the home root\'s screen, MAIN and a home session paint the home scope', () => {
+  for (const p of ['/omarchy', '/omarchy/', '/session/main', '/session/main/settings', '/session/some-home-session']) {
+    const r = run(p, store);
+    assert.equal(r.props['--oz-bg'], '#fdf5ea', p);
+    assert.equal(r.props['color-scheme'], 'light', p);
+    assert.equal(r.meta.content, '#fdf5ea', p);
+    assert.equal(r.win.__ozSkinScope(p), 'home');
+  }
+});
+test('another computer: /roots/<root>/… and a session last seen on it', () => {
+  assert.equal(run('/roots/thor', store).props['--oz-bg'], '#000000');
+  assert.equal(run('/roots/thor/settings', store).props['--oz-bg'], '#000000');
+  assert.equal(run('/session/on-thor', store).props['--oz-bg'], '#000000');
+});
+test('only --oz-* tokens are written', () => {
+  const r = run('/omarchy', store);
+  assert.ok(!('--evil' in r.props));
+  assert.deepEqual([...r.win.__ozSkinPainted].sort(), ['--oz-bg', '--oz-text', 'color-scheme']);
+});
+test('the root list wears the HOME root\'s skin (addendum 14, R); the door and unknown pages paint nothing', () => {
+  for (const p of ['/roots', '/roots/']) {
+    const r = run(p, store);
+    assert.equal(r.props['--oz-bg'], '#fdf5ea', p);
+    assert.equal(r.win.__ozSkinScope(p), 'home', p);
+  }
+  for (const p of ['/', '/settings', '/pair', '/artifacts']) {
+    const r = run(p, store);
+    assert.deepEqual({ ...r.props }, {}, p);
+    assert.equal(r.win.__ozSkinScope(p), null, p);
+  }
+});
+test('the UI set is painted as data-ui (soft, edge); plain paints none; a theme-less skin still paints its set', () => {
+  const st = (e) => ({ ...store, 'oz-skin-paint': JSON.stringify({ home: e }) });
+  assert.equal(run('/omarchy', st({ ...entry, ui: 'soft' })).attrs['data-ui'], 'soft');
+  assert.equal(run('/omarchy', st({ ...entry, ui: 'edge' })).attrs['data-ui'], 'edge');
+  assert.ok(!('data-ui' in run('/omarchy', st({ ...entry, ui: 'plain' })).attrs));
+  assert.ok(!('data-ui' in run('/omarchy', st({ ...entry, ui: 'glass' })).attrs));
+  const bare = run('/omarchy', st({ vars: {}, scheme: null, ui: 'edge' }));
+  assert.equal(bare.attrs['data-ui'], 'edge');
+  assert.deepEqual([...bare.win.__ozSkinPainted], ['data-ui']);
+});
+test('no entry for the scope, or garbage in the store: nothing painted, nothing thrown', () => {
+  assert.deepEqual({ ...run('/roots/nobody', store).props }, {});
+  assert.deepEqual({ ...run('/omarchy', { ...store, 'oz-skin-paint': '{not json' }).props }, {});
+  assert.deepEqual({ ...run('/omarchy', {}).props }, {});
+});
+test('a device that turned skins off (?skin=off or the device key) paints nothing, ?skin=<other> overrides the key', () => {
+  assert.deepEqual({ ...run('/omarchy', store, '?skin=off').props }, {});
+  assert.deepEqual({ ...run('/omarchy', { ...store, 'oz-skin': 'off' }).props }, {});
+  assert.equal(run('/omarchy', { ...store, 'oz-skin': 'off' }, '?skin=on').props['--oz-bg'], '#fdf5ea');
+});

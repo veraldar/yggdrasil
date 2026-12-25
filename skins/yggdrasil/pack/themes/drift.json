@@ -1,0 +1,20 @@
+{
+  "id": "drift",
+  "desc": "moonlit light · dotted rules",
+  "scheme": "light",
+  "tone": "relaxed, easygoing",
+  "tokens": {
+    "bg": "#e6e0f6",
+    "surface": "#f4f1fc",
+    "surface-hover": "#ece6fa",
+    "border": "rgba(36,29,69,.18)",
+    "text": "#241d45",
+    "dim": "#625b80",
+    "success": "#1f6f6a",
+    "active": "#845710",
+    "danger": "#a3354f",
+    "info": "#3e56a0",
+    "rule": "dotted",
+    "tick": 0
+  }
+}

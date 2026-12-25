@@ -38,7 +38,7 @@ test('session states: empty → working… → replied, screenshots each', async
 test('search: hit ring, 1/2 counter, jump, Escape closes', async ({ page }) => {
   await page.goto(`/session/${NAME}?id=${sessionId}`);
 
-  await page.getByRole('button', { name: 'search transcript' }).click();
+  await page.getByTestId('search-key').click();
   const input = page.getByPlaceholder('search transcript…');
   await input.fill('pong');
   // prompt echo + assistant reply both contain "pong" → 2 hits

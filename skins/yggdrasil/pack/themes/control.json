@@ -1,0 +1,20 @@
+{
+  "id": "control",
+  "desc": "the notary · corner ticks",
+  "scheme": "dark",
+  "tone": "precise and steady",
+  "tokens": {
+    "bg": "#1a1709",
+    "surface": "#221e0f",
+    "surface-hover": "#2c2715",
+    "border": "rgba(232,190,90,.20)",
+    "text": "#f1e8cf",
+    "dim": "#a49a78",
+    "success": "#6fbcb8",
+    "active": "#e8b04a",
+    "danger": "#e8705a",
+    "info": "#a0b0c4",
+    "rule": "solid",
+    "tick": 1
+  }
+}

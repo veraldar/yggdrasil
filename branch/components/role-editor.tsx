@@ -501,7 +501,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
       data-root={rootId}
       data-role={name}
     >
-      <SvHead href={`/roots/${hs}/roles`} back="roles" what={title} root={rootName} />
+      <SvHead what={title} root={rootName} />
 
       {load.s === 'loading' && (
         <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">loading…</p>

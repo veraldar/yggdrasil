@@ -1,0 +1,20 @@
+{
+  "id": "aether",
+  "desc": "deep-space terminal · plain hairlines",
+  "scheme": "dark",
+  "tone": "light and airy",
+  "tokens": {
+    "bg": "#07080e",
+    "surface": "#0d0f18",
+    "surface-hover": "#161a26",
+    "border": "rgba(196,204,255,.13)",
+    "text": "#e9ebf5",
+    "dim": "#8b90a8",
+    "success": "#72d19a",
+    "active": "#e6b35a",
+    "danger": "#ec7c7c",
+    "info": "#7ab4e6",
+    "rule": "solid",
+    "tick": 0
+  }
+}
