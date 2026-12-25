@@ -21,6 +21,9 @@ OLD_DEFAULT=$HOME/.local/share/yggdrasil/hub/releases/20261123-2004-2044afb1/bin
 OLD_BIN=${OLD_BIN-$([ -x "$OLD_DEFAULT" ] && echo "$OLD_DEFAULT" || true)}
 P=${P3_PORT_BASE:-18550}
 RIG_AUTH=${RIG_AUTH:-devices}
+# the one phone of this rig opens some forty pages in forty seconds: with the app's own burst (300, + 5 a
+# second) a quick machine meets "rate limited" in test d. This rig is about layout, not about the limit.
+RATE_BURST=${RATE_BURST:-3000}
 MOCK=$P HOMEP=$((P + 1)) LABP=$((P + 2)) OLDP=$((P + 3)) APP=$((P + 10))
 for p in "$MOCK" "$HOMEP" "$LABP" "$OLDP" "$APP"; do
   if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
@@ -84,6 +87,7 @@ if [ "$RIG_AUTH" = trunk ]; then
       BIFROST_TRUNK_URL="http://127.0.0.1:$APP" \
       BIFROST_MAIN_TITLE='[MAIN]' OPENCODE_URL="http://127.0.0.1:$HOMEP" \
       ARTIFACTS_DIR="$STATE/artifacts-app" ARTIFACTS_MAIN_DIR= YGG_PEER_TOKEN="$PEER" \
+      BIFROST_RATE_BURST="$RATE_BURST" \
       PORT="$APP" HOST=127.0.0.1 node server.mjs
   ) >>"$STATE/app.log" 2>&1 &
   pids+=($!)
@@ -117,6 +121,7 @@ PY
       BIFROST_AUTH=devices BIFROST_DEVICES_FILE="$STATE/devices.json" \
       BIFROST_MAIN_TITLE='[MAIN]' OPENCODE_URL="http://127.0.0.1:$HOMEP" \
       ARTIFACTS_DIR="$STATE/artifacts-app" ARTIFACTS_MAIN_DIR= YGG_PEER_TOKEN="$PEER" \
+      BIFROST_RATE_BURST="$RATE_BURST" \
       PORT="$APP" HOST=127.0.0.1 node server.mjs
   ) >>"$STATE/app.log" 2>&1 &
   pids+=($!)
