@@ -7142,6 +7142,8 @@ async fn agent_loop(
     // RP/RW (evals 12-07, 12-08): the coordinator's reply is checked against its own calls
     let door = prof.name == "coordinator";
     let mut sent_this_turn = false;
+    // R1225-7: the sessions this turn's sends and starts went through to, by title
+    let mut sent_titles: Vec<String> = Vec::new();
     // R1225-6: a send or start of this turn was refused (the status-like hand-off forms are read then)
     let mut refused_this_turn = false;
     let mut claim_nudged = false;
@@ -7276,7 +7278,11 @@ async fn agent_loop(
         if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() && !door_asks::is_ask_turn(st, id, &turn) {
             // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
             let open = tree::open_sessions(st, id);
-            let claim = if sent_this_turn { None } else { claims::dispatch_claim_with(&run.text, refused_this_turn || ledger::has_open_work(st, id)) };
+            let claim = if sent_this_turn {
+                claims::unsent_arrow_claim(&run.text, &sent_titles, &open.iter().map(|o| o.0.clone()).collect::<Vec<_>>())
+            } else {
+                claims::dispatch_claim_with(&run.text, refused_this_turn || ledger::has_open_work(st, id))
+            };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             let unreported = claims::done_claim(&run.text, &open);
             // 12-17 (#7608): "closed" about a session that is open
@@ -7291,7 +7297,10 @@ async fn agent_loop(
                     );
                     let said = std::mem::take(&mut run.text);
                     convo.push(json!({ "role": "assistant", "content": said }));
-                    let mut ask = claims::retry_text(claim.as_deref(), &missing);
+                    let mut ask = match claim.as_deref() {
+                        Some(c) if sent_this_turn => claims::unsent_retry_text(c, &sent_titles, &missing),
+                        _ => claims::retry_text(claim.as_deref(), &missing),
+                    };
                     if let Some((sent, title, status)) = &unreported {
                         ask = if claim.is_some() || !missing.is_empty() { format!("{ask} {}", claims::done_retry_text(sent, title, status)) } else { claims::done_retry_text(sent, title, status) };
                     }
@@ -7377,8 +7386,11 @@ async fn agent_loop(
                 repeats.after(&call.name, &call.arguments, ok);
             }
             let h = handoff_of(&call.name, &output);
-            if h == Handoff::Refused {
-                refused_this_turn = true;
+            match h {
+                // a send to another root names no title: `*` (its targets cannot be checked)
+                Handoff::Sent => sent_titles.push(output.split('"').nth(1).unwrap_or("*").to_string()),
+                Handoff::Refused => refused_this_turn = true,
+                _ => {}
             }
             if call.name == "session_send" && output.starts_with("QUEUED") {
                 queued_turn.push(queued_title(&output));
@@ -16257,6 +16269,36 @@ mod claim_guard_tests {
         assert_eq!(m.n(), 1, "no retry");
         assert!(!message_text(&reply).contains("(not sent yet)"), "{}", message_text(&reply));
         let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// R1225-7: a send to one lead went through; the reply says it is "on its way" to two. The arrow to the
+    /// lead that got nothing is a claim with nothing behind it.
+    #[tokio::test]
+    async fn on_its_way_to_a_session_this_turn_never_sent_to_is_checked() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let skin = m.session("Skin app-map lead", "build", Some(&main));
+        let _settings = m.session("Settings storyboard redo opus", "build", Some(&main));
+        m.set(vec![calls("session_send", json!({ "id": skin, "message": "leads stay on the list until he says paused" })), says(crate::claims::tests::REPLY_8783)]);
+        let reply = m.turn(&main, "a lead stays in your context unless we decide it is paused").await;
+        // red before the fix: any send that went through switched the check off
+        assert_eq!(m.n(), 3, "one retry");
+        assert!(m.last_user(2).contains("Settings storyboard redo opus"), "the retry names the session that got nothing: {}", m.last_user(2));
+        assert!(message_text(&reply).ends_with("(not sent yet)"), "{}", message_text(&reply));
+        // the other arm: both sent, no retry
+        let m2 = scripted().await;
+        let main = m2.session("[MAIN]", "coordinator", None);
+        let skin = m2.session("Skin app-map lead", "build", Some(&main));
+        let settings = m2.session("Settings storyboard redo opus", "build", Some(&main));
+        let both = json!({ "choices": [{ "message": { "role": "assistant", "content": Value::Null, "tool_calls": [
+            { "id": "call_1", "type": "function", "function": { "name": "session_send", "arguments": json!({ "id": skin, "message": "leads stay" }).to_string() } },
+            { "id": "call_2", "type": "function", "function": { "name": "session_send", "arguments": json!({ "id": settings, "message": "leads stay" }).to_string() } }] } }] });
+        m2.set(vec![both, says(crate::claims::tests::REPLY_8783)]);
+        let reply = m2.turn(&main, "a lead stays in your context unless we decide it is paused").await;
+        assert_eq!(m2.n(), 2, "no retry");
+        assert!(!message_text(&reply).contains("(not sent yet)"), "{}", message_text(&reply));
+        let _ = std::fs::remove_dir_all(&m.dir);
+        let _ = std::fs::remove_dir_all(&m2.dir);
     }
 
     /// RW #5015: a link to an artifact that does not exist yet is retried once, then marked; a link
