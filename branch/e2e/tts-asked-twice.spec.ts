@@ -1,6 +1,6 @@
 import { type Page, expect, test } from '@playwright/test';
 import { type Ask, pairedPhone, pinnedBox, speechDoor } from './fixtures/pinned-box';
-import { type Brain, serveApp, standInBrain } from './fixtures/visibility-rig';
+import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touchTap } from './fixtures/visibility-rig';
 
 /** ONE SPEECH, ASKED ONCE (owner, 12-25 16:36: "synthesizing…" and never a sound). The reply's first
  *  audio took 3.9 s; the service worker gave the pinned channel 4 s, dropped the answer that was
@@ -9,9 +9,12 @@ import { type Brain, serveApp, standInBrain } from './fixtures/visibility-rig';
  *
  *  A real browser, the app's real worker (public/sw.js), carrier (lib/pinned.ts), deck and route; the
  *  wire and the speech server are stand-ins on loopback (e2e/fixtures/pinned-box.ts).
- *  A/B: SV_APP=<a built app dir of another commit> npx playwright test --config=playwright.tts-twice.config.ts */
+ *  A/B: SV_APP=<a built app dir of another commit> npx playwright test --config=playwright.tts-twice.config.ts
+ *  The (hf-…) arms are the session page IN hands-free, whose own watch on a deck that makes no sound sits on
+ *  top of the deck's: they need a private LiveKit (sim/acceptance/tts-twice-e2e.sh); without it: skipped. */
 
 const TTS = '/api/tts/stream';
+const LK = privateLiveKit();
 let brain: Brain;
 let app: Awaited<ReturnType<typeof serveApp>>;
 let door: Awaited<ReturnType<typeof speechDoor>>;
@@ -20,7 +23,7 @@ let box: Awaited<ReturnType<typeof pinnedBox>>;
 test.beforeEach(async () => {
   brain = await standInBrain(6);
   door = await speechDoor();
-  app = await serveApp(brain.url, { SPEACHES_URL: door.url, BIFROST_OBS: 'off' });
+  app = await serveApp(brain.url, { SPEACHES_URL: door.url, BIFROST_OBS: 'off', ...LK?.appEnv });
   box = await pinnedBox(app.base);
 });
 test.afterEach(async ({ page }, info) => {
@@ -303,4 +306,68 @@ test('(p) a reply that was heard, or stopped, says nothing about the channel: th
   await expect.poll(ends, { timeout: 5_000 }).toEqual(['done', 'aborted', 'done']);
   expect(via(asks())).toEqual(['pinned', 'pinned', 'pinned']);
   expect(await swLines(page)).toEqual([]);
+});
+
+test.describe('hands-free', () => {
+  test.skip(!LK, 'needs the private LiveKit (SV_LK_URL/KEY/SECRET — sim/acceptance/tts-twice-e2e.sh)');
+  test.use({ hasTouch: true, permissions: ['microphone'] });
+  let agent: Awaited<ReturnType<typeof standInAgent>> | null = null;
+  test.beforeEach(async ({ browser }) => {
+    agent = await standInAgent(browser, LK!, 'main');
+  });
+  test.afterEach(async () => {
+    await agent?.close();
+  });
+
+  const cycle = (page: Page) => page.getByTestId('free-phase').getAttribute('data-cycle');
+  const stuck = (page: Page) =>
+    page.evaluate(() => (window as unknown as { ozDiagDump: () => string }).ozDiagDump().split('\n').filter((l) => /deck stuck in/.test(l)));
+
+  /** MAIN over the pinned channel, one tap: hands-free on, listening */
+  async function handsFree(page: Page) {
+    await pairedPhone(page, { room: true });
+    const token = page.waitForResponse('**/api/token');
+    await page.goto(`${box.origin}/session/main`);
+    await expect
+      .poll(() => page.evaluate(async () => (navigator.serviceWorker?.controller ? (await fetch('/api/build')).headers.get('x-bifrost-via') : 'no worker')), {
+        timeout: 30_000,
+      })
+      .toBe('pinned');
+    await token;
+    const mic = page.getByRole('button', { name: 'push to talk' });
+    await expect(mic).not.toHaveClass(/opacity-50/, { timeout: 30_000 });
+    await page.waitForTimeout(800);
+    await touchTap(page, mic);
+    await expect(page.getByTestId('free-phase')).toBeVisible({ timeout: 10_000 });
+    await expect.poll(() => cycle(page), { timeout: 10_000 }).toBe('listening');
+    await page.waitForTimeout(1_500);
+  }
+
+  for (const sec of [13, 25])
+    test(`(hf-${sec}) the first sound after ${sec} s: made once, heard, and the mic comes back after it`, async ({ page }) => {
+      await handsFree(page);
+      door.firstByteMs = sec * 1_000;
+      brain.voiceTurn('is the lab awake over');
+      brain.reply('The lab is awake, and the speech server is busy.');
+      await expect.poll(() => door.gens.length, { timeout: 20_000 }).toBe(1);
+      expect(await cycle(page)).toBe('processing');
+      await expect.poll(() => heard(page), { timeout: (sec + 10) * 1_000 }).toBeGreaterThan(0);
+      expect(via(asks())).toEqual(['pinned']);
+      expect(ends()).toEqual(['done']);
+      expect(await stuck(page)).toEqual([]);
+      await expect.poll(() => cycle(page), { timeout: 20_000 }).toBe('listening');
+    });
+
+  test('(hf-never) no sound at all: the phone says so at the limit and the mic comes back, once', async ({ page }) => {
+    await handsFree(page);
+    door.firstByteMs = 80_000;
+    brain.voiceTurn('is the lab awake over');
+    brain.reply('Nobody will ever hear this one.');
+    await expect.poll(() => door.gens.length, { timeout: 20_000 }).toBe(1);
+    const t0 = Date.now();
+    await expect(page.getByTestId('tts-failed')).toBeVisible({ timeout: 50_000 });
+    expect(Date.now() - t0).toBeGreaterThan(40_000);
+    await expect.poll(() => cycle(page), { timeout: 3_000 }).toBe('listening');
+    await expect.poll(ends).toEqual(['aborted']);
+  });
 });

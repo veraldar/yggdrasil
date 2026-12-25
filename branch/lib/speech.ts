@@ -791,8 +791,8 @@ function giveUp(): void {
 /** No sound this long after the ask = given up. Long, because a slow voice is not a lost one: under
  *  load the speech server's first sentence took 18.9 s (12-25; normal 1-2 s), and at 20 s the deck gave
  *  up on audio that was on its way. A real failure does not wait for this: an error status or a dead
- *  connection ends run() at once. */
-const FIRST_AUDIO_MS = 45_000;
+ *  connection ends run() at once. The session page's hands-free watch waits as long. */
+export const FIRST_AUDIO_MS = 45_000;
 function armStall(myGen: number): void {
   if (stallTimer) clearTimeout(stallTimer);
   stallTimer = setTimeout(() => {

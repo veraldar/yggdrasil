@@ -219,11 +219,13 @@ export async function pinnedBox(appUrl: string) {
 }
 
 /** before any script of the app: a paired phone (the pin), the fake peer, and what the speaker did */
-export async function pairedPhone(page: Page) {
+/** `room`: a real LiveKit room too (hands-free) — only the pinned channel's connection is the stand-in,
+ *  told by its config, `{ iceServers: [] }` and nothing else (lib/pinned.ts) */
+export async function pairedPhone(page: Page, opts: { room?: boolean } = {}) {
   await page.addInitScript(
-    ({ fp }) => {
+    ({ fp, room }) => {
       localStorage.setItem('bifrost.pin', JSON.stringify({ fp, bridge: '', box: 'box', deviceId: 'dev_t', pairedAt: '' }));
-      localStorage.setItem('bifrost-voice-test', '1');
+      if (!room) localStorage.setItem('bifrost-voice-test', '1');
       localStorage.setItem('bifrost-door', 'v2');
       localStorage.setItem('bifrost-first-turn', '1');
       const WS = window.WebSocket;
@@ -287,7 +289,11 @@ export async function pairedPhone(page: Page) {
           this.dc.close();
         }
       }
-      (window as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection = PC;
+      const Real = window.RTCPeerConnection;
+      const pinned = (c?: RTCConfiguration) => !!c && Object.keys(c).length === 1 && c.iceServers?.length === 0;
+      (window as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection = room
+        ? new Proxy(Real, { construct: (_t, [c]) => (pinned(c) ? new PC() : new Real(c)) })
+        : PC;
       // the speaker: every moment an audio element really advanced (not only play() called)
       const w = window as unknown as { __heard: number[] };
       w.__heard = [];
@@ -303,6 +309,6 @@ export async function pairedPhone(page: Page) {
         return play.apply(this, a);
       };
     },
-    { fp: FP }
+    { fp: FP, room: !!opts.room }
   );
 }
