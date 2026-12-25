@@ -13,6 +13,7 @@
  * agent yet, an old agent, a slow start) falls back to https, so speech never waits on this.
  */
 import { type ByteStreamReader, type Room, RoomEvent } from 'livekit-client';
+import { askSpeech } from '@/lib/speech-ask';
 import { trunkActive } from '@/lib/trunk-ice';
 
 const TOPIC = 'bifrost.tts';
@@ -128,10 +129,5 @@ async function overRoom(body: TtsBody, signal: AbortSignal): Promise<Response | 
 export async function ttsStream(body: TtsBody, signal: AbortSignal): Promise<Response> {
   const viaRoom = await overRoom(body, signal).catch(() => null);
   if (viaRoom) return viaRoom;
-  return fetch('/api/tts/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-  });
+  return askSpeech(body, signal);
 }

@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-12-04.1';
+const SW_VERSION = '2026-12-25.1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -64,7 +64,12 @@ self.addEventListener('message', (e) => {
     self.skipWaiting();
     return;
   }
+  if (e.data && typeof e.data.bifrostSpeechDrop === 'string') {
+    dropSpeech(e.data.bifrostSpeechDrop);
+    return;
+  }
   if (e.data && e.data.bifrostPinGone && e.source) {
+    for (const s of speeches.values()) if (s.page === e.source.id) s.ac.abort();
     // the page is going away (close, navigate): it cannot carry a tunnel any more
     pinnedIds.delete(e.source.id);
     pinStates.delete(e.source.id);
@@ -266,6 +271,166 @@ async function viaPinned(e) {
   return fetch(e.request);
 }
 
+/* THE SPOKEN REPLY (owner 12-25 16:36: "synthesizing…", never a sound). Its first byte is the speech
+ * server's first audio — p50 4.3 s that week — so viaPinned's 4 s dropped an answer that was
+ * arriving, and asked for the whole speech again over the trunk's TLS. Its own rules:
+ *   · a slow answer on a LIVING channel is waited for: the carrier page says every second that a
+ *     byte came in over it (lib/pinned.ts pulse);
+ *   · the channel lost, or no such word for CARRIER_MS (a dead radio, a frozen page): the trunk's
+ *     TLS at once, never a 503 (nothing asks for a speech again: a 503 was silence);
+ *   · a copy nobody listens to any more (a stop, the switch) is cancelled down to the speech server.
+ *     The page says so (lib/speech-ask.ts): Chromium never fires e.request.signal here. */
+const SPEECH = '/api/tts/stream';
+const CARRIER_MS = 4_000;
+/* speech id → { page, ac }, the last few; and the ids given up before their request got here */
+const speeches = new Map();
+const givenUp = new Set();
+const few = (m) => {
+  if (m.size > 32) m.delete(m.keys().next().value);
+};
+function dropSpeech(id) {
+  givenUp.add(id);
+  few(givenUp);
+  speeches.get(id)?.ac.abort();
+}
+
+function speak(e) {
+  const id = e.request.headers.get('x-bifrost-idem') || newIdem();
+  const ac = new AbortController();
+  speeches.set(id, { page: e.clientId, ac });
+  few(speeches);
+  if (givenUp.has(id)) ac.abort();
+  return speechAnswer(e, id, ac.signal).catch((err) => {
+    if (ac.signal.aborted) return Response.error(); // nobody waits for it
+    throw err;
+  });
+}
+
+/* the page's word to the box that a speech is given up: a random id, nothing else. Never over the
+ * pinned channel: it is said when that one may just have died, and a word that waits there and gets
+ * a 503 leaves the box making a reply nobody waits for */
+async function giveUp(e) {
+  if ([...pinStates.values()].includes('refused'))
+    return refused('the box key did not match the pairing QR');
+  return fetch(e.request);
+}
+
+async function speechAnswer(e, id, gone) {
+  const t0 = Date.now();
+  const page = e.clientId;
+  const network = (headers = {}) => {
+    const h = new Headers(e.request.headers);
+    for (const [k, v] of Object.entries({ 'x-bifrost-idem': id, ...headers })) h.set(k, v);
+    return fetch(new Request(e.request, { headers: h, signal: gone }));
+  };
+  /* the second copy, and the one that counts: x-bifrost-try — the route ends the first and gives it
+   * its place. One line in the phone's diag. */
+  const byEdge = async (why) => {
+    const line = `${new Date().toISOString()} speech ${id.slice(0, 8)} goes over the edge after ${Date.now() - t0} ms: ${why}`;
+    const w = await self.clients.get(page).catch(() => null);
+    if (w) w.postMessage({ bifrostSwNotes: [line] });
+    else await note(line);
+    return network({ 'x-bifrost-try': '2' });
+  };
+  if (!(await loadMode())) return network();
+  // a page still opening its first channel waits for it, as every request does (viaPinned)
+  if (!(await isChannelless(e)))
+    for (let i = 0; i < 2; i++) {
+      const s = pinStates.get(page);
+      if (s === 'connecting' || (s === undefined && page && i === 0)) await waitState(page, 10000);
+      else break;
+    }
+  if (pinStates.get(page) === 'refused') return refused('the box key did not match the pairing QR');
+  const c = await pinnedClient(page);
+  if (!c) {
+    if ([...pinStates.values()].includes('refused'))
+      return refused('the box key did not match the pairing QR');
+    return pinStates.get(page) === 'reconnecting' ? byEdge('the pinned channel is lost') : network();
+  }
+
+  const headers = [['x-bifrost-idem', id]];
+  e.request.headers.forEach((v, k) => k !== 'x-bifrost-idem' && headers.push([k, v]));
+  const body = await e.request.clone().arrayBuffer(); // a clone: the edge may need the original
+  const ch = new MessageChannel();
+  const drop = () => ch.port1.postMessage({ bifrostTunnelDrop: true });
+  const stopped = new Promise((_, fail) => {
+    const stop = () => {
+      drop();
+      fail(new DOMException('given up', 'AbortError'));
+    };
+    if (gone.aborted) stop();
+    else gone.addEventListener('abort', stop, { once: true });
+  });
+  stopped.catch(() => {});
+  // the wait is for the first SOUND, not the head: some doors send the head seconds before it
+  let answered;
+  const answer = new Promise((done) => (answered = done));
+  let hush;
+  let silent;
+  const silence = new Promise((done) => (silent = done));
+  const listen = () => {
+    clearTimeout(hush);
+    hush = setTimeout(() => silent({ state: 'silent' }), CARRIER_MS);
+  };
+  ch.port1.onmessage = (m) => (m.data && m.data.beat ? listen() : answered(m.data || {}));
+  listen();
+  const heard = () => {
+    clearTimeout(hush);
+    ch.port1.postMessage({ bifrostTunnelHeard: true });
+  };
+  c.postMessage(
+    { bifrostTunnel: { method: 'POST', url: SPEECH + new URL(e.request.url).search, headers, body, beats: true } },
+    [ch.port2]
+  );
+  const a = await Promise.race([answer, silence, stopped]);
+  if (a.state === 'refused') return refused('the box key did not match the pairing QR');
+  let why = 'the pinned channel was lost';
+  if (a.state === 'silent') why = `nothing came over the pinned channel for ${CARRIER_MS / 1000} s`;
+  else if (a.state === 'pinned') why = 'the box ended the pinned copy without an answer';
+  if (typeof a.status === 'number') {
+    const init = { status: a.status, statusText: a.statusText || '', headers: a.headers };
+    if (a.status !== 200 || !a.body) {
+      heard();
+      return new Response(a.body || null, init);
+    }
+    // a head is not a sound: an answer that ends before its first byte is a lost one
+    const reader = a.body.getReader();
+    const first = await Promise.race([
+      reader.read().catch(() => ({ done: true })),
+      silence.then(() => ({ done: true })),
+      stopped,
+    ]);
+    if (!first.done) {
+      heard();
+      let over;
+      e.waitUntil(new Promise((done) => (over = done))); // this worker lives until the last byte
+      const stream = new ReadableStream({
+        start: (ctl) => ctl.enqueue(first.value),
+        async pull(ctl) {
+          try {
+            const r = await reader.read();
+            if (!r.done) return ctl.enqueue(r.value);
+            ctl.close();
+          } catch (err) {
+            ctl.error(err);
+          }
+          over();
+        },
+        cancel(reason) {
+          drop();
+          over();
+          return reader.cancel(reason).catch(() => {});
+        },
+      });
+      return new Response(stream, init);
+    }
+    why = 'the pinned channel was lost before the first sound';
+  }
+  clearTimeout(hush);
+  drop();
+  return byEdge(why);
+}
+
 /* A TOP-LEVEL DOCUMENT is answered only once its body is here WHOLE (owner 12-04 08:09:13: the
  * gallery's "open skins-pitch.html", 53 KB, never came up; the bridge meter: the page streamed in
  * 456 ms `via tunnel`, and in the same millisecond the phone's pinned channel ended). The carrier
@@ -374,6 +539,8 @@ self.addEventListener('fetch', (e) => {
       return e.respondWith(refused('the box key did not match the pairing QR'));
     if (!pinnedIds.size) return;
   }
+  if (u.pathname === SPEECH && e.request.method === 'POST') return e.respondWith(speak(e));
+  if (u.pathname === SPEECH && e.request.method === 'DELETE') return e.respondWith(giveUp(e));
   e.respondWith(viaPinned(e));
 });
 

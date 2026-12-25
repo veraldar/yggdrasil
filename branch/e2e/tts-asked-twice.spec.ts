@@ -1,0 +1,240 @@
+import { type Page, expect, test } from '@playwright/test';
+import { type Ask, pairedPhone, pinnedBox, speechDoor } from './fixtures/pinned-box';
+import { type Brain, serveApp, standInBrain } from './fixtures/visibility-rig';
+
+/** ONE SPEECH, ASKED ONCE (owner, 12-25 16:36: "synthesizing…" and never a sound). The reply's first
+ *  audio took 3.9 s; the service worker gave the pinned channel 4 s, dropped the answer that was
+ *  arriving and asked again over the trunk's TLS; the route made the speech a second time, after the
+ *  first. A first byte near 4 s is normal (p50 4.3 s that week).
+ *
+ *  A real browser, the app's real worker (public/sw.js), carrier (lib/pinned.ts), deck and route; the
+ *  wire and the speech server are stand-ins on loopback (e2e/fixtures/pinned-box.ts).
+ *  A/B: SV_APP=<a built app dir of another commit> npx playwright test --config=playwright.tts-twice.config.ts */
+
+const TTS = '/api/tts/stream';
+let brain: Brain;
+let app: Awaited<ReturnType<typeof serveApp>>;
+let door: Awaited<ReturnType<typeof speechDoor>>;
+let box: Awaited<ReturnType<typeof pinnedBox>>;
+
+test.beforeEach(async () => {
+  brain = await standInBrain(6);
+  door = await speechDoor();
+  app = await serveApp(brain.url, { SPEACHES_URL: door.url, BIFROST_OBS: 'off' });
+  box = await pinnedBox(app.base);
+});
+test.afterEach(async ({ page }, info) => {
+  if (info.status !== info.expectedStatus) {
+    // what happened, in order: the asks on both roads, the generations, the phone's own lines
+    const t = (n: number) => (n ? new Date(n).toISOString().slice(14, 23) : '-');
+    for (const a of box.asks.filter((x) => x.path.startsWith(TTS))) console.log(`ask ${t(a.at)} ${a.via} ${a.method}`);
+    for (const g of door.gens) console.log(`gen ${t(g.at)} first ${t(g.firstAt)} end ${t(g.endedAt)} ${g.end || 'running'} "${g.text.slice(0, 30)}"`);
+    const dump = await page.evaluate(() => (window as unknown as { ozDiagDump: () => string }).ozDiagDump()).catch(() => '');
+    console.log(dump.split('\n').filter((l) => /tts|speech|pin|sw\]|play/i.test(l)).slice(-25).join('\n'));
+  }
+  box?.close();
+  app?.close();
+  door?.close();
+  brain?.close();
+});
+
+type W = { __heard: number[]; __ozSpeak?: (t: string) => void; __ozVoiceCommand?: (c: string) => boolean };
+/** the times the speech itself was asked for (a give-up is a DELETE on the same path) */
+const asks = () => box.of(TTS).filter((a) => a.method === 'POST');
+const heard = (page: Page) => page.evaluate(() => (window as unknown as W).__heard.length);
+const via = (asks: Ask[]) => asks.map((a) => a.via);
+const ends = () => door.gens.map((g) => g.end || 'running');
+
+/** the page, its worker in charge and its channel pinned */
+async function phone(page: Page): Promise<string[]> {
+  const lines: string[] = [];
+  page.on('console', (m) => lines.push(m.text()));
+  await pairedPhone(page);
+  await page.goto(`${box.origin}/session/main`);
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async () => {
+          if (!navigator.serviceWorker?.controller) return 'no worker';
+          if (!(window as unknown as W).__ozSpeak) return 'no deck';
+          return (await fetch('/api/build')).headers.get('x-bifrost-via');
+        }),
+      { timeout: 30_000 }
+    )
+    .toBe('pinned');
+  // the page stops the deck once while its (voice-test) room loads: speak after that
+  await expect.poll(() => box.asks.some((x) => /voice-test\/messages/.test(x.path)), { timeout: 20_000 }).toBe(true);
+  await page.waitForTimeout(1_500);
+  return lines;
+}
+/** say it; returns when it was asked */
+async function speak(page: Page, text: string): Promise<number> {
+  const t0 = Date.now();
+  await page.evaluate((t) => (window as unknown as W).__ozSpeak!(t), text);
+  await expect.poll(() => door.gens.length + asks().length, { timeout: 25_000 }).toBeGreaterThan(0);
+  return t0;
+}
+const swLines = (page: Page) =>
+  page.evaluate(() => (window as unknown as { ozDiagDump: () => string }).ozDiagDump().split('\n').filter((l) => /\[sw\].*speech/.test(l)));
+
+test('(a) the first sound takes 5 s on a living channel: asked once, made once, heard', async ({ page }) => {
+  await phone(page);
+  door.firstByteMs = 5_000;
+  await speak(page, 'The first sound of this reply takes five seconds to make.');
+  await expect.poll(() => heard(page), { timeout: 18_000 }).toBeGreaterThan(0);
+  expect(via(asks())).toEqual(['pinned']);
+  expect(ends()).toEqual(['done']);
+  expect(await swLines(page)).toEqual([]);
+});
+
+test('(b1) the channel goes silent during the wait: the speech takes the edge, one generation wins', async ({ page }) => {
+  await phone(page);
+  door.firstByteMs = 8_000; // still being made when the loss is found
+  const t0 = await speak(page, 'The channel dies while this reply is being made.');
+  await page.waitForTimeout(1_000);
+  box.stall();
+  await expect.poll(() => heard(page), { timeout: 19_000 }).toBeGreaterThan(0);
+  const sent = asks();
+  expect(via(sent)).toEqual(['pinned', 'edge']);
+  expect(sent[1].at - t0, 'the edge is asked quickly').toBeLessThan(7_500);
+  await expect.poll(ends).toEqual(['aborted', 'done']);
+  expect(door.gens[1].at - sent[1].at, 'the second copy does not wait for the first').toBeLessThan(700);
+  const l = await swLines(page);
+  expect(l).toHaveLength(1);
+  expect(l[0]).toMatch(/speech .*edge.* \d+ ms/);
+});
+
+test('(b2) the channel closes during the wait: the edge at once, never a 503 and silence', async ({ page }) => {
+  const lines = await phone(page);
+  door.firstByteMs = 3_000;
+  await speak(page, 'The channel closes while this reply is being made.');
+  await page.waitForTimeout(1_000);
+  box.box.offers = false; // and it does not come back
+  const cutAt = Date.now();
+  box.cut();
+  await expect.poll(() => heard(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  const sent = asks();
+  expect(via(sent)).toEqual(['pinned', 'edge']);
+  expect(sent[1].at - cutAt).toBeLessThan(1_000);
+  await expect.poll(ends).toEqual(['aborted', 'done']);
+  expect(lines.filter((l) => /tts stream failed/.test(l))).toEqual([]);
+});
+
+test('(b3) the channel is already lost when the speech is asked: the edge, at once', async ({ page }) => {
+  await phone(page);
+  box.box.offers = false;
+  box.cut();
+  await page.waitForTimeout(1_000);
+  const t0 = await speak(page, 'The channel was lost before this reply was asked for.');
+  await expect.poll(() => heard(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  const sent = asks();
+  expect(via(sent)).toEqual(['edge']);
+  expect(sent[0].at - t0).toBeLessThan(1_500);
+  expect(ends()).toEqual(['done']);
+});
+
+test('(b4) an answer whose head came and whose sound never did (the channel closed between): the edge', async ({ page }) => {
+  await phone(page);
+  door.headFirst = true;
+  door.firstByteMs = 3_000;
+  await speak(page, 'The head of this answer came and then the channel closed.');
+  await page.waitForTimeout(1_500);
+  box.cut();
+  await expect.poll(() => heard(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  expect(via(asks())).toEqual(['pinned', 'edge']);
+  await expect.poll(ends).toEqual(['aborted', 'done']);
+});
+
+test('(b6) the head came, then the channel went silent before the first sound: the edge', async ({ page }) => {
+  await phone(page);
+  door.headFirst = true;
+  door.firstByteMs = 7_000;
+  const t0 = await speak(page, 'The head of this answer came and then the radio died.');
+  await page.waitForTimeout(1_000);
+  box.stall();
+  await expect.poll(() => via(asks()), { timeout: 10_000 }).toEqual(['pinned', 'edge']);
+  expect(asks()[1].at - t0).toBeLessThan(7_500);
+  await expect.poll(() => heard(page), { timeout: 14_000 }).toBeGreaterThan(0);
+  await expect.poll(ends).toEqual(['aborted', 'done']);
+});
+
+test('(b5) a carrier page that says nothing (frozen, or an older build): the 4 s rule, one generation wins', async ({ page }) => {
+  // registered before the app's own listener: the ask reaches the page and dies there
+  await page.addInitScript(() => {
+    navigator.serviceWorker?.addEventListener('message', (e) => {
+      if (e.data?.bifrostTunnel?.url === '/api/tts/stream') e.stopImmediatePropagation();
+    });
+  });
+  await phone(page);
+  const t0 = await speak(page, 'The page that should carry this one is frozen.');
+  await expect.poll(() => heard(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  const sent = asks();
+  expect(via(sent)).toEqual(['edge']);
+  expect(sent[0].at - t0).toBeGreaterThan(3_500);
+  expect(sent[0].at - t0).toBeLessThan(5_500);
+});
+
+test('(d1) stop during the wait: the pinned copy is cancelled to the end, the next reply starts normally', async ({ page }) => {
+  await phone(page);
+  door.firstByteMs = 8_000;
+  await speak(page, 'This reply is stopped before it makes a sound.');
+  await expect.poll(() => door.gens.length).toBe(1);
+  await page.waitForTimeout(1_500);
+  const stopAt = Date.now();
+  await page.evaluate(() => (window as unknown as W).__ozVoiceCommand!('stop'));
+  await expect.poll(ends, { timeout: 2_000 }).toEqual(['aborted']);
+  expect(door.gens[0].endedAt - stopAt).toBeLessThan(1_000);
+  door.firstByteMs = 300;
+  const t1 = Date.now();
+  await speak(page, 'The next reply starts as usual.');
+  await expect.poll(() => heard(page), { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(door.gens[1].at - t1).toBeLessThan(1_000);
+  await expect.poll(ends).toEqual(['aborted', 'done']);
+  await page.waitForTimeout(3_000); // past the old 4 s: nobody asks for the stopped one again
+  expect(via(asks())).toEqual(['pinned', 'pinned']);
+});
+
+test('(d2) stop after the switch: both copies are cancelled, the slot is free', async ({ page }) => {
+  await phone(page);
+  door.firstByteMs = 9_000;
+  await speak(page, 'This reply is stopped after it changed its road.');
+  await page.waitForTimeout(500);
+  box.stall();
+  await expect.poll(() => via(asks()), { timeout: 12_000 }).toEqual(['pinned', 'edge']);
+  await expect.poll(() => door.gens.length, { timeout: 3_000 }).toBe(2);
+  await page.evaluate(() => (window as unknown as W).__ozVoiceCommand!('stop'));
+  await expect.poll(ends, { timeout: 2_000 }).toEqual(['aborted', 'aborted']);
+  door.firstByteMs = 300;
+  const t1 = Date.now();
+  await speak(page, 'The next reply starts as usual.');
+  await expect.poll(() => heard(page), { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(door.gens[2].at - t1).toBeLessThan(1_500);
+  expect(door.gens[2].end).not.toBe('reset');
+});
+
+test('(e) every other route keeps the 4 s rule, reads and writes', async ({ page }) => {
+  await phone(page);
+  box.box.hold = (p) => (/slow=1/.test(p) ? 6_000 : 0);
+  const r = await page.evaluate(async () => {
+    const one = async (url: string, init?: RequestInit) => {
+      const t0 = performance.now();
+      const a = await fetch(url, init);
+      return { via: a.headers.get('x-bifrost-via') || 'edge', status: a.status, ms: Math.round(performance.now() - t0) };
+    };
+    return Promise.all([
+      one('/api/build?slow=1'),
+      one('/api/diag?slow=1', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{"client":"t","events":[]}' }),
+    ]);
+  });
+  for (const x of r) {
+    expect(x.via).toBe('edge');
+    expect(x.status).toBe(200);
+    expect(x.ms).toBeGreaterThan(3_800);
+    expect(x.ms).toBeLessThan(5_500);
+  }
+  const post = box.asks.filter((a) => a.path === '/api/diag?slow=1');
+  expect(post.map((a) => a.via)).toEqual(['pinned', 'edge']);
+  const id = (h: string) => /x-bifrost-idem"?: ?"?([a-z0-9]+)/i.exec(h)?.[1];
+  expect(id(post[0].head)).toBeTruthy();
+  expect(id(post[0].head)).toBe(id(post[1].head));
+});

@@ -318,6 +318,32 @@ test(
 );
 
 test(
+  'a carried request that is cancelled before its answer ends: the box is told, the caller is not left waiting',
+  timed(async () => {
+    const { P } = await page();
+    box.delay = (path) => (path.startsWith('/api/tts') ? null : 0);
+    const closed = [];
+    const onFrame = box.onFrame;
+    box.onFrame = (dc, f) => {
+      if (f[0] === CLOSE) closed.push(new DataView(f.buffer, f.byteOffset).getUint32(1));
+      onFrame(dc, f);
+    };
+    const ac = new AbortController();
+    let err = null;
+    P.tunnelFetch({ method: 'POST', url: '/api/tts/stream', headers: [], body: new ArrayBuffer(8) }, ac.signal).catch(
+      (e) => (err = e)
+    );
+    await run(1_000);
+    assert.equal(closed.length, 0);
+    ac.abort();
+    await run(200);
+    assert.equal(err?.name, 'AbortError');
+    assert.equal(closed.length, 1, 'CLOSE went to the box: it drops its side');
+    assert.equal(P.pinState().state, 'pinned');
+  })
+);
+
+test(
   'an idle channel is never probed and never ended',
   timed(async () => {
     const { P } = await page();
