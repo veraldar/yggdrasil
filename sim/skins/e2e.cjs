@@ -5166,7 +5166,7 @@ async function groupZ(b) {
       await pw.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
       await pw.getByTestId('list-band').waitFor({ timeout: 60000 });
       await pw.waitForTimeout(2500);
-      if (RED === 'bandtall') await pw.evaluate(() => { document.querySelector('[data-testid="list-band"]').style.paddingBottom = '40px'; });
+      if (RED === 'bandtall') await pw.evaluate(() => { const l = document.querySelector('[data-testid="list-band"]').style; l.paddingBottom = '40px'; l.maxHeight = 'none'; });
       if (RED === 'bandwide') await pw.evaluate(() => { document.querySelector('[data-testid="list-sub"]').style.whiteSpace = 'nowrap'; document.querySelector('[data-testid="list-sub"]').textContent = '123 sessions · 45 asks you · and some more words'; });
       const ow = await bandOf(pw);
       const hv = await pw.evaluate(() => ({ docW: document.documentElement.scrollWidth, vw: innerWidth }));
