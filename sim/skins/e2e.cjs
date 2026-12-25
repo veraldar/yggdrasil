@@ -7,6 +7,7 @@
 //   e  the look page: install, looks + themes as chips, a pasted line, "none"
 //   f  the main slot: a full-page live stage under the UI, scrim, bottom-anchored chat, recede (and the tap that brings the UI back), drops
 //   g  the home slot: MAIN's figure in the roots bar, the header figure when the keyboard is open
+//   z  slice H: the header is editable (long press · × · + tray · drag · limits · reset · back · store, per set) and soft / edge lists carry the counts band; identity with the skins head (REF) before any long press; E2E_Z_RED=<mode> (see the group)
 //   y  H7: the header app-wide, flag off (no skin chosen · ?skin=off · key oz-skin=off): per page pixels equal the branch point outside the header's own box; its keys; ⋮; reach of every old key
 //   x  the rev 2.8 header (addendum 15/16), per set: roots · title … artifacts · sessions icon + badge · ⋮ (no back key anywhere); the phone's back walks session → list → MAIN → roots; E2E_HEADER_RED=outside|badge|back|roots, E2E_NAV_RED=replace make one arm go red
 const { chromium, devices } = require(process.env.PW || 'playwright');
@@ -3800,10 +3801,590 @@ async function groupT(b) {
   await refusalArm(b);
 }
 
+// ───────────────────────── z · slice H: edit the header (H1–H4) and the counts band (B1–B4) ─────────────────────────
+//   Written against the header's own test ids and roles. Test-side red flags (E2E_Z_RED=<mode>) change the stimulus so the arm it belongs to must go red:
+//   wrapkeys | shiftkey (identity) · shorthold · nodrag · limit · notray · noreset · outsidetap · noback · off · mod · corrupt · band · motion · bandtall · bandwide
+async function groupZ(b) {
+  const REF = process.env.REF || `http://127.0.0.1:${PORT(8390)}`;
+  const RED = process.env.E2E_Z_RED || '';
+  const chk = (n, ok, d = '') => check('z', n, ok, d);
+  const zphone = async (bb, extra = {}) => { const cx = await phone(bb, extra); await cx.addInitScript(() => localStorage.setItem('bifrost-door', 'v2')); return cx; };
+  const HOLD = RED === 'shorthold' ? 150 : 750;
+  for (const n of ['softface', 'edgebar']) await ensureInstalled(n);
+  const sid = (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: 'hdr edit', agent: 'build' }) })).id;
+  // E2E_Z_ONLY=plain|soft|edge narrows the sets, E2E_Z_PART=id|edit|off|band the parts (a red proof does not need the whole group)
+  const ONLY = process.env.E2E_Z_ONLY || '';
+  const PART = process.env.E2E_Z_PART || '';
+  const part = (n) => !PART || PART === n;
+  const SETS = [
+    { set: 'plain', pack: null, look: null },
+    { set: 'soft', pack: 'softface', look: 'plain' },
+    { set: 'edge', pack: 'edgebar', look: 'one' },
+  ].filter((x) => !ONLY || x.set === ONLY);
+  /** wear a set on the home root and wait until a fresh page of the app sees it (the app's skin cache can be a minute behind) */
+  const wear = async (S) => {
+    await setSkin(S.pack, S.look);
+    for (let i = 0; i < 90; i++) {
+      const w = await worn();
+      if (S.pack ? w?.id === packs[S.pack].id : !w) break;
+      await sleep(1000);
+    }
+    for (let i = 0; i < 20; i++) {
+      const c = await zphone(b);
+      const p = await c.newPage();
+      await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('[data-testid="home-title"]', { timeout: 90000 }).catch(() => {});
+      await p.waitForTimeout(S.pack ? 2500 : 6000);
+      const ui = await p.evaluate(() => document.documentElement.getAttribute('data-ui'));
+      await c.close();
+      if ((S.set === 'plain' && !ui) || ui === S.set) return true;
+      await sleep(3000);
+    }
+    return false;
+  };
+  const skinIdOf = (S) => (S.pack ? packs[S.pack].id : null);
+  const hold = async (p, loc, ms = HOLD, wobble = 0) => {
+    const bb = await loc.boundingBox();
+    const x = bb.x + bb.width / 2;
+    const y = bb.y + bb.height / 2;
+    await p.mouse.move(x, y);
+    await p.mouse.down();
+    if (wobble) await p.mouse.move(x + wobble, y, { steps: 3 });
+    await p.waitForTimeout(ms);
+    await p.mouse.up();
+    await p.waitForTimeout(250);
+  };
+  const editing = (p) => p.locator('header[data-hedit]').count();
+  const store = (p) => p.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('ygg.hdr.')).map((k) => [k, localStorage.getItem(k)])));
+  const KEYIDS = ['roots-key', 'artifacts-key', 'sessions-key-header', 'requests-key', 'refresh-key', 'search-key', 'head-toggle', 'ctx-key'];
+  const rowIds = (p) =>
+    p.evaluate((known) => {
+      const ids = (root) => [...root.querySelectorAll('a[data-testid], button[data-testid]')].map((e) => e.getAttribute('data-testid')).filter((t) => known.includes(t));
+      const h = document.querySelector('header.oz-head2');
+      const bar = document.querySelector('nav[aria-label="session keys"], nav[aria-label="list keys"]');
+      return { head: h ? ids(h) : [], bar: bar ? ids(bar) : null };
+    }, KEYIDS);
+  const until = async (fn, ms = 25000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      if (await fn().catch(() => false)) return true;
+      await sleep(400);
+    }
+    return false;
+  };
+  const SESSION_ID = { roots: 'roots-key', artifacts: 'artifacts-key', sessions: 'sessions-key-header', requests: 'requests-key', refresh: 'refresh-key', search: 'search-key', log: 'head-toggle', context: 'ctx-key' };
+  const wrapOf = (p, key) => p.locator(`.oz-hkw[data-hkey="${key}"]`);
+  /** a drag with pointer events: down on the key, a few moves, (the slot is read mid-way), up at the target */
+  const dragTo = async (p, from, to, { slot = false, release = true } = {}) => {
+    const a = await from.boundingBox();
+    const t = typeof to.boundingBox === 'function' ? await to.boundingBox() : to;
+    const x0 = a.x + a.width / 2;
+    const y0 = a.y + a.height / 2;
+    const x1 = t.x + t.width / 2;
+    const y1 = t.y + t.height / 2;
+    await p.mouse.move(x0, y0);
+    await p.mouse.down();
+    await p.mouse.move(x0 + 8, y0 + 2, { steps: 3 });
+    await p.mouse.move(x1, y1, { steps: 8 });
+    await p.waitForTimeout(150);
+    const mid = slot ? await p.locator('[data-testid="hslot"]').count() : null;
+    if (release) await p.mouse.up();
+    await p.waitForTimeout(250);
+    return mid;
+  };
+  const gotoMain = async (p, q = '') => {
+    await p.goto(`${APP}/session/main${q}`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('textarea', { timeout: 90000 });
+    const banner = p.locator('button', { hasText: /^dismiss$/ }).first();
+    await banner.waitFor({ timeout: 4000 }).catch(() => {});
+    await banner.click({ timeout: 1500 }).catch(() => {});
+    await p.getByTestId('roots-key').waitFor({ timeout: 15000 });
+    await p.waitForTimeout(1200);
+  };
+  const reload = async (p) => {
+    await p.reload({ waitUntil: 'domcontentloaded' });
+    await p.getByTestId('roots-key').waitFor({ timeout: 60000 });
+    await p.waitForTimeout(1200);
+  };
+
+  // ─────────── identity: before a long press nothing differs from the skins head (HTML and boxes) ───────────
+  const snapOf = (p, openBar) =>
+    p.evaluate(async (open) => {
+      const strip = (s) => s.replace(/<span class="sub"[^>]*>[\s\S]*?<\/span>/, '');
+      const h = document.querySelector('header.oz-head2');
+      const box = (e) => {
+        const r = e.getBoundingClientRect();
+        return [Math.round(r.x * 100) / 100, Math.round(r.y * 100) / 100, Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100];
+      };
+      const boxes = {};
+      for (const e of h.querySelectorAll('.oz-k, [data-testid="home-title"], .oz-slug')) boxes[e.getAttribute('data-testid') || e.getAttribute('aria-label') || e.className] = e.classList.contains('oz-k') ? box(e) : [box(e)[0], box(e)[2]];
+      boxes.__header = box(h);
+      let barHtml = null;
+      let barBoxes = null;
+      const more = document.querySelector('[data-testid="more-key"]');
+      if (open && more) {
+        more.click();
+        await new Promise((r) => setTimeout(r, 400));
+        const bar = document.querySelector('nav[aria-label="session keys"]');
+        barHtml = bar ? bar.outerHTML : null;
+        barBoxes = bar ? [...bar.children].map(box).concat([box(bar)]) : null;
+        more.click();
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return { html: strip(h.outerHTML), boxes, barHtml, barBoxes };
+    }, openBar);
+  const identity = async (S, ctxA, ctxB) => {
+    const pages = [
+      { name: 'MAIN', url: '/session/main', bar: true },
+      { name: 'a session', url: `/session/${sid}`, bar: true },
+      { name: 'home list', url: `/${ROOT}`, bar: false },
+      { name: "a root's list", url: `/roots/${ROOT}`, bar: false },
+    ];
+    for (const pg of pages) {
+      const pa = await ctxA.newPage();
+      const pb = await ctxB.newPage();
+      await Promise.all([pa.goto(`${APP}${pg.url}`, { waitUntil: 'domcontentloaded' }), pb.goto(`${REF}${pg.url}`, { waitUntil: 'domcontentloaded' })]);
+      for (const [pp, nm] of [[pa, 'new'], [pb, 'ref']]) {
+        const ok = await pp.waitForSelector('header.oz-head2 [data-testid="roots-key"]', { timeout: 90000 }).then(() => true, () => false);
+        if (!ok) { await pp.screenshot({ path: path.join(OUT, `z-id-fail-${nm}.png`) }).catch(() => {}); chk(`${S.set} · ${pg.name}: ${nm} page shows its header`, false, `${pp.url()} ${(await pp.evaluate(() => document.body.innerText.slice(0, 200)).catch(() => ''))}`); }
+      }
+      // both pages have been dressed by their provider (the UI set on <html>) before they are read
+      const uiWant = S.set === 'plain' ? null : S.set;
+      await Promise.all([pa, pb].map((pp) => pp.waitForFunction((w) => (document.documentElement.getAttribute('data-ui') || null) === w, uiWant, { timeout: 60000 }).catch(() => {})));
+      await Promise.all([pa.waitForTimeout(3500), pb.waitForTimeout(3500)]);
+      if (RED === 'wrapkeys') await pa.evaluate(() => document.querySelector('header.oz-head2 .oz-k')?.setAttribute('data-x', '1'));
+      if (RED === 'shiftkey') await pa.evaluate(() => { const k = document.querySelector('header.oz-head2 .oz-k'); if (k) k.style.marginLeft = '3px'; });
+      const [sa, sb] = [await snapOf(pa, pg.bar), await snapOf(pb, pg.bar)];
+      chk(`${S.set} · ${pg.name}: the header's HTML is the skins head's, before any long press`, sa.html === sb.html, sa.html === sb.html ? `${sa.html.length} chars` : `new ${sa.html.slice(0, 400)} ≠ ref ${sb.html.slice(0, 400)}`);
+      const same = JSON.stringify(sa.boxes) === JSON.stringify(sb.boxes);
+      chk(`${S.set} · ${pg.name}: every key's box (and the title's x / width, the header's box) is the skins head's`, same, same ? `${Object.keys(sa.boxes).length} boxes` : `new ${JSON.stringify(sa.boxes)} ≠ ref ${JSON.stringify(sb.boxes)}`);
+      if (pg.bar) {
+        chk(`${S.set} · ${pg.name}: the ⋮ bar's HTML and boxes are the skins head's`, !!sa.barHtml && sa.barHtml === sb.barHtml && JSON.stringify(sa.barBoxes) === JSON.stringify(sb.barBoxes), `new ${(sa.barHtml || '').slice(0, 300)} | ref ${(sb.barHtml || '').slice(0, 300)}`);
+      }
+      await pa.close();
+      await pb.close();
+    }
+  };
+
+  for (const S of SETS) {
+    if (!part('id') && !part('edit')) continue;
+    const worn_ = await wear(S);
+    chk(`${S.set}: setup — the home root wears ${S.pack || 'no skin'}`, worn_);
+    const own = skinIdOf(S);
+
+    // ── identity vs the skins head ──
+    if (part('id')) {
+      const cA = await zphone(b);
+      const cB = await zphone(b);
+      await identity(S, cA, cB);
+      await cA.close();
+      await cB.close();
+    }
+
+    // ── H1 enter / leave · H2 arrange · H3 limits · H4 store, on MAIN ──
+    if (!part('edit')) continue;
+    const c = await zphone(b);
+    const p = await c.newPage();
+    await gotoMain(p);
+    let ids = await rowIds(p);
+    chk(`${S.set}: today's layout is the default — row 1 roots · artifacts · sessions, ⋮, bar log · context · search`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
+    // a short tap on ⋮ opens its bar and is no long press
+    await p.getByTestId('more-key').click();
+    await p.waitForTimeout(300);
+    chk(`${S.set}: a short tap on a key does not enter edit mode (⋮ opens its bar)`, (await editing(p)) === 0 && (await p.locator('nav[aria-label="session keys"]').count()) === 1);
+    await p.getByTestId('more-key').click();
+    await p.waitForTimeout(200);
+    // a hold that wanders past 8 px is a drag of the finger, not a long press
+    await hold(p, p.getByTestId('artifacts-key'), 750, 22);
+    chk(`${S.set}: a press that moves more than 8 px is not a long press`, (await editing(p)) === 0 && /\/session\/main/.test(p.url()) === true);
+    // the long press
+    await hold(p, p.getByTestId('artifacts-key'));
+    chk(`${S.set}: a long press on a key enters edit mode (header and bar marked, ✓ shown, ⋮ gone)`, (await editing(p)) === 1 && (await p.getByTestId('hedit-done').count()) === 1 && (await p.getByTestId('more-key').count()) === 0 && (await p.locator('nav[aria-label="session keys"][data-hedit]').count()) === 1, `editing ${await editing(p)}`);
+    if (!(await editing(p))) { await c.close(); continue; }
+    const hx = await p.locator('.oz-hx').count();
+    chk(`${S.set}: an × badge on each of the 6 keys, a "+" slot at the end of each row (row 1 has room: 3 of 4)`, hx === 6 && (await p.getByTestId('hplus-1').count()) === 1 && (await p.getByTestId('hplus-2').count()) === 1, `× ${hx}`);
+    chk(`${S.set}: keys do not navigate in edit mode, and the long press itself did not follow the key's link`, await (async () => { await p.getByTestId('artifacts-key').click({ force: true }).catch(() => {}); await p.getByTestId('roots-key').click({ force: true }).catch(() => {}); await p.waitForTimeout(500); return /\/session\/main$/.test(new URL(p.url()).pathname) && (await editing(p)) === 1; })(), new URL(p.url()).pathname);
+    const geo = await p.evaluate(() => {
+      const r = (e) => { const b = e.getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; };
+      const h = document.querySelector('header.oz-head2');
+      const x = document.querySelector('.oz-hx');
+      const k = x.parentElement.querySelector('.oz-k');
+      const kb = k.getBoundingClientRect(); const xb = x.getBoundingClientRect();
+      return { header: r(h), x: [Math.round(xb.left - kb.left), Math.round(xb.top - kb.top), Math.round(xb.width), Math.round(xb.height)], bar: r(document.querySelector('nav[aria-label="session keys"]')) };
+    });
+    chk(`${S.set}: × badge is 15×15 at the key's top-left (−6, −6) (wireframe YE1–YE4)`, geo.x[2] === 15 && geo.x[3] === 15 && geo.x[0] === -6 && geo.x[1] === -6, JSON.stringify(geo));
+    const title = await p.evaluate(() => { const t = document.querySelector('[data-testid="session-name-link"]'); return { inWrap: !!t.closest('.oz-hkw'), hx: !!t.closest('h1')?.querySelector('.oz-hx'), href: t.getAttribute('href') }; });
+    chk(`${S.set}: the title is fixed — no ×, not a draggable key, its link kept`, !title.inWrap && !title.hx && /\/settings/.test(title.href), JSON.stringify(title));
+    // dragging the title does nothing
+    {
+      const tb = await p.getByTestId('session-name-link').boundingBox();
+      const bb = await p.locator('nav[aria-label="session keys"]').boundingBox();
+      await p.mouse.move(tb.x + 10, tb.y + tb.height / 2);
+      await p.mouse.down();
+      await p.mouse.move(bb.x + 40, bb.y + bb.height / 2, { steps: 6 });
+      await p.mouse.up();
+      await p.waitForTimeout(300);
+      const inHead = await p.locator('header.oz-head2 [data-testid="session-name-link"]').count();
+      chk(`${S.set}: dragging the title moves nothing (it stays in row 1, the layout is not stored)`, inHead === 1 && Object.keys(await store(p)).length === 0 && /\/session\/main$/.test(new URL(p.url()).pathname), JSON.stringify(await store(p)));
+    }
+    // arrange: search from row 2 to the end of row 1
+    const slotMid = await dragTo(p, wrapOf(p, 'search'), p.getByTestId('hplus-1'), { slot: true, release: RED !== 'nodrag' });
+    if (RED === 'nodrag') { await p.mouse.up(); await p.mouse.move(5, 5); }
+    chk(`${S.set}: while a key is dragged its drop slot shows live`, slotMid === 1, `slots ${slotMid}`);
+    ids = await rowIds(p);
+    chk(`${S.set}: dropped: search is the last key of row 1 and has left the bar`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']) && JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key']), JSON.stringify(ids));
+    chk(`${S.set}: row 1 is full (4 keys): its "+" is hidden`, (await p.getByTestId('hplus-1').count()) === 0);
+    // the limit: a 5th key in row 1
+    const before = JSON.stringify(await store(p));
+    const mid = await dragTo(p, wrapOf(p, 'context'), p.locator('header.oz-head2 .oz-hk, header.oz-head2 .oz-hkw[data-hkey="search"]').last(), { slot: true, release: false });
+    const badSlot = await p.locator('[data-testid="hslot"][data-bad]').count();
+    if (RED === 'limit') await p.mouse.move(5, 300, { steps: 3 }); // red: the drop lands nowhere near a full row
+    await p.mouse.up();
+    const shook = await p.waitForFunction(() => document.querySelector('header.oz-head2')?.classList.contains('oz-hshake'), null, { timeout: 1500 }).then(() => true, () => false);
+    ids = await rowIds(p);
+    chk(`${S.set}: a 5th key in row 1 is refused — the slot goes red, the row shakes, nothing changes`, badSlot === 1 && shook && ids.head.length === 4 && JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key']) && JSON.stringify(await store(p)) === before, JSON.stringify({ badSlot, shook, ids, mid }));
+    await p.waitForTimeout(600);
+    // × and the tray
+    await p.getByTestId('hx-context').click();
+    await p.waitForTimeout(200);
+    ids = await rowIds(p);
+    chk(`${S.set}: × takes the key out of the header`, JSON.stringify(ids.bar) === JSON.stringify(['head-toggle']), JSON.stringify(ids));
+    if (RED !== 'notray') await p.getByTestId('hplus-2').click();
+    await p.waitForTimeout(250);
+    const tray = await p.getByTestId('hedit-tray').count();
+    const trayKeys = await p.locator('[data-testid^="htray-"]').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')));
+    chk(`${S.set}: "+" opens the tray: the keys not shown (context, requests, refresh) and "back to the skin's layout"`, tray === 1 && ['htray-context', 'htray-requests', 'htray-refresh', 'htray-reset'].every((t) => trayKeys.includes(t)) && !trayKeys.includes('htray-log') && !trayKeys.includes('htray-search') && !trayKeys.includes('htray-sessions'), JSON.stringify(trayKeys));
+    await p.getByTestId('htray-context').click({ timeout: 4000 }).catch(() => {});
+    await p.waitForTimeout(250);
+    ids = await rowIds(p);
+    chk(`${S.set}: a tap on a tray key puts it at the end of that row (context is back)`, JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key']) && (await p.getByTestId('hedit-tray').count()) === 0, JSON.stringify(ids));
+    // ✓ saves, a reload keeps it
+    await p.getByTestId('hedit-done').click();
+    await p.waitForTimeout(300);
+    const st = await store(p);
+    const stKey = `ygg.hdr.${own || 'none'}.session`;
+    const stored = st[stKey] ? JSON.parse(st[stKey]) : null;
+    chk(`${S.set}: ✓ leaves edit mode and the layout is saved under ${stKey}`, (await editing(p)) === 0 && !!stored && stored.v === 1 && JSON.stringify(stored.row1) === JSON.stringify(['roots', 'artifacts', 'sessions', 'search']) && JSON.stringify(stored.row2) === JSON.stringify(['log', 'context']), JSON.stringify(st));
+    await reload(p);
+    await until(async () => JSON.stringify((await rowIds(p)).head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']), RED === 'persist' ? 1500 : 25000);
+    ids = await rowIds(p);
+    chk(`${S.set}: after a reload the layout persists (search in the header, the bar holds log · context)`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header', 'search-key']) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
+    await p.getByTestId('more-key').click();
+    await p.waitForTimeout(250);
+    ids = await rowIds(p);
+    chk(`${S.set}: …and ⋮ opens that bar: log · context`, JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key']), JSON.stringify(ids));
+    await p.getByTestId('more-key').click();
+    // another skin keeps its own layout (the plain run wears softface for a moment)
+    if (S.set === 'plain') {
+      await setSkin('softface', 'plain');
+      let seen = false;
+      for (let i = 0; i < 25 && !seen; i++) {
+        await sleep(2500);
+        await reload(p);
+        seen = (await p.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'soft';
+      }
+      ids = await rowIds(p);
+      chk(`${S.set}: another skin (softface) starts from its own layout — search is still in the bar`, seen && JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']), JSON.stringify({ seen, ids }));
+      await setSkin(null);
+      seen = false;
+      for (let i = 0; i < 40 && !seen; i++) {
+        await sleep(2500);
+        await reload(p);
+        seen = !(await p.evaluate(() => document.documentElement.getAttribute('data-ui')));
+      }
+      ids = await rowIds(p);
+      chk(`${S.set}: …and back on no skin the first layout is still there`, seen && ids.head.includes('search-key'), JSON.stringify({ seen, ids }));
+    }
+    // reset: "back to the skin's layout"
+    await hold(p, p.getByTestId('roots-key'));
+    if (RED !== 'noreset') {
+      await p.getByTestId('hplus-2').click();
+      await p.getByTestId('htray-reset').click();
+    }
+    await p.waitForTimeout(300);
+    ids = await rowIds(p);
+    chk(`${S.set}: "back to the skin's layout" returns the default and deletes the storage entry`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']) && JSON.stringify(ids.bar) === JSON.stringify(['head-toggle', 'ctx-key', 'search-key']) && !(stKey in (await store(p))), JSON.stringify({ ids, st: await store(p) }));
+    // phone back leaves edit mode and not the page
+    const pathBefore = new URL(p.url()).pathname;
+    if (RED !== 'noback') await p.goBack().catch(() => {});
+    await p.waitForTimeout(600);
+    chk(`${S.set}: the phone's back in edit mode leaves edit mode and stays on the page`, (await editing(p)) === 0 && new URL(p.url()).pathname === pathBefore, `${new URL(p.url()).pathname} editing ${await editing(p)}`);
+    // a tap outside both rows leaves
+    await hold(p, p.getByTestId('roots-key'));
+    const inEdit = await editing(p);
+    if (RED === 'outsidetap') await p.mouse.click(180, 20);
+    else await p.mouse.click(180, 340);
+    await p.waitForTimeout(500);
+    chk(`${S.set}: a tap outside both rows leaves edit mode (and the tap is not passed on)`, inEdit === 1 && (await editing(p)) === 0 && /\/session\/main$/.test(new URL(p.url()).pathname), `was ${inEdit}`);
+    await p.goBack().catch(() => {});
+    await p.waitForTimeout(300);
+    if (!/\/session\/main$/.test(new URL(p.url()).pathname)) await gotoMain(p);
+
+    // ── limits in row 2, ⋮ with an empty row 2 ──
+    await hold(p, p.getByTestId('roots-key'));
+    await dragTo(p, wrapOf(p, 'roots'), p.locator('nav[aria-label="session keys"] .oz-hkw').last());
+    await dragTo(p, wrapOf(p, 'artifacts'), p.locator('nav[aria-label="session keys"] .oz-hkw').last());
+    await p.getByTestId('hplus-2').click();
+    await p.getByTestId('htray-requests').click();
+    await p.waitForTimeout(250);
+    ids = await rowIds(p);
+    chk(`${S.set}: row 2 filled to 6 keys (two dragged down, one added from the tray): its "+" is hidden`, ids.bar.length === 6 && (await p.getByTestId('hplus-2').count()) === 0, JSON.stringify(ids));
+    const st6 = JSON.stringify(await store(p));
+    await dragTo(p, wrapOf(p, 'sessions'), p.locator('nav[aria-label="session keys"] .oz-hkw').last());
+    const shook2 = await p.waitForFunction(() => document.querySelector('nav[aria-label="session keys"]')?.classList.contains('oz-hshake'), null, { timeout: 1500 }).then(() => true, () => false);
+    ids = await rowIds(p);
+    chk(`${S.set}: a 7th key in row 2 is refused with a shake and no change`, shook2 && ids.bar.length === 6 && ids.head.length === 1 && JSON.stringify(await store(p)) === st6, JSON.stringify({ shook2, ids }));
+    await p.getByTestId('hplus-1').click();
+    await p.getByTestId('htray-reset').click();
+    await p.waitForTimeout(250);
+    for (const k of ['log', 'context', 'search']) await p.getByTestId(`hx-${k}`).click();
+    await p.waitForTimeout(250);
+    chk(`${S.set}: with row 2 emptied the bar still shows in edit mode (a "+" and no key)`, (await p.locator('nav[aria-label="session keys"] .oz-hkw').count()) === 0 && (await p.getByTestId('hplus-2').count()) === 1);
+    await p.getByTestId('hedit-done').click();
+    await p.waitForTimeout(300);
+    chk(`${S.set}: after ✓ with row 2 empty, ⋮ is gone and nothing is left behind it`, (await p.getByTestId('more-key').count()) === 0 && (await p.locator('nav[aria-label="session keys"]').count()) === 0);
+    await reload(p);
+    await until(async () => (await p.getByTestId('more-key').count()) === 0);
+    chk(`${S.set}: …and it stays so after a reload`, (await p.getByTestId('more-key').count()) === 0);
+    await hold(p, p.getByTestId('roots-key'));
+    chk(`${S.set}: with row 2 empty a long press on row 1 still enters edit mode, row 2 offers its "+"`, (await editing(p)) === 1 && (await p.getByTestId('hplus-2').count()) === 1);
+    await p.getByTestId('hplus-2').click();
+    await p.getByTestId('htray-reset').click();
+    await p.getByTestId('hedit-done').click();
+    await p.waitForTimeout(250);
+    await c.close();
+
+    // ── the session list: its own layout (a header with no ⋮ until row 2 has a key) ──
+    {
+      const c2 = await zphone(b);
+      const q = await c2.newPage();
+      await q.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+      await q.getByTestId('roots-key').waitFor({ timeout: 60000 });
+      await q.waitForTimeout(1500);
+      ids = await rowIds(q);
+      chk(`${S.set} · home list: today's keys (roots · requests · artifacts · refresh), no ⋮`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'requests-key', 'artifacts-key', 'refresh-key']) && (await q.getByTestId('more-key').count()) === 0, JSON.stringify(ids));
+      await hold(q, q.getByTestId('artifacts-key'));
+      chk(`${S.set} · home list: a long press enters edit mode; row 2 is empty and offers "+", row 1 is full (no "+")`, (await editing(q)) === 1 && (await q.getByTestId('hplus-2').count()) === 1 && (await q.getByTestId('hplus-1').count()) === 0);
+      await dragTo(q, wrapOf(q, 'artifacts'), q.getByTestId('hplus-2'));
+      await q.getByTestId('hedit-done').click();
+      await q.waitForTimeout(300);
+      chk(`${S.set} · home list: with a key in row 2, ⋮ appears and opens a bar holding it`, (await q.getByTestId('more-key').count()) === 1 && await (async () => { await q.getByTestId('more-key').click(); await q.waitForTimeout(250); return (await q.locator('nav[aria-label="list keys"] [data-testid="artifacts-key"]').count()) === 1; })());
+      // the order: header, row 2, band (soft / edge)
+      if (S.set !== 'plain') {
+        const order = await q.evaluate(() => { const h = document.querySelector('[data-testid="list-head"]'); const n = h.nextElementSibling; const band = document.querySelector('[data-testid="list-band"]'); return { second: n?.tagName + '.' + (n?.getAttribute('aria-label') || ''), third: n?.nextElementSibling === band }; });
+        chk(`${S.set} · B4: the order is header, row 2, band`, order.second === 'NAV.list keys' && order.third, JSON.stringify(order));
+      }
+      const sl = await store(q);
+      chk(`${S.set} · home list: stored under .list, the session layout is untouched`, Object.keys(sl).length === 1 && Object.keys(sl)[0] === `ygg.hdr.${own || 'none'}.list`, JSON.stringify(sl));
+      await c2.close();
+    }
+
+    // ── an entry with ids from a later build (mod:x), a corrupt entry ──
+    {
+      const seed = JSON.stringify({ v: 1, row1: ['roots', 'mod:x', 'artifacts', 'sessions'], row2: ['log', 'context', 'search', 'mod:y'] });
+      const c3 = await zphone(b);
+      await c3.addInitScript(([k, v]) => { if (!localStorage.getItem(k)) localStorage.setItem(k, v); }, [`ygg.hdr.${own || 'none'}.session`, RED === 'mod' ? JSON.stringify({ v: 1, row1: ['roots', 'artifacts', 'sessions'], row2: ['log', 'context', 'search'] }) : seed]);
+      const q = await c3.newPage();
+      await gotoMain(q);
+      ids = await rowIds(q);
+      const extra = await q.evaluate(() => document.querySelectorAll('header.oz-head2 .oz-k').length);
+      chk(`${S.set}: an unknown id (mod:x, mod:y) in the stored layout renders nothing — the header is today's`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']) && extra === 4, JSON.stringify({ ids, extra }));
+      await hold(q, q.getByTestId('roots-key'));
+      await q.getByTestId('hx-search').click();
+      await q.getByTestId('hedit-done').click();
+      await q.waitForTimeout(300);
+      const after = JSON.parse((await store(q))[`ygg.hdr.${own || 'none'}.session`] || 'null');
+      chk(`${S.set}: mod:x and mod:y survive load → edit → save (the layout was changed: search is out)`, !!after && after.row1.includes('mod:x') && after.row2.includes('mod:y') && !after.row2.includes('search'), JSON.stringify(after));
+      await c3.close();
+      const c4 = await zphone(b);
+      await c4.addInitScript(([k, v]) => localStorage.setItem(k, v), [`ygg.hdr.${own || 'none'}.session`, RED === 'corrupt' ? JSON.stringify({ v: 1, row1: ['roots'], row2: [] }) : '{not json']);
+      const q4 = await c4.newPage();
+      await gotoMain(q4);
+      ids = await rowIds(q4);
+      chk(`${S.set}: a corrupt stored layout falls back to the default`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']) && (await q4.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
+      await hold(q4, q4.getByTestId('roots-key'));
+      chk(`${S.set}: …and edit mode works from it`, (await editing(q4)) === 1);
+      await c4.close();
+    }
+  }
+
+  // ─────────── the off switch: no handler, no change ───────────
+  if (part('off')) {
+    const S = { set: 'soft', pack: 'softface', look: 'plain' };
+    await wear(S);
+    const own = skinIdOf(S);
+    const entry = JSON.stringify({ v: 1, row1: ['roots', 'artifacts', 'sessions', 'search'], row2: ['log', 'context'] });
+    const arm = async (label, q, init) => {
+      const cx = await zphone(b);
+      await cx.addInitScript(([k, v, off]) => { localStorage.setItem(k, v); if (off) localStorage.setItem('oz-skin', 'off'); }, [`ygg.hdr.${own}.session`, entry, init === 'key']);
+      const pg = await cx.newPage();
+      await gotoMain(pg, q);
+      const ids0 = await rowIds(pg);
+      await hold(pg, pg.getByTestId('artifacts-key'));
+      const out = { head: ids0.head, editing: await editing(pg), ui: await pg.evaluate(() => document.documentElement.getAttribute('data-ui')), hx: await pg.locator('.oz-hx').count() };
+      await cx.close();
+      return out;
+    };
+    const ctl = await arm('control', '', 'none');
+    chk('off: control — a device that has not turned skins off honours the stored layout (search in the header) and a long press edits', ctl.head.includes('search-key') && ctl.editing === 1, JSON.stringify(ctl));
+    const q1 = await arm('query', RED === 'off' ? '' : '?skin=off', 'none');
+    const k1 = await arm('key', '', RED === 'off' ? 'none' : 'key');
+    for (const [name, o] of [['?skin=off', q1], ['device key oz-skin=off', k1]]) chk(`off: ${name} — no edit mode, no × anywhere, the stored layout is ignored (today's header)`, o.editing === 0 && o.hx === 0 && !o.ui && !o.head.includes('search-key') && JSON.stringify(o.head) === JSON.stringify(['roots-key', 'artifacts-key', 'sessions-key-header']), JSON.stringify(o));
+  }
+
+  // ─────────── B: the counts band ───────────
+  const fakeRows = async (p, state) => {
+    await p.route((u) => new URL(u).pathname === '/api/session', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      const r = await route.fetch();
+      let rows;
+      try { rows = await r.json(); } catch { return route.fulfill({ response: r }); }
+      if (!Array.isArray(rows)) return route.fulfill({ response: r });
+      const isMain = (x) => x.card?.kind === 'root-main' || /^\[MAIN\]/.test(x.title || '');
+      const out = rows.map((x) => ({ ...x, busy: false, pending: false, card: x.card ? { ...x.card, status: x.card.status === 'working' ? 'done' : x.card.status, ...(state.noAsks ? { needs: '' } : {}) } : x.card }));
+      const pool = out.filter((x) => !isMain(x) && !x.archived);
+      if (!state.noAsks && pool.length) pool[pool.length - 1].card = { ...(pool[pool.length - 1].card || {}), status: 'blocked', needs: 'a fake question for the band?' };
+      let want = state.k;
+      for (const x of pool) if (want > 0) { x.busy = true; want--; }
+      for (let i = 0; want > 0 && pool.length; i++, want--) out.push({ ...pool[0], id: `fake-${i}`, title: `fake ${i}`, busy: true });
+      return route.fulfill({ response: r, json: out });
+    });
+  };
+  const bandOf = (p) => p.evaluate(() => {
+    const band = document.querySelector('[data-testid="list-band"]');
+    const head = document.querySelector('[data-testid="list-head"]');
+    if (!band) return { band: false, subInHead: !!head?.querySelector('[data-testid="list-sub"]'), subAnywhere: !!document.querySelector('[data-testid="list-sub"]') };
+    const br = band.getBoundingClientRect();
+    const sub = band.querySelector('[data-testid="list-sub"]');
+    const anim = band.getAnimations({ subtree: true }).map((a) => ({ run: a.playState, dur: a.effect.getTiming().duration, name: a.animationName, el: a.effect.target.tagName }));
+    const ask = band.querySelector('[data-testid="band-ask"]');
+    return {
+      band: true,
+      units: band.querySelectorAll('[data-testid="band-unit"]').length,
+      still: [...band.querySelectorAll('[data-testid="band-unit"]')].every((u) => u.hasAttribute('data-still')),
+      more: band.querySelector('[data-testid="band-more"]')?.textContent || '',
+      working: band.getAttribute('data-working'),
+      sub: sub?.textContent || '',
+      subInHead: !!head?.querySelector('[data-testid="list-sub"]'),
+      h: Math.round(br.height * 10) / 10,
+      over: band.scrollWidth > band.clientWidth + 0.5 || br.right > innerWidth + 0.5 || br.left < -0.5,
+      subCut: !!sub && sub.scrollWidth > sub.clientWidth + 0.5,
+      anim,
+      ask: !!ask,
+      askAnim: ask ? ask.getAnimations().length : 0,
+      askColor: ask ? getComputedStyle(ask).backgroundColor : '',
+      ui: document.documentElement.getAttribute('data-ui'),
+    };
+  });
+  for (const S of SETS) {
+    if (!part('band')) break;
+    await wear(S);
+    const lists = [['home list', `/${ROOT}`], ["a root's list", `/roots/${ROOT}`]];
+    for (const [pname, url] of lists) {
+      const cx = await zphone(b);
+      const p = await cx.newPage();
+      const state = { k: 1, noAsks: false };
+      await fakeRows(p, state);
+      await p.goto(`${APP}${url}`, { waitUntil: 'domcontentloaded' });
+      await p.getByTestId('roots-key').waitFor({ timeout: 60000 });
+      await p.waitForTimeout(3500);
+      let o = await bandOf(p);
+      if (S.set === 'plain') {
+        chk(`plain · ${pname}: no band (yggdrasil's list is unchanged)`, !o.band && !o.subAnywhere, JSON.stringify(o));
+        await cx.close();
+        continue;
+      }
+      chk(`${S.set} · ${pname}: the band is under the header (B1)`, o.band && o.ui === S.set, JSON.stringify(o));
+      chk(`${S.set} · ${pname}: the counts line is in the band and no longer in the header`, o.band && /^\d+ sessions?( · \d+ asks you)?$/.test(o.sub) && !o.subInHead, JSON.stringify({ sub: o.sub, subInHead: o.subInHead }));
+      // the count, live (B2, B4): rows marked busy by the rig's fixture, the refresh key reads them again
+      const seen = {};
+      for (const k of RED === 'band' ? [0, 0, 0, 0, 0, 0] : [0, 1, 3, 5, 6, 8]) {
+        state.k = k;
+        await p.getByTestId('refresh-key').click();
+        await p.waitForFunction((kk) => document.querySelector('[data-testid="list-band"]')?.getAttribute('data-working') === String(kk), k, { timeout: 8000 }).catch(() => {});
+        seen[k] = await bandOf(p);
+      }
+      const rule = (k, r) => r.working === String(k) && r.units === Math.max(1, Math.min(k, 5)) && r.more === (k > 5 ? `+${k - 5}` : '') && r.still === (k === 0);
+      chk(`${S.set} · ${pname}: one ${S.set === 'soft' ? 'bead' : 'bar'} per working session (≤ 5, then "+N"), one still unit at 0, updating live (B2/B4)`, Object.keys(seen).every((k) => rule(Number(k), seen[k])), JSON.stringify(Object.fromEntries(Object.entries(seen).map(([k, r]) => [k, [r.working, r.units, r.more, r.still]]))));
+      // calm (B3)
+      const run3 = seen[3];
+      const durs = run3.anim.map((a) => a.dur);
+      chk(`${S.set} · ${pname}: calm — motion is running (3 working), every cycle ≥ 2 s, only transform / opacity (no step, no flash)`, run3.anim.length >= 3 && durs.every((d) => d >= 2000) && run3.anim.every((a) => /^oz-lb-(bead|bar)$/.test(a.name)), JSON.stringify(run3.anim));
+      chk(`${S.set} · ${pname}: nothing works → one still unit, no animation at all`, seen[0].units === 1 && seen[0].anim.length === 0, JSON.stringify(seen[0].anim));
+      chk(`${S.set} · ${pname}: asks = a steady dot in --oz-active, no animation`, run3.ask && run3.askAnim === 0 && run3.askColor !== 'rgba(0, 0, 0, 0)', JSON.stringify({ ask: run3.ask, askAnim: run3.askAnim, color: run3.askColor }));
+      chk(`${S.set} · ${pname}: height ≤ 44 px`, run3.h <= 44 && run3.h > 0, `h ${run3.h}`);
+      // no asks → no dot
+      state.noAsks = true; state.k = 2;
+      await p.getByTestId('refresh-key').click();
+      await p.waitForFunction(() => document.querySelector('[data-testid="list-band"]')?.getAttribute('data-working') === '2', null, { timeout: 8000 }).catch(() => {});
+      await p.waitForTimeout(300);
+      const na = await bandOf(p);
+      chk(`${S.set} · ${pname}: no asks, no dot and the counts line drops the asks part`, !na.ask && !/asks/.test(na.sub), JSON.stringify({ ask: na.ask, sub: na.sub }));
+      // the band is not editable
+      const bb = await p.getByTestId('list-band').boundingBox();
+      await p.mouse.move(bb.x + 20, bb.y + bb.height / 2);
+      await p.mouse.down();
+      await p.waitForTimeout(HOLD);
+      await p.mouse.up();
+      chk(`${S.set} · ${pname}: a long press on the band is not an edit (the band is not editable)`, (await editing(p)) === 0);
+      await cx.close();
+    }
+    if (S.set === 'plain') continue;
+    // reduced motion, 320 px, flag off — on the home list
+    {
+      const cr = await zphone(b, { reducedMotion: RED === 'motion' ? 'no-preference' : 'reduce' });
+      const p = await cr.newPage();
+      await fakeRows(p, { k: 4, noAsks: false });
+      await p.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+      await p.getByTestId('list-band').waitFor({ timeout: 60000 });
+      await p.waitForTimeout(2500);
+      const o = await bandOf(p);
+      chk(`${S.set}: reduced motion → no running animation in the band (4 working, ${o.units} units drawn)`, o.units === 4 && o.anim.filter((a) => a.run === 'running').length === 0, JSON.stringify(o.anim));
+      await cr.close();
+      const cn = await zphone(b);
+      const pn = await cn.newPage();
+      await fakeRows(pn, { k: 4, noAsks: false });
+      await pn.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+      await pn.getByTestId('list-band').waitFor({ timeout: 60000 });
+      await pn.waitForTimeout(2500);
+      const on = await bandOf(pn);
+      chk(`${S.set}: control — without the reduced-motion preference the same band runs ${on.anim.length} animations`, on.anim.filter((a) => a.run === 'running').length >= 4, JSON.stringify(on.anim));
+      await cn.close();
+      const cw = await zphone(b, { viewport: { width: 320, height: 640 }, screen: { width: 320, height: 640 } });
+      const pw = await cw.newPage();
+      await fakeRows(pw, { k: 6, noAsks: false });
+      await pw.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+      await pw.getByTestId('list-band').waitFor({ timeout: 60000 });
+      await pw.waitForTimeout(2500);
+      if (RED === 'bandtall') await pw.evaluate(() => { document.querySelector('[data-testid="list-band"]').style.paddingBottom = '40px'; });
+      if (RED === 'bandwide') await pw.evaluate(() => { document.querySelector('[data-testid="list-sub"]').style.whiteSpace = 'nowrap'; document.querySelector('[data-testid="list-sub"]').textContent = '123 sessions · 45 asks you · and some more words'; });
+      const ow = await bandOf(pw);
+      const hv = await pw.evaluate(() => ({ docW: document.documentElement.scrollWidth, vw: innerWidth }));
+      chk(`${S.set}: 320 px wide — the band does not overflow, the counts line is whole (no cut word), height ≤ 44`, ow.band && !ow.over && !ow.subCut && ow.h <= 44 && hv.docW <= hv.vw, JSON.stringify({ over: ow.over, subCut: ow.subCut, h: ow.h, ...hv, sub: ow.sub, more: ow.more }));
+      await pw.screenshot({ path: path.join(OUT, `z-${S.set}-band-320.png`) });
+      await cw.close();
+      // flag off: no band
+      for (const [name, init, q] of [['?skin=off', false, '?skin=off'], ['device key', true, '']]) {
+        const cf = await zphone(b);
+        if (init) await cf.addInitScript(() => localStorage.setItem('oz-skin', 'off'));
+        const pf = await cf.newPage();
+        await pf.goto(`${APP}/${ROOT}${q}`, { waitUntil: 'domcontentloaded' });
+        await pf.getByTestId('roots-key').waitFor({ timeout: 60000 });
+        await pf.waitForTimeout(3000);
+        const of = await bandOf(pf);
+        chk(`${S.set} worn · ${name}: no band and no UI set (today's list)`, !of.band && !of.subAnywhere, JSON.stringify(of));
+        await cf.close();
+      }
+    }
+  }
+  await setSkin(null);
+  await j(`${APP}/api/session/${sid}`, { method: 'DELETE' }).catch(() => {});
+}
+
 (async () => {
   const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
-  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW };
-  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 'w', 't', 'k', 'l', 'm', 'n', 'i'] : WHAT.split('');
+  const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW, z: groupZ };
+  const todo = WHAT === 'all' ? ['e', 'c', 'd', 'b', 'f', 'g', 'h', 'j', 'x', 'y', 'w', 't', 'k', 'l', 'm', 'n', 'i', 'z'] : WHAT.split('');
   for (const g of todo) {
     console.log(`\n── group ${g} ──`);
     try {

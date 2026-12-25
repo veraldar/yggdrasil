@@ -10,6 +10,7 @@
 # YGG_DOOR_TOKEN_FILE is ALWAYS set (a scratch brain without it reads the LIVE door token).
 # Packs: node sim/skins/make-packs.mjs ~/.cache/skins-apphost/packs first (never in the repo).
 #   BASE_WT=<worktree of the branch point>  also serves it on :4304 over the same brain (the flag-off comparison)
+#   REF_WT=<worktree of the skins head the slice builds on>  also serves it on :8390 (slot n: +100·n) over the same brain (group z's identity arm)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 WT=${WT:-$(cd "$HERE/../.." && pwd)}
@@ -21,9 +22,9 @@ P() { echo $(($1 + 100 * SLOT)); } # a slot's port
 T=${RIG:-$HOME/.cache/skins-apphost/rig$SUF}
 PACKS=${PACKS:-$HOME/.cache/skins-apphost/packs}
 BIN=${BIN:-$HOME/.local/share/yggdrasil/hub/current/bin/yggdrasil}
-UNITS="${PFX}livekit ${PFX}base ${PFX}app ${PFX}proxy ${PFX}door ${PFX}brain ${PFX}lab ${PFX}moss ${PFX}mock"
+UNITS="${PFX}livekit ${PFX}ref ${PFX}base ${PFX}app ${PFX}proxy ${PFX}door ${PFX}brain ${PFX}lab ${PFX}moss ${PFX}mock"
 LK=${PFX}livekit # the LiveKit container carries the unit name
-P_PROXY=$(P 4300); P_MOCK=$(P 4301); P_DOOR=$(P 4302); P_LK=$(P 4303); P_BASE=$(P 4304); P_BRAIN=$(P 4305); P_LKTCP=$(P 4306); P_LKUDP=$(P 4307); P_LAB=$(P 4311); P_MOSS=$(P 4312); P_APP=$(P 8300)
+P_PROXY=$(P 4300); P_MOCK=$(P 4301); P_DOOR=$(P 4302); P_LK=$(P 4303); P_BASE=$(P 4304); P_BRAIN=$(P 4305); P_LKTCP=$(P 4306); P_LKUDP=$(P 4307); P_LAB=$(P 4311); P_MOSS=$(P 4312); P_APP=$(P 8300); P_REF=$(P 8390)
 # one rig at a time on these unit names and ports: the lock names the RIG dir that owns them, so one session's `down` can never
 # stop another session's rig (12-22: a foreign `down` cut a gate run). `down --force` only by hand, never in scripts.
 LOCK=${XDG_RUNTIME_DIR:-/tmp}/skinsah${SLOT#0}.owner # slot 0: skinsah.owner, slot n: skinsahn.owner
@@ -49,7 +50,7 @@ fi
 if [ -n "$(owner)" ] && [ "$(owner)" != "$T" ] && units_up; then
   echo "rig.sh up: the rig is in use by $(owner) — wait for its down" >&2; exit 1
 fi
-for p in $P_PROXY $P_MOCK $P_DOOR $P_LK $P_BASE $P_BRAIN $P_LAB $P_MOSS $P_APP; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
+for p in $P_PROXY $P_MOCK $P_DOOR $P_LK $P_BASE $P_BRAIN $P_LAB $P_MOSS $P_APP $P_REF; do ss -ltn | grep -q "127.0.0.1:$p " && { echo "port $p taken"; exit 1; }; done
 echo "$T" > "$LOCK"
 rm -rf "$T"; mkdir -p "$T/data" "$T/work" "$T/artifacts" "$T/bin"
 # RIG_SEED=<script>: a fixture written into the brain's data dir before it starts (e2e/tree-seed.mjs for the Playwright tree spec)
@@ -156,6 +157,8 @@ app() { # unit port dir
 }
 app ${PFX}app $P_APP "$WT"
 [ -n "${BASE_WT:-}" ] && app ${PFX}base $P_BASE "$BASE_WT"
+# REF_WT=<worktree of the skins head the slice builds on>: served on :8390 over the same brain — slice H's "no DOM before the long press" arm compares header HTML and key boxes with it
+[ -n "${REF_WT:-}" ] && app ${PFX}ref $P_REF "$REF_WT"
 MAIN=$(curl -sf -m 20 -X POST http://127.0.0.1:$P_APP/api/onboard -H 'content-type: application/json' -d '{"step":"main"}')
 SID=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "$MAIN")
 echo "$SID" > "$T/main-id"

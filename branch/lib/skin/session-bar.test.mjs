@@ -6,29 +6,32 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const src = readFileSync(join(root, 'components/app/header-parts.tsx'), 'utf8');
+const src = readFileSync(join(root, 'components/app/head-edit.tsx'), 'utf8');
+const page = readFileSync(join(root, 'app/session/[slug]/page.tsx'), 'utf8');
 const bar = src.slice(src.indexOf('<nav'), src.indexOf('</nav>') + 6);
+// slice H: the bar is row 2 of the header layout (HeadRows draws the nav; the page draws the keys by id). The default row 2 is log · context · search.
+const draws = page.slice(page.indexOf('const headKeyDraws'), page.indexOf('const headKeyDraws') + 4200);
+const keyDraw = (id) => draws.slice(draws.indexOf(`    ${id}: (where, close) => (`), draws.indexOf('\n    ),', draws.indexOf(`    ${id}: (where, close) => (`)) + 7);
 
-test('the bar is one nav of exactly three <button type="button" aria-label> keys, one LineIcon each', () => {
-  assert.ok(bar.includes('aria-label="session keys"'));
-  const buttons = bar.match(/<button\b[\s\S]*?<\/button>/g) || [];
-  assert.equal(buttons.length, 3);
+test('the bar is one nav, labelled "session keys", that draws row 2 by key id — no link, no text of its own', () => {
+  assert.ok(page.includes('barLabel="session keys"'));
+  assert.ok(bar.includes('aria-label={barLabel}'));
   assert.doesNotMatch(bar, /settings/i);
-  for (const b of buttons) {
+  assert.doesNotMatch(bar, /<(a|Link|span|small)\b/);
+});
+
+test('the three default keys (log · context · search) are each one <button type="button" aria-label> with one LineIcon and no text', () => {
+  for (const id of ['log', 'context', 'search']) {
+    const b = keyDraw(id);
+    assert.ok(b.includes('<button'), id);
     assert.match(b, /type="button"/);
     assert.match(b, /aria-label=/);
     assert.equal((b.match(/<LineIcon\b/g) || []).length, 1);
     assert.doesNotMatch(b, /\btitle=/);
-    // no text node: the opening tag ends on its own line, then the icon, then the closing tag
     const i = b.indexOf('<LineIcon');
     assert.equal(b.slice(0, i).trimEnd().split('\n').pop().trim(), '>', 'text before the icon');
-    assert.equal(
-      b.slice(b.indexOf('/>', i) + 2, b.lastIndexOf('</button>')).trim(),
-      '',
-      'text after the icon'
-    );
+    assert.equal(b.slice(b.indexOf('/>', i) + 2, b.lastIndexOf('</button>')).trim(), '', 'text after the icon');
   }
-  assert.doesNotMatch(bar, /<(a|Link|span|small)\b/);
 });
 
 test('no dropdown anywhere: no role=menu, no .oz-mn / .oz-mshade, no more-menu testid', () => {

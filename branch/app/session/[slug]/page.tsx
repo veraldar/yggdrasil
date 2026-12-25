@@ -19,7 +19,9 @@ import { VoiceOffNote } from '@/components/voice-off-note';
 import { LineIcon, StopSquare } from '@/components/line-icon';
 import { SpeechCaption } from '@/components/speech-caption';
 import { ArtifactsKey } from '@/components/app/home-parts';
-import { MoreKey, RootsKey, SessionBar } from '@/components/app/header-parts';
+import { RootsKey } from '@/components/app/header-parts';
+import { HeadRows, type KeyDraw } from '@/components/app/head-edit';
+import type { KeyId } from '@/lib/skin/header-layout';
 import { useRootAsks } from '@/lib/needs-count';
 import { headKeys, useNewHeader } from '@/lib/skin/header';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
@@ -1134,7 +1136,6 @@ export default function SessionView({
   const nameHref = mainPage
     ? (sessionRoot ? rootHref(sessionRoot, rootRows, '/settings') : '/settings') + '#main'
     : `/session/${slug}/settings`;
-  const [moreOpen, setMoreOpen] = useState(false);
   // details, search and the context sheet are overlays too: the phone's back closes the one on top (ADDENDUM-16 c)
   useOverlayEntry(headOpen, () => setHeadOpen(false));
   useOverlayEntry(searchOpen, () => setSearchOpen(false));
@@ -4339,6 +4340,73 @@ export default function SessionView({
   // the not-yet-synthesized tail of the reply, striped on the seek track
   const readyPos = Math.min(100, (speech.receivedSec / Math.max(speech.totalEstSec, 0.5)) * 100);
 
+  // slice H: the keys this page can draw, by id — what each does is what it always did; where each sits is the header layout's (lib/skin/header-layout.ts).
+  // A key missing here does not apply on this page (`sessions` off MAIN, `artifacts` with no files link) and is skipped, never deleted from storage.
+  const act = (where: 'head' | 'bar', close: () => void, fn: () => void) => () => {
+    if (where === 'bar') close();
+    fn();
+  };
+  const headKeyDraws: Partial<Record<KeyId, KeyDraw>> = {
+    roots: () => <RootsKey />,
+    ...(artifactsHref
+      ? { artifacts: () => <ArtifactsKey href={artifactsHref} unseen={unseenArts} /> }
+      : {}),
+    ...(hk.sessions
+      ? { sessions: () => <SessionsKey needs={asksN} where="header" href={listHref} /> }
+      : {}),
+    requests: () => (
+      <Link href="/requests" aria-label="requests" className="oz-k sm" data-testid="requests-key">
+        <LineIcon name="log" size={15} />
+      </Link>
+    ),
+    refresh: (where, close) => (
+      <button
+        type="button"
+        aria-label="refresh the conversation"
+        data-testid="refresh-key"
+        className="oz-k sm"
+        onClick={act(where, close, () => void loadMsgs())}
+      >
+        <LineIcon name="refresh" size={15} />
+      </button>
+    ),
+    log: (where, close) => (
+      <button
+        type="button"
+        aria-label={headOpen ? 'hide details' : 'show details'}
+        aria-expanded={headOpen}
+        data-testid="head-toggle"
+        className={`oz-k sm ${headOpen ? 'on' : ''}`}
+        onClick={act(where, close, () => setHeadOpen((o) => !o))}
+      >
+        <LineIcon name="log" size={15} />
+      </button>
+    ),
+    context: (where, close) => (
+      <button
+        type="button"
+        aria-label="what this session knows"
+        data-testid="ctx-key"
+        className="oz-k sm"
+        onClick={act(where, close, () => setCtxOpen(true))}
+      >
+        <LineIcon name="context" size={15} />
+      </button>
+    ),
+    search: (where, close) => (
+      <button
+        type="button"
+        aria-label="search transcript"
+        aria-pressed={searchOpen}
+        data-testid="search-key"
+        className={`oz-k sm ${searchOpen ? 'on' : ''}`}
+        onClick={act(where, close, () => setSearchOpen((o) => !o))}
+      >
+        <LineIcon name="search" size={15} />
+      </button>
+    ),
+  };
+
   return (
     <main
       className={[
@@ -4362,49 +4430,52 @@ export default function SessionView({
       {newHead ? (
         /* rev 2.7 (addendum 15): [roots] title … [artifacts] [sessions] [⋮] — no back key anywhere (rev 2.8, owner 12-23: back is the phone's); a
            session has no sessions key (the list is one phone-back away); the four session keys live behind ⋮ */
-        <header className="oz-head oz-head2" data-skin-fade="" data-testid="session-head">
-          <div className="oz-hl">
-            <RootsKey />
-          </div>
-          <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
-            {/* rev 3.0 (owner 12-24): the name is the way into this session's settings, as it always was; on a MAIN page it is its root's name */}
-            <Link
-              href={nameHref}
-              aria-label="session settings"
-              data-testid="session-name-link"
-              className="hover:opacity-80"
-            >
-              {headName}
-            </Link>
-            {(busy || brainBusy) && (
-              <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
-                ●
-              </span>
-            )}
-          </h1>
-          {worn && skinMain && skinSnap?.kbd && (
-            <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
-          )}
-          {voiceTest && (
-            <button
-              type="button"
-              data-testid="voice-test-chip"
-              aria-label="voice tests on — tap to go back to MAIN"
-              onClick={() => {
-                void setVoiceTest(false).then(() => router.replace('/session/main'));
-              }}
-              className="oz-k sm on"
-            >
-              test room ✕
-            </button>
-          )}
-          <div className="oz-hk">
-            {/* artifacts stays in the row (owner 12-03: "the button to access artifacts on MAIN is gone from the header") */}
-            {artifactsHref && <ArtifactsKey href={artifactsHref} unseen={unseenArts} />}
-            {hk.sessions && <SessionsKey needs={asksN} where="header" href={listHref} />}
-            {hk.more && <MoreKey open={moreOpen} onToggle={() => setMoreOpen((o) => !o)} />}
-          </div>
-        </header>
+        <HeadRows
+          kind="session"
+          keys={headKeyDraws}
+          headerClass="oz-head oz-head2"
+          headerProps={{ 'data-skin-fade': '', 'data-testid': 'session-head' }}
+          rightClass="oz-hk"
+          barLabel="session keys"
+          title={
+            <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
+              {/* rev 3.0 (owner 12-24): the name is the way into this session's settings, as it always was; on a MAIN page it is its root's name */}
+              <Link
+                href={nameHref}
+                aria-label="session settings"
+                data-testid="session-name-link"
+                className="hover:opacity-80"
+              >
+                {headName}
+              </Link>
+              {(busy || brainBusy) && (
+                <span className="oz-breathe ml-2 text-[var(--oz-success)]" aria-label="working">
+                  ●
+                </span>
+              )}
+            </h1>
+          }
+          mid={
+            <>
+              {worn && skinMain && skinSnap?.kbd && (
+                <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
+              )}
+              {voiceTest && (
+                <button
+                  type="button"
+                  data-testid="voice-test-chip"
+                  aria-label="voice tests on — tap to go back to MAIN"
+                  onClick={() => {
+                    void setVoiceTest(false).then(() => router.replace('/session/main'));
+                  }}
+                  className="oz-k sm on"
+                >
+                  test room ✕
+                </button>
+              )}
+            </>
+          }
+        />
       ) : (
         <header className="oz-head" data-skin-fade="">
           <Link
@@ -4480,19 +4551,6 @@ export default function SessionView({
           </button>
         </header>
       )}
-      {/* rev 3.0: ⋮ opens this bar (log · context · search), the header row's next sibling, in the flow; icons only, closed on every load */}
-      {newHead && hk.more && (
-        <SessionBar
-          open={moreOpen}
-          onClose={() => setMoreOpen(false)}
-          headOpen={headOpen}
-          searchOpen={searchOpen}
-          onDetails={() => setHeadOpen((o) => !o)}
-          onContext={() => setCtxOpen(true)}
-          onSearch={() => setSearchOpen((o) => !o)}
-        />
-      )}
-
       {/* the rail — the tree's signal, flattened to one trace */}
       <div className="oz-rail -mx-3" data-s={tone} aria-hidden="true" />
 

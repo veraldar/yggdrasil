@@ -738,6 +738,8 @@ function RootHome({ rootId }: { rootId: string }) {
               topSessions.length,
               displaySessions.filter((x) => !!(x.card?.needs || '').trim()).length
             )}
+            working={runningCount}
+            asks={displaySessions.filter((x) => !!(x.card?.needs || '').trim()).length}
             joins={tree?.joins?.length ?? 0}
             behind={tree?.roots.filter((r) => r.behind).length ?? 0}
             settingsHref={`/roots/${hs}/settings`}

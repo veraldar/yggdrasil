@@ -21,6 +21,8 @@ export type PaintEntry = {
   scheme: 'dark' | 'light' | null;
   /** the UI set (addendum 14, P): painted as `data-ui` on <html> */
   ui?: 'plain' | 'soft' | 'edge';
+  /** the skin's id (slice H: the header layout is keyed by it, so the first paint can already have the right one) */
+  skin?: string;
 };
 
 /* ES5, as it runs in the page. `a` = { k: this key, ks: slug → computer cache, hk: the home root's name, ok: the device's skin
@@ -68,6 +70,17 @@ type PaintWin = Window & {
 export function paintScope(): string | null {
   try {
     return (window as PaintWin).__ozSkinScope?.(location.pathname) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** the skin this page's scope wore last (kept with the paint), for what must know it before the roots tree has answered */
+export function paintedSkin(): string | null {
+  try {
+    const k = paintScope();
+    const s = k ? readAll()[k]?.skin : null;
+    return typeof s === 'string' && s ? s : null;
   } catch {
     return null;
   }
