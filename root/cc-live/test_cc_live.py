@@ -294,5 +294,26 @@ class Where(unittest.TestCase):
         self.assertIn("hub-brain.service", C.HERE_UNITS)
 
 
+class ClaudeMoved(unittest.TestCase):
+    """12-25: the CLI moved from mise's shims to /usr/bin under the running helper; for days it listed no open
+    Claude Code terminal, and the brain took each one for not open."""
+
+    def test_the_claude_on_path_is_used_when_the_given_one_is_gone(self):
+        d = tempfile.mkdtemp()
+        term = "cb57ab89-0f01-4006-8e21-99a2b645e7a5"
+        fake = os.path.join(d, "claude")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\necho '" + json.dumps([{"sessionId": term, "kind": "interactive", "pid": 1, "cwd": "/x"}]) + "'\n")
+        os.chmod(fake, 0o755)
+        old_claude, old_path = C.CLAUDE, os.environ["PATH"]
+        C.CLAUDE, os.environ["PATH"] = os.path.join(d, "shims", "claude"), d + os.pathsep + old_path
+        try:
+            a = C.Agents()
+            self.assertEqual([r["sessionId"] for r in a.list()], [term])
+            self.assertEqual(a.err, "")
+        finally:
+            C.CLAUDE, os.environ["PATH"] = old_claude, old_path
+
+
 if __name__ == "__main__":
     unittest.main()
