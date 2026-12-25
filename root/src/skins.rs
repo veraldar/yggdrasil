@@ -636,8 +636,11 @@ fn stored_manifest(st: &AppState, sha: &str) -> Option<Manifest> {
 }
 
 fn listing(m: &Manifest, sha: &str, meta: &Value) -> Value {
+    // the pack's UI set, read as the app reads it (anything but the two dressed sets is plain): a card has its final shape before the
+    // phone has read the manifest itself
+    let ui = m.v["ui"].as_str().filter(|u| matches!(*u, "soft" | "edge")).unwrap_or("plain");
     json!({
-        "id": m.id, "sha256": sha, "kind": m.kind, "name": m.v["name"], "version": m.v["version"],
+        "id": m.id, "sha256": sha, "ui": ui, "kind": m.kind, "name": m.v["name"], "version": m.v["version"],
         "interface": m.v["interface"], "slots": m.slots, "looks": m.looks, "themes": m.themes, "default": m.default,
         "budget": m.v["budget"], "words": m.v["words"], "voice": m.v["voice"], "preview": m.v["preview"],
         "installed": meta["installed"], "source": meta["source"],

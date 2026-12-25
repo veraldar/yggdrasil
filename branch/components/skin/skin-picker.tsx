@@ -17,35 +17,27 @@ import {
   skinInTree,
   withSkinTheme,
 } from '@/lib/skin/choice';
+import type { UiSet } from '@/lib/skin/contract/snapshot';
 import { manifestOf } from '@/lib/skin/manifest';
 import { themeOf } from '@/lib/skin/pack';
 import { usePackSchemes } from '@/lib/skin/schemes';
 import { chosenWorld } from '@/lib/worlds';
 
-/** the UI set the pack names (`ui` in its skin.json, addendum 14): read from the pack itself, shown as one more word */
-function UiSetWord({ sha }: { sha: string }) {
-  const [ui, setUi] = useState<string | null>(null);
+/** the UI set of a pack: its card is drawn in it, and the row's heading names it. `listed` is the library listing's word (both have
+ *  their final shape from the first paint); a listing that names none waits for the pack's own manifest: null = not known yet, never
+ *  drawn or named as plain. A manifest that cannot be read is plain. */
+function useSkinUi(sha: string, listed?: string): UiSet | null {
+  const known = listed === 'plain' || listed === 'soft' || listed === 'edge' ? listed : null;
+  const [ui, setUi] = useState<UiSet | null>(null);
   useEffect(() => {
-    let live = true;
-    void manifestOf(sha).then((m) => live && setUi(m?.ui ?? null));
-    return () => {
-      live = false;
-    };
-  }, [sha]);
-  return ui ? <span data-testid="skin-ui"> · {ui}</span> : null;
-}
-
-/** the UI set of a pack (its manifest's `ui`): the card is drawn in it */
-function useSkinUi(sha: string): 'plain' | 'soft' | 'edge' {
-  const [ui, setUi] = useState<'plain' | 'soft' | 'edge'>('plain');
-  useEffect(() => {
+    if (known) return;
     let live = true;
     void manifestOf(sha).then((m) => live && setUi(m?.ui ?? 'plain'));
     return () => {
       live = false;
     };
-  }, [sha]);
-  return ui;
+  }, [sha, known]);
+  return known ?? ui;
 }
 
 /** a pack's theme as a card: its own colours (the card carries the theme's tokens), a small mark drawn from them in the pack's UI set (no
@@ -63,7 +55,7 @@ function PackCard({
   skin: string;
   sha: string;
   id: string;
-  ui: 'plain' | 'soft' | 'edge';
+  ui: UiSet | null;
   current: boolean;
   kept: boolean;
   disabled: boolean;
@@ -102,7 +94,7 @@ function PhoneCard({
   sha: string;
   day: string;
   night: string;
-  ui: 'plain' | 'soft' | 'edge';
+  ui: UiSet | null;
   current: boolean;
   kept: boolean;
   disabled: boolean;
@@ -171,6 +163,8 @@ type Installed = {
   default?: string | null;
   slots?: string[];
   preview?: string;
+  /** the pack's UI set, as the listing names it */
+  ui?: string;
 };
 type RegistryLine = {
   id?: string;
@@ -199,7 +193,7 @@ function PackRow({
   onPick: (theme: string | null) => void;
 }) {
   const themes = s.themes ?? [];
-  const ui = useSkinUi(s.sha256);
+  const ui = useSkinUi(s.sha256, s.ui);
   const schemes = usePackSchemes(s.sha256, themes, true);
   const day = themes.find((t) => schemes?.[t] === 'light');
   const night = themes.find((t) => schemes?.[t] === 'dark');
@@ -236,7 +230,7 @@ function PackRow({
             <b data-testid="skin-name">{s.name || s.id}</b>
             <small style={{ display: 'block', opacity: 0.7 }} data-testid="skin-kind">
               {s.kind || ''}
-              <UiSetWord sha={s.sha256} />
+              {ui ? <span data-testid="skin-ui"> · {ui}</span> : null}
               {worn ? <span data-testid="skin-worn"> · worn</span> : null}
             </small>
           </div>

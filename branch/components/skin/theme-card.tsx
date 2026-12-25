@@ -134,8 +134,9 @@ export function ThemeCard({
   mark?: 'kept' | null;
   disabled: boolean;
   onPick: () => void;
-  /** the UI set the card is drawn in (a pack's `ui`): soft = rounded with a bead, edge = cut corner with a line on the info edge; plain keeps the pack's picture */
-  ui?: 'plain' | 'soft' | 'edge';
+  /** the UI set the card is drawn in (a pack's `ui`): soft = rounded with a bead, edge = cut corner with a line on the info edge; plain keeps
+   *  the pack's picture; null = not known yet: a neutral box of the set cards' size (no picture, no look of any set, no swatches) */
+  ui?: 'plain' | 'soft' | 'edge' | null;
   /** "as the phone": the card is split day | night (the two themes' tokens as `--oz-day-*` / `--oz-night-*`) */
   halves?: { day: Record<string, string>; night: Record<string, string> };
   /** yggdrasil's own theme: the tree in that world's palette */
@@ -164,7 +165,7 @@ export function ThemeCard({
       data-testid={testId}
       data-skin={skin}
       data-theme-id={id}
-      data-ui-card={builtin ? undefined : ui}
+      data-ui-card={builtin ? undefined : (ui ?? 'wait')}
       data-theme={builtin ? id : undefined}
       aria-pressed={current}
       aria-label={`${id} — ${desc}`}
@@ -200,6 +201,12 @@ export function ThemeCard({
         </span>
       ) : ui === 'soft' || ui === 'edge' ? (
         <Mark ui={ui} halves={!!halves} />
+      ) : ui === null ? (
+        <span
+          data-testid="card-wait"
+          aria-hidden="true"
+          style={{ display: 'block', aspectRatio: '1 / 1', background: 'var(--oz-surface)' }}
+        />
       ) : (
         // eslint-disable-next-line @next/next/no-img-element
         <img
@@ -220,23 +227,36 @@ export function ThemeCard({
       <span>
         <b
           style={
-            ui === 'edge' && !builtin
-              ? { letterSpacing: '.16em', textTransform: 'uppercase', fontSize: 11 }
-              : undefined
+            builtin
+              ? undefined
+              : {
+                  // one line box in every set, and for a card whose set is not known yet: nothing moves when it lands
+                  lineHeight: '20px',
+                  ...(ui === 'edge'
+                    ? { letterSpacing: '.16em', textTransform: 'uppercase', fontSize: 11 }
+                    : {}),
+                }
           }
         >
           {id}
         </b>
         <small data-testid="theme-desc">{desc}</small>
-        <span className="sw6" data-testid="theme-swatches" data-swatch-ui={builtin ? 'plain' : ui}>
+        <span
+          className="sw6"
+          data-testid="theme-swatches"
+          data-swatch-ui={builtin ? 'plain' : (ui ?? 'wait')}
+          style={
+            builtin ? undefined : { minHeight: 14, visibility: ui === null ? 'hidden' : undefined }
+          }
+        >
           {SWATCHES.map((r, i) => (
             <i
               key={r}
               style={{
-                background: halves
-                  ? `var(--oz-${i < 3 ? 'day' : 'night'}-${r})`
-                  : `var(--oz-${r})`,
-                ...(ui === 'soft' && !builtin ? { borderRadius: '50%', width: 10, height: 10 } : {}),
+                background: halves ? `var(--oz-${i < 3 ? 'day' : 'night'}-${r})` : `var(--oz-${r})`,
+                ...(ui === 'soft' && !builtin
+                  ? { borderRadius: '50%', width: 10, height: 10 }
+                  : {}),
                 ...(ui === 'edge' && !builtin ? { width: 4, height: 14, border: 0 } : {}),
               }}
             />

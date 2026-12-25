@@ -3699,6 +3699,7 @@ async function groupW(b) {
       if (mode === 'art') document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]').forEach((e) => e.setAttribute('data-ui-card', 'plain'));
     }, 50);
   };
+  const chk_w18 = (label, name, ok, detail) => check('w', `(w18, ${label}) ${name}`, ok, JSON.stringify(detail));
   const phoneW = async (scheme) => {
     const c = await phone(b, { colorScheme: scheme });
     await c.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
@@ -3746,6 +3747,8 @@ async function groupW(b) {
       return { yggAll: q('yggdrasil').every(tree), yggN: q('yggdrasil').length, mochi: q('blob').filter(tree).length, vanta: q('vanta').filter(tree).length };
     });
     check('w', '(w6) no tree svg in any Mochi or Vanta card; every yggdrasil card keeps its tree', art.yggAll && art.yggN === 8 && art.mochi === 0 && art.vanta === 0, JSON.stringify(art));
+    // the known state first (bounded): a card is judged once its set has landed (the arm below holds that moment open and reads it)
+    await p.waitForFunction(() => [['blob', 'soft'], ['vanta', 'edge']].every(([sk, ui]) => { const es = [...document.querySelectorAll(`[data-testid="skin-theme"][data-skin="${sk}"]`)]; return es.length > 0 && es.every((e) => e.dataset.uiCard === ui); }), null, { timeout: 10000 }).catch(() => {});
     const look = await p.evaluate(() => {
       const q = (sk) => [...document.querySelectorAll(`[data-testid="skin-theme"][data-skin="${sk}"]`)];
       const sw = (e) => [...e.querySelectorAll('[data-testid="theme-swatches"] i')].map((i) => { const cs = getComputedStyle(i); const r = i.getBoundingClientRect(); return { rad: cs.borderRadius, w: Math.round(r.width), h: Math.round(r.height) }; });
@@ -3755,6 +3758,48 @@ async function groupW(b) {
     check('w', '(w7) Mochi\'s cards are ui soft: rounded, a bead mark, round swatches', look.mochi.length === 3 && look.mochi.every((e) => e.ui === 'soft' && e.mark === 'soft' && parseFloat(e.rad) >= 12 && e.round), JSON.stringify(look.mochi));
     check('w', '(w8) Vanta\'s cards are ui edge: cut corner, an edge line mark, spaced caps, bar swatches', look.vanta.length === 2 && look.vanta.every((e) => e.ui === 'edge' && e.mark === 'edge' && e.clip && e.bars && e.caps === 'uppercase'), JSON.stringify(look.vanta));
     await p.screenshot({ path: path.join(OUT, 'w-skin-block.png'), fullPage: false });
+    await c.close();
+  }
+
+  // ── (w18) a pack's cards never draw as plain first (addendum 22 build, C3-fix): the manifest is held back, on purpose
+  //    listed   = the library listing names the pack's UI set: the card has its final shape and size from the first paint
+  //    unlisted = a listing without it (an older brain): a neutral box of the same size waits for the manifest
+  //    E2E_W_RED=uiplain: while the manifest is held, the cards are drawn as before the fix (plain, 24 px taller)
+  for (const listed of [true, false]) {
+    const label = listed ? 'listed' : 'unlisted';
+    const c = await phoneW('dark');
+    let release;
+    const gate = new Promise((r) => (release = r));
+    let held = 0;
+    await c.route(/\/api\/skin\/[0-9a-f]{64}\/skin\.json$/, async (rt) => { held++; await gate; await rt.continue(); });
+    if (!listed)
+      await c.route(/\/api\/skins$/, async (rt) => {
+        const r = await rt.fetch();
+        const body = await r.json();
+        for (const x of Array.isArray(body) ? body : body.skins || []) delete x.ui;
+        await rt.fulfill({ response: r, json: body });
+      });
+    if (RED === 'uiplain') await c.addInitScript(() => setInterval(() => { if (window.__landed) return; for (const e of document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]')) { e.setAttribute('data-ui-card', 'plain'); e.style.paddingBottom = '32px'; } }, 30));
+    const p = await c.newPage();
+    await p.goto(`${APP}/settings`, { waitUntil: 'domcontentloaded' });
+    // the cards, their themes' own lines and colours read (those files are not held): only the manifest is missing
+    await p.waitForFunction(() => { const es = [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]')]; return es.length === 5 && es.every((e) => (e.querySelector('[data-testid="theme-desc"]')?.textContent || '').length > 0); }, null, { timeout: 30000 }).catch(() => {});
+    await p.waitForTimeout(1500);
+    const read = () => p.evaluate(() => [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]')].map((e) => { const r = e.getBoundingClientRect(); return { card: `${e.dataset.skin}/${e.dataset.themeId}`, ui: e.dataset.uiCard, img: !!e.querySelector('img'), mark: !!e.querySelector('[data-testid="card-mark"]'), box: [Math.round(e.offsetLeft), Math.round(r.y + scrollY), Math.round(r.width), Math.round(r.height)], own: [Math.round(e.offsetLeft), Math.round(r.y - e.closest('[data-testid="theme-row"]').getBoundingClientRect().y), Math.round(r.width), Math.round(r.height)] }; }));
+    const setOfCard = (x) => (x.card.startsWith('blob/') ? 'soft' : 'edge');
+    const before = await read();
+    chk_w18(label, 'the manifest is really held: no card says "plain", none draws a preview picture', (listed || held > 0) && before.length === 5 && before.every((x) => x.ui !== 'plain' && !x.img), { held, before });
+    chk_w18(label, listed ? 'each card already wears its final set (soft / edge) with its mark' : 'each card is the neutral box (ui "wait", no mark)', before.length === 5 && before.every((x) => (listed ? x.ui === setOfCard(x) && x.mark : x.ui === 'wait' && !x.mark)), before.map((x) => `${x.card}:${x.ui}${x.mark ? '+mark' : ''}`));
+    await p.evaluate(() => (window.__landed = true));
+    if (RED === 'uiplain') await p.evaluate(() => document.querySelectorAll('[data-testid="skin-theme"]').forEach((e) => (e.style.paddingBottom = '')));
+    release();
+    await p.waitForFunction(() => [...document.querySelectorAll('[data-testid="skin-theme"][data-skin="blob"], [data-testid="skin-theme"][data-skin="vanta"]')].every((e) => e.dataset.uiCard === (e.dataset.skin === 'blob' ? 'soft' : 'edge') && !!e.querySelector('[data-testid="card-mark"]')), null, { timeout: 10000 }).catch(() => {});
+    await p.waitForTimeout(800);
+    const after = await read();
+    // listed: nothing on the page moves. Unlisted: a card stands and measures the same in its row (the rows of this rig's PLAIN fixture
+    // packs, between these two, only learn their final picture's shape from the manifest, so what stands below them may slide)
+    const at = (x) => (listed ? x.box : x.own);
+    chk_w18(label, `the manifest lands: soft / edge, and no card ${listed ? 'box on the page moves' : 'moves in its row'} or changes size`, after.length === 5 && after.every((x) => x.ui === setOfCard(x)) && after.every((x, i) => at(x).every((v, k) => Math.abs(v - at(before[i])[k]) <= 1)), { before: before.map(at), after: after.map(at) });
     await c.close();
   }
 

@@ -388,6 +388,8 @@ async fn a_directory_pack_installs_lists_and_serves_only_its_pack_files() {
     assert_eq!((row["id"].as_str(), row["sha256"].as_str(), row["kind"].as_str(), row["name"].as_str(), row["version"].as_str()), (Some("hearth"), Some(sha.as_str()), Some("drawn"), Some("Test skin"), Some("1.0.0")));
     assert_eq!((row["looks"].clone(), row["slots"].clone(), row["themes"].clone(), row["default"].clone()), (json!(["mochi", "deep"]), json!(["presence"]), json!(["mochi"]), json!("mochi")));
     assert_eq!((row["words"].as_str(), row["voice"]["mochi"]["voice"].as_str()), (Some("words.json"), Some("af_heart")));
+    // the UI set a card is drawn in, in the listing itself; a pack that names none is plain
+    assert_eq!(row["ui"].as_str(), Some("plain"));
     assert_eq!(row["source"]["dir"].as_str(), Some(dir.display().to_string().as_str()));
 
     // GET /skin/<sha>/<path>
