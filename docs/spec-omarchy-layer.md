@@ -123,6 +123,8 @@ Five checks, run at install, after every Omarchy update (`post-update.d`) and ev
 panel valid for the installed Omarchy, menu rows parse, Agents records and sync folder valid, `/layer` answers.
 If the panel check fails, only the panel is paused (the mark shows `⚠ v1`), the owner gets one notification saying
 which piece and why, and everything else goes on. The result is in the contract under `health`.
+A `layer.json` that cannot be read fails the roots check; the service goes on with the last good one and never switches
+the desktop part off for it. The Agents check also fails when no token count has succeeded for two hours.
 
 ## 9. Install, update, undo
 
@@ -130,7 +132,8 @@ which piece and why, and everything else goes on. The result is in the contract 
   one of the `hub-*` units and never restarts them.
 - Config `$XDG_CONFIG_HOME/yggdrasil/layer.json` (mode 600): doors, computers, ssh names, brand folder.
 - Every user file touched is backed up first with a date. `uninstall` puts back exactly what was there; a test
-  compares the bytes.
+  compares the bytes. It never loses a later change of the user's: a file changed since keeps the changes and loses
+  only what is ours, also after an install that was broken off.
 - The installer takes `--root <dir>` to install into a scratch home, so every test runs without the real desktop.
 
 ## 10. Done means
