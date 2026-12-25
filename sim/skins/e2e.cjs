@@ -2859,6 +2859,9 @@ async function groupX(b) {
     const TITLE = 'header.oz-head [data-testid="home-title"] h1';
     const go = async (u, sel) => { await p.goto(`${APP}${u}`, { waitUntil: 'domcontentloaded' }); await p.waitForSelector(sel, { timeout: 30000 }).catch(() => {}); await dismissAll(p); await p.waitForTimeout(1500); };
     await p.setViewportSize({ width: 360, height: 640 });
+    // lab has a colour theme of its own picked (kept across skins): under a worn skin none of it may show
+    await setLabSkin({ id: 'yggdrasil', theme: 'terminus' });
+    if (set === 'plain') await setLabSkin({ id: null });
     // lab wears the same set while its pages are read
     if (skinName) await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK_X }, body: JSON.stringify({ dir: path.join(PACKS, skinName) }) });
     if (skinName) await setLabSkin({ id: packs[skinName].id, sha256: packs[skinName].sha, look: lookOf(skinName), theme: null });
@@ -2894,10 +2897,12 @@ async function groupX(b) {
       await cx.close();
     }
     // owner 12-25 21:03: "should have same css as main session page" — a list's trunk key and name stand where its MAIN's stand, in the same
-    // type, under a header of the same height. E2E_X_RED=listname: the list's name in the type it had before (20 px).
+    // type and the same colours, under a header of the same height. E2E_X_RED=listname: the list's name in the type it had before (20 px).
     const headOf = async (url, sel) => {
       await go(url, sel);
       if (process.env.E2E_X_RED === 'listname') await p.evaluate(() => { const h = document.querySelector('[data-testid="home-title"] h1'); if (h) h.style.fontSize = '20px'; });
+      // red "ownworld": the list's page box wears the root's own colour theme a second time, as it did before
+      if (process.env.E2E_X_RED === 'ownworld') await p.evaluate(() => { const h = document.querySelector('header.oz-head'); if (document.querySelector('[data-testid="home-title"]')) h.closest('.min-h-dvh').setAttribute('data-theme', 'terminus'); });
       return p.evaluate((s) => {
         const n = (v) => Math.round(v * 10) / 10;
         const box = (r) => [n(r.x), n(r.y), n(r.width), n(r.height)];
@@ -2910,7 +2915,8 @@ async function groupX(b) {
         const rk = document.querySelector('header.oz-head [data-testid="roots-key"]');
         const tap = getComputedStyle(rk, '::before');
         return { text: words.data, head: box(document.querySelector('header.oz-head').getBoundingClientRect()), roots: box(rk.getBoundingClientRect()), tap: [tap.content, tap.top, tap.bottom], name: box(line.getBoundingClientRect()), link: box(a.getBoundingClientRect()),
-          type: [cs.fontFamily, cs.fontSize, cs.fontWeight, cs.letterSpacing, cs.textTransform, cs.color] };
+          type: [cs.fontFamily, cs.fontSize, cs.fontWeight, cs.letterSpacing, cs.textTransform, cs.color],
+          vars: ['--oz-bg', '--oz-text', '--oz-dim', '--oz-border'].map((v) => cs.getPropertyValue(v).trim()) };
       }, sel);
     };
     for (const width of [360, 412]) {

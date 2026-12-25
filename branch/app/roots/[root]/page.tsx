@@ -723,10 +723,9 @@ function RootHome({ rootId }: { rootId: string }) {
   }
 
   return (
-    <div
-      data-theme={world ?? undefined}
-      className="min-h-dvh bg-[var(--oz-bg)] text-[var(--oz-text)]"
-    >
+    // no data-theme here: <html> wears this computer's world (useScopedTheme), and a second one on
+    // this box would set the world's colours again, under a worn skin's (inline on <html>)
+    <div className="min-h-dvh bg-[var(--oz-bg)] text-[var(--oz-text)]">
       {/* cold entry: this computer's list walks back to MAIN when it is home's, else to the roots (ADDENDUM-16 c) */}
       <ColdSeed parent={isHome ? `/session/${MAIN_SLUG}` : '/roots'} ready={!!homeName} />
       {/* the last row scrolls clear of the roots (84 px + the safe area) */}
