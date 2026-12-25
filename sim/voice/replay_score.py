@@ -382,6 +382,11 @@ def talked_over(case, tr, k):
     return on is not None and any(s.get("tag") == "talkover" and s["t1"] > on for s in tr["steps"])
 
 
+def gate_waits(diag):
+    """ms each reply that wanted to start while he went on speaking waited in all (the page's own line, lib/speech.ts)"""
+    return [int(m.group(1)) for d in diag for m in [re.search(r"quiet gate: the reply waited (\d+) ms in all", d.get("msg", ""))] if m]
+
+
 def reply_status(case, tr, tts_idx):
     """what became of each reply: said · kept (counted aloud, said after "catch up") · kept-silent (said after "catch up", never
     counted) · counted-only (counted aloud but "catch up" did not say it) · unspoken (none of these) · missing (the brain never
@@ -403,6 +408,8 @@ def reply_status(case, tr, tts_idx):
                 out.append("said")
             elif times and all(times):
                 out.append("kept" if counted else "kept-silent")
+            elif any(times) and catch is None and tr.get("joined") and all(heard_sentences(heard[k][0], [{"a": 0, "text": tr["joined"]}])):
+                out.append("said")  # split by a pause, and every word of it is in the recording recognised whole
             elif any(times):
                 out.append("cut")
             else:

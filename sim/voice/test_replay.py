@@ -468,3 +468,22 @@ def test_the_gate_holds_one_named_sentence_once(tmp_path):
     assert gate.hold_for(str(hold), body("The bakery order is ready.")) == 2.0
     assert gate.hold_for(str(hold), body("The bakery order is ready.")) == 0.0  # once
     assert gate.hold_for(None, body("x")) == 0.0 and gate.hold_for(str(tmp_path / "none.json"), b"not json") == 0.0
+
+
+def test_a_sentence_split_by_a_pause_is_heard_in_the_joined_recording():
+    """12-25 classic s04: a reply paused after "The Bakery Order" and resumed; the recogniser dropped the resumed "is ready" — scored "cut"
+    though every word sounded. The recording with its silences removed, recognised whole, decides"""
+    case = {"replies": [{"text": "The bakery order is ready. The flour arrived this morning."}]}
+    tr = {"t_end": T0 + 30000, "steps": [], "spans": [{"a": T0 + 5000, "b": T0 + 9000}], "tts": [{"t": T0 + 4000, "text": case["replies"][0]["text"]}],
+          "badge": [], "agent": [], "brain": [], "done": [T0 + 4500], "waits": [], "env": None,
+          "heard": [{"a": T0 + 5000, "b": T0 + 5800, "text": "The Bakery Order"}, {"a": T0 + 8000, "b": T0 + 9000, "text": "The flour arrived this morning."}]}
+    assert rs.score(case, tr)["reply_status"] == ["cut"]
+    assert rs.score(case, dict(tr, joined="The bakery order is ready. The flour arrived this morning."))["reply_status"] == ["said"]
+    assert rs.score(case, dict(tr, joined="The bakery order. The flour arrived this morning."))["reply_status"] == ["cut"]  # really gone
+
+
+def test_gate_waits_are_read_from_the_page_log():
+    diag = [{"t": T0 + 9000, "msg": "quiet gate: the reply starts 379 ms from now (0.4 s after your last sound)"},
+            {"t": T0 + 12000, "msg": "quiet gate: the reply waited 2410 ms in all — you went on speaking"},
+            {"t": T0 + 30000, "msg": "quiet gate: the reply waited 15000 ms in all — still a voice, it starts anyway"}]
+    assert rs.gate_waits(diag) == [2410, 15000]

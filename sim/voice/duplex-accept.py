@@ -640,6 +640,23 @@ class RRun(DRun):
             out.append({"a": t0 + a_ * 100, "b": t0 + (b_ + 1) * 100, "text": text})
         return out
 
+    def transcribe_joined(self, path, pad_s=0.1):
+        """the speaker's recording with its silences taken out, recognised in one go: a sentence a pause split is whole again"""
+        rate, am = speech.read_wav(path)
+        env = RS.rms_env(am, rate, 0.1)
+        h, keep = int(rate * 0.1), array("h")
+        for i in range(len(env)):
+            if any(v > 150 for v in env[max(0, i - int(pad_s * 10)):i + int(pad_s * 10) + 1]):
+                keep.extend(am[i * h:(i + 1) * h])
+        if not keep:
+            return ""
+        seg = os.path.join(self.audio, "joined.wav")
+        speech.write_wav(seg, rate, keep)
+        try:
+            return speech.stt(seg)
+        except Exception as e:  # noqa: BLE001
+            raise RigError(f"the recogniser failed on the speaker's audio: {e}") from e
+
     def wait_reply_asked(self, case, k, since, secs):
         """when the page asks the voice for reply k (its first sentence): the wall ms of that request"""
         end = time.time() + secs
@@ -808,7 +825,7 @@ class RRun(DRun):
         pressure = RS.pressure_pct(psi0, psi_read(cgs), (t_end - t_case) / 1000)
         sn = self.since(t_case)
         env = clip_paths = heard = None
-        finals = []
+        finals, joined = [], None
         try:  # what the speaker played, from the case's start: its level envelope scores a duck (a −6 dB drop) as well as a stop
             pr = self.phone.call("pull", tab=self.tab, bus="reply", path=os.path.join(self.audio, f"reply-{case['id']}-{mode}.wav"))
             pm = self.phone.call("pull", tab=self.tab, bus="mic", path=os.path.join(self.audio, f"mic-{case['id']}-{mode}.wav"))
@@ -817,6 +834,7 @@ class RRun(DRun):
                 env = {"t0": pr["t0"], "hop_s": 0.1, "v": RS.rms_env(ar_, rr, 0.1)}
                 finals = self.stt_finals(t_case)  # read before the transcript below: what the recogniser gave the agent
                 heard = self.transcribe(pr["path"], pr["t0"])
+                joined = self.transcribe_joined(pr["path"])
             clip_paths = (pm, pr)
         except Exception as e:  # noqa: BLE001
             fault["pull-failed"] = str(e)[:100]
@@ -828,7 +846,7 @@ class RRun(DRun):
         agent = [(t, m) for t, m in self.agent_lines(t_case - 500) if re.search(r"turn_state →|keyword commit|turn → opencode|heard over|echo of|their turn|voice command|conv=|line cut|line back|duck|paused|early|thanks", m)]
         tr = {"t_end": t_end, "steps": steps, "spans": sn["reply"], "tts": sn["tts"], "badge": badge, "agent": agent,
               "brain": [{"t": c["t"], "heard": c["heard"]} for c in self.model_calls(HOME, t_case, "voice_turn") if "Good morning" not in c["heard"]],
-              "done": done, "waits": waits, "env": env, "heard": heard}
+              "done": done, "waits": waits, "env": env, "heard": heard, "joined": joined}
         tail_badge = [{"t": b["t"] - t_case, "turn": b.get("turn"), "paused": b.get("paused"), "deck": b.get("deck"), "want": b.get("want")} for b in badge[-3:]]
         sc = RS.score(case, tr)
         # this box's CPU voice: a reply whose first audio takes > 20 s makes the app give up ("tts: no first audio after 20000ms") — the play
@@ -859,6 +877,7 @@ class RRun(DRun):
                 fault["second-message-not-while-loading"] = sc["second_message"]
         # the page's own word that a turn of his was not over what sounds (counted from the whole diag, the trace keeps only its tail)
         sc["not_over_reply"] = [int(d["t"] - t_case) for d in sn["diag"] if "your turn was not over the reply" in d["msg"]]
+        sc["gate_waited_ms"] = RS.gate_waits(sn["diag"])
         if case.get("answer_during_report"):  # s03: the answer must reach the phone while the report sounds
             ok, sc["answer_arrives_after_report_start_ms"] = RS.answer_during_report(case, tr, mode)
             # no time = the report never sounded though the answer is there: the product's doing, judged by the report rule
@@ -873,7 +892,7 @@ class RRun(DRun):
             sc["rig_notes"] = fault
         RS.play_checks(sc, pressure, RS.slow_tts(sn["tts"], sn["now"]), tts_repeated)
         out = {"case": case["id"], "mode": mode, "t": t_case, "score": sc,
-               "trace": {"stt": [[t - t_case, x] for t, x in finals], "badge_tail": tail_badge, "heard": [{"a": x["a"] - t_case, "text": x["text"]} for x in heard or []], "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
+               "trace": {"stt": [[t - t_case, x] for t, x in finals], "joined": joined, "badge_tail": tail_badge, "heard": [{"a": x["a"] - t_case, "text": x["text"]} for x in heard or []], "steps": [{k: v for k, v in x.items() if k != "segments"} for x in steps], "waits": waits, "brain": tr["brain"], "done": done,
                          "tts": [{"t": x["t"] - t_case, "text": x["text"][:100], "status": x.get("status"), "head_ms": (x.get("tHead") or x["t"]) - x["t"]} for x in sn["tts"]][:30],
                          "spans": [[x["a"] - t_case, x["b"] - t_case] for x in sn["reply"]][:60],
                          "env": ({"t0": env["t0"] - t_case, "hop_s": env["hop_s"], "v": [round(v) for v in env["v"]]} if env else None),
