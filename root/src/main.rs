@@ -7142,6 +7142,8 @@ async fn agent_loop(
     // RP/RW (evals 12-07, 12-08): the coordinator's reply is checked against its own calls
     let door = prof.name == "coordinator";
     let mut sent_this_turn = false;
+    // R1225-6: a send or start of this turn was refused (the status-like hand-off forms are read then)
+    let mut refused_this_turn = false;
     let mut claim_nudged = false;
     let mut re_ask_nudged = false;
     let mut owed_nudged = false;
@@ -7272,10 +7274,10 @@ async fn agent_loop(
         }
         // (a question's own turn ends in the brain's line, whatever the draft claims)
         if calls.is_empty() && door && !is_quiet(&run.text) && !run.text.trim().is_empty() && !door_asks::is_ask_turn(st, id, &turn) {
-            let claim = if sent_this_turn { None } else { claims::dispatch_claim_with(&run.text, ledger::has_open_work(st, id)) };
-            let missing = files::missing_artifact_links(st, Some(id), &run.text);
             // G2 (eval 12-09 SB): "done / live / works" about a session whose card has not said done
             let open = tree::open_sessions(st, id);
+            let claim = if sent_this_turn { None } else { claims::dispatch_claim_with(&run.text, refused_this_turn || ledger::has_open_work(st, id)) };
+            let missing = files::missing_artifact_links(st, Some(id), &run.text);
             let unreported = claims::done_claim(&run.text, &open);
             // 12-17 (#7608): "closed" about a session that is open
             let still_open = claims::closed_claim(&run.text, &open);
@@ -7375,6 +7377,9 @@ async fn agent_loop(
                 repeats.after(&call.name, &call.arguments, ok);
             }
             let h = handoff_of(&call.name, &output);
+            if h == Handoff::Refused {
+                refused_this_turn = true;
+            }
             if call.name == "session_send" && output.starts_with("QUEUED") {
                 queued_turn.push(queued_title(&output));
             }
@@ -16218,6 +16223,39 @@ mod claim_guard_tests {
         let before = m.n();
         m.turn(&main, "status?").await;
         assert_eq!(m.n(), before + 1, "no claim, no retry");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
+    /// R1225-6 (12-24 #8717): every send of the turn refused, then "The lead is taking it" — one retry, then the mark.
+    #[tokio::test]
+    async fn a_third_person_hand_off_after_refused_sends_is_retried_then_marked() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        m.set(vec![calls("session_send", json!({ "id": "ses_gone", "message": "define the turn-taking conditions" })), says(crate::claims::tests::REPLY_8717)]);
+        let reply = m.turn(&main, "maybe ask lead on duplex improved storyboard duplex how should that be defined").await;
+        let refused = reply["parts"].as_array().unwrap().iter().any(|p| p["tool"] == "session_send" && !p["state"]["output"].as_str().is_some_and(|o| o.starts_with("SENT")));
+        assert!(refused, "the send was refused: {reply}");
+        // red before the fix: two calls, the reply went out unmarked
+        assert_eq!(m.n(), 3, "one retry");
+        assert!(m.last_user(2).contains("no session_send or session_start went through"), "{}", m.last_user(2));
+        assert!(message_text(&reply).ends_with("(not sent yet)"), "{}", message_text(&reply));
+        let _ = std::fs::remove_dir_all(&m.dir);
+        // a status-like hand-off ("is on it") is read too when the turn's send was refused
+        let on_it = "The duplex lead is on it — it reports when the storyboard is up.";
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        m.set(vec![calls("session_send", json!({ "id": "ses_gone", "message": "define it" })), says(on_it)]);
+        let reply = m.turn(&main, "and the storyboard?").await;
+        assert_eq!(m.n(), 3, "one retry");
+        assert!(message_text(&reply).ends_with("(not sent yet)"), "{}", message_text(&reply));
+        let _ = std::fs::remove_dir_all(&m.dir);
+        // the other arm: the same line with no send in the turn is a status line, not retried
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        m.set(vec![says(on_it)]);
+        let reply = m.turn(&main, "where is the storyboard?").await;
+        assert_eq!(m.n(), 1, "no retry");
+        assert!(!message_text(&reply).contains("(not sent yet)"), "{}", message_text(&reply));
         let _ = std::fs::remove_dir_all(&m.dir);
     }
 

@@ -244,8 +244,61 @@ fn passive_in_words(w: &[String], aside: &[bool], weak: bool) -> Option<usize> {
         if weak && x == "being" && matches!(at(w, i + 1), "written" | "fixed" | "drafted") && (i >= 1 && (be(i - 1) || matches!(at(w, i - 1), "still" | "already" | "currently"))) {
             return Some(i);
         }
+        if third_person_at(w, i, weak) {
+            return Some(i);
+        }
     }
     None
+}
+
+/// Who a third-person hand-off is said of: a session by its role or kind ("the lead", "the duplex lead", "the
+/// integrator", "the fix session").
+const HANDOFF_SUBJECTS: &[&str] = &[
+    "lead", "integrator", "session", "architect", "reviewer", "builder", "fixer", "junior", "agent", "worker", "team", "sub-session", "subsession", "review", "research", "build", "fix", "lead's", "integrator's", "session's",
+];
+
+/// Is a hand-off subject among the 3 words before `i` (or the word itself, "lead's")?
+fn subject_before(w: &[String], i: usize) -> bool {
+    w[i.saturating_sub(3)..i].iter().any(|x| HANDOFF_SUBJECTS.contains(&x.as_str()))
+}
+
+/// R1225-6 (12-24 #8717: every send of the turn was refused, and the reply said "The lead is taking it — it will
+/// define the turn-taking conditions …"): a hand-off said in the third person, of a session, at word `i` —
+/// "<the lead> is taking it". The hedges (`passive_hedged`) apply.
+///
+/// `weak`: also "is on it", "has the brief", "picked it up", "it's with the <lead>". On MAIN's record (3840
+/// replies) those are mostly true status lines about a session started in an earlier turn ("The fixer is on it"),
+/// so they count only when the turn's own send was refused or the route ledger has work open (the caller).
+fn third_person_at(w: &[String], i: usize, weak: bool) -> bool {
+    let x = at(w, i);
+    let be = |j: usize| matches!(at(w, j), "is" | "are" | "now" | "already") || at(w, j).ends_with("'s");
+    // "the lead is taking it (on|over)", "the lead's taking it"
+    if x == "taking" && at(w, i + 1) == "it" && i >= 1 && be(i - 1) && (subject_before(w, i) || HANDOFF_SUBJECTS.contains(&at(w, i - 1))) {
+        return true;
+    }
+    if !weak {
+        return false;
+    }
+    // "the integrator is on it"
+    if x == "on" && at(w, i + 1) == "it" && i >= 1 && matches!(at(w, i - 1), "is" | "are" | "now" | "already") && subject_before(w, i - 1) {
+        return true;
+    }
+    // "the lead has the brief", "the integrator got your instruction"
+    if matches!(x, "has" | "got") && subject_before(w, i) {
+        let mut j = i + 1;
+        if matches!(at(w, j), "the" | "your" | "his" | "its" | "their" | "this" | "that" | "it") {
+            j += 1;
+        }
+        if matches!(at(w, j), "brief" | "order" | "task" | "instruction" | "instructions" | "handoff" | "hand-off") {
+            return true;
+        }
+    }
+    // "the fix session picked it up", "the lead is picking it up", "the lead took it on"
+    if (matches!(x, "picked" | "picking") && at(w, i + 1) == "it" && at(w, i + 2) == "up" || x == "took" && at(w, i + 1) == "it" && matches!(at(w, i + 2), "on" | "over")) && subject_before(w, i) {
+        return true;
+    }
+    // "it's with the skin lead now"
+    x == "with" && i >= 1 && matches!(at(w, i - 1), "it's" | "now" | "is" | "that's") && (i + 1..(i + 4).min(w.len())).any(|j| HANDOFF_SUBJECTS.contains(&at(w, j)))
 }
 
 /// A reply that says work was handed off (sent, started, dispatched, forwarded…). Returns the
@@ -264,6 +317,10 @@ pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
         // the passive claims are read one sentence at a time (R1219-9): a condition earlier in the
         // sentence ("a yes … and it's dispatched") makes it no claim, wherever it stands
         for sent in claim_sentences(line) {
+            // "Is the lead on it?" asks
+            if sent.trim_end().ends_with('?') {
+                continue;
+            }
             let (w, aside) = words_with_asides(sent);
             if let Some(i) = passive_in_words(&w, &aside, weak) {
                 // a long sentence: the stretch around the claim, not its first words
@@ -608,6 +665,39 @@ pub(crate) mod tests {
             "Small correction to the link I sent a minute ago: the session merged its two copies.",
             "(quiet)",
             "",
+        ] {
+            assert!(dispatch_claim(t).is_none(), "no claim: {t}");
+        }
+    }
+
+    /// R1225-6 (12-24 #8717): all four sends of the turn were refused, and the reply told the owner "The lead is
+    /// taking it". A hand-off said in the third person is a claim like "I've sent it".
+    pub(crate) const REPLY_8717: &str = "That one line is the owner telling me to hand the duplex lead the improvement: \"maybe ask lead on duplex improved storyboard duplex how should that be defined\". The lead is taking it — it will define the turn-taking conditions (when the agent may speak over you, when silence waits, when a turn closes) and publish the improved storyboard for you to read, and it reports when that turn ends.\n\nThe integrator is still on the release.";
+
+    #[test]
+    fn r1225_6_a_third_person_hand_off_is_a_claim() {
+        // red before the fix: no first person, no arrow verb, no passive — no claim
+        assert!(dispatch_claim(REPLY_8717).is_some_and(|c| c.contains("The lead is taking it")), "{:?}", dispatch_claim(REPLY_8717));
+        assert!(dispatch_claim("The duplex lead is taking it from here.").is_some());
+        // status lines of a session started earlier ("The fixer is on it", MAIN's record #3039, #6438): a claim only
+        // when the turn's own send was refused or the route has work open (`weak`, set by the loop)
+        for t in [
+            "The voice lead is on it — it reports when the storyboard is up.",
+            "The integrator has the brief and reports when it is green.",
+            "It's with the skin lead now.",
+            "The fix session picked it up.",
+        ] {
+            assert!(dispatch_claim_with(t, true).is_some(), "a claim after a refused send: {t}");
+            assert!(dispatch_claim(t).is_none(), "a status line otherwise: {t}");
+        }
+        for t in [
+            "The lead is not taking it yet: the send was refused.",
+            "Once you say yes, the lead is taking it.",
+            "Nobody is on it yet.",
+            "The lead will take it when the release is out.",
+            "Is the lead on it?",
+            "The integrator is still on the release.",
+            "The release has it: 0 failed, 100 % healthy.",
         ] {
             assert!(dispatch_claim(t).is_none(), "no claim: {t}");
         }
