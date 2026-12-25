@@ -135,6 +135,54 @@ def playing_until(spans, onset, gap_ms=1500):
     return end
 
 
+def pause_from(t_open, t_pause, first_audios, spans, slack_ms=300):
+    """R2: where the time to pause starts — the later of the agent having his words and the first audio of the unit the page pauses
+    (lead, 12-25). With the reply sounding at t_open that audio is already in; between two units, silent, there is nothing to pause
+    until the next unit's audio comes"""
+    if any(x["a"] <= t_open <= x["b"] for x in spans):
+        return t_open
+    later = [t for t in first_audios if t_open < t <= t_pause + slack_ms]
+    return min(later) if later else t_open
+
+
+def inner_silences(case, tr, t0=0):
+    """per reply, its longest silence between two stretches of its own sound → {ms, text_ms (the next unit was not asked for yet),
+    voice_ms (asked, not yet sounding), paused (the page had the deck paused in it)}. t0 = what the page lines' seconds count from"""
+    tts, spans = tr["tts"], sorted(tr["spans"], key=lambda x: x["a"])
+    reps = case.get("replies") or []
+    words = [set(norm_words(re.sub(r"^\s*\[[a-z]+\]\s*", "", r["text"]))) for r in reps]
+    onsets = [reply_onset(case, tr, k) for k in range(len(reps))]
+    stops = [(int(m.group(1)), "it pauses until" in line) for line in tr.get("page") or []
+             for m in [re.match(r"(\d+)s .*(it pauses until you say over|the paused reply goes on)", line)] if m]
+    out = []
+    for k in range(len(reps)):
+        none = {"ms": 0, "text_ms": 0, "voice_ms": 0, "paused": False}
+        if onsets[k] is None:
+            out.append(none)
+            continue
+        member = []
+        for x in tts:
+            w = norm_words(x.get("text", ""))
+            member.append(bool(w) and sum(v in words[k] for v in w) / len(w) >= 0.8)
+        # the reply's sound ends where another reply, or anything else the voice was asked for, begins to sound
+        others = [o for j, o in enumerate(onsets) if j != k and o is not None]
+        others += [a["a"] for x, m in zip(tts, member) if not m for a in [next((y for y in spans if y["a"] >= x["t"] + (x.get("head_ms") or 0) - 200), None)] if a]
+        end = min([o for o in others if o > onsets[k] + 200], default=float("inf"))
+        own = [x for x in spans if onsets[k] - 100 <= x["a"] < end - 100]
+        best = none
+        for a, b in zip(own, own[1:]):
+            lo, hi = a["b"], b["a"]
+            if hi - lo <= best["ms"]:
+                continue
+            nxt = [x for x, m in zip(tts, member) if m and x["t"] + (x.get("head_ms") or 0) <= hi + 200 and x["t"] + (x.get("head_ms") or 0) > lo]
+            asked = max((x["t"] for x in nxt), default=None)
+            paused = any(p and lo - 1000 <= t0 + sec * 1000 <= hi for sec, p in stops)
+            best = {"ms": int(hi - lo), "text_ms": 0 if asked is None else int(max(0, asked - lo)),
+                    "voice_ms": 0 if asked is None else int(hi - max(lo, asked)), "paused": paused}
+        out.append(best)
+    return out
+
+
 def still(sn, since, quiet_ms, pending_ms=40000):
     """the phone has nothing more coming: nothing playing, no sentence still being synthesised, quiet for quiet_ms"""
     if sn["playing"] or any(x.get("status") is None and sn["now"] - x["t"] < pending_ms for x in sn["tts"]):

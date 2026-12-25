@@ -487,3 +487,25 @@ def test_gate_waits_are_read_from_the_page_log():
             {"t": T0 + 12000, "msg": "quiet gate: the reply waited 2410 ms in all — you went on speaking"},
             {"t": T0 + 30000, "msg": "quiet gate: the reply waited 15000 ms in all — still a voice, it starts anyway"}]
     assert rs.gate_waits(diag) == [2410, 15000]
+
+
+def test_r2_the_pause_is_timed_from_the_later_of_his_words_and_the_units_first_audio():
+    """12-25 R2: the reply was between two units, silent, when the agent had his words; the next unit's audio came 2.3 s later and the page paused it that instant"""
+    spans = [{"a": T0, "b": T0 + 4000}]
+    assert rs.pause_from(T0 + 6000, T0 + 8300, [T0 + 8300], spans) == T0 + 8300  # silent: nothing to pause before the audio
+    assert rs.pause_from(T0 + 2000, T0 + 4500, [T0 + 4400], spans) == T0 + 2000  # sounding when he was heard: the late pause stays late
+    assert rs.pause_from(T0 + 6000, T0 + 8300, [], spans) == T0 + 6000  # no audio came: as before
+    assert rs.pause_from(T0 + 6000, T0 + 8300, [T0 + 12000], spans) == T0 + 6000  # audio after the pause explains nothing
+
+
+def test_the_longest_silence_inside_a_reply_and_what_it_waited_for():
+    case = {"replies": [{"text": "The bakery order is ready. The flour arrived this morning."}, {"text": "Yes, the market stall is booked."}]}
+    tr = {"tts": [{"t": T0, "head_ms": 800, "text": "The bakery order is ready."}, {"t": T0 + 8000, "head_ms": 4000, "text": "The flour arrived this morning."},
+                  {"t": T0 + 20000, "head_ms": 900, "text": "Yes, the market stall is booked."}],
+          "spans": [{"a": T0 + 900, "b": T0 + 3000}, {"a": T0 + 12100, "b": T0 + 14000}, {"a": T0 + 21000, "b": T0 + 23000}], "page": []}
+    got = rs.inner_silences(case, tr)
+    # reply 1: silent 3.0 → 12.1 s; the next unit was asked at 8.0 (5.0 s the text was not there), then 4.1 s for the voice. The gap between the replies is not one
+    assert got[0] == {"ms": 9100, "text_ms": 5000, "voice_ms": 4100, "paused": False}
+    assert got[1] == {"ms": 0, "text_ms": 0, "voice_ms": 0, "paused": False}
+    paused = rs.inner_silences(case, dict(tr, page=["3s your words over the reply — it pauses until you say over", "12s turn closed (asked) — the paused reply goes on"]), t0=T0)
+    assert paused[0]["paused"] and paused[0]["ms"] == 9100

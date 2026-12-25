@@ -343,7 +343,11 @@ class DRun(Run):
         self.check(rec, "the agent opened his turn on those words (not dropped)", t_open, "")
         if t_pause and t_open:
             rec["timings"]["agent has his words→paused"] = f"{(t_pause - t_open) / 1000:.2f}s"
-            self.check(rec, "the deck paused within 1.5 s of the agent having his words", 0 <= (t_pause - t_open) / 1000 <= 1.5, f"{(t_pause - t_open) / 1000:.2f}s")
+            # between two units the reply is silent: the time to pause starts when the next unit's audio is in
+            audio = [d["t"] for d in self.diag_lines(t_start, r"tts: first audio in")]
+            late = max(0, t_pause - RS.pause_from(t_open, t_pause, audio, self.since(t_start)["reply"])) / 1000
+            rec["timings"]["of it, with something to pause"] = f"{late:.2f}s"
+            self.check(rec, "the deck paused within 1.5 s of the later of: the agent has his words, the unit's first audio", t_pause >= t_open and late <= 1.5, f"{late:.2f}s")
         time.sleep(5)
         self.check(rec, "silence without 'over' keeps it paused (D2)", self.badge().get("paused"), self.badge())
         u = self.say(U_TEXT)
@@ -878,6 +882,7 @@ class RRun(DRun):
         # the page's own word that a turn of his was not over what sounds (counted from the whole diag, the trace keeps only its tail)
         sc["not_over_reply"] = [int(d["t"] - t_case) for d in sn["diag"] if "your turn was not over the reply" in d["msg"]]
         sc["gate_waited_ms"] = RS.gate_waits(sn["diag"])
+        sc["inner_silences"] = RS.inner_silences(case, dict(tr, page=[f"{(d['t'] - t_case) // 1000}s {d['msg']}" for d in sn["diag"]]), t0=t_case)
         if case.get("answer_during_report"):  # s03: the answer must reach the phone while the report sounds
             ok, sc["answer_arrives_after_report_start_ms"] = RS.answer_during_report(case, tr, mode)
             # no time = the report never sounded though the answer is there: the product's doing, judged by the report rule
