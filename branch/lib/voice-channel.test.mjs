@@ -19,10 +19,11 @@ registerHooks({
 const V = await import('./voice-channel.ts');
 
 /** lib/pinned.ts's state machine, driven by the test */
-function fakePin(initial = 'pinned') {
+function fakePin(initial = 'pinned', answers = undefined) {
   let s = initial;
   const ls = new Set();
   return {
+    answers,
     state: () => s,
     on: (f) => {
       ls.add(f);
@@ -260,3 +261,88 @@ test(
     assert.equal(pin.listeners(), 0);
   })
 );
+
+/** what livekit-client's Room.connect throws when its signal client timed out (2.22: Room.ts
+ *  connectSignal copies the cause's reason and message onto a serverUnreachable error) */
+function livekitTimeout() {
+  const e = new Error(
+    'could not establish signal connection: signal connection timed out while waiting for the first message'
+  );
+  e.name = 'ConnectionError';
+  e.reason = 5; // ConnectionErrorReason.Timeout
+  e.reasonName = 'ServerUnreachable';
+  return e;
+}
+
+/** LiveKit gives up by itself: `afterMs` into the connect */
+const givesUp = (afterMs) =>
+  fakeRoom(() => new Promise((_, fail) => setTimeout(() => fail(livekitTimeout()), afterMs)));
+
+/** a channel that answers a request `ms` after it was asked (null: never) */
+const answersAfter = (ms) => (bound) =>
+  new Promise((ok) => setTimeout(() => ok(ms !== null && ms <= bound), Math.min(ms ?? bound, bound)));
+
+test(
+  'the 12-25 silence: LiveKit times out by itself on a slow channel that is never lost → connect again once it answers',
+  timed(async () => {
+    const pin = fakePin('pinned', answersAfter(3_500));
+    const w = V.watchChannel(pin);
+    const first = await drive(V.signal(givesUp(8_100), 'wss://ap', 'tok'));
+    assert.match(first.err.message, /waiting for the first message/);
+    assert.equal(first.err.silent, true, "LiveKit's own timeout is silence, not a no");
+    const r = await drive(w.back(first.err));
+    assert.equal(r.res, true, 'the channel answers again: connect once more');
+    assert.ok(r.ms >= 3_500 && r.ms < 4_000, `${r.ms} ms: when it answers, not before`);
+    assert.equal(pin.listeners(), 0);
+  })
+);
+
+test(
+  'LiveKit times out by itself and the channel turns out lost → connect again once it is pinned',
+  timed(async () => {
+    const pin = fakePin('pinned', answersAfter(null));
+    const w = V.watchChannel(pin);
+    const first = await drive(V.signal(givesUp(5_100), 'wss://ap', 'tok'));
+    const r = await drive(w.back(first.err), {
+      6_000: () => pin.set('reconnecting'),
+      8_000: () => pin.set('pinned'),
+    });
+    assert.equal(r.res, true);
+    assert.ok(r.ms >= 8_000 && r.ms < 8_500, `${r.ms} ms`);
+  })
+);
+
+test(
+  'a channel that never answers and is never lost: give up after 20 s',
+  timed(async () => {
+    const pin = fakePin('pinned', answersAfter(null));
+    const w = V.watchChannel(pin);
+    const r = await drive(w.back(new V.SignalFailed(livekitTimeout(), true)));
+    assert.equal(r.res, false);
+    assert.ok(r.ms >= 20_000 && r.ms < 20_500, `${r.ms} ms`);
+  })
+);
+
+test(
+  "voice's own no is not asked about: no request goes out",
+  timed(async () => {
+    let asked = 0;
+    const pin = fakePin('pinned', async () => (asked++, true));
+    const w = V.watchChannel(pin);
+    const r = await drive(w.back(new V.SignalFailed(new Error('upgrade refused (401)'), false)));
+    assert.equal(r.res, false);
+    assert.equal(asked, 0);
+  })
+);
+
+test("LiveKit's timeout is still the number voice-channel.ts reads (a livekit-client upgrade)", async () => {
+  const { ConnectionError, ConnectionErrorReason } = await import('livekit-client');
+  assert.equal(ConnectionErrorReason.Timeout, livekitTimeout().reason);
+  const e = ConnectionError.timeout('x');
+  assert.equal(e.name, 'ConnectionError');
+  const err = await V.signal(fakeRoom(async () => Promise.reject(e)), 'wss://ap', 'tok').catch((x) => x);
+  assert.equal(err.silent, true);
+  const no = ConnectionError.notAllowed('x', 401);
+  const b = await V.signal(fakeRoom(async () => Promise.reject(no)), 'wss://ap', 'tok').catch((x) => x);
+  assert.equal(b.silent, false);
+});

@@ -411,7 +411,30 @@ export function onPinState(f: (s: PinState, why: string) => void): () => void {
   return () => listeners.delete(f);
 }
 /** the channel as voice watches it through a connect (lib/voice-channel.ts) */
-export const pinSource = { state: () => state as string, on: (f: (s: string) => void) => onPinState(f) };
+export const pinSource = {
+  state: () => state as string,
+  on: (f: (s: string) => void) => onPinState(f),
+  answers,
+};
+
+/** does the channel answer? One PROBE_PATH request: true with its answer, false after `ms` */
+async function answers(ms: number): Promise<boolean> {
+  const ac = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const silence = new Promise<never>((_, fail) => {
+      timer = setTimeout(() => fail(new Error('no answer')), ms);
+    });
+    const r = tunnelFetch({ method: 'GET', url: PROBE_PATH, headers: [], body: null }, ac.signal);
+    await Promise.race([r, silence]);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    ac.abort(); // the answer's body is nobody's
+  }
+}
 
 const subscribePin = (cb: () => void) => {
   const off = onPinState(() => cb());

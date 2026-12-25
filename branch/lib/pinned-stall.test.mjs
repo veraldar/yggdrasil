@@ -353,3 +353,26 @@ test(
     assert.deepEqual(await res.json(), rows);
   })
 );
+
+test(
+  'does the channel answer? (voice asks after a silence, live 12-25): yes when the answer comes, no in silence or once lost',
+  timed(async () => {
+    const { P } = await page();
+    // slow, never lost: something else keeps moving on the channel meanwhile
+    box.delay = (path) => (path === '/api/build' ? 4_000 : 0);
+    const alive = setInterval(() => box.pcs[0].dc.deliver(frame(DATA, 9_999, enc.encode('x'))), 1_000);
+    const t0 = Date.now();
+    assert.equal(await settle(P.pinSource.answers(20_000), 30_000), true);
+    const ms = Date.now() - t0;
+    assert.ok(ms >= 4_000 && ms < 4_500, `${ms} ms: with the answer, not before`);
+    // nothing within the bound
+    assert.equal(await settle(P.pinSource.answers(2_000), 3_000), false);
+    clearInterval(alive);
+    assert.equal(P.pinState().state, 'pinned');
+    // the channel goes while it waits
+    box.delay = () => null;
+    const r = P.pinSource.answers(20_000);
+    assert.equal(await settle(r, 9_000), false);
+    assert.equal(P.pinState().state, 'reconnecting', 'the stall watch found the loss, and said so');
+  })
+);
