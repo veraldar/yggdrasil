@@ -41,6 +41,7 @@ import {
   providerForModel,
   usageTone,
 } from '@/lib/providers';
+import { proxySlug } from '@/lib/root-switch';
 import { type RootSettings, remoteRoster } from '@/lib/session-root';
 import { slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
@@ -308,7 +309,9 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
   // the role (the brain's `agent`; an old root's `claude` / `agy` read as build)
   const agent = info?.agent ? roleOf(info.agent) : '';
   const modelKey = (m: ModelRef) => `${m.providerID}/${m.modelID}`;
-  const isMain = isMainSlug(slug);
+  // MAIN is the coordinator on its root: the slug `main` (home), a joined root's MAIN proxy, and the MAIN block of a root's settings page
+  const isMain =
+    isMainSlug(slug) || embedded || (!!info?.root && slug === proxySlug(info.root));
   // the owner's own terminal conversation: it runs on its own engine, and has no role until one
   // is picked (it reads only the shared prompt)
   const attached = info?.harness?.attached === true;
@@ -611,10 +614,10 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
             // a tap on it gets the refusal said out loud — a locked field
             // that just ignores the tap read as 'rename silently does
             // nothing' (user, 10-19)
-            onClick={() => isMainSlug(slug) && setRefused({ block: 'name', msg: MAIN_REFUSAL })}
+            onClick={() => isMain && setRefused({ block: 'name', msg: MAIN_REFUSAL })}
             aria-label="session name"
             className="oz-field"
-            readOnly={isMainSlug(slug)}
+            readOnly={isMain}
           />
         </div>
         {refused?.block === 'name' && <Refusal msg={refused.msg} />}
@@ -1111,7 +1114,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
       {/* DELETE — two taps; sub-sessions cascade server-side, then back to
           the list (which no longer shows the deleted row). MAIN has none:
           the proxy refuses it (403), the page doesn't offer it */}
-      {!isMainSlug(slug) && (
+      {!isMain && (
         <section className="oz-blk danger mb-6">
           <h2>session</h2>
           <div>

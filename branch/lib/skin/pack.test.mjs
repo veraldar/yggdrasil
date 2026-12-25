@@ -435,6 +435,9 @@ test('themeOf rule (a): stored id the pack has; else the default when its scheme
   // 2. stored null / lost id, default fits the device → the default
   assert.equal(P.themeOf(m, null, 'light', sc), 'mochi-day');
   assert.equal(P.themeOf(m, 'well-night', 'light', sc), 'mochi-day');
+  // 2b. the default fits but is not the first of its scheme → still the default (Vanta's order: vanta, ember; a pack may list another first)
+  const second = { themes: ['x-night', 'y-night'], default: 'y-night' };
+  assert.equal(P.themeOf(second, null, 'dark', { 'x-night': 'dark', 'y-night': 'dark' }), 'y-night');
   // 3. the default does not fit → the first theme of the device's scheme, in `themes` order
   assert.equal(P.themeOf(m, null, 'dark', sc), 'mochi-night');
   const wide = { themes: ['a-day', 'b-night', 'c-night'], default: 'a-day' };

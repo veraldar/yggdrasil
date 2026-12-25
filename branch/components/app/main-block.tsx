@@ -8,7 +8,7 @@
 import { useEffect } from 'react';
 import { SessionSettings } from '@/components/app/session-settings';
 
-export function MainBlock({ slug }: { slug: string }) {
+export function MainBlock({ slug, gone = false }: { slug: string; gone?: boolean }) {
   useEffect(() => {
     if (location.hash !== '#main') return;
     // what sits above the block (skins, the host's state) lands after the first paint and moves it: keep it in view until the owner scrolls
@@ -33,7 +33,13 @@ export function MainBlock({ slug }: { slug: string }) {
     };
   }, []);
   return (
-    <div id="main" data-testid="main-block" data-main-slug={slug} style={{ scrollMarginTop: 8 }}>
+    <div
+      id="main"
+      data-testid="main-block"
+      data-main-slug={slug}
+      className={gone ? 'oz-gone' : ''}
+      style={{ scrollMarginTop: 8 }}
+    >
       <section className="oz-blk" data-testid="main-heading-block">
         <h2>MAIN</h2>
         <p className="note">the coordinator&apos;s own session settings</p>

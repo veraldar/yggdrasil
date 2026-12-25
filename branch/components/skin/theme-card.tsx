@@ -175,6 +175,9 @@ export function ThemeCard({
           width: 236,
           scrollSnapAlign: 'start',
           ...(ui === 'soft' && !builtin ? { borderRadius: 18 } : {}),
+          ...(ui === 'edge' && !builtin
+            ? { clipPath: 'polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%)' }
+            : {}),
           ...vars,
           ...split,
           ...(halves
@@ -215,7 +218,15 @@ export function ThemeCard({
         />
       )}
       <span>
-        <b>{id}</b>
+        <b
+          style={
+            ui === 'edge' && !builtin
+              ? { letterSpacing: '.16em', textTransform: 'uppercase', fontSize: 11 }
+              : undefined
+          }
+        >
+          {id}
+        </b>
         <small data-testid="theme-desc">{desc}</small>
         <span className="sw6" data-testid="theme-swatches" data-swatch-ui={builtin ? 'plain' : ui}>
           {SWATCHES.map((r, i) => (

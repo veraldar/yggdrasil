@@ -241,6 +241,22 @@ function PackRow({
             </small>
           </div>
         </div>
+        {themes.length === 0 && (
+          // a pack with no themes of its own is still wearable: one card, "wear" (as it ships; nothing is stored for it)
+          <CardRow>
+            <ThemeCard
+              skin={s.id}
+              id="wear"
+              desc="no themes of its own — wear it as it is"
+              preview={{ src: preview }}
+              ui={ui}
+              current={worn}
+              mark={null}
+              disabled={disabled}
+              onPick={() => onPick(null)}
+            />
+          </CardRow>
+        )}
         {themes.length > 0 && (
           <CardRow>
             {phone && day && night && (

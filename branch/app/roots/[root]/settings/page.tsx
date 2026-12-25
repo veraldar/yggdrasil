@@ -547,9 +547,7 @@ function RootSettings({ rootId }: { rootId: string }) {
 
       {/* MAIN's own session settings (rev 3.1 P5): this root's MAIN — home's is `main`, another root's is its proxy `main-<root>` */}
       {(isHome || settings || cachedHome) && (
-        <div className={reachable ? '' : 'oz-gone'}>
-          <MainBlock slug={isHome ? 'main' : proxySlug(rootId)} />
-        </div>
+        <MainBlock slug={isHome ? 'main' : proxySlug(rootId)} gone={!reachable} />
       )}
 
       {/* remove: another computer only (works while it is off too) */}

@@ -84,7 +84,8 @@ test('rev 3.1 P2: every settings header is the title only — no a, no button, n
 test('M13: a theme is a card in the shape of today\'s world card — picture, name, one line, six swatches, "current" — for yggdrasil and for a pack', () => {
   const card = read('components/skin/theme-card.tsx');
   assert.match(card, /className="oz-world"/);
-  for (const part of ['<b>{id}</b>', '<small', 'className="sw6"', 'className="cur">current']) assert.ok(card.includes(part), part);
+  assert.match(card, /<b[\s\S]*?>\s*\{id\}\s*<\/b>/);
+  for (const part of ['<small', 'className="sw6"', 'className="cur">current']) assert.ok(card.includes(part), part);
   const picker = read('components/skin/skin-picker.tsx');
   assert.equal((picker.match(/<ThemeCard\b/g) || []).length >= 1, true);
   assert.match(picker, /<PackCard/);
@@ -106,7 +107,7 @@ test('MAIN: its settings are the last block of the root\'s page (one component f
   assert.match(blk, /<h2>MAIN<\/h2>/);
   assert.match(blk, /<SessionSettings slug=\{slug\} embedded \/>/);
   assert.match(read('app/settings/page.tsx'), /<MainBlock slug="main" \/>/);
-  assert.match(read('app/roots/[root]/settings/page.tsx'), /<MainBlock slug=\{isHome \? 'main' : proxySlug\(rootId\)\} \/>/);
+  assert.match(read('app/roots/[root]/settings/page.tsx'), /<MainBlock slug=\{isHome \? 'main' : proxySlug\(rootId\)\} gone=\{!reachable\} \/>/);
   const s = read('app/session/[slug]/settings/page.tsx');
   assert.match(s, /router\.replace\('\/settings#main'\)/);
   assert.match(s, /rootHref\(root, rows, '\/settings'\) \+ '#main'/);
