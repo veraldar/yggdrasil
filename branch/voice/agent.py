@@ -109,6 +109,11 @@ PENDING_FINAL_S = 6.0
 PENDING_FINAL_MAX_S = 25.0
 # a keyword commit the LLM was not handed within this long was lost inside livekit: committed again
 COMMIT_CONFIRM_S = 3.0
+# turn_state, the push that holds a reply while his turn is open: no answer within this = lost, sent again (seconds, both
+# of livekit's limits: left alone, a frozen phone is noticed after 7 s and one that never answers not at all)
+TURN_ANSWER_S = 1.5
+TURN_RETRY_S = 0.3
+TURN_TRIES = 4
 MUTE_SETTLE_S = 0.3  # the mute key: the last audio packets land within this after the phone said so
 TAP_OWED_S = 10.0  # a tap's late finals (the commit waits up to 8 s for them) stay the tap's for this long
 COMMIT_RETRIES = 2
@@ -1365,6 +1370,7 @@ async def entrypoint(ctx: JobContext) -> None:
         if participant.identity == human_identity:
             presence.joined(participant.sid)
             _line_back(time.monotonic(), "reconnected")
+            _turn_again(joined=True)
             _set_conv(_conv_attr(), "participant attribute")
 
     def _on_participant_disconnected(participant) -> None:
@@ -1595,7 +1601,8 @@ async def entrypoint(ctx: JobContext) -> None:
     def _pending_window() -> float:
         lat = owner_pending["lat"]
         return min(PENDING_FINAL_MAX_S, max(PENDING_FINAL_S, 2 * lat + 3.0 if lat > 2.0 else 0.0))
-    turn_push = {"open": False, "seq": 0}
+    # msg: the newest push · told: the last number the phone answered · run: who may send again (the newest sender only)
+    turn_push = {"open": False, "seq": 0, "msg": "", "told": 0, "run": 0}
     # finals that reached the session's buffer since the last commit: a tap with none commits nothing
     # (no LLM run to wait for), so it is not "lost"
     buffered = {"n": 0}
@@ -1737,7 +1744,37 @@ async def entrypoint(ctx: JobContext) -> None:
                     payload["then"] = turn_push.get("then") or "resume"  # closed with no send: the reply goes on
                 turn_push["over"] = False
                 turn_push["then"] = None
-        _rpc_phone("turn_state", json.dumps(payload))
+        turn_push["msg"] = json.dumps(payload)
+        _push_turn()
+
+    def _push_turn() -> None:
+        turn_push["run"] += 1
+        asyncio.ensure_future(_tell_turn(turn_push["msg"], turn_push["seq"], turn_push["run"]))
+
+    async def _tell_turn(msg: str, seq: int, run: int) -> None:
+        """The push, until the phone answers it. A lost "open" is repaired by nothing else: the reply plays into his turn
+        (12-25). Sent again only while it is the newest; a double one is harmless (the page is in that state already)."""
+        for n in range(1, TURN_TRIES + 1):
+            try:
+                await ctx.room.local_participant.perform_rpc(
+                    destination_identity=human_identity, method="turn_state", payload=msg,
+                    response_timeout=TURN_ANSWER_S, max_round_trip_latency=TURN_ANSWER_S,
+                )
+                turn_push["told"] = max(turn_push["told"], seq)
+                if n > 1:
+                    logger.info("turn_state #%d arrived at try %d", seq, n)
+                return
+            except Exception as e:  # noqa: BLE001 - the phone may be gone
+                logger.warning("turn_state #%d: no answer, try %d of %d (%s)", seq, n, TURN_TRIES, str(e)[:120] or type(e).__name__)
+            await asyncio.sleep(TURN_RETRY_S * n)
+            if turn_push["run"] != run:
+                return  # a newer state, or a newer sender of this one
+
+    def _turn_again(joined: bool = False) -> None:
+        """The phone's line is back: the newest state, when it never arrived. A phone that JOINS may be a fresh page, which
+        starts closed: "open" is told again, answered before or not."""
+        if turn_push["told"] < turn_push["seq"] or (joined and turn_push["open"]):
+            _push_turn()
 
     async def _turn_open_rpc(data) -> str:
         # the phone asks before it starts a reply: none starts into the owner's open turn (12-09)
@@ -1950,6 +1987,7 @@ async def entrypoint(ctx: JobContext) -> None:
             if cut_ms and line is not None and not line.is_open():
                 _line_cut(now - cut_ms / 1000, why)
             _line_back(now, why)
+        _turn_again()
         return "ok"
 
     ctx.room.local_participant.register_rpc_method("cue_played", _cue_played_rpc)

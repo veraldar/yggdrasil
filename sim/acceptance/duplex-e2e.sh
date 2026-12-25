@@ -50,6 +50,10 @@ if [ "${DX_SKIP_AGENT:-0}" != 1 ]; then
   if [ -f "$ROOT/branch/voice/test_mute.py" ]; then
     (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_mute.py) || rc=1
   fi
+  # turn_state gets through, or is sent again
+  if [ -f "$ROOT/branch/voice/test_turn_push.py" ]; then
+    (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_turn_push.py) || rc=1
+  fi
   # brief5b fixes (F1 fragments, F4, O3 thanks, J1 one word over a reply): in every conversation
   if [ -f "$ROOT/branch/voice/test_fixes.py" ] && [ -f "$VOICE/turn_fixes.py" ]; then
     (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_fixes.py) || rc=1

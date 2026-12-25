@@ -365,18 +365,42 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     /** duplex 12-17: the agent pushes the owner's turn (open / closed) to the phone — turn_state —
      *  and answers the turn_open query the same (the fallback) */
     pushTurn: async (open: boolean, then?: 'answer' | 'resume') => {
-      await page.evaluate(
+      const lost = await page.evaluate(
         async ({ open, to, then }) => {
-          const w = window as unknown as { __room: import('livekit-client').Room; __turnOpen: boolean; __seq?: number };
+          const w = window as unknown as { __room: import('livekit-client').Room; __turnOpen: boolean; __seq?: number; __loseTurns?: number; __noResend?: boolean };
           w.__turnOpen = open;
-          w.__seq = (w.__seq || 0) + 1;
-          await w.__room.localParticipant
-            .performRpc({ destinationIdentity: to, method: 'turn_state', payload: JSON.stringify({ open, seq: w.__seq, ...(then ? { then } : {}) }) })
-            .catch(() => 'no-method'); // an older page has none
+          const seq = (w.__seq = (w.__seq || 0) + 1);
+          const out: string[] = [];
+          // as the real agent (voice/agent.py _tell_turn): 1.5 s for an answer, sent again only while it is the newest
+          for (let n = 1; n <= 4; n++) {
+            try {
+              if ((w.__loseTurns || 0) > 0) {
+                w.__loseTurns!--;
+                await new Promise((r) => setTimeout(r, 1_500));
+                throw new Error('lost on purpose (loseTurns)');
+              }
+              await w.__room.localParticipant.performRpc({
+                destinationIdentity: to, method: 'turn_state', responseTimeout: 1_500, payload: JSON.stringify({ open, seq, ...(then ? { then } : {}) }),
+              });
+              return out;
+            } catch (e) {
+              out.push(`turn_state #${seq} ${open ? 'open' : 'closed'}: try ${n} got no answer (${(e as Error).message})`);
+            }
+            if (w.__noResend) return out;
+            await new Promise((r) => setTimeout(r, 300 * n));
+            if (w.__seq !== seq) return out;
+          }
+          return out;
         },
         { open, to: `user_${room}`, then }
       );
+      // never swallowed: a lost push looks exactly like a page that plays into his turn
+      for (const l of lost) console.log(`  [rig] LOST ${new Date().toISOString().slice(11, 23)} ${l}`);
+      return lost.length;
     },
+    /** the next `n` turn pushes never reach the phone; `resend: false` = an agent from before 12-25, which sent each once */
+    loseTurns: (n: number, resend = true) =>
+      page.evaluate(([n, resend]) => Object.assign(window, { __loseTurns: n, __noResend: !resend }), [n, resend] as const),
     /** the agent's free_state RPC after a keyword commit ("… over"): today it shuts the phone's mic */
     freeState: (state: string) =>
       page.evaluate(

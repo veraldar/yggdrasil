@@ -232,6 +232,26 @@ test('DX-5: the turn opens WHILE the reply is being made — it is held at its f
   await expect.soft.poll(() => plays(page), { timeout: 1_500 }).toBeGreaterThan(p0);
 });
 
+test('DX-28: the push that says his turn opened is lost once — it is sent again while the reply is being made, and the reply is held', async ({ page }) => {
+  const said = await recordSpeech(page, 3, 4_000); // the speech server takes 4 s: the second push has the time
+  await enterHandsFree(page);
+  const p0 = await plays(page);
+  await agent!.pushTurn(false);
+  brain.reply('DX-28 reply: made while you start to talk.');
+  await expect.poll(() => said.filter((t) => t.includes('DX-28')).length, { timeout: 20_000 }).toBe(1);
+  await page.waitForTimeout(500);
+  await agent!.loseTurns(1, process.env.DX_RESEND !== 'off'); // DX_RESEND=off: the agent of before — this arm goes RED
+  try {
+    expect(await agent!.pushTurn(true), 'one push was lost').toBe(1);
+    await expect(page.getByTestId('wants-to-speak'), 'held when its audio arrives').toBeVisible({ timeout: 10_000 });
+    expect(await plays(page), 'nothing played into his turn').toBe(p0);
+  } finally {
+    await agent!.loseTurns(0);
+    await agent!.pushTurn(false);
+  }
+  await expect.poll(() => plays(page), { timeout: 1_500 }).toBeGreaterThan(p0);
+});
+
 // ── DX-6…8 early-start speech ────────────────────────────────────────────────────────────────────
 const EARLY_OFF = process.env.DX_EARLY === 'off';
 /** the replies of the scenarios before this one are in the shared stand-in brain's transcript: on this fresh page they

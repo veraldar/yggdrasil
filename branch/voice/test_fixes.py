@@ -391,6 +391,7 @@ async def f4_arm():
         await settle()
         room.remote_participants["user_main"] = types.SimpleNamespace(identity="user_main", sid="PA_human2", metadata=json.dumps({"mode": "free"}), attributes={})
         room.fire("participant_connected", types.SimpleNamespace(identity="user_main", sid="PA_human2"))
+        await settle()  # a phone that joins is told the turn as it stands (its final is still out: open) — before the word
         RPCS.clear()
         await emit(s, w)
         await asyncio.sleep(0.5)
