@@ -100,12 +100,13 @@ class Installer:
         elif entry and sha(raw) not in entry["ours"]:
             entry["edited"] = True
 
-    def change(self, record, key, path, raw, new, mode):
+    def change(self, record, key, path, raw, new, mode, **more):
         """Back up, record, then write: uninstall can undo it however far this got."""
         saved = self.backup(path)
         entry = record.setdefault(
             key, {"existed": raw is not None, "backup": saved, "ours": [] if raw is None else [sha(raw)], "edited": False}
         )
+        entry.update(more)
         if sha(new) not in entry["ours"]:
             entry["ours"].append(sha(new))
         self.save(record)
@@ -375,9 +376,7 @@ class Installer:
                     had, old = changed[key][:2]  # it was still a value of ours
                 changed[key] = [had, old, value]
             data = (json.dumps(new, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
-            record.setdefault("config", {"existed": raw is not None, "backup": self.backup(path),
-                                         "ours": [] if raw is None else [sha(raw)], "edited": False})["changed"] = changed
-            self.change(record, "config", path, raw, data, 0o600)
+            self.change(record, "config", path, raw, data, 0o600, changed=changed)
         os.chmod(path, 0o600)
 
     def config_without_ours(self, entry, raw):
