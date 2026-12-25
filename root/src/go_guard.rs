@@ -213,7 +213,8 @@ fn possessive_grant(m: &str) -> Option<String> {
                     continue;
                 }
                 for p in first..(first + 3).min(t.len()) {
-                    if stop(tw(p)) {
+                    // the possessive's noun phrase ends at a stop or a verb: "your question is yes" is no "your yes"
+                    if stop(tw(p)) || STATES.contains(&tw(p)) {
                         break;
                     }
                     if NOUNS.contains(&tw(p)) {
@@ -244,6 +245,81 @@ fn possessive_grant(m: &str) -> Option<String> {
                 let mechanism = MECHANISM.contains(&tw(i + 3));
                 if (MORE_NOUNS.contains(&noun) || pitch) && !mechanism && !(i.saturating_sub(2)..i).any(|b| matches!(tw(b), "if" | "whether" | "unless")) {
                     return Some(said(i, i + 2));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `m` with every quoted span (in "…", “…”, «…», or a `> ` line) blanked: only the sender's own words are left.
+fn own_words(m: &str) -> String {
+    let mut out = String::with_capacity(m.len());
+    let mut open: Option<char> = None;
+    for line in m.split_inclusive('\n') {
+        if line.trim_start().starts_with('>') {
+            out.push('\n');
+            continue;
+        }
+        for c in line.chars() {
+            match (open, c) {
+                (None, '"' | '“' | '«') => open = Some(c),
+                (Some('"'), '"') | (Some('“'), '”') | (Some('«'), '»') => {
+                    open = None;
+                    out.push(' ');
+                }
+                (Some(_), '\n') => {
+                    open = None;
+                    out.push('\n');
+                }
+                (Some(_), _) => {}
+                (None, _) => out.push(c),
+            }
+        }
+    }
+    out
+}
+
+/// R1225-12 (12-24 15:55 #8841: "Your yes is in — the owner's own words, word for word: \"<his 14:56 idea>\" So: build
+/// the mods …" went to the Skin app-map lead, whose "Mods … build it?" was put to the owner at 15:22 and never
+/// answered; the brain kept the question open and still delivered it, and MAIN told him "Building on"): the yes or
+/// go a send says in the sender's OWN words (quotes blanked), if any — a grant (`interpretive_grant`), a clause that
+/// opens with yes / yep / yeah / approved / go (as "Go:", "Go —", "Go ahead"), "go ahead" / "go-ahead", or "the
+/// answer is yes", "that's a yes". A yes suggested, waited for, asked about or mentioned ("you suggested yes", "wait
+/// for his yes", "the yes/no") is none; so is "go ahead with <other work>" (replay #8948: "Go ahead with the header
+/// … hold the two open questions" orders the work around the question, it answers nothing). The caller refuses it only to a session whose question for the owner stays
+/// open after the send.
+pub(crate) fn own_yes(m: &str) -> Option<String> {
+    let mine = own_words(m);
+    if let Some(g) = interpretive_grant(&mine.to_lowercase()) {
+        return Some(g);
+    }
+    const HEDGES: &[&str] = &["suggest", "suggests", "suggested", "say", "says", "wait", "waiting", "for", "until", "if", "once", "whether", "no", "not", "without", "need", "needs", "ask", "asks", "asked", "put", "a", "his", "their", "your", "the", "when", "before"];
+    for clause in mine.split(['.', '!', '?', ';', '\n', '—', '–', ':', ',', '(', ')']) {
+        let sp = spans(clause);
+        let w: Vec<&str> = sp.iter().map(|x| x.0.as_str()).collect();
+        let said = |a: usize, b: usize| clause[sp[a].1..sp[b].2].to_string();
+        if w.is_empty() {
+            continue;
+        }
+        // a clause that opens with the yes: "Yes — build the mods", "Approved", "Go: build it", "Go ahead and …"
+        match (w[0], w.get(1).copied()) {
+            ("yes" | "yep" | "yeah" | "approved", next) if !matches!(next, Some("no" | "or")) => return Some(said(0, 0)),
+            ("go", None) => return Some(said(0, 0)),
+            ("go", Some("ahead")) if !matches!(w.get(2), Some(&"with" | &"on" | &"for")) => return Some(said(0, 1)),
+            _ => {}
+        }
+        for i in 0..w.len() {
+            let hedged = w[i.saturating_sub(3)..i].iter().any(|x| HEDGES.contains(x));
+            // "you can go ahead", "the go-ahead is given"
+            if w[i] == "go" && w.get(i + 1) == Some(&"ahead") && !hedged && !matches!(w.get(i + 2), Some(&"with" | &"on" | &"for")) {
+                return Some(said(i, i + 1));
+            }
+            // "the answer is yes", "that's a yes", "it is yes"
+            if w[i] == "yes" && i >= 1 && (matches!(w[i - 1], "is" | "s") || (w[i - 1] == "a" && i >= 2 && matches!(w[i - 2], "is" | "s"))) && !matches!(w.get(i + 1), Some(&"no" | &"or")) {
+                let from = if w[i - 1] == "a" { i - 2 } else { i - 1 };
+                if !w[from.saturating_sub(3)..from].iter().any(|x| matches!(*x, "if" | "whether" | "once" | "until" | "when" | "no" | "not")) {
+                    return Some(said(from.saturating_sub(2), i));
                 }
             }
         }

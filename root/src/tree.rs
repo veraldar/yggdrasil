@@ -957,6 +957,24 @@ fn unsettled_reason(door_messages: &[Value], message: &str, since: u64, question
     format!("your message quotes no message of his written after the question was put ({})", crate::usage::short_time(since))
 }
 
+/// The head of the refusal for a yes / go said, in the sender's words, to a session whose question stays the owner's.
+pub(crate) const OWN_YES_REFUSED: &str = "not sent: that session's QUESTION for the user stays open after this message, and the message says yes / go in your own words:";
+
+/// R1225-12 (12-24 15:55 #8841 "Your yes is in — …"): a coordinator's send to a session whose question for the owner
+/// stays open (`would_keep`: no quote of his answer settles it) is refused when its own words — quotes left out —
+/// say yes or go (`go_guard::own_yes`). R1224-11 made a relay of his new words to such a session pass (the child
+/// is told the question is open), so no wording about the owner is needed here: the state decides.
+fn own_yes_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> Option<String> {
+    let said = crate::go_guard::own_yes(message)?;
+    if !would_keep(st, caller, target, message) {
+        return None;
+    }
+    let q = st.sessions.lock().unwrap().get(target).and_then(|t| t.info["card"]["needs"].as_str().map(|q| clip(q, 120))).unwrap_or_default();
+    Some(format!(
+        "{OWN_YES_REFUSED} \u{201c}{said}\u{201d}. Its question (\u{201c}{q}\u{201d}) is the user's: only their own answer, quoted, settles it. Send the work without a yes or go of yours, or put the question to the user."
+    ))
+}
+
 /// The head of the refusal for a quote put under the time of another message of his.
 pub(crate) const MISDATED_OWNER_QUOTE: &str = "not sent: the message puts one message of the owner's under the time of another:";
 
@@ -2660,6 +2678,10 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     }
     // R1222-46: and so is an unquoted "the owner asked for …" that no message of his says
     if let Some(no) = unbacked_owner_claim_refusal(st, caller, message).filter(|_| claims) {
+        return err(no);
+    }
+    // R1225-12: and a yes / go in its own words to a session whose question for the owner this send leaves open
+    if let Some(no) = own_yes_refusal(st, caller, &target, message) {
         return err(no);
     }
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();

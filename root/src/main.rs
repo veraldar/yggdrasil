@@ -11990,8 +11990,12 @@ mod c5_tests {
         st.running.lock().unwrap().insert(target.clone(), Arc::new(Notify::new()));
         assert!(!line(&st).contains("NEEDS"), "running asks nothing: {}", line(&st));
         st.running.lock().unwrap().remove(&target);
-        // MAIN answers itself: delivered, but the question stays the owner's
+        // R1225-12 (12-24 #8841): MAIN's own yes to it is refused, and the card is left as it was
         let out = tree::run(&st, &main, "session_send", &json!({ "id": target, "message": "Yes — build it" })).await;
+        assert!(!out.ok && out.output.starts_with(tree::OWN_YES_REFUSED), "{}", out.output);
+        assert_eq!(st.sessions.lock().unwrap().get(&target).unwrap().info["card"]["status"], "blocked");
+        // MAIN answers itself with no yes in it: delivered, but the question stays the owner's
+        let out = tree::run(&st, &main, "session_send", &json!({ "id": target, "message": "Build the invite patch." })).await;
         assert!(out.ok && out.output.contains("Its QUESTION for the user stays open"), "{}", out.output);
         let card = st.sessions.lock().unwrap().get(&target).unwrap().info["card"].clone();
         assert_eq!(card["status"], "working");
