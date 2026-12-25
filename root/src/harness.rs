@@ -731,6 +731,17 @@ fn strip_brain_env(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// Test only: a turn starts a stand-in engine (under the temp folder), never the program installed on
+/// this computer: that one runs on the owner's account.
+#[cfg(test)]
+fn only_a_stand_in(bin: &str) -> Result<(), String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    match std::env::split_paths(&path).map(|d| d.join(bin)).find(|p| p.exists()) {
+        Some(p) if !p.starts_with(std::env::temp_dir()) => Err(format!("{bin} not runnable: a test never starts the real {}", p.display())),
+        _ => Ok(()),
+    }
+}
+
 /// Runs one turn. `on` sees every event as it arrives (stream text, store tools). The child is
 /// stopped when the returned future is dropped (an abort drops it). `wrap_up` (see `drive`) says
 /// when a harness that has answered but is still running should be stopped.
@@ -748,6 +759,8 @@ pub async fn run<W: Future<Output = ()>>(
     on: impl FnMut(&Ev),
 ) -> Result<Outcome, String> {
     let (argv, stdin_prompt) = kind.argv(model, resume, cwd, prompt, system, attach);
+    #[cfg(test)]
+    only_a_stand_in(&argv[0])?;
     let mut cmd = tokio::process::Command::new(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(cwd)
@@ -1452,6 +1465,25 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let mut c = json!({"harness":{"kind":"claude","id":"x"},"model":{"id":"opus","providerID":"claude"}});
         assert!(!migrate_session(&mut c));
         assert_eq!(c["harness"]["id"], "x");
+    }
+
+    /// 12-25: five tests ran turns on the owner's own `agy`. A program outside the temp folder is refused
+    /// before it starts; a stand-in, or none at all (the spawn says so itself), goes through.
+    #[tokio::test]
+    async fn a_test_never_starts_an_installed_engine() {
+        let _path_guard = TEST_PATH_LOCK.lock().await;
+        assert!(only_a_stand_in("sh").unwrap_err().contains("a test never starts the real"));
+        assert_eq!(only_a_stand_in("ygg-no-such-engine"), Ok(()));
+        let dir = tmp("standin");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ygg-stand-in"), "").unwrap();
+        let orig = std::env::var("PATH").unwrap_or_default();
+        // SAFETY: serialized by TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", format!("{}:{orig}", dir.display())) };
+        let ok = only_a_stand_in("ygg-stand-in");
+        unsafe { std::env::set_var("PATH", orig) };
+        cleanup(&dir);
+        assert_eq!(ok, Ok(()));
     }
 
     /// run() end to end on a stand-in `agy` (a script replaying REAL output): the stdin line, the

@@ -3620,6 +3620,25 @@ fn set_test_host_path(path: Option<std::ffi::OsString>) {
     TEST_HOST_PATH.with(|t| *t.borrow_mut() = path);
 }
 
+/// Test only: while it lives, this thread's host has no engine program, so a turn stays on the test's own
+/// upstream. A test whose turn really runs holds one: five that did not opened conversations on the
+/// owner's Antigravity account, three per full run (12-25).
+#[cfg(test)]
+pub(crate) struct NoEngines;
+#[cfg(test)]
+impl NoEngines {
+    pub(crate) fn here() -> NoEngines {
+        set_test_host_path(Some(std::env::temp_dir().join("ygg-no-such-bin-dir").into()));
+        NoEngines
+    }
+}
+#[cfg(test)]
+impl Drop for NoEngines {
+    fn drop(&mut self) {
+        set_test_host_path(None);
+    }
+}
+
 /// The models an agent on `harness` can use (root = what this upstream serves).
 fn models_for(st: &AppState, harness: &str) -> Vec<String> {
     if harness == "root" {
@@ -12098,8 +12117,10 @@ mod c5_tests {
     /// gates went green at 09:13 and nobody woke until 12:21. scripts/self-wake.sh posts the wake
     /// with origin=none, so it lands in the session, and a wake that cannot land fails loudly:
     /// a refusal at once (no 10 minutes of retries), a brain that never answers after its tries.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    // one thread: NoEngines holds for the thread that runs the turn
+    #[tokio::test]
     async fn a_self_wake_lands_or_fails_loudly() {
+        let _none = NoEngines::here();
         let (st, dir) = c5_app();
         let main = new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
         let lead = new_session(&st, "Release integrator", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
@@ -12225,7 +12246,12 @@ mod c5_tests {
     /// with nothing waiting, an archived one and the door are left alone.
     #[tokio::test]
     async fn a_spent_wake_budget_refills_slowly() {
-        let (st, dir) = c5_app();
+        let _none = NoEngines::here();
+        let (mut st, dir) = c5_app();
+        // an upstream that takes the call and never answers: the wake's turn is still open when the test looks
+        // (a turn that fails gives its reports back to the inbox)
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        Arc::get_mut(&mut st.config).unwrap().base_url = format!("http://{}", silent.local_addr().unwrap());
         let (max, refill) = (st.config.tree.max_wakes, st.config.tree.wake_refill_ms);
         // the arithmetic
         let t = 50 * refill;
