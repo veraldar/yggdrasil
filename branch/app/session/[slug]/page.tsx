@@ -57,7 +57,7 @@ import { LineCue, cuesOn } from '@/lib/cues';
 import { playLineBack, playLineDrop, playTick, playTone } from '@/lib/tone';
 import { CONV_TOAST, type Conv, convLine, readConv, writeConv } from '@/lib/conv';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
-import { EarlyReply } from '@/lib/early-speech';
+import { EarlyReply, restAfter } from '@/lib/early-speech';
 import { engineWord } from '@/lib/agents';
 import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
 import { slugify } from '@/lib/slug';
@@ -162,6 +162,9 @@ import {
 } from '@/lib/worlds';
 
 type Mode = 'text' | 'free';
+/** what an early-start reply was made for: the time of his message, the heard watermark when it began, the newest
+ *  message of his it may answer (the talk-over), and the words said so far (lib/early-speech.ts) */
+type EarlyAsk = { asked: number; heard: number; upTo: number; said: string };
 /** the door's last step, in MAIN — the walk-through (UX-CALM 10-27: the
  *  footer teaches nothing, so this does): each of the three ways, done once,
  *  in order. Per way: mic (ask once, voice ways) → practice (do it) → sent →
@@ -2698,7 +2701,11 @@ export default function SessionView({
   // = today's behaviour verbatim.
   const [earlyTick, setEarlyTick] = useState(0);
   const earlyAskedRef = useRef(0); // the time of the owner's message the early reply answers (0 = not known)
-  const talkedOverRef = useRef(false); // his turn opened while the early reply was being said or awaited: he talked over it
+  // his turn opened while the early reply was being said or awaited: he talked over it — the time of HIS newest message then
+  const talkedOverRef = useRef<number | null>(null);
+  const earlyHeardRef = useRef(0); // the heard watermark when the early reply began: every reply at or under it is not this one
+  // a talked-over reply that was not in the transcript yet when it was superseded: marked heard when it shows up
+  const droppedRef = useRef<EarlyAsk | null>(null);
   const earlyNoneSinceRef = useRef(0); // since when the newest reply does not read as this early reply's
   const earlyPortRef = useRef<{
     speak: (u: { text: string; cues?: import('@/lib/feel-plan').Cue[] }) => boolean;
@@ -2759,23 +2766,73 @@ export default function SessionView({
   const [backlogTick, setBacklogTick] = useState(0);
   const turnRpcRef = useRef<(open: boolean, seq: number, then?: 'answer' | 'resume') => void>(() => {});
   const earlyRpcRef = useRef<(turn: string, seq: number, text: string, done: boolean) => boolean>(() => false);
-  /** The owner talked over an early reply and a newer turn has been answered since (replay c05 final pass, 12-25): the new
-   *  reply wins. What is left of the old one is dropped (he talked over it) and counted as heard, so it is never read out
-   *  again behind the new one, and the deck is free at once — the old early reply no longer holds the new one for the
-   *  8 s none-wait, and no reply is left unspoken. `keepFrom`: a finished reply created at or after this time is the new
-   *  one, not the old. */
+  /** a message of HIS: typed or said — never a session's, the brain's own wake (a report) or an onboarding prompt */
+  const isHis = (m: Msg) => m.role === 'user' && !m.from && !m.auto && !isOnboardPrompt(m.text);
+  const hisNewest = (list: Msg[]) => list.reduce((t, m) => (isHis(m) ? Math.max(t, m.time) : t), 0);
+  /** a reply to something HE sent after `since` — never a report's: the brain names the message each reply answers
+   *  (parentID); a brain that does not: a reply newer than his newest message */
+  function answersSince(list: Msg[], m: Msg, since: number): boolean {
+    if (m.parent) {
+      const q = list.find((x) => x.id === m.parent);
+      return !!q && isHis(q) && q.time > since;
+    }
+    const sent = hisNewest(list);
+    return sent > since && m.time > sent;
+  }
+  /** the finished reply an early reply was reading: the one whose words continue what was said, else the one that
+   *  answers the message of his it was made for (the brain's parentID) — never a report's, never a newer turn's */
+  function replyOfEarly(list: Msg[], ask: EarlyAsk): Msg | undefined {
+    const done = list.filter((m) => m.role === 'assistant' && m.done !== false && !!m.text.trim() && m.time > Math.max(ask.heard, ask.asked));
+    const byWords = done.find((m) => restAfter(ask.said, m.text).how !== 'none');
+    if (byWords) return byWords;
+    // the EARLIEST such reply (runs are serialized: a newer turn's comes later), its last step message
+    const first = done.find((m) => {
+      const q = m.parent ? list.find((x) => x.id === m.parent) : undefined;
+      return !!q && isHis(q) && q.time >= ask.asked && q.time <= ask.upTo;
+    });
+    return first && done.filter((m) => m.parent === first.parent).pop();
+  }
+  /** the talked-over reply that had not reached the transcript when it was dropped: heard now that it is there */
+  function settleDropped() {
+    const d = droppedRef.current;
+    if (!d) return;
+    const a = replyOfEarly(msgsRef.current, d);
+    if (!a) return;
+    droppedRef.current = null;
+    markHeard(slug, a.time);
+    diagEvent('voice', 'early speech: the reply he talked over has landed — not read out');
+  }
+  /** The owner talked over an early reply and a newer turn of his is being answered (replay c05 final pass, 12-25): the
+   *  new reply wins. ONLY the talked-over reply is dropped (he talked over it). Every other finished reply nobody heard —
+   *  a session's report that landed meanwhile — waits for "catch up", counted aloud, like on the finish path. The deck
+   *  is free at once: the old early reply no longer holds the new one for the 8 s none-wait. `keepFrom`: a finished
+   *  reply created at or after this time is the new turn's. */
   function supersedeEarly(why: string, keepFrom = Infinity) {
     const ev = earlyRef.current!;
+    const list = msgsRef.current;
+    const ask: EarlyAsk = { asked: earlyAskedRef.current, heard: earlyHeardRef.current, upTo: talkedOverRef.current ?? Infinity, said: ev.said };
+    // why it never finished (the replay could not say): times, lengths and results only — never a reply's words
+    const after = list.filter((m) => m.role === 'assistant' && m.done !== false && m.time > ask.asked).slice(-6);
+    diagEvent(
+      'voice',
+      `early speech: supersede asked=${ask.asked} his=${hisNewest(list)} heard=${ask.heard} said=${ev.said.length}c runIdle=${runIdleRef.current} finished=${ev.finished} busy=${ev.busy()} after=[${after
+        .map((m) => `${m.time}:${m.text.length}c:${restAfter(ev.said, m.text).how}`)
+        .join(' ')}]`,
+    );
     ev.cancel(why);
     if (getSpeech().phase !== 'idle') stopSpeech();
     talkPausedRef.current = false;
-    const old = msgsRef.current.filter((m) => m.role === 'assistant' && m.done !== false && m.time < keepFrom);
-    const upTo = old.reduce((t, m) => Math.max(t, m.time), 0);
+    const a = replyOfEarly(list.filter((m) => m.time < keepFrom), ask);
+    droppedRef.current = a ? null : ask;
+    const floor = Math.max(lastHeard(slug), ask.asked, ask.heard);
+    const others = list.filter((m) => m !== a && m.role === 'assistant' && m.done !== false && !!m.text.trim() && !isSwitchLine(m) && m.time > floor && m.time < keepFrom);
+    noteSkipped(others);
+    const upTo = Math.max(a?.time ?? 0, others.length ? others[others.length - 1].time : 0);
     if (upTo) markHeard(slug, upTo);
     ev.reset();
     freeSpokeMsgRef.current = 0;
     earlyNoneSinceRef.current = 0;
-    talkedOverRef.current = false;
+    talkedOverRef.current = null;
     diagEvent('voice', `early speech: ${why} — the new reply goes first`);
   }
   earlyRpcRef.current = (turn, seq, text, done) => {
@@ -2810,8 +2867,9 @@ export default function SessionView({
         return false;
       }
     }
+    settleDropped();
     let ok = earlyRef.current!.feed(turn, seq, text, done);
-    if (!ok && talkedOverRef.current) {
+    if (!ok && talkedOverRef.current !== null) {
       // he talked over the old reply and has sent a new turn since: this one answers him, the old rest is dropped
       supersedeEarly('talked over — a newer turn is being answered');
       ok = earlyRef.current!.feed(turn, seq, text, done);
@@ -2819,9 +2877,10 @@ export default function SessionView({
     if (!ok) diagEvent('voice', `early speech: turn ${turn} waits for the full reply (another early reply is still being said)`);
     else if (seq === 1) {
       diagEvent('voice', `early speech: turn ${turn} — first sentence in`);
-      talkedOverRef.current = false;
-      // the owner's message this reply answers (the newest one now): its own finished reply is the first one after it
-      earlyAskedRef.current = [...msgs].reverse().find((m) => m.role === 'user')?.time ?? 0;
+      talkedOverRef.current = null;
+      // the owner's message this reply answers (his newest now): its own finished reply comes after it
+      earlyAskedRef.current = hisNewest(msgs);
+      earlyHeardRef.current = lastHeard(slug);
     }
     return ok;
   };
@@ -2884,7 +2943,7 @@ export default function SessionView({
     if (turnOpenRef.current === open) return;
     turnOpenRef.current = open;
     setTurnOpen(open);
-    if (open && earlyRef.current?.busy()) talkedOverRef.current = true;
+    if (open && earlyRef.current?.busy() && talkedOverRef.current === null) talkedOverRef.current = hisNewest(msgsRef.current);
     diagEvent('voice', `your turn ${open ? 'opened' : 'closed'} (${why})`);
     if (!open) {
       toneTurnRef.current = false; // T2 (slice 2): one tone per turn
@@ -3047,25 +3106,32 @@ export default function SessionView({
     // EARLY-START SPEECH: this reply began speaking sentence by sentence while it was written. The run is
     // over: the rest of the finished reply follows, and the guards below never see it again.
     const early = earlyRef.current!;
-    if (early.active() && !early.finished && talkedOverRef.current && lastAssistant && lastAssistant.done !== false) {
-      const lu = [...msgs].reverse().find((m) => m.role === 'user');
-      if (lu && lastAssistant.time > lu.time && early.peek(lastAssistant.text) === 'none') {
-        // the finished reply is a newer turn's, not the continuation of the one he talked over
-        supersedeEarly('talked over — the newer turn\'s finished reply is here', lastAssistant.time);
-      }
+    settleDropped();
+    // a line the arrival path queued (the skipped-count line, a "catch up" reply) once the early reply has said all it
+    // had: the finished early reply stayed "active" until a newer reply came and swallowed it — it goes the normal way
+    if (early.complete() && sayRef.current) early.reset();
+    if (early.active() && !early.finished && talkedOverRef.current !== null) {
+      // a newer turn's finished reply while the one he talked over is still unfinished — only one that answers something
+      // HE has sent since (a report landing after words he never sent, or behind what he did send, drops nothing)
+      const since = Math.max(talkedOverRef.current, earlyAskedRef.current);
+      const newer = msgs.find((m) => m.role === 'assistant' && m.done !== false && !!m.text.trim() && answersSince(msgs, m, since) && early.peek(m.text) === 'none');
+      if (newer) supersedeEarly('talked over — the newer turn\'s finished reply is here', newer.time);
     }
     if (early.active()) {
       let la = lastAssistant;
+      let certain = false; // `la` is this early reply's own by the message it answers
       // a QUEUED turn (replay c05, 12-25): he said "over" again while this reply's run was still going, so his next
       // message is already in the transcript when this run ends — the "newer than his last message" test below would
       // never accept this reply, the early reply would stay unfinished (and busy) and hold the next turn for its 8 s
       // none-wait. This turn's own reply is the first finished one after the message it answers that reads as the
-      // continuation of what was said: bind that one.
-      if (!early.finished && earlyAskedRef.current) {
-        const own = msgs.find(
-          (m) => m.role === 'assistant' && m.done !== false && m.time > earlyAskedRef.current && !!m.text.trim() && early.peek(m.text) !== 'none',
-        );
-        if (own) la = own;
+      // continuation of what was said, else the one the brain says answers it: bind that one (a report that landed
+      // behind it is never taken for its rest).
+      if (!early.finished) {
+        const own = replyOfEarly(msgs, { asked: earlyAskedRef.current, heard: earlyHeardRef.current, upTo: talkedOverRef.current ?? Infinity, said: early.said });
+        if (own) {
+          la = own;
+          certain = true;
+        }
       }
       if (early.finished && la && early.boundTime !== la.time) {
         // a newer reply than the early one: it waits for the early one to be said, then goes the normal way
@@ -3076,12 +3142,11 @@ export default function SessionView({
         // the finished reply of THIS turn: created after the owner's turn and after "over" (a poll that has
         // not caught up yet still shows the last turn's — that one is never matched against these sentences)
         const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
-        const own = early.peek(la.text) !== 'none' && la.time > earlyAskedRef.current && earlyAskedRef.current > 0;
-        if ((!own && lastUser && la.time <= lastUser.time) || la.time < speakFloorRef.current) return;
+        if ((!certain && lastUser && la.time <= lastUser.time) || la.time < speakFloorRef.current) return;
         // …and it must read as the continuation of what was said. One that does not is most likely the last
         // turn's reply while this turn's has not been polled yet: wait for the real one (a few seconds),
         // and only then take it whole — a reply that was never matched is said in full, never dropped
-        if (early.peek(la.text) === 'none') {
+        if (!certain && early.peek(la.text) === 'none') {
           if (!earlyNoneSinceRef.current) earlyNoneSinceRef.current = Date.now();
           if (Date.now() - earlyNoneSinceRef.current < 8_000) {
             window.setTimeout(() => setEarlyTick((t) => t + 1), 1_500);

@@ -137,9 +137,9 @@ export async function standInBrain(count = 90) {
     url: `http://127.0.0.1:${port}`,
     state,
     /** the brain starts a turn nobody on this page sent (an inbox report woke it) */
-    startTurn(text: string) {
+    startTurn(text: string, parentID?: string) {
       state.busy = true;
-      return push(message(state.msgs.length, 'assistant', text, stamp(), false));
+      return push(message(state.msgs.length, 'assistant', text, stamp(), false, parentID ? { parentID } : {}));
     },
     /** the run ends; `finalText` (early-start speech): the reply as the brain stores it when it is whole */
     endTurn(id: string, finalText?: string) {

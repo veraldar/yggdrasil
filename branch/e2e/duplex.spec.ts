@@ -448,6 +448,10 @@ test('DX-16: talked over, the old early reply never finishes — the new reply i
 // DX-17: the same, but the new turn's reply comes only as a finished reply (its early sentences never arrived)
 test('DX-17: talked over, the old early reply never finishes — the new turn\'s finished reply is said at once, never left unspoken', async ({ page }) => {
   const said = await recordSpeech(page, 3, 300);
+  let asked = 0; // when the new reply's speech was asked for (the request itself, not a poll of the list)
+  page.on('request', (r) => {
+    if (!asked && r.url().includes('/api/tts/stream') && (r.postData() || '').includes('second one answers')) asked = Date.now();
+  });
   await enterHandsFree(page);
   await allHeard(page);
   brain.ask('DX-17 owner turn one');
@@ -468,11 +472,90 @@ test('DX-17: talked over, the old early reply never finishes — the new turn\'s
   const t0 = Date.now();
   brain.endTurn(run2, 'DX-17 second one answers you whole.');
   await expect.poll(() => said.filter((t) => t.includes('second one answers')).length, { timeout: 20_000, message: 'the new reply is said, not left unspoken' }).toBe(1);
-  console.log(`  [DX-17] finished reply → asked for after ${Date.now() - t0} ms`);
-  expect(Date.now() - t0, 'not held for the none-wait behind the reply he talked over').toBeLessThan(2_000);
+  console.log(`  [DX-17] finished reply → asked for after ${asked - t0} ms`);
+  expect(asked - t0, 'not held for the none-wait behind the reply he talked over').toBeLessThan(2_000);
   await page.waitForTimeout(4_000);
   expect(said.filter((t) => t.includes('quite different final')), 'the old reply is not read out behind it').toHaveLength(0);
   expect(said.filter((t) => t.includes('second one answers')), 'once').toHaveLength(1);
+});
+
+// ── DX-18 / DX-19 (lead's review of c16dfecc, 12-25): superseding the talked-over reply must lose no other reply ─────────
+const deckSaid = async (part: string) => (await agent!.deckStates()).filter((d) => d.speaking && !!d.text && d.text.includes(part)).length;
+
+for (const [id, oneGo, when] of [
+  ['DX-18', false, 'a session report lands, then his new turn is answered'],
+  ['DX-20', true, 'the old reply ends, his new turn and a session report land in ONE poll (the report newest)'],
+] as const)
+test(`${id}: talked over, ${when} — the answer at once, the report kept for "catch up", only the talked-over rest dropped`, async ({ page }) => {
+  test.setTimeout(180_000);
+  const said = await recordSpeech(page, 8, 300); // long units: the talked-over one is still playing when his next answer comes
+  const at: Record<string, number> = {};
+  page.on('request', (r) => {
+    if (!r.url().includes('/api/tts/stream')) return;
+    try {
+      const t = String(JSON.parse(r.postData() || '{}').text || '');
+      if (t.includes(`${id} third`) && !at.c) at.c = Date.now();
+    } catch {
+      /* not json */
+    }
+  });
+  await enterHandsFree(page);
+  await allHeard(page);
+  const q1 = brain.ask(`${id} owner turn one`);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run1 = brain.startTurn('', q1);
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  expect(await agent!.early('T18a', 1, `${id} first one speaks for a while.`)).toBe('ok');
+  await expect(speaking(page)).toBeVisible({ timeout: 8_000 });
+  await agent!.pushTurn(true); // he talks over it
+  await page.waitForTimeout(500);
+  brain.endTurn(run1, `${id} first one speaks for a while. The ${id} rest of one that he talked over.`);
+  if (!oneGo) await page.waitForTimeout(1_000);
+  const q3 = brain.ask(`${id} owner turn three`);
+  if (!oneGo) await agent!.pushTurn(false);
+  brain.exchange('[inbox] a session report', `${id} report from a session.`, { auto: true });
+  if (oneGo) await agent!.pushTurn(false);
+  await page.waitForTimeout(2_500); // the poll shows the report
+  const run3 = brain.startTurn('', q3);
+  const t0 = Date.now();
+  await agent!.early('T18c', 1, `${id} third one answers you.`);
+  await expect.poll(() => said.filter((t) => t.includes('third one answers')).length, { timeout: 20_000, message: 'the new reply is said' }).toBeGreaterThan(0);
+  expect(at.c - t0, 'at once, not behind the report or the talked-over rest').toBeLessThan(4_000);
+  brain.endTurn(run3, `${id} third one answers you. And that is all.`);
+  await expect.poll(() => said.filter((t) => t.includes('And that is all')).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  // (the line comes after the whole new reply has PLAYED: two 8 s units here, so the wait is long)
+  const tAll = Date.now();
+  await expect.poll(() => said.filter((t) => t.includes('older repl')).length, { timeout: 45_000, message: 'the report is counted aloud' }).toBe(1);
+  console.log(`  [${id}] count line asked for ${Date.now() - tAll} ms after the new reply's last sentence`);
+  expect(said.filter((t) => t.includes('report from a session')), 'not read by itself').toHaveLength(0);
+  expect(await agent!.command('catchup')).toBeTruthy();
+  await expect.poll(() => said.filter((t) => t.includes('report from a session')).length, { timeout: 45_000, message: 'reachable by "catch up"' }).toBe(1);
+  expect(await deckSaid(`The ${id} rest`), 'the talked-over rest is not spoken').toBe(0);
+});
+
+test('DX-19: talked over but nothing sent, then a report lands — the reply goes on, the report follows', async ({ page }) => {
+  const said = await recordSpeech(page, 2, 300);
+  await enterHandsFree(page);
+  await allHeard(page);
+  const q1 = brain.ask('DX-19 owner turn one');
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run1 = brain.startTurn('', q1);
+  await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+  expect(await agent!.early('T19a', 1, 'DX-19 first one speaks for a while.')).toBe('ok');
+  await expect(speaking(page)).toBeVisible({ timeout: 8_000 });
+  await agent!.pushTurn(true); // he talks over it, then nothing is sent
+  await page.waitForTimeout(1_500);
+  await agent!.pushTurn(false);
+  // the finished text does not read as what was said; a report's reply lands right behind it
+  brain.endTurn(run1, 'DX-19 the final wording of reply one, shaped differently altogether.');
+  brain.exchange('[inbox] a session report', 'DX-19 report from a session.', { auto: true });
+  await expect.poll(() => deckSaid('final wording of reply one'), { timeout: 20_000, message: 'the reply goes on' }).toBeGreaterThan(0);
+  await expect.poll(() => deckSaid('DX-19 report from a session'), { timeout: 25_000, message: 'the report follows' }).toBeGreaterThan(0);
+  const order = (await agent!.deckStates()).filter((d) => d.speaking && d.text).map((d) => d.text!);
+  expect(order.findIndex((t) => t.includes('final wording of reply one')), 'the reply first').toBeLessThan(order.findIndex((t) => t.includes('DX-19 report from a session')));
+  expect(said.filter((t) => t.includes('DX-19 report from a session')), 'the report once').toHaveLength(1);
 });
 
 // ---- the audible cues (owner 12-24: "can try 2"): E1 the tick, E2 the line notes — lib/cues.ts, lib/tone.ts -------------------
