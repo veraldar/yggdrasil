@@ -19,6 +19,7 @@
  *  the audio: `speaking` is the element's own event, not a guess. */
 import { useSyncExternalStore } from 'react';
 import { diagEvent } from '@/lib/diag';
+import { askSpeech } from '@/lib/speech-ask';
 import { type Lang, line, lineSrc } from '@/lib/tree-first';
 
 export type VoiceState = 'idle' | 'loading' | 'speaking' | 'quiet';
@@ -131,12 +132,8 @@ function wavUrl(pcm: ArrayBuffer, rate: number): string {
 }
 
 async function live(id: string, lang: Lang): Promise<string> {
-  const r = await fetch('/api/tts/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: line(id, lang), lang }), // lang always explicit
-    signal: AbortSignal.timeout(8_000),
-  });
+  // lang always explicit
+  const r = await askSpeech({ text: line(id, lang), lang }, AbortSignal.timeout(8_000));
   if (!r.ok) throw new Error(`live tts ${r.status}`);
   const rate = Number(r.headers.get('X-Sample-Rate')) || 24000;
   if (liveUrl) URL.revokeObjectURL(liveUrl);

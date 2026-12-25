@@ -19,6 +19,7 @@ import { NextResponse } from 'next/server';
 import { appendFile, mkdir } from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { IDEM_HEADER } from '@/lib/idem';
 import { FrameDecoder, FRAMING } from '@/lib/tts-frames';
 
 export const dynamic = 'force-dynamic';
@@ -44,49 +45,135 @@ const DIAG_DIR = path.join(process.cwd(), '.diag');
 const LOCK_WAIT_CAP_MS = 30_000;
 let ttsTail: Promise<unknown> = Promise.resolve();
 
+/**
+ * ONE SPEECH, ONE GENERATION (12-25 16:36, live: a reply asked for twice was made twice, one after
+ * the other, and stopped before it made a sound). The phone's service worker asks again over the
+ * trunk's TLS when its pinned channel is lost (public/sw.js), with the SAME id. Not lib/idem.ts: it
+ * keeps whole answers, and the first answer went to a road nobody listens on. Here the later copy
+ * TAKES OVER: the older one's upstream is aborted and its place in the queue — or the slot itself —
+ * is the newer one's at once. `x-bifrost-try` orders the copies: the first ask, stuck in a stalled
+ * channel, can arrive after the second and must not take the speech back from it.
+ */
+const TRY_HEADER = 'x-bifrost-try';
+const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const ASKED_KEEP_MS = 10 * 60_000;
+
+type Turn = {
+  attempt: number;
+  at: number;
+  /** the turn before this one in the queue (it only ever resolves) */
+  prev: Promise<unknown>;
+  /** lets the turn behind this one go */
+  free: () => void;
+  /** it got the slot; and it still owns its place (false: done, given up or taken over) */
+  started: boolean;
+  live: boolean;
+  /** aborted when a later copy takes over */
+  stop: AbortController;
+};
+/** the newest copy of each request id (no bodies: a few numbers each, kept 10 min) */
+const asked = new Map<string, Turn>();
+
+const superseded = () =>
+  NextResponse.json(
+    { error: 'superseded', why: 'given up, or a later copy of this request makes the speech' },
+    { status: 409, headers: { 'Cache-Control': 'no-store' } }
+  );
+
 function withTtsGenerationLock(
   req: Request,
-  fn: (queuedMs: number, release: () => void) => Promise<Response>
+  fn: (queuedMs: number, release: () => void, stop: AbortSignal) => Promise<Response>
 ): Promise<Response> {
-  const prev = ttsTail;
-  let released = false;
-  const release = () => {
-    if (!released) {
-      released = true;
-      gateResolve();
-    }
-  };
-  let gateResolve!: () => void;
-  const gate = new Promise<void>((r) => {
-    gateResolve = r;
-  });
-  ttsTail = gate;
   const t0 = performance.now();
+  const given = req.headers.get(IDEM_HEADER) || '';
+  const id = ID_RE.test(given) ? given : '';
+  const attempt = Number(req.headers.get(TRY_HEADER)) || 1;
+  const now = Date.now();
+  for (const [k, v] of asked) if (!v.live && now - v.at > ASKED_KEEP_MS) asked.delete(k);
+  const old = id ? asked.get(id) : undefined;
+  if (old && attempt < old.attempt) return Promise.resolve(superseded());
+
+  const me: Turn = {
+    attempt,
+    at: now,
+    prev: ttsTail,
+    free: () => {},
+    started: false,
+    live: true,
+    stop: new AbortController(),
+  };
+  if (old?.live) {
+    me.prev = old.started ? Promise.resolve() : old.prev;
+    me.free = old.free;
+    old.live = false; // its release() frees nothing any more: the place is ours
+    old.stop.abort(new DOMException('a later copy took over', 'AbortError'));
+    console.log(`[tts] ${id.slice(0, 8)}: copy ${attempt} takes over from copy ${old.attempt} (${now - old.at} ms old)`);
+  } else {
+    ttsTail = new Promise<void>((r) => {
+      me.free = r;
+    });
+  }
+  if (id) asked.set(id, me);
+
+  const release = () => {
+    if (!me.live) return;
+    me.live = false;
+    me.free();
+  };
   let capTimer!: ReturnType<typeof setTimeout>;
   const capped = new Promise<void>((r) => {
     capTimer = setTimeout(r, LOCK_WAIT_CAP_MS);
   });
+  const over = AbortSignal.any([req.signal, me.stop.signal]);
   const aborted = new Promise<never>((_, rej) => {
-    if (req.signal.aborted) rej(new DOMException('aborted', 'AbortError'));
+    if (over.aborted) rej(new DOMException('aborted', 'AbortError'));
     else
-      req.signal.addEventListener(
-        'abort',
-        () => rej(new DOMException('aborted', 'AbortError')),
-        { once: true }
-      );
+      over.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')), {
+        once: true,
+      });
   });
-  return Promise.race([prev.catch(() => {}), capped, aborted])
+  return Promise.race([me.prev, capped, aborted])
     .catch((e) => {
-      release(); // never got the slot — hand the reserved spot back
+      // never got the slot: the turn behind may go once the one AHEAD is done, not now — a
+      // generation started beside a running one resets it (above)
+      void me.prev.then(release);
       throw e;
     })
-    .then(() =>
-      fn(performance.now() - t0, release).catch((e) => {
+    .then(() => {
+      me.started = true;
+      return fn(performance.now() - t0, release, me.stop.signal).catch((e) => {
         release(); // fn failed before its body could own the slot
         throw e;
-      })
-    )
+      });
+    })
+    .catch((e) => {
+      if (me.stop.signal.aborted) return superseded();
+      throw e;
+    })
     .finally(() => clearTimeout(capTimer));
+}
+
+/** the phone gave this speech up (lib/speech-ask.ts): every copy of it, running, queued or still on
+ *  its way. Said out loud because a hang-up is not heard here before the next write (server.mjs
+ *  httpAllowHalfOpen): req.signal stays silent through the whole synthesis. */
+export async function DELETE(req: Request) {
+  const id = req.headers.get(IDEM_HEADER) || '';
+  if (!ID_RE.test(id)) return NextResponse.json({ error: 'no id' }, { status: 400 });
+  const t = asked.get(id);
+  if (t) {
+    t.attempt = Infinity;
+    if (t.live) t.stop.abort(new DOMException('given up', 'AbortError'));
+  } else
+    asked.set(id, {
+      attempt: Infinity,
+      at: Date.now(),
+      prev: Promise.resolve(),
+      free: () => {},
+      started: false,
+      live: false,
+      stop: new AbortController(),
+    });
+  return new Response(null, { status: 204 });
 }
 
 const BASE = process.env.SPEACHES_URL || '';
@@ -160,15 +247,15 @@ export async function POST(req: Request) {
           input,
           ...framing,
         };
-    return withTtsGenerationLock(req, async (queuedMs, release) => {
-      // req.signal: the phone disconnecting (stopSpeech abort, page nav) must
-      // cancel the upstream generation NOW — otherwise it holds the lock for
-      // the full synthesis while the next queued reply waits behind a corpse
+    return withTtsGenerationLock(req, async (queuedMs, release, stop) => {
+      // stop: given up (DELETE) or taken over by a later copy — cancel the upstream generation
+      // NOW, or it holds the lock for the full synthesis while the next queued reply waits behind
+      // a corpse. req.signal: the phone's hang-up, where the server hears it
       const up = await fetch(`${BASE}/audio/speech_stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.any([req.signal, AbortSignal.timeout(600_000)]),
+        signal: AbortSignal.any([req.signal, stop, AbortSignal.timeout(600_000)]),
       });
       if (!up.ok || !up.body) {
         release(); // upstream failed before a body existed — free the lock immediately
