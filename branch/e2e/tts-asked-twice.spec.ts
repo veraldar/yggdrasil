@@ -345,6 +345,8 @@ test.describe('hands-free', () => {
 
   /** MAIN over the pinned channel, one tap: hands-free on, listening */
   async function handsFree(page: Page) {
+    // Chromium's fake mic beeps all the time: to the quiet gate that is him talking on (it would wait its 15 s cap)
+    await page.addInitScript(() => ((window as unknown as { __ozQuietIgnoreMic?: boolean }).__ozQuietIgnoreMic = true));
     await pairedPhone(page, { room: true });
     const token = page.waitForResponse('**/api/token');
     await page.goto(`${box.origin}/session/main`);
