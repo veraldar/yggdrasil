@@ -134,7 +134,7 @@ pub fn descendants(sessions: &HashMap<String, Session>, id: &str) -> Vec<String>
     out
 }
 
-fn is_archived(s: &Session) -> bool {
+pub(crate) fn is_archived(s: &Session) -> bool {
     s.info["archived"] == true
 }
 
@@ -191,7 +191,7 @@ fn clip(s: &str, n: usize) -> String {
     out
 }
 
-fn one_line(s: &str, n: usize) -> String {
+pub(crate) fn one_line(s: &str, n: usize) -> String {
     clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), n)
 }
 
@@ -645,7 +645,7 @@ pub(crate) fn mark_working(info: &mut Value) {
         info["card"]["needs"] = json!("");
     }
     if let Some(c) = info["card"].as_object_mut() {
-        for k in ["needs_at", "asked_at", "answered_without_owner", "deferred"] {
+        for k in ["needs_at", "asked_at", "answered_without_owner", "deferred", "ask"] {
             c.remove(k);
         }
     }
@@ -682,7 +682,7 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
             }
         }
         if keep {
-            for k in ["needs", "asked_at"] {
+            for k in ["needs", "ask", "asked_at"] {
                 if !card[k].is_null() {
                     s.info["card"][k] = card[k].clone();
                 }
@@ -3279,6 +3279,10 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     if !links.is_empty() {
         ev["links"] = json!(links);
     }
+    // the question whole (`needs` is its first 300 characters: the board line, and what tells two apart)
+    if question.is_some() {
+        ev["ask"] = json!(crate::asks::questions_of(&f.reply));
+    }
     ev["running_kids"] = json!(f.running_kids);
     if let Some(e) = served_engine {
         ev["engine"] = json!(e);
@@ -3346,6 +3350,12 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         let before = card["needs"].as_str().unwrap_or_default().to_string();
         for k in ["status", "headline", "summary", "needs"] {
             card[k] = ev[k].clone();
+        }
+        if let Some(c) = card.as_object_mut() {
+            c.remove("ask");
+        }
+        if ev["ask"].is_array() && ev["needs"].as_str().is_some_and(|n| !n.is_empty()) {
+            card["ask"] = ev["ask"].clone();
         }
         // R1223-7: the summary's own date (a card's `updated` moves without it: a dropped link, a hold)
         if ev["summary"].as_str().is_some_and(|x| !x.is_empty()) {
@@ -3541,6 +3551,9 @@ fn keep_owner_question(st: &AppState, sid: &str, ev: &mut Value) {
     let ran_since = s.messages.iter().any(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["created"].as_u64().unwrap_or(0) > answered_at);
     if ev["status"] == "done" && ran_since && deferred.is_none() {
         return;
+    }
+    if ev["ask"].is_null() && card["ask"].is_array() {
+        ev["ask"] = card["ask"].clone();
     }
     ev["needs"] = json!(q);
     if let Some(f) = flag {
@@ -3776,10 +3789,15 @@ pub fn deliver(st: &AppState, parent: &str, mut ev: Value) {
 
 /// Undelivered events worth a wake: the door only wakes for what matters to the user.
 fn take_events(st: &AppState, parent: &str, door: bool) -> Vec<Value> {
+    take_events_but(st, parent, door, &HashSet::new())
+}
+
+/// `take_events`, leaving the reports named in `hold` where they are.
+fn take_events_but(st: &AppState, parent: &str, door: bool, hold: &HashSet<String>) -> Vec<Value> {
     with_session(st, parent, |s| {
         let mut out = Vec::new();
         for e in s.inbox.iter_mut() {
-            if e["delivered"] == true || (door && e["relevance"] == "routine") {
+            if e["delivered"] == true || (door && e["relevance"] == "routine") || e["id"].as_str().is_some_and(|id| hold.contains(id)) {
                 continue;
             }
             e["delivered"] = json!(true);
@@ -3939,6 +3957,9 @@ fn wake(st: &AppState, parent: &str) {
         return;
     }
     let mut puts: Vec<Value> = Vec::new();
+    // a question for the user has this wake to itself: its one line, and the reports that stay for the next wake
+    let mut ask: Option<String> = None;
+    let mut apart: HashSet<String> = HashSet::new();
     if door {
         mark_repeat_asks(st, parent, &mut events);
         // R1223-14: a new trunk alert is said by the brain, word for word — no model is asked for
@@ -3954,10 +3975,40 @@ fn wake(st: &AppState, parent: &str) {
                 return;
             }
         }
+        if crate::door_asks::turn_waits(st, parent) {
+            // built behind a turn that hangs (`DEFER_MAX_MS`): it may be folded into another wake, so a
+            // question waits for a turn of its own
+            let (asks, rest): (Vec<Value>, Vec<Value>) = events.into_iter().partition(is_new_ask);
+            if !asks.is_empty() {
+                crate::door_asks::put_back(st, parent, &[], &asks);
+                schedule_wake(st, parent, ASK_HELD_MS);
+            }
+            events = rest;
+            if events.is_empty() {
+                return;
+            }
+        }
+        let picked = crate::door_asks::next_ask(&events);
+        if !picked.is_empty() {
+            let (mut asks, mut rest) = (Vec::new(), Vec::new());
+            for (i, e) in events.into_iter().enumerate() {
+                if picked.contains(&i) { asks.push(e) } else { rest.push(e) }
+            }
+            apart = crate::door_asks::put_back(st, parent, &asks, &rest);
+            if !rest.is_empty() || !apart.is_empty() {
+                schedule_wake(st, parent, st.config.tree.wake_debounce_ms); // put off until this turn ends
+            }
+            ask = Some(crate::door_asks::ask_line(&asks));
+            events = asks;
+        }
         // R1220-16: "put to the user" is stamped when MAIN's reply carries the question, not when the wake is built
         puts = defer_put_stamps(st, &events);
     }
-    let text = if door { door_wake_text(&events) } else { lead_wake_text(&events) };
+    let text = match &ask {
+        Some(line) => ask_wake_text(&events, line),
+        None if door => door_wake_text(&events),
+        None => lead_wake_text(&events),
+    };
     // L6: the wake carries the highest hop count of what it reports
     let hops = events.iter().filter_map(|e| e["hops"].as_u64()).max().unwrap_or(0);
     with_session(st, parent, |s| {
@@ -3976,12 +4027,16 @@ fn wake(st: &AppState, parent: &str) {
             let mid = msg["info"]["id"].clone();
             let ids: Vec<Value> = events.iter().map(|e| e["id"].clone()).filter(|v| v.is_string()).collect();
             if door {
-                let evs: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+                // (a report that comes again for its other news is carried by that wake)
+                let evs: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).filter(|id| !apart.contains(id)).collect();
                 crate::ledger::carried(st, parent, &evs, mid.as_str().unwrap_or_default());
             }
             with_session(st, parent, |s| {
                 if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"] == mid) {
                     m["info"]["meta"]["events"] = json!(ids);
+                    if let Some(line) = &ask {
+                        m["info"]["meta"]["ask"] = crate::door_asks::ask_meta(&events, line);
+                    }
                     if !puts.is_empty() {
                         m["info"]["meta"]["puts"] = json!(puts);
                     }
@@ -4078,9 +4133,35 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
             e["told_before"] = json!(true);
             e["links_told"] = json!(true);
         }
-        let Some(n) = e["needs"].as_str().filter(|n| !n.is_empty()) else { continue };
+        let Some(n) = e["needs"].as_str().filter(|n| !n.is_empty()).map(String::from) else { continue };
+        let n = n.as_str();
+        let card = e["from"].as_str().and_then(|f| sessions.get(f)).map(|x| &x.info["card"]);
+        if e["asked_apart"] == true {
+            // its question had a wake of its own: this one is for the rest of the report
+            e["asked_before"] = json!(true);
+            continue;
+        }
+        // the session asks something else by now: the older question is not put any more
+        if card.and_then(|c| c["needs"].as_str()).is_some_and(|c| !c.is_empty() && c != WAKE_BUDGET_NEEDS && c != n && !same_question(c, n)) {
+            e["ask_replaced"] = json!(true);
+            continue;
+        }
+        // the card says when it was put (this question, or an earlier wording of it)
+        let put_at = card.and_then(|c| c["asked_at"].as_u64().filter(|_| c["needs"].as_str().is_some_and(|q| q == n || same_question(q, n))).or_else(|| put_before(c, n)));
+        if let Some(t) = put_at {
+            e["asked_before"] = json!(true);
+            e["asked_at"] = json!(t);
+            continue;
+        }
         let before = s.inbox.iter().any(|o| {
-            o["id"] != e["id"] && o["delivered"] == true && o["from"] == e["from"] && o["needs"].as_str().is_some_and(|on| on == n || same_question(on, n)) && o["at"].as_u64().unwrap_or(u64::MAX) < at
+            o["id"] != e["id"]
+                && o["delivered"] == true
+                && o["from"] == e["from"]
+                && o["needs"].as_str().is_some_and(|on| on == n || same_question(on, n))
+                && o["at"].as_u64().unwrap_or(u64::MAX) < at
+                // 12-25 (the skins lead's mods question): the turn that carried it said nothing of it, and every
+                // later wake called it "already put to them"
+                && !crate::door_asks::carried_unsaid(&s.messages, o)
         });
         if before {
             e["asked_before"] = json!(true);
@@ -4091,6 +4172,19 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
                 e["asked_before"] = json!(true);
                 e["asked_at"] = json!(t);
                 e["asked_by_main"] = json!(true);
+            } else if crate::door_asks::stands_alone(n) {
+                // the same question from another session, still with the user: one ask covers both
+                let twin = sessions
+                    .iter()
+                    .filter(|(id, x)| e["from"].as_str() != Some(id.as_str()) && !is_archived(x))
+                    .filter(|(_, x)| x.info["card"]["needs"].as_str().is_some_and(|q| crate::door_asks::same_ask(q, n)))
+                    .filter_map(|(_, x)| x.info["card"]["asked_at"].as_u64())
+                    .max();
+                if let Some(t) = twin {
+                    e["asked_before"] = json!(true);
+                    e["asked_at"] = json!(t);
+                    e["asked_by_main"] = json!(true);
+                }
             }
         }
     }
@@ -4188,8 +4282,28 @@ fn outgrows_note(messages: &[Value], e: &Value) -> bool {
 /// routine "✓" line is no result to force (RT).
 fn makes_door_answer(e: &Value) -> bool {
     let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
-    let question = e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["asked_before"] != true && e["asked_at"].is_null();
-    result || question || answered_untold(e) || new_trunk_alert(e)
+    result || is_new_ask(e) || new_trunk_alert(e)
+}
+
+/// A question for the user that the user was not given yet: a new one, or one MAIN answered without them.
+pub(crate) fn is_new_ask(e: &Value) -> bool {
+    e["needs"].as_str().is_some_and(|n| !n.is_empty())
+        && e["asked_apart"] != true
+        && e["ask_replaced"] != true
+        && ((e["asked_before"] != true && e["asked_at"].is_null()) || answered_untold(e))
+}
+
+/// Its question is with the user already.
+fn ask_with_user(e: &Value) -> bool {
+    e["needs"].as_str().is_some_and(|n| !n.is_empty()) && e["ask_replaced"] != true && !is_new_ask(e)
+}
+
+/// Does a report whose question goes out as `line` bring other news too: a result, a link the line does not
+/// give, a route? (A blocked session's progress notes are none: the card has them.)
+pub(crate) fn more_than_its_question(e: &Value, line: &str) -> bool {
+    (matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true)
+        || (new_link(e) && e["links"].as_array().is_some_and(|l| l.iter().filter_map(Value::as_str).any(|l| !line.contains(l))))
+        || crate::ledger::has_route(e["body"].as_str().unwrap_or_default())
 }
 
 /// A trunk alert the door was not told before (R1222-45).
@@ -4304,6 +4418,9 @@ fn stamp_put_to_user(st: &AppState, events: &[Value]) {
     }
 }
 
+/// How long a question waits before the next look when a turn of the door hangs.
+const ASK_HELD_MS: u64 = 15_000;
+
 /// C5, a wake cut by a restart (lead 11-19): its text is never sent again — at 20:58 that handed
 /// MAIN an old report about a session it had just closed, and MAIN put that session back to work.
 /// The reports it carried go back in the inbox only while they still hold: the session that sent
@@ -4353,6 +4470,17 @@ pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usiz
             .filter_map(|e| e["id"].as_str().map(String::from))
             .collect()
     };
+    // a question's own wake: what it put aside for the next one (`asked_apart`) was not asked after all
+    if wake["info"]["meta"]["ask"].is_object() {
+        let ids = wake["info"]["meta"]["events"].as_array().cloned().unwrap_or_default();
+        with_session(st, parent, |s| {
+            for e in s.inbox.iter_mut().filter(|e| ids.contains(&e["id"])) {
+                if let Some(o) = e.as_object_mut() {
+                    o.remove("asked_apart");
+                }
+            }
+        });
+    }
     if !back.is_empty() {
         with_session(st, parent, |s| {
             for e in s.inbox.iter_mut() {
@@ -4613,7 +4741,14 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
 /// release and deploy it" with no QUESTION line; the wake said "send it what it waits for", and MAIN sent it
 /// "That is the owner's build go" — #8701): a stalled or blocked session that waits on a yes waits on the
 /// OWNER's yes. The wake says so, and never tells MAIN to send the go itself.
-pub(crate) const WAITS_ON_OWNER_GO: &str = "A session above waits on the user's yes (a go-ahead, an approval, a pitch or new behaviour): put its question to the user in this reply, with its suggestion, and send it only the user's own quoted answer once they give one — never give it the go yourself. Tell the user only what they must act on.";
+pub(crate) const WAITS_ON_OWNER_GO: &str = "A session above waits on the user's yes (a go-ahead, an approval, a pitch or new behaviour): reply with ONE line and nothing else — `Waiting on you — <its title>: <its question and its suggestion, in its own words>` — and send it only the user's own quoted answer once they give one — never give it the go yourself.";
+
+/// 12-25 (#8951, #8965, #8989): a blocked session whose question the user already had still ended the wake in
+/// `WAITS_ON_OWNER_GO`, and MAIN put the same question to him again, every few minutes.
+pub(crate) const STAYS_WITH_USER: &str = "Its question is already with the user: do not ask it again, and never answer it yourself. Tell them only a result they have not heard, in one or two sentences, or reply exactly (quiet).";
+
+/// The same, after the ending of a wake that also brings other news.
+pub(crate) const STAYS_WITH_USER_ALSO: &str = " A question marked as put to the user is with them: do not ask it again or list it in this reply.";
 
 /// Does a stalled / blocked report wait on a yes (`WAITS_ON_OWNER_GO`)? Its headline or report names a
 /// go-ahead, an approval, a green light, a sign-off, "the / a / your / the owner's go|yes", a pitch or new
@@ -4639,11 +4774,21 @@ pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
     })
 }
 
-pub(crate) fn door_wake_text(events: &[Value]) -> String {
+/// The wake that carries one question for the user and nothing else (`door_asks`): the report(s) that ask it, and
+/// `line`, the one line the user reads.
+pub(crate) fn ask_wake_text(events: &[Value], line: &str) -> String {
+    let ask = if events.iter().any(answered_untold) { crate::door_asks::ASK_STILL_THEIRS } else { crate::door_asks::ASK_ALONE };
+    format!("{}{ask}\n{line}", wake_lines(events))
+}
+
+/// The reports of a door wake, as MAIN reads them.
+fn wake_lines(events: &[Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
-        let question = e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| {
-            if answered_untold(e) {
+        let question = e["needs"].as_str().filter(|n| !n.is_empty() && e["ask_replaced"] != true).map(|n| {
+            if e["asked_apart"] == true {
+                " — its question was put to the user on its own".to_string()
+            } else if answered_untold(e) {
                 let at = e["answered_without_owner"]["at"].as_u64().map(crate::usage::short_time).unwrap_or_default();
                 format!(" — QUESTION for the user (MAIN answered this without the owner at {at}; it is still theirs: put it to them): {n}")
             } else if e["asked_before"] == true || e["asked_at"].is_number() {
@@ -4704,6 +4849,11 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
             t.push_str(&format!("  links: {}\n", links.join(" ")));
         }
     }
+    t
+}
+
+pub(crate) fn door_wake_text(events: &[Value]) -> String {
+    let mut t = wake_lines(events);
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
     let forced: Vec<&Value> = events.iter().filter(|e| makes_door_answer(e)).collect();
@@ -4727,12 +4877,17 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
         if events.iter().any(|e| new_link(e) && e["status"] == "working" && e["running_kids"].as_u64().unwrap_or(0) > 0) {
             t.push_str(LINK_RUNNING);
         }
-    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && waits_on_owner_go(e)) {
+    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && !ask_with_user(e) && waits_on_owner_go(e)) {
         t.push_str(WAITS_ON_OWNER_GO);
-    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked"))) {
+    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && !ask_with_user(e)) {
         t.push_str("A session above stopped without asking anything new: send it what it waits for, or ask it to finish. Tell the user only what they must act on, or reply exactly (quiet).");
+    } else if events.iter().any(ask_with_user) {
+        t.push_str(STAYS_WITH_USER);
     } else {
         t.push_str("Tell the user what matters to them now, or reply exactly (quiet).");
+    }
+    if events.iter().any(ask_with_user) && !t.ends_with(STAYS_WITH_USER) {
+        t.push_str(STAYS_WITH_USER_ALSO);
     }
     if events.iter().any(automation_news) {
         t.push(' ');
@@ -4792,7 +4947,7 @@ pub(crate) fn inbox_line(e: &Value) -> String {
         e["status"].as_str().unwrap_or("?"),
         e["relevance"].as_str().unwrap_or("?"),
         e["headline"].as_str().unwrap_or_default(),
-        e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" — asks: {n}")).unwrap_or_default(),
+        e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| if ask_with_user(e) { format!(" — asked, already put to the user: {n}") } else { format!(" — asks: {n}") }).unwrap_or_default(),
         if links.is_empty() { String::new() } else { format!(" — links: {}", links.join(" ")) },
         e["ran_on"].as_str().map(|r| format!(" — ran on {r}")).unwrap_or_default()
     )
@@ -4807,19 +4962,39 @@ pub fn owner_inbox_lines(st: &AppState, sid: &str) -> Vec<String> {
 /// `owner_inbox_lines` and the ids of the events it took (eval 12-17: the route ledger tells which
 /// turn carried an alert).
 pub fn owner_inbox_take(st: &AppState, sid: &str) -> (Vec<String>, Vec<String>, Vec<Value>) {
-    let events = take_events(st, sid, false);
+    // a question the owner was not given yet is not mixed into the answer to something else: it stays for its own wake
+    let hold = held_asks(st, sid);
+    let mut events = take_events_but(st, sid, false, &hold);
+    mark_repeat_asks(st, sid, &mut events);
+    if !hold.is_empty() {
+        schedule_wake(st, sid, st.config.tree.wake_debounce_ms);
+    }
     // R1220-16: stamped when MAIN's reply to this turn carries the question (`put_after_reply`)
     let puts = defer_put_stamps(st, &events);
     (events.iter().map(inbox_line).collect(), events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect(), puts)
+}
+
+/// The undelivered reports of `sid` with a question the user was not given yet.
+fn held_asks(st: &AppState, sid: &str) -> HashSet<String> {
+    let mut waiting: Vec<Value> = match st.sessions.lock().unwrap().get(sid) {
+        Some(s) => s.inbox.iter().filter(|e| e["delivered"] != true).cloned().collect(),
+        None => return HashSet::new(),
+    };
+    mark_repeat_asks(st, sid, &mut waiting);
+    waiting.iter().filter(|e| is_new_ask(e)).filter_map(|e| e["id"].as_str().map(String::from)).collect()
 }
 
 /// G1 (TRAP 1): the read-only twin of `owner_inbox_lines` for the context preview — the same
 /// lines, but it NEVER calls `take_events`, so `delivered` stays false and MAIN's pending
 /// reports survive a preview.
 pub fn peek_owner_inbox_lines(st: &AppState, sid: &str) -> Vec<String> {
-    let sessions = st.sessions.lock().unwrap();
-    let Some(s) = sessions.get(sid) else { return Vec::new() };
-    s.inbox.iter().filter(|e| e["delivered"] != true).map(inbox_line).collect()
+    let hold = held_asks(st, sid);
+    let mut events: Vec<Value> = match st.sessions.lock().unwrap().get(sid) {
+        Some(s) => s.inbox.iter().filter(|e| e["delivered"] != true && !e["id"].as_str().is_some_and(|id| hold.contains(id))).cloned().collect(),
+        None => return Vec::new(),
+    };
+    mark_repeat_asks(st, sid, &mut events);
+    events.iter().map(inbox_line).collect()
 }
 
 /// An automated post to the door (watcher landings, lane verdict requests, external async
@@ -5249,6 +5424,10 @@ mod status_not_go_tests;
 #[cfg(test)]
 #[path = "put_reword_tests.rs"]
 mod put_reword_tests;
+
+#[cfg(test)]
+#[path = "lead_question_1225_tests.rs"]
+mod lead_question_1225_tests;
 
 #[cfg(test)]
 #[path = "claims_1224_tests.rs"]
