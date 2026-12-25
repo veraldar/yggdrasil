@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import agents, health, menu, model, reader
-from .config import page_url, read_json, write_json
+from .config import config_problem, page_url, read_json, write_json
 from .notify import Notifier
 from .server import Server
 
@@ -47,6 +47,7 @@ class Layer:
         self.server = None
         self.health_due = 0
         self.collector, self.tokens_due, self.tokens_since = None, 0, 0
+        self.owed, self.owed_now = paths.state / "tokens-run.json", False
 
     # ------------------------------------------------------------ reading
 
@@ -149,14 +150,20 @@ class Layer:
         """The config the collector reads: layer.json. Only when no computer there is `here` does it
         get a copy with this computer added, so that its tokens are counted at all."""
         computers = [c for c in self.cfg["computers"] if isinstance(c, dict)]
-        if any(c.get("here") for c in computers):
+        if not any(c.get("here") for c in computers):
+            cid, conf = model.computer_of(self.cfg, self.overview["home"]["name"], self.cfg["hostname"])
+            computers = [dict(conf, id=cid, here=True)] + [c for c in computers if c.get("id") != cid]
+        elif not config_problem(self.paths.config):
             return self.paths.config
-        cid, conf = model.computer_of(self.cfg, self.overview["home"]["name"], self.cfg["hostname"])
         path = self.paths.state / "tokens-config.json"
-        write_json(path, dict(self.cfg, computers=[dict(conf, id=cid, here=True)] + [c for c in computers if c.get("id") != cid]))
+        write_json(path, dict(self.cfg, computers=computers))
         return path
 
     def _start_collector(self):
+        # since when a count is owed: a run that succeeds takes the note away (health: two hours)
+        self.owed_now = not self.owed.exists()
+        if self.owed_now:
+            write_json(self.owed, {"since": int(time.time() * 1000)})
         command = self.cfg["tokens_command"] or ([sys.executable, str(COLLECTOR)] if COLLECTOR.is_file() else None)
         if not command:
             return
@@ -180,6 +187,8 @@ class Layer:
         elif self.collector.poll() is not None:
             if self.collector.returncode:
                 print(f"tokens: the collector ended with {self.collector.returncode}", flush=True)
+            else:
+                self.owed.unlink(missing_ok=True)
             self.collector, self.dirty = None, True
         elif clock() - self.tokens_since > TOKENS_LIMIT_S:
             self.collector.kill()
@@ -241,5 +250,7 @@ class Layer:
         if self.collector and self.collector.poll() is None:
             self.collector.kill()
             self.collector.wait()
+            if self.owed_now:  # stopped by us, not failed
+                self.owed.unlink(missing_ok=True)
         self.pool.shutdown(wait=False, cancel_futures=True)
 

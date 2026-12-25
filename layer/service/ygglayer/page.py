@@ -74,6 +74,9 @@ def when(ms):
     return f"{t.tm_mday} {time.strftime('%b %H:%M', t)}"
 
 
+HOUR_MS = 3600_000
+
+
 class Page:
     def __init__(self, snapshot, door, now):
         self.s, self.door, self.now = snapshot, door.rstrip("/"), now
@@ -95,6 +98,17 @@ class Page:
     def working_word(self):
         n = self.s["counts"]["working"]
         return "working sessions not known" if n is None else plural(n, "session") + " working"
+
+    def counted(self):
+        """The token count's age, once it is over an hour."""
+        old = self.now - self.s["tokens"]["at"]
+        return f" · counted {age(old)} ago" if old > HOUR_MS else ""
+
+    def counted_today(self):
+        return time.localtime(self.s["tokens"]["at"] / 1000)[:3] == time.localtime(self.now / 1000)[:3]
+
+    def today(self):
+        return big(self.s["tokens"]["today"]) if self.counted_today() else "not counted yet today"
 
     def freshness(self):
         old = self.now - self.s["at"]
@@ -168,7 +182,10 @@ class Page:
             if rows:
                 groups += f'<section class="lg{" here" if c["here"] else ""}"><h2><span>{e(c["name"])}</span><span class="hw">{self.hardware(c)}</span></h2>{rows}</section>'
         t = self.s["tokens"]
-        today = f"tokens today {big(t['today'])}" if t else "tokens not known"
+        if not t:
+            today = "tokens not known"
+        else:
+            today = (f"tokens today {self.today()}" if self.counted_today() else "tokens: not counted yet today") + self.counted()
         return (
             f'<div class="lvt">{installed_tree()}<span class="lvp"><i></i>{self.working_word()} · {when(self.s["at"])}</span></div>'
             f'<div class="lvb"><div class="lvbar"><h1>roots</h1><span class="pg">{e(self.home)}</span><small>{self.summary_line()}</small></div>'
@@ -183,7 +200,7 @@ class Page:
         n, t = self.s["counts"], self.s["tokens"]
         cards = [
             ("Roots", f"{n['answering']} / {n['roots']}", self.working_word()),
-            ("All tokens today", big(t["today"]) if t else "not known", f"{big(t['week'])} in 7 days" if t else ""),
+            ("All tokens today", self.today() if t else "not known", f"{big(t['week'])} in 7 days{self.counted()}" if t else ""),
             ("Layer v1", self.health_word(), self.freshness()),
         ]
         return '<div class="kpis">' + "".join(
@@ -237,6 +254,9 @@ class Page:
             return f'<div class="cols"><section class="box"><h2>Tokens</h2><p>not known: the token counts have not arrived yet.</p></section>{limits}</div>'
         panes = ""
         for key, title in (("today", "today"), ("week", "in 7 days")):
+            if key == "today" and not self.counted_today():
+                panes += f'<div class="per {key}"><p class="total"><b>not counted yet today</b></p></div>'
+                continue
             by_root = self.bars([(self.root_name(r["id"]), r[key]) for r in t["roots"]])
             by_computer = self.bars([(self.computers.get(c["id"], {}).get("name", c["id"]), c[key]) for c in t["computers"]])
             panes += f'<div class="per {key}"><p class="total"><b>{big(t[key])}</b> tokens {title}</p><h2>By root</h2>{by_root}<h2>By computer</h2>{by_computer}</div>'

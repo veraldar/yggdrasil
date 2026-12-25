@@ -5,11 +5,12 @@ import subprocess
 import time
 
 from . import agents, menu
-from .config import read_json, write_json
+from .config import config_problem, read_json, write_json
 from .model import CHECKS, clean
 
 EVERY = 600
 FRESH_MS = 45_000
+COLLECTOR_STALE_S = 2 * 3600
 
 
 def _run(command):
@@ -31,6 +32,26 @@ def check_roots(paths):
         return False, "no roots data yet"
     age = time.time() * 1000 - at
     return (True, "") if age <= FRESH_MS else (False, f"roots data is {int(age / 1000)} s old")
+
+
+def check_collector(paths):
+    """The service notes when a token count began to fail; None: nothing to say."""
+    note = read_json(paths.state / "tokens-run.json")
+    since = note.get("since") if isinstance(note, dict) else None
+    old = time.time() - since / 1000 if isinstance(since, int) else 0
+    return (False, f"no token count has succeeded for {int(old // 3600)} h") if old > COLLECTOR_STALE_S else None
+
+
+def check_settings(paths):
+    """A layer.json that cannot be read; a good one is kept for the next start."""
+    problem = config_problem(paths.config)
+    if problem:
+        kept = "the last good" if paths.config_good.exists() else "the built-in"
+        return False, f"{problem}; running on {kept} settings"
+    user = read_json(paths.config)
+    if user is not None:
+        write_json(paths.config_good, user)
+    return None
 
 
 def check_panel(paths):
@@ -68,10 +89,10 @@ def check_page(cfg):
 def run(paths, cfg):
     """Run the five checks, keep the result in state/health.json, return it in contract shape."""
     results = {
-        "roots": check_roots(paths),
+        "roots": check_settings(paths) or check_roots(paths),
         "panel": check_panel(paths),
         "menu": menu.check(paths.menu) if cfg["desktop"] else (None, "not installed"),
-        "agents": agents.check(paths) if cfg["desktop"] else (None, "not installed"),
+        "agents": (check_collector(paths) or agents.check(paths)) if cfg["desktop"] else (None, "not installed"),
         "page": check_page(cfg),
     }
     now = int(time.time() * 1000)

@@ -4,6 +4,8 @@
 `asks` holds every waiting question per readable root, for the notifications.
 """
 import re
+import time
+from datetime import date
 from urllib.parse import quote
 
 from . import CONTRACT, VERSION
@@ -173,7 +175,21 @@ def limits_of(usage):
     return out[:12]
 
 
-def tokens_of(raw):
+def day_of(ms):
+    return date(*time.localtime(ms / 1000)[:3])
+
+
+def dated(entry, at, now):
+    """`today` only for a count of today's date, `week` only for one of the last seven days."""
+    age = (day_of(now) - day_of(at)).days if at is not None else 0
+    if age:
+        entry["today"] = None
+    if age > 6:
+        entry["week"] = None
+    return entry
+
+
+def tokens_of(raw, now):
     """The token collector's file, kept to the contract's shape; None when absent or not that shape."""
     if not isinstance(raw, dict):
         return None
@@ -190,23 +206,26 @@ def tokens_of(raw):
             "today": num(raw["today"]),
             "week": num(raw["week"]),
             "computers": [
-                {"id": c["id"], "today": num(c.get("today")), "week": num(c.get("week")), "at": num(c.get("at"))}
+                dated({"id": c["id"], "today": num(c.get("today")), "week": num(c.get("week")), "at": num(c.get("at"))},
+                      num(c.get("at")), now)
                 for c in raw["computers"] if ok_id(c.get("id"))
             ],
             "roots": [
-                {"id": clean(r["id"], 90), "today": num(r.get("today")), "week": num(r.get("week"))}
+                dated({"id": clean(r["id"], 90), "today": num(r.get("today")), "week": num(r.get("week"))}, at, now)
                 for r in raw["roots"] if clean(r.get("id"), 90)
             ],
             "not_counted": [clean(s, 160) for s in raw["not_counted"] if clean(s, 160)],
         }
         if isinstance(raw.get("models"), list):
             out["models"] = [{"name": clean(m.get("name"), 80), "week": num(m.get("week"))} for m in raw["models"]]
-        return out
-    except (KeyError, TypeError, AttributeError):
+            if (day_of(now) - day_of(at)).days > 6:
+                out["models"] = [dict(m, week=None) for m in out["models"]]
+        return dated(out, at, now)
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError, OSError):
         return None
 
 
-def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, tokens=None, health=None):
+def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, tokens=None, health=None, now=None):
     """overview: GET /api/roots (with `home`); home_self: GET /root; tree: GET /tree;
     peers: {root id: rows of /root/<id>/sessions, or None when not read}."""
     door = cfg["door"]
@@ -316,7 +335,7 @@ def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, 
         },
         "computers": comps[:32],
         "roots": roots,
-        "tokens": tokens_of(tokens),
+        "tokens": tokens_of(tokens, int(time.time() * 1000) if now is None else now),
         "limits": limits_of(usage),
         "links": {"page": page_url(cfg), "trunk": cfg["trunk"] or f"{door}/trunk", "relay": cfg["relay"] or None},
         "health": health or empty_health(),

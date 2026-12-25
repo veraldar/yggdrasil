@@ -84,6 +84,7 @@ function clean(raw) {
     computers: list(raw.computers, 32).map(computer),
     roots: list(raw.roots, 64).map(root).filter(function(r) { return r.id !== "" }),
     tokensToday: tokens ? int(tokens.today) : null,
+    tokensAt: tokens ? int(tokens.at) : null,
     tokensPartial: !!tokens && list(tokens.computers, 32).some(function(c) { return int(c.today) === null }),
     links: { page: safeUrl(links.page), trunk: safeUrl(links.trunk) },
     health: {
@@ -300,9 +301,13 @@ function details(r, c, now, tr) {
 
 // --------------------------------------------------------------- footer
 
-function tokenLine(doc, tr) {
+function tokenLine(doc, now, tr) {
+  var at = doc.tokensAt
+  // a count from another day says nothing about today
+  if (at !== null && new Date(at).toDateString() !== new Date(now).toDateString()) return tr.t("foot.tokens.notyet")
   if (doc.tokensToday === null) return tr.t("foot.tokens.unknown")
-  return fill(tr.t(doc.tokensPartial ? "foot.tokens.partial" : "foot.tokens"), tokens(doc.tokensToday, tr))
+  var line = fill(tr.t(doc.tokensPartial ? "foot.tokens.partial" : "foot.tokens"), tokens(doc.tokensToday, tr))
+  return at !== null && now - at > 3600000 ? line + " · " + fill(tr.t("foot.tokens.counted"), since(at, now, tr)) : line
 }
 
 function healthLine(doc, now, tr) {

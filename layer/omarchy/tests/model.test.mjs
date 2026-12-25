@@ -96,7 +96,7 @@ test('unknown fields are ignored, null is "not known", never zero', () => {
   assert.equal(M.pill(p.doc, NOW, 'T', tr), 'sessions working: not known · T');
   assert.equal(M.stateWord(rootOf(p, 'oak'), tr), 'not known');
   for (const label of ['Release', 'Network', 'World', 'Models', 'Questions']) assert.equal(detail(p, 'oak', label), 'not known', label);
-  assert.equal(M.tokenLine(p.doc, tr), 'tokens today: not known');
+  assert.equal(M.tokenLine(p.doc, NOW, tr), 'tokens today: not known');
   assert.equal(M.healthLine(p.doc, NOW, tr).text, 'layer fresh under 1 s · ?/5 checks');
 });
 
@@ -153,11 +153,21 @@ test('words, details and the footer', () => {
   assert.equal(detail(p, 'ash', 'Release'), 'v1.2.1-10, behind home');
   assert.equal(M.hardware(computerOf(p, 'desk'), tr), '16 cores · 30 GB');
   assert.equal(M.hardware(computerOf(p, 'studio'), tr), '28 cores · WireGuard');
-  assert.equal(M.tokenLine(p.doc, tr), '1.5k tokens today · some computers not counted');
+  assert.equal(M.tokenLine(p.doc, NOW, tr), '1.5k tokens today · some computers not counted');
   assert.equal(M.tokens(999, tr), '999');
   assert.equal(M.tokens(142400000, tr), '142.4M');
   assert.equal(M.tokens(999999, tr), '1.0M');
   assert.deepEqual([500, 90000, 7300000, 200000000].map((ms) => M.age(ms, tr)), ['under 1 s', '1 min', '2 h', '2 d']);
+});
+
+test('an old token count says its age, and yesterday\'s is not today\'s', () => {
+  const p = parse('running');
+  const at = fixture('running').tokens.at;
+  assert.equal(M.tokenLine(p.doc, at + 3600000, tr), '1.5k tokens today · some computers not counted');
+  assert.equal(M.tokenLine(p.doc, at + 3 * 3600000, tr), '1.5k tokens today · some computers not counted · counted 3 h ago');
+  assert.equal(M.tokenLine(p.doc, at + 24 * 3600000, tr), 'tokens: not counted yet today');
+  const none = parse('running', (d) => { d.tokens.today = null; return d; });
+  assert.equal(M.tokenLine(none.doc, at, tr), 'tokens today: not known');
 });
 
 test('this computer first, its home root first, unknown computers last', () => {

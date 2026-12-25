@@ -45,8 +45,9 @@ The `computers` list of `$XDG_CONFIG_HOME/yggdrasil/layer.json`. All names here 
 | `sync_dir` | Default: the `syncDir` of `omarchy.agents` in `shell.json`, else `$XDG_STATE_HOME/yggdrasil/layer/agents-sync`. |
 
 The installer still has to switch Omarchy's `syncMode` on and point `syncDir` at the same folder.
-The panel reads the folder at its own next refresh. Files named `yggdrasil-*.json` there belong to
-this collector: it removes those of computers that are no longer in the config.
+The panel reads the folder at its own next refresh. The collector's snapshots there are named
+`yggdrasil-<computer>.json` and carry the same word as their `deviceId`; it removes those of computers
+that are no longer in the config, and never removes or writes over a file with another `deviceId`.
 
 ## How it counts
 

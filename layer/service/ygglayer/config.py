@@ -27,6 +27,7 @@ class Paths:
         self.snapshot = self.state / "v1.json"
         self.tokens = self.state / "tokens.json"
         self.health = self.state / "health.json"
+        self.config_good = self.state / "config.last.json"  # the last layer.json that could be read
         self.notified = self.state / "notified.json"
         self.omarchy = self.config_home / "omarchy"
         self.menu = self.omarchy / "extensions/omarchy-menu.jsonc"
@@ -44,8 +45,9 @@ def read_json(path, default=None):
         return default
 
 
-def write_atomic(path, data, mode=0o600):
-    """Replace `path` by rename. A symlinked file is written where it points."""
+def write_atomic(path, data, mode=0o600, still=None):
+    """Replace `path` by rename. A symlinked file is written where it points.
+    `still`: asked just before the rename; false = leave the file and return False."""
     path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".")
@@ -53,7 +55,10 @@ def write_atomic(path, data, mode=0o600):
         with os.fdopen(fd, "wb") as f:
             f.write(data.encode("utf-8") if isinstance(data, str) else data)
         os.chmod(tmp, mode)
+        if still and not still():
+            return False
         os.replace(tmp, path)
+        return True
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -81,12 +86,30 @@ DEFAULTS = {
 }
 
 
+def config_problem(path):
+    """Why layer.json cannot be used; "" when it can, or when there is none."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ""
+    except json.JSONDecodeError as error:
+        return f"layer.json cannot be read as JSON (line {error.lineno})"
+    except (OSError, ValueError):
+        return "layer.json cannot be read"
+    return "" if isinstance(data, dict) else "layer.json is not a JSON object"
+
+
 def load_config(paths):
+    """A layer.json that cannot be read never changes what runs: the last good one is used
+    (`config_error` says why, and a health check shows it)."""
     cfg = dict(DEFAULTS)
     cfg["hostname"] = socket.gethostname()
-    user = read_json(paths.config, {})
+    cfg["config_error"] = problem = config_problem(paths.config)
+    user = read_json(paths.config_good if problem else paths.config, {})
     if isinstance(user, dict):
-        cfg.update({k: v for k, v in user.items() if type(v) is type(cfg.get(k, v))})
+        cfg.update({k: v for k, v in user.items() if k != "config_error" and type(v) is type(cfg.get(k, v))})
+    if problem and (paths.data / "installed.json").exists():
+        cfg["desktop"] = True  # installed: the desktop part is never switched off by a typo
     for key in ("brain", "app", "door", "trunk", "relay", "page"):
         cfg[key] = cfg[key].rstrip("/")
     if not cfg["door"].startswith(("http://", "https://")):

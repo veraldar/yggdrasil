@@ -1,9 +1,11 @@
 """Health (spec section 8): a changed Omarchy pauses only the panel, and says so once."""
+import json
 import time
 import urllib.request
 
-from conftest import script, until, validate
+from conftest import Running, script, until, validate
 from ygglayer import health, service
+from ygglayer.config import Paths, load_config
 
 
 def checks(run):
@@ -77,3 +79,63 @@ def test_no_omarchy_means_not_known(tmp_path, monkeypatch, isolated):
     monkeypatch.setenv("PATH", str(tmp_path))
     assert health.check_panel(paths)[0] is None and health.omarchy_version() is None
     assert service.Layer is not None
+
+
+def test_a_collector_that_has_not_succeeded_for_two_hours_fails_the_agents_check(fake, start, tmp_path, monkeypatch):
+    monkeypatch.setattr(health, "EVERY", 0.3)
+    monkeypatch.setattr(service, "TOKENS_S", 0.3)
+    assert health.COLLECTOR_STALE_S == 2 * 3600
+    broken = tmp_path / "broken"
+    broken.touch()
+    run = start(tokens_command=[str(script(tmp_path / "bin/collect", f'test ! -e "{broken}"\n'))])
+    since = run.paths.state / "tokens-run.json"
+    until(since.exists)
+    time.sleep(0.8)
+    assert checks(run)["agents"] is not False  # it has only just started to fail
+    began = json.loads(since.read_text())["since"]
+    since.write_text(json.dumps({"since": began - 3 * 3600_000}))
+    until(lambda: checks(run)["agents"] is False)
+    note = next(c["note"] for c in run.snapshot()["health"]["checks"] if c["id"] == "agents")
+    assert note == "no token count has succeeded for 3 h" and run.snapshot()["health"]["paused"] == ["agents"]
+    broken.unlink()
+    until(lambda: checks(run)["agents"] is not False)
+    until(lambda: not since.exists())
+
+
+def settings(run):
+    return next(c for c in run.snapshot()["health"]["checks"] if c["id"] == "roots")
+
+
+def test_a_broken_config_keeps_the_last_good_one_and_says_so(fake, start, monkeypatch):
+    monkeypatch.setattr(health, "EVERY", 0.3)
+    run = start()
+    until(lambda: checks(run)["roots"] is True)
+    good = run.paths.config.read_text()
+    run.paths.config.write_text(good.rstrip().rstrip("}") + ",}")  # a trailing comma, while it runs
+    until(lambda: checks(run)["roots"] is False)
+    assert "layer.json cannot be read" in settings(run)["note"] and "last good settings" in settings(run)["note"]
+    assert run.snapshot()["health"]["paused"] == []
+    run.stop()
+    cfg = load_config(run.paths)  # and after a restart
+    assert cfg["desktop"] is True and cfg["door"] == "https://home.example" and cfg["brain"] == fake.url
+    again = Running(run.paths, cfg)
+    try:
+        fake.home["running"] = 8
+        until(lambda: again.root("oak")["working"] == 8 and checks(again)["roots"] is False)
+        run.paths.config.write_text(good)
+        until(lambda: checks(again)["roots"] is True)
+    finally:
+        again.stop()
+
+
+def test_a_broken_config_with_no_good_one_never_turns_the_desktop_off(isolated):
+    paths = Paths()
+    paths.config.parent.mkdir(parents=True)
+    paths.config.write_text('{"desktop": true,}')
+    assert load_config(paths)["desktop"] is False  # not installed: nothing to keep on
+    paths.data.mkdir(parents=True)
+    (paths.data / "installed.json").write_text("{}")
+    cfg = load_config(paths)
+    assert cfg["desktop"] is True and "line 1" in cfg["config_error"]
+    paths.config.write_text('{"door": "https://home.example"}')
+    assert load_config(paths)["config_error"] == ""

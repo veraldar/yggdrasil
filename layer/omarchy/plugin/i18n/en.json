@@ -64,6 +64,8 @@
   "foot.tokens": "%1 tokens today · all computers",
   "foot.tokens.partial": "%1 tokens today · some computers not counted",
   "foot.tokens.unknown": "tokens today: not known",
+  "foot.tokens.notyet": "tokens: not counted yet today",
+  "foot.tokens.counted": "counted %1 ago",
   "foot.fresh": "layer fresh %1 · %2/%3 checks",
   "foot.stale": "layer stale %1 · %2/%3 checks",
   "foot.page": "browser page",

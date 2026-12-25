@@ -14,6 +14,7 @@ HOME = {"name": "oak", "os": "linux", "arch": "x86_64", "cpus": 16, "mem_gb": 30
 
 
 def build(roots=(), tree=(), peers=None, home=HOME, cfg=CFG, **more):
+    more.setdefault("now", NOW)
     snapshot, asks = model.build(cfg, NOW, {"home": home, "roots": list(roots)}, tree=list(tree), peers=peers or {}, **more)
     validate(snapshot)
     return snapshot, asks
@@ -217,3 +218,29 @@ def test_limits_and_tokens():
     assert [(x["name"], x["percent"]) for x in snapshot["limits"]] == [("Claude, week", 38), ("Own models, day", 100)]
     assert snapshot["tokens"]["roots"] == [{"id": "oak", "today": 5, "week": None}] and "secret" not in str(snapshot["tokens"])
     assert build(tokens={"today": 5})[0]["tokens"] is None and build(tokens=[1])[0]["tokens"] is None
+
+
+HOUR = 3600_000
+
+
+def counted(at):
+    return {"at": at, "today": 5, "week": 9, "computers": [{"id": "desk", "today": 5, "week": 9, "at": at}],
+            "roots": [{"id": "oak", "today": 5, "week": 9}], "not_counted": []}
+
+
+def test_yesterdays_count_is_not_todays():
+    day = time.localtime()
+    midnight = int(time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
+    old = build(tokens=counted(midnight - 60_000), now=midnight + 60_000)[0]["tokens"]
+    assert (old["today"], old["computers"][0]["today"], old["roots"][0]["today"]) == (None, None, None)
+    assert (old["week"], old["computers"][0]["week"], old["roots"][0]["week"]) == (9, 9, 9)
+    assert build(tokens=counted(midnight + 60_000), now=midnight + 2 * HOUR)[0]["tokens"]["today"] == 5
+    week_old = build(tokens=counted(midnight - 7 * 24 * HOUR), now=midnight + HOUR)[0]["tokens"]
+    assert (week_old["week"], week_old["computers"][0]["week"], week_old["roots"][0]["week"]) == (None, None, None)
+
+
+def test_a_computers_own_old_count_is_not_todays_either():
+    tokens = counted(NOW)
+    tokens["computers"][0]["at"] = NOW - 8 * 24 * HOUR
+    computer = build(tokens=tokens, now=NOW)[0]["tokens"]["computers"][0]
+    assert (computer["today"], computer["week"]) == (None, None)

@@ -405,8 +405,8 @@ PanelKeyCatcher {
 
     Label {
       width: parent.width
-      elide: Text.ElideRight
-      text: footer.visible ? Model.tokenLine(root.doc, root.tr) : ""
+      wrapMode: Text.WordWrap
+      text: footer.visible ? Model.tokenLine(root.doc, root.now, root.tr) : ""
       font.pixelSize: Style.font.bodySmall
     }
 

@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import VERSION, agents, menu, page
-from .config import Paths, load_config, page_url, read_json, write_atomic, write_json
+from .config import Paths, config_problem, load_config, page_url, read_json, write_atomic, write_json
 
 PANEL_ID = "yggdrasil.roots"
 KEEP_RELEASES = 5
@@ -347,14 +347,9 @@ class Installer:
     def preflight(self):
         """What would stop an install halfway is looked at before the first change."""
         path, plugin = self.paths.config, self.paths.plugin
-        if present(path):
-            try:
-                user = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
-                where = f" (line {error.lineno})" if isinstance(error, json.JSONDecodeError) else ""
-                fail(f"{path} cannot be read as JSON{where}; fix or move it first. Nothing was changed.")
-            if not isinstance(user, dict):
-                fail(f"{path} is not a JSON object; fix or move it first. Nothing was changed.")
+        problem = config_problem(path)
+        if problem:
+            fail(f"{path.parent}: {problem}; fix or move it first. Nothing was changed.")
         if plugin.exists() and not plugin.is_dir():
             fail(f"{plugin} is not a folder; move it away first. Nothing was changed.")
 

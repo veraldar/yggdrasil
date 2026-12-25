@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -121,3 +122,23 @@ def test_root_names_never_reach_a_command():
         assert "action" not in row or (row["action"].startswith("xdg-open ") and "rm -rf" not in row["action"])
     text = menu.with_block("{\n}\n", list(rows.items()))
     assert menu.without_block(text) == "{\n}\n"
+
+
+def test_a_save_of_the_users_at_the_same_moment_is_not_lost(tmp_path, monkeypatch):
+    path = tmp_path / "omarchy-menu.jsonc"
+    path.write_text('{\n  "a": {"label":"A"}\n}\n')
+    real, saves = tempfile.mkstemp, []
+
+    def mkstemp(*a, **kw):  # the editor saves while the new file is being written
+        if not saves:
+            saves.append(1)
+            path.write_text('{\n  "a": {"label":"A"},\n  "b": {"label":"B"}\n}\n')
+        return real(*a, **kw)
+
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    assert menu.write_rows(path, MINE) == (True, "")
+    assert set(menu.parse(path.read_text())) == {"a", "b", "yggdrasil", "yggdrasil.page"}
+    saves.clear()
+    assert menu.remove_rows(path)
+    assert set(menu.parse(path.read_text())) == {"a", "b"}
+    assert not list(tmp_path.glob(".omarchy-menu*"))

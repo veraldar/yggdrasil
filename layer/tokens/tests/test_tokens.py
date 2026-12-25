@@ -73,6 +73,7 @@ def world(tmp_path, monkeypatch):
 while [ "$1" != -- ]; do shift; done
 host=$2
 [ -d {homes}/$host ] || exit 255
+[ -f {homes}/$host.answer ] && {{ cat > /dev/null; cat {homes}/$host.answer; exit 0; }}
 name="import socket, pwd; socket.gethostname = lambda: '$host'; pwd.getpwall = lambda: []"
 [ -f {homes}/$host.users ] && name="$name; $(cat {homes}/$host.users)"
 case $host in mirror) name= ;; esac
@@ -341,3 +342,108 @@ def test_opencode_and_antigravity_go_to_their_folder(world):
   adds_up(result)
   assert by_id(result, "roots")["oak"]["today"] == 700 + 9 + 55
   assert {"glm-x", "gemini-x"} <= {m["name"] for m in result["models"]}
+
+
+GOOD_ROW = ["claude", "2000-01-01", "s", "m", "shelf", 1, 1, 1, 1, 0]
+
+
+@pytest.mark.parametrize("answer", [
+    "not json", "null", "[]", "{}", '{"host": "x"}',
+    json.dumps({"host": "x", "read": ["claude"], "failed": [], "rows": 5}),
+    json.dumps({"host": "x", "read": ["claude"], "failed": [], "rows": [["claude"]]}),
+    json.dumps({"host": "x", "read": ["claude"], "failed": [], "rows": [GOOD_ROW[:5] + ["1", 1, 1, 1, 0]]}),
+    json.dumps({"host": "x", "read": ["claude"], "failed": [], "rows": [[["claude"]] + GOOD_ROW[1:]]}),
+    json.dumps({"host": "x", "read": 5, "failed": [], "rows": []}),
+    json.dumps({"host": "x", "read": ["claude"], "failed": [5], "rows": []}),
+    json.dumps({"host": "x", "read": ["claude"], "failed": [], "rows": [GOOD_ROW[:6] + [-1, 1, 1, 0]]}),
+])
+def test_a_bad_answer_costs_only_that_computer(world, answer):
+    (world.homes / "shelf.answer").write_text(answer)
+    result = tokens.run(world.config)
+    check(result, SCHEMA)
+    assert by_id(result, "computers")["studio"]["today"] == 420
+    assert by_id(result, "computers")["shelf"] == {"id": "shelf", "today": None, "week": None, "at": None}
+    assert any(line.startswith("shelf: its answer could not be read") for line in result["not_counted"]), result["not_counted"]
+
+
+def test_without_omarchys_collectors_the_rest_is_still_counted(world, monkeypatch, capsys):
+    tokens.run(world.config)
+    before = sorted(p.name for p in (world.tmp / "sync").iterdir())
+    monkeypatch.setenv("OMARCHY_PATH", str(world.tmp / "moved"))
+    config = world.tmp / "layer.json"
+    config.write_text(json.dumps(world.config))
+    monkeypatch.setattr(sys, "argv", ["tokens.py", "--config", str(config)])
+    with pytest.raises(SystemExit) as ended:  # not a success: the health check notices
+        tokens.main()
+    assert ended.value.code
+    result = json.loads((world.tmp / "state" / "yggdrasil" / "layer" / "tokens.json").read_text())
+    check(result, SCHEMA)
+    assert by_id(result, "computers")["desk"]["today"] == 1000  # Omarchy's own record
+    assert by_id(result, "computers")["studio"]["today"] == 420  # the last count of it
+    assert any("collectors.py" in line for line in result["not_counted"])
+    assert sorted(p.name for p in (world.tmp / "sync").iterdir()) == before  # nothing taken out of the merge
+
+
+def stub(monkeypatch, *accounts, record=None):
+    """run() on made-up answers: accounts are lists of rows, one computer each account."""
+    answers = {f"a{i}": rows for i, rows in enumerate(accounts)}
+    monkeypatch.setattr(tokens, "scan", lambda account, here: {
+        "host": "h" + account.get("ssh", ""), "read": ["claude"], "failed": [], "rows": answers.get(account.get("ssh"), [])})
+    return {"computers": [{"id": "studio", "accounts": [{"ssh": name, "root": "ash"} for name in answers]}]}
+
+
+def row(tokens_, root="ash", session="s", days=0):
+    return ["claude", str(datetime.now().date() - timedelta(days=days)), session, "m", root, tokens_, 0, 0, 0, 0]
+
+
+def test_one_session_in_two_folders_of_one_account_is_all_counted(world, monkeypatch):
+    result = tokens.run(stub(monkeypatch, [row(100, "ash"), row(80, "birch")]))
+    assert by_id(result, "computers")["studio"]["today"] == 180
+    assert (by_id(result, "roots")["ash"]["today"], by_id(result, "roots")["birch"]["today"]) == (100, 80)
+
+
+def test_a_copy_of_a_session_counts_once_and_what_it_grew_by_is_kept(world, monkeypatch):
+    result = tokens.run(stub(monkeypatch, [row(100, "ash"), row(80, "birch")], [row(180)]))
+    assert by_id(result, "computers")["studio"]["today"] == 180  # the same session, copied
+    result = tokens.run(stub(monkeypatch, [row(100)], [row(150)]))
+    assert by_id(result, "computers")["studio"]["today"] == 150  # and continued there
+
+
+def test_the_week_is_seven_days(world, monkeypatch):
+    result = tokens.run(stub(monkeypatch, [row(1, session="a"), row(10, session="b", days=6), row(100, session="c", days=7)]))
+    assert by_id(result, "computers")["studio"]["week"] == 11
+
+
+def test_ssh_never_asks_for_a_password(world, monkeypatch):
+    seen = []
+    real = subprocess.run
+
+    def run(command, **kw):
+        seen.append(command)
+        return real(command, **kw)
+
+    monkeypatch.setattr(tokens.subprocess, "run", run)
+    tokens.run(world.config)
+    calls = [c for c in seen if c[0] == "ssh"]
+    assert calls and all("BatchMode=yes" in c and c[c.index("BatchMode=yes") - 1] == "-o" for c in calls)
+
+
+def test_a_snapshot_of_the_users_own_is_neither_removed_nor_written_over(world):
+    sync = world.tmp / "sync"
+    sync.mkdir()
+    for name in ("yggdrasil-mine.json", "yggdrasil-studio.json"):
+        (sync / name).write_text('{"deviceId": "my-laptop", "providers": {}}')
+    (sync / "yggdrasil-old.json").write_text('{"deviceId": "yggdrasil-old", "providers": {}}')
+    result = tokens.run(world.config)
+    assert sorted(p.name for p in sync.iterdir()) == ["yggdrasil-mine.json", "yggdrasil-studio.json"]
+    assert "my-laptop" in (sync / "yggdrasil-studio.json").read_text()
+    assert any("yggdrasil-studio.json is not the collector's" in line for line in result["not_counted"])
+
+
+@pytest.mark.parametrize("odd", [{"accounts": None}, {"accounts": 5}, {"accounts": [None, 5]}, {"folders": 5}, {"root": 5},
+                                 {"ssh": 5}, {"accounts": [{"ssh": "studio-ash", "folders": []}]}])
+def test_an_odd_entry_in_the_config_does_not_end_the_run(world, odd):
+    world.config["computers"].append({"id": "odd", **odd})
+    result = tokens.run(world.config)
+    check(result, SCHEMA)
+    assert by_id(result, "computers")["studio"]["today"] == 420

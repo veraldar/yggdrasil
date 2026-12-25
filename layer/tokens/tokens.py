@@ -67,6 +67,25 @@ def zone():
   return os.environ.get("TZ") or os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]
 
 
+def valid(answer):
+  """The shape scan.py prints (and token-rows keeps); anything else is not counted."""
+  if not isinstance(answer, dict) or not isinstance(answer.get("rows"), list):
+    return False
+  if not all(isinstance(answer.get(key), list) and all(isinstance(x, str) for x in answer[key]) for key in ("read", "failed")):
+    return False
+  return all(isinstance(row, list) and len(row) == 10 and all(isinstance(x, str) for x in row[:5])
+             and all(type(n) is int and n >= 0 for n in row[5:]) for row in answer["rows"])
+
+
+def account_of(entry):
+  """A config entry's ssh name, root and folders, whatever else was put there."""
+  folders = entry.get("folders")
+  return {"ssh": entry.get("ssh") if isinstance(entry.get("ssh"), str) else None,
+          "root": entry.get("root") if isinstance(entry.get("root"), str) else None,
+          "folders": {k: v for k, v in (folders if isinstance(folders, dict) else {}).items()
+                      if isinstance(k, str) and isinstance(v, str)}}
+
+
 def scan(account, here):
   """One account's counts, or the reason there are none."""
   # No "tz" here: Omarchy's shared index remembers TZ, and setting it would throw the index away.
@@ -83,7 +102,11 @@ def scan(account, here):
                           timeout=300 if here else 45,  # here the first run builds the index
                           env={**os.environ, "OMARCHY_PATH": str(omarchy_path())})
     if done.returncode == 0:
-      return json.loads(done.stdout)
+      try:
+        answer = json.loads(done.stdout)
+      except ValueError:
+        answer = None
+      return answer if valid(answer) else {"error": "its answer could not be read"}
     return {"error": "not reached" if done.returncode == 255 else "its logs could not be counted"}
   except subprocess.TimeoutExpired:
     return {"error": "no answer in time"}
@@ -91,14 +114,18 @@ def scan(account, here):
     return {"error": "its logs could not be counted"}
 
 
-def omarchy_records():
+def omarchy_records(problems):
   """This computer as Omarchy's own panel counts it: {agent: (name, {day: tokens})}."""
   records = {}
   for path in (xdg("XDG_STATE_HOME", ".local/state") / "omarchy" / "agents" / "usage").glob("*.json"):
     record = read_json(path)
     # An account-wide bill is the same on every computer: not this computer's work.
     if isinstance(record, dict) and record.get("scope", "device") != "account":
-      days = {d.get("date"): int(d.get("messageCount") or 0) for d in record.get("recentDays") or []}
+      try:
+        days = {d.get("date"): int(d.get("messageCount") or 0) for d in record.get("recentDays") or []}
+      except (TypeError, ValueError, AttributeError):
+        problems.append(f"An Agents record of this computer could not be read ({path.name[:40]})")
+        continue
       records[str(record.get("id") or path.stem)] = (str(record.get("name") or path.stem), days)
   return records
 
@@ -106,7 +133,8 @@ def omarchy_records():
 def sync_dir(config):
   """The folder Omarchy merges: the config's, else the one Omarchy's shell already uses."""
   found = config.get("sync_dir")
-  if not found:
+  if not isinstance(found, str) or not found:
+    found = None
     stack = [read_json(xdg("XDG_CONFIG_HOME", ".config") / "omarchy" / "shell.json")]
     while stack and not found:
       item = stack.pop()
@@ -123,16 +151,26 @@ def sync_dir(config):
 
 
 def once(rows, seen):
-  """Drop what is already counted: a session copied to another account or computer."""
-  kept = []
+  """One account's rows without what another account or computer already counted: a copied
+  session. Within the account, a session in two folders is two parts of it, both counted."""
+  kept, mine = [], {}
   for agent, day, session, model, root, *counts in rows:
     key = (agent, day, session, model)
     held = seen.get(key)
-    extra = [max(0, n - m) for n, m in zip(counts, held or [0] * 5)]
-    seen[key] = [max(n, m) for n, m in zip(counts, held or [0] * 5)]
+    before = mine.get(key, [0] * 5)
+    mine[key] = [n + m for n, m in zip(before, counts)]
+    extra = [max(0, after - max(h, b)) for after, b, h in zip(mine[key], before, held or [0] * 5)]
     if held is None or any(extra):
       kept.append([agent, day, session, model, root, *extra])
+  for key, total in mine.items():
+    seen[key] = [max(n, m) for n, m in zip(total, seen.get(key, [0] * 5))]
   return kept
+
+
+def ours(path):
+  """One of the collector's snapshot files: the name alone could be the user's own."""
+  data = read_json(path)
+  return isinstance(data, dict) and str(data.get("deviceId", "")).startswith("yggdrasil-")
 
 
 def snapshot(C, computer, rows, at, names):
@@ -160,17 +198,24 @@ def run(config):
   week = {(today - timedelta(days=n)).isoformat() for n in range(7)}
   day_of = lambda ms: datetime.fromtimestamp(ms / 1000).date()
 
-  computers = [c for c in config.get("computers") or [] if ID.fullmatch(str(c.get("id", "")))]
+  entries = lambda value: [e for e in value if isinstance(e, dict)] if isinstance(value, list) else []
+  computers = [c for c in entries(config.get("computers")) if ID.fullmatch(str(c.get("id", "")))]
   computers.sort(key=lambda c: not c.get("here"))  # this computer's copy of a session wins
-  jobs = [(c, account, bool(c.get("here"))) for c in computers for account in c.get("accounts") or [c]]
+  jobs = [(c, account_of(a), bool(c.get("here"))) for c in computers for a in entries(c.get("accounts")) or [c]]
+  try:
+    C = load_collectors()
+  except Exception:  # an Omarchy update moved or changed it
+    C = None
   with ThreadPoolExecutor(8) as pool:
-    results = list(pool.map(lambda job: scan(job[1], job[2]), jobs))
+    results = list(pool.map(lambda job: scan(job[1], job[2]) if C else {"error": "no collectors.py"}, jobs))
 
-  C = load_collectors()
-  records = omarchy_records()
+  problems = []
+  records = omarchy_records(problems)
   names = {agent: name for agent, (name, _) in records.items()}
   my_host = next((r.get("host") for (_, _, here), r in zip(jobs, results) if here and "host" in r), None)
-  seen, not_counted = {}, ["Turns run by a root's own engine are not counted yet"]
+  seen, not_counted = {}, ["Turns run by a root's own engine are not counted yet", *problems]
+  if not C:
+    not_counted.append("Omarchy's collectors.py could not be loaded: only this computer's total is new")
   split, models, per_computer, configured = {}, {}, [], []
   folder = sync_dir(config)
   written = set()
@@ -192,7 +237,7 @@ def run(config):
         not_counted.append(f"{label}: one ssh name points at this computer and was skipped")
         continue
       cached = state / "token-rows" / (re.sub(r"[^A-Za-z0-9._-]", "-", f"{cid}--{account.get('ssh') or 'here'}") + ".json")
-      if "rows" in result:
+      if "error" not in result:
         result = {"at": now, "rows": result["rows"], "read": result["read"], "failed": result["failed"],
                   "blocked": result.get("blocked", False)}
         write_json(cached, result)
@@ -200,11 +245,14 @@ def run(config):
           not_counted.append(f"{label}: some {', '.join(result['failed'])} logs could not be read")
       elif here:  # Omarchy's records still give the total
         not_counted.append(f"{label}: the split by root could not be read")
+        last = read_json(cached)
+        if valid(last):  # what was seen here before still counts only once elsewhere
+          once(last["rows"], seen)
         continue
       else:
         reason = result["error"]
         result = read_json(cached)
-        if result:
+        if valid(result) and type(result.get("at")) is int:
           since = datetime.fromtimestamp(result["at"] / 1000).strftime("%d %b %H:%M")
           not_counted.append(f"{label}: {reason}; last counted {since}")
         else:
@@ -213,9 +261,8 @@ def run(config):
       ats.append(result["at"])
       logs.update(set(result["read"]) - set(result["failed"]))
       unreadable = unreadable or bool(result["failed"]) or result.get("blocked", False)
-      rows += result["rows"]
+      rows += once(result["rows"], seen)
 
-    rows = once(rows, seen)
     totals = {}  # this computer's tokens in the week: {(agent, day, root, model): tokens}
     for agent, day, _, model, root, inp, out, read, write, _ in rows:
       if day in week and (tokens := inp + out + read + write):
@@ -251,14 +298,20 @@ def run(config):
     })
 
     # A computer that did not answer keeps its last counts, with today's date applied.
-    if not here and rows:
+    if not here and rows and C:
       path = folder / f"yggdrasil-{cid}.json"
-      write_json(path, snapshot(C, cid, rows, at, names))
-      written.add(path.name)
+      if path.exists() and not ours(path):
+        not_counted.append(f"{label}: {path.name} is not the collector's and is left alone")
+        continue
+      try:
+        write_json(path, snapshot(C, cid, rows, at, names))
+        written.add(path.name)
+      except Exception:
+        not_counted.append(f"{label}: its Agents snapshot could not be written")
 
-  if folder.is_dir():  # a computer removed from the config, or one that is this computer
+  if C and folder.is_dir():  # a computer removed from the config, or one that is this computer
     for path in folder.glob("yggdrasil-*.json"):
-      if path.name not in written:
+      if path.name not in written and ours(path):
         path.unlink()
 
   known = lambda key: [c[key] for c in per_computer if c[key] is not None]
@@ -285,6 +338,10 @@ def main():
   if not isinstance(config, dict):
     sys.exit(f"tokens: no readable config at {args.config}")
   print(json.dumps(run(config), indent=1))
+  try:
+    load_collectors()
+  except Exception:
+    sys.exit("tokens: Omarchy's collectors.py could not be loaded")  # not a success: the health check notices
 
 
 if __name__ == "__main__":

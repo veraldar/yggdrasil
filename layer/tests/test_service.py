@@ -481,3 +481,48 @@ def test_a_large_read_is_parsed_only_when_its_bytes_move(fake):
     assert reader.get_json(url, last=last) is first
     fake.tree = [q("s1"), q("s2")]
     assert [r["id"] for r in reader.get_json(url, last=last)] == ["s1", "s2"]
+
+
+def test_the_page_says_how_old_the_token_count_is():
+    snapshot = json.loads((CONTRACT / "fixtures/running.json").read_text())
+    at = snapshot["tokens"]["at"]
+
+    def views(now):
+        fresh = dict(snapshot, at=now)
+        return [unescape(page.render(fresh, v, "https://home.example", now=now)).replace("\xa0", " ") for v in page.VIEWS]
+
+    roots, network, tokens, _ = views(at + 60_000)
+    assert "counted" not in roots and "not counted yet today" not in roots + network + tokens
+    roots, network, tokens, _ = views(at + 3 * 3600_000)
+    assert "tokens today 1.5K · counted 3 h ago" in roots and "in 7 days · counted 3 h ago" in network
+    roots, network, tokens, _ = views(at + 24 * 3600_000)
+    for out in (roots, network, tokens):
+        assert "not counted yet today" in out
+    assert "tokens today 1.5K" not in roots and "in 7 days · counted 24 h ago" in network
+
+
+# ---------------------------------------------------------------- the token collector and the loop
+
+def test_a_hanging_collector_is_stopped_and_run_again(fake, start, tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "TOKENS_LIMIT_S", 0.8)
+    monkeypatch.setattr(service, "TOKENS_S", 1.0)
+    runs = tmp_path / "runs"
+    run = start(tokens_command=[str(script(tmp_path / "bin/hang", f'echo x >> "{runs}"\nexec sleep 60\n'))])
+    child = until(lambda: run.layer.collector)
+    until(lambda: child.poll() is not None, 6)
+    until(lambda: len(runs.read_text().split()) >= 2, 6)
+
+
+def test_an_error_does_not_end_the_service(fake, start, monkeypatch):
+    real, broken = model.build, [3]
+
+    def build(*a, **kw):
+        if broken[0]:
+            broken[0] -= 1
+            raise RuntimeError("bad read")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(model, "build", build)
+    run = start()
+    until(run.snapshot, 12)
+    assert broken == [0] and run.thread.is_alive()

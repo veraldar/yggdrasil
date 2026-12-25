@@ -89,33 +89,41 @@ def _mode(path):
         return 0o644
 
 
+def _replace(path, raw, new):
+    """Write `new` over `raw`; False when the user's editor saved in between."""
+    return write_atomic(path, new.encode("utf-8"), _mode(path), still=lambda: _read(path) == raw)
+
+
 def write_rows(path, rows):
     """Put the rows in the file, writing only when something changes. -> (ok, note)"""
     try:
-        raw = _read(path)
-        new = with_block(SKELETON if raw is None else raw, rows)
-        if new is None:
-            return False, "the menu file does not parse; left alone"
-        if new != raw:
-            write_atomic(path, new.encode("utf-8"), _mode(path))
-        return True, ""
+        for _ in range(3):
+            raw = _read(path)
+            new = with_block(SKELETON if raw is None else raw, rows)
+            if new is None:
+                return False, "the menu file does not parse; left alone"
+            if new == raw or _replace(path, raw, new):
+                return True, ""
+        return False, "the menu file keeps changing; left for later"
     except (OSError, UnicodeError) as e:
         return False, f"cannot write the menu file: {type(e).__name__}"
 
 
 def remove_rows(path, created=False):
     """Take the block out again. `created`: the layer made the file, so it goes when nothing is left."""
-    raw = _read(path)
-    if raw is None:
-        return True
-    new = without_block(raw)
-    if new is None:
-        return False
-    if created and new == SKELETON:
-        os.unlink(path)
-    elif new != raw:
-        write_atomic(path, new.encode("utf-8"), _mode(path))
-    return True
+    for _ in range(3):
+        raw = _read(path)
+        if raw is None:
+            return True
+        new = without_block(raw)
+        if new is None:
+            return False
+        if created and new == SKELETON:
+            os.unlink(path)
+            return True
+        if new == raw or _replace(path, raw, new):
+            return True
+    return False
 
 
 def check(path):
