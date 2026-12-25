@@ -323,3 +323,70 @@ async fn r1225_13_his_their_and_your_go_are_grants() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
+// ── R1225-14: a rewritten quote is not "word for word" ─────────────────────────────────────────────
+
+/// #8732 (12-24 12:39): any owner message that opens with an artifact link.
+const O8732: &str = "https://ap.veraldar.org/api/artifact/voice-duplex-conversation.html I have a hard tine to evaluat eit like that also i can say: \"stop\" to stop agent alkkinf and \"switch to..\" to swtich to an other root anytime. I donno how to evaluate if this duplex proposition is better or worse";
+
+#[tokio::test]
+async fn r1225_14_a_rewritten_quote_labelled_word_for_word_is_refused() {
+    let st = tree_state("w1225-14");
+    setup(&st, vec![owner_msg(O8732, now_ms() - 30 * MIN), owner_msg(O8740, now_ms() - MIN)], "Skins architect · blob with a face, 3 looks", json!({ "status": "working" }));
+    let door = st.sessions.lock().unwrap()["main"].messages.clone();
+    // red before the fix: the quote's link ("https ap veraldar org api …") is a 5-word run of #8732, so the
+    // whole rewrite counted as his words, and "thor or toot name" went out as "the session's root or main name"
+    let out = send(&st, "main", &json!({ "id": "kid", "message": M8741 }));
+    assert!(!out.ok, "{}", out.output);
+    assert!(out.output.contains("not as he wrote it") && out.output.contains("main"), "names the rewritten words: {}", out.output);
+    assert_eq!(delivered(&st), 0);
+    // a link alone is no words of his
+    assert!(!owner_wrote(&door, "\"https://ap.veraldar.org/api/artifact/some-other-page.html\"", 0));
+    // the other arms: his message as he wrote it passes, and so does one with only its typos fixed
+    let exact = format!("New order from the owner, word for word: \"{O8740}\"");
+    let out = send(&st, "main", &json!({ "id": "kid", "message": exact }));
+    assert!(out.ok, "{}", out.output);
+    let fixed = O8740
+        .replace("xurentluly", "currently")
+        .replace("mecanisme", "mechanism")
+        .replace("corectly", "correctly")
+        .replace("setting sof", "settings of")
+        .replace("clknon", "clk on")
+        .replace("ans setrigns", "and settings")
+        .replace("currenr", "current");
+    let out = send(&st, "main", &json!({ "id": "kid", "message": format!("New order from the owner, word for word: \"{fixed}\"") }));
+    assert!(out.ok, "typos fixed, nothing changed in meaning: {}", out.output);
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// MAIN's record, replayed (163 sends label a quote "word for word"): his typos fixed, words he ran together or
+/// split, a stem's ending, a file name from his link — all his words; and a label in another clause labels nothing.
+#[test]
+fn r1225_14_typo_fixes_joins_and_stems_are_his_words() {
+    let at = now_ms() - MIN;
+    let cases = [
+        // #2691 → #2692
+        ("passkey-first would need new code plus a full redeploy.\" that is not the queation. the question is would it make  the onboarding foe the iser easyer with a passkey ( if use pass key can user not set a email+psw)", "would it make the onboarding for the user easier with a passkey (if use passkey can user not set a email+psw)"),
+        // #4356 → #4357
+        ("also raspi when reqdy should if possible already have the correct ip, user/psw set and ssh open. so when add to network omarchy can access it directly.", "when ready should if possible already have the correct ip, user/psw set and ssh open — so when added to network omarchy can access it directly."),
+        // #4926 → #4927
+        ("we should try to redo vanta with Hunyuan3D-2.1 taking thebody movie 360 front as image and turn it to Hunyuan3D-2.1 clay then try the back then try with the picture image then try with the head without hair fhen the head wirh hair,... try a lot of variant I thinknit will creatw better base models. Can you ask the vanta lead?", "we should try to redo vanta with Hunyuan3D-2.1 taking the body movie 360 front as image and turn it to Hunyuan3D-2.1 clay then try the back then try with the picture image then try with the head without hair then the head with hair,... try a lot of variants. I think it will create better base models. Can you ask the vanta lead?"),
+        // #7517 → #7518
+        ("Something new speareated concern, in the session right now when I past pass an image it should show in the message where the image is passt, where the cursor was when the image was past so the agent know wwhere the image was past and thus referenced", "when I paste an image it should show in the message where the image was pasted, where the cursor was when the image was pasted, so the agent knows where the image was pasted and thus referenced."),
+        // #8095 → #8096
+        ("https://ap.veraldar.org/api/artifact/skin-wireframes.html lets stsrt withbjust mochinand vanta and mochi seems good but vanta should be full screen  see main first and vanta only on main", "lets start with just mochi and vanta and mochi seems good but vanta should be full screen — see main first and vanta only on main"),
+        // a file name from his link
+        ("wher eis mochi? why it exists this https://ap.veraldar.org/api/artifact/skin-storyboard.html https://ap.veraldar.org/api/artifact/skin-wireframes-states.html is better", "wher eis mochi? why it exists this https://ap.veraldar.org/api/artifact/skin-storyboard.html … skin-wireframes-states.html is better"),
+    ];
+    for (his, quote) in cases {
+        let door = vec![owner_msg(his, at)];
+        assert!(super::rewritten_quote_in(&door, &[quote.to_string()]).is_none(), "his words, typos fixed: {quote}");
+        assert!(super::labelled_word_for_word(&format!("The owner's words, verbatim: \"{quote}\""), quote));
+    }
+    // the arm that must differ: a word of the quote at no place of his
+    let door = vec![owner_msg(cases[3].0, at)];
+    let no = super::rewritten_quote_in(&door, &[cases[3].1.replace("thus referenced", "thus deleted")]).expect("a changed word is a rewrite");
+    assert!(no.contains("deleted"), "{no}");
+    // #1904: "verbatim" in an earlier clause, and the same words earlier inside a quote labelled word for word
+    let m = "rule 5, verbatim: \"A question goes to the owner word for word through MAIN, and only the owner's own next message answers it.\" What I delivered was the owner's own words verbatim — that is \"the owner's own next message\" under your own rule.";
+    assert!(!super::labelled_word_for_word(m, "the owner's own next message"));
+}

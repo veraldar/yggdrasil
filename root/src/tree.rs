@@ -543,6 +543,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             if let Some(no) = owner_answer_claim_refusal(st, caller, &target, msg) {
                 return Some(err(no));
             }
+            if let Some(no) = rewritten_owner_quote_refusal(st, caller, msg) {
+                return Some(err(no));
+            }
             if let Some(no) = invented_owner_quote_refusal(st, caller, msg) {
                 return Some(err(no));
             }
@@ -1177,6 +1180,163 @@ pub(crate) fn remember_misquote_refusal(st: &AppState, caller: &str, input: &Val
     ))
 }
 
+/// R1225-14 (12-24 #8741: the owner's "can be change to thor or toot name" went to a lead as "can be changed to
+/// the session's root or main name", under "New order from the owner, word for word:"): the quote check takes
+/// 3+ of his words in a row as his quote, so a rewrite that keeps his opening passes. A quote LABELLED as his
+/// exact words ("word for word", "verbatim", "exactly as he wrote") is aligned word by word with the message of
+/// his it is closest to: a typo fixed or a word's form changed is the same word (`same_word`), a [gloss] and
+/// `…` are marked; a content word of the quote that is in no place of his message is a rewrite, and refused.
+fn rewritten_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
+    let spans: Vec<String> = owner_attributed_spans(message).into_iter().filter(|sp| labelled_word_for_word(message, sp)).collect();
+    if spans.is_empty() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    rewritten_quote_in(&door.messages, &spans)
+}
+
+/// `rewritten_owner_quote_refusal` on a record: the refusal for the first of `spans` that rewrites him.
+fn rewritten_quote_in(door_messages: &[Value], spans: &[String]) -> Option<String> {
+    let his: Vec<(String, String)> = door_messages
+        .iter()
+        .filter(|m| crate::asks::is_owner_turn(m))
+        // his links stay: "skin-wireframes-states.html" quoted from his link is his
+        .map(|m| (plain_words(&message_text(m)), m["info"]["time"]["created"].as_u64().unwrap_or(0)))
+        .filter(|(t, _)| !t.is_empty())
+        .map(|(t, at)| (t, crate::provider::local_time(at).get(11..16).unwrap_or_default().to_string()))
+        .collect();
+    for sp in spans {
+        let quote = edit_pieces(&strip_links(sp)).join(" ");
+        let q: Vec<&str> = quote.split_whitespace().collect();
+        if q.len() < 3 {
+            continue;
+        }
+        // the message of his it is closest to; under half of its words his, it is no rewrite but no quote (R1220-15)
+        let Some((o, at)) = his.iter().max_by_key(|(o, _)| common_words(&q, &o.split_whitespace().collect::<Vec<_>>())) else { continue };
+        let ow: Vec<&str> = o.split_whitespace().collect();
+        if common_words(&q, &ow) * 2 < q.len() {
+            continue;
+        }
+        let kept = aligned_words(&q, &ow);
+        let added: Vec<&str> = q.iter().enumerate().filter(|(i, w)| !kept[*i] && is_content_word(w)).map(|(_, w)| *w).fold(Vec::new(), |mut v, w| {
+            if !v.contains(&w) {
+                v.push(w);
+            }
+            v
+        });
+        if !added.is_empty() {
+            return Some(format!(
+                "{REWRITTEN_OWNER_QUOTE} \u{201c}{}\u{201d} is labelled as his exact words, but it is not as he wrote it: {} {} not in his message of {at}. Quote him as he wrote it (a typo may be fixed, a [gloss] marked), or say it in your own words without the label.",
+                clip(sp, 120),
+                added.iter().map(|w| format!("\u{201c}{w}\u{201d}")).collect::<Vec<_>>().join(", "),
+                if added.len() == 1 { "is" } else { "are" },
+            ));
+        }
+    }
+    None
+}
+
+pub(crate) const REWRITTEN_OWNER_QUOTE: &str = "not sent: a rewrite of the owner's words is labelled word for word:";
+
+/// Does the text just before the quote `span` (back to the last sentence end; over the `>` lines of a block)
+/// say it is his exact words?
+fn labelled_word_for_word(message: &str, span: &str) -> bool {
+    const LABELS: &[&str] = &["word for word", "word-for-word", "verbatim", "exact words", "exactly as he wrote", "as he wrote it", "as written", "unedited", "unchanged"];
+    // where it opens as a quote (the same words may stand earlier, inside another quote: #1904)
+    let opened = ['"', '“', '«'].iter().filter_map(|o| message.find(&format!("{o}{span}")).map(|i| i + o.len_utf8())).min();
+    let Some(at) = opened.or_else(|| message.find(span)) else { return false };
+    let before = &message[..at];
+    let line_start = before.rfind('\n').map_or(0, |n| n + 1);
+    let ctx = if before[line_start..].trim_start().starts_with('>') {
+        // a `>` block: its label is the line above the block
+        before[..line_start].lines().rev().find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('>')).unwrap_or_default().to_lowercase()
+    } else {
+        let tail: String = before.chars().rev().take(160).collect::<Vec<_>>().into_iter().rev().collect();
+        tail.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '“' | '«' | '(')).rsplit(['.', '!', '?', '\n', '—', ';']).next().unwrap_or_default().to_lowercase()
+    };
+    let after: String = message[at + span.len()..].chars().skip(1).take(24).collect::<String>().to_lowercase();
+    LABELS.iter().any(|l| ctx.contains(l)) || ["(word for word", "(verbatim", "— word for word", ", word for word"].iter().any(|l| after.trim_start().starts_with(l))
+}
+
+/// Which words of `q` the best in-order alignment with `o` keeps (`same_word`). A word he ran together or split
+/// is one word: "pass key" / "passkey", "thebody" / "the body", "thinknit" / "think it".
+fn aligned_words(q: &[&str], o: &[&str]) -> Vec<bool> {
+    let (n, m) = (q.len(), o.len());
+    let join = |a: &str, b: &str| format!("{a}{b}");
+    let q2 = |i: usize, j: usize| i + 1 < n && typo_of(&join(q[i], q[i + 1]), o[j]);
+    let o2 = |i: usize, j: usize| j + 1 < m && typo_of(q[i], &join(o[j], o[j + 1]));
+    let mut t = vec![vec![0usize; m + 2]; n + 2];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let mut best = t[i + 1][j].max(t[i][j + 1]);
+            if same_word(q[i], o[j]) {
+                best = best.max(t[i + 1][j + 1] + 1);
+            }
+            if q2(i, j) {
+                best = best.max(t[i + 2][j + 1] + 2);
+            }
+            if o2(i, j) {
+                best = best.max(t[i + 1][j + 2] + 1);
+            }
+            t[i][j] = best;
+        }
+    }
+    let mut kept = vec![false; n];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if same_word(q[i], o[j]) && t[i][j] == t[i + 1][j + 1] + 1 {
+            kept[i] = true;
+            (i, j) = (i + 1, j + 1);
+        } else if q2(i, j) && t[i][j] == t[i + 2][j + 1] + 2 {
+            (kept[i], kept[i + 1]) = (true, true);
+            (i, j) = (i + 2, j + 1);
+        } else if o2(i, j) && t[i][j] == t[i + 1][j + 2] + 1 {
+            kept[i] = true;
+            (i, j) = (i + 1, j + 2);
+        } else if t[i + 1][j] >= t[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
+}
+
+/// The same word, a typo fixed or its form changed: equal; one the other's stem ("add" / "added", "past" /
+/// "pasted", "mochinand" / "mochi"); or a typo of it (`typo_of`) — not "toot name"'s neighbour "main".
+fn same_word(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    a == b || (short.chars().count() >= 3 && long.starts_with(short)) || typo_of(a, b)
+}
+
+/// Two thirds of the longer word's letters in order in both ("xurentluly" / "currently", "setrigns" / "settings",
+/// "passt" / "pasted"; a 4-letter word needs 3: "toot" / "root", never "main" / "name").
+fn typo_of(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row = vec![0usize; b.len() + 1];
+    for x in &a {
+        let mut diag = 0;
+        for (j, y) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = if x == y { diag + 1 } else { row[j + 1].max(row[j]) };
+            diag = up;
+        }
+    }
+    row[b.len()] * 3 >= a.len().max(b.len()) * 2
+}
+
+/// A word that carries meaning (4+ letters, no filler): a rewrite of his that adds one says what he did not.
+fn is_content_word(w: &str) -> bool {
+    const FILLER: &[&str] = &[
+        "that", "this", "these", "those", "with", "from", "into", "onto", "than", "then", "there", "their", "they", "them", "have", "been", "were", "will", "would", "should", "could", "also", "just", "only", "some", "very", "what", "when", "which", "your", "about", "does", "here",
+    ];
+    w.chars().count() >= 4 && !FILLER.contains(&w) && !w.chars().all(|c| c.is_ascii_digit())
+}
+
 /// R1222-46 (12-22 #8422: on a wake that held only a trunk alert, MAIN's quote "I want a second Mochi speed
 /// run on the Mac" was refused twice, and the same order went out unquoted — "The owner asked, in the chat,
 /// for a second Mochi speed run on the Mac" — and the work ran on it; the owner had asked for nothing of the
@@ -1552,7 +1712,10 @@ fn quote_hit_spans(door_messages: &[Value], message: &str, since: u64, answers_o
         .filter(|(_, m)| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
         .map(|(i, m)| (i, message_text(m)))
         .filter(|(_, t)| !answers_only || owner_answers(door_messages, t))
-        .map(|(i, t)| (i, plain_words(&t)))
+        // R1225-14 (#8741): a link or a message id is the app's, not his words — a quote's leading artifact
+        // link ("https ap veraldar org api …") was a 5-word run of ~100 of his messages, and made a rewrite "his"
+        .map(|(i, t)| (i, plain_words(&strip_links(&t))))
+        .filter(|(_, t)| !t.is_empty())
         .collect();
     if owner.is_empty() {
         return Vec::new();
@@ -1575,7 +1738,7 @@ fn quote_hit_spans(door_messages: &[Value], message: &str, since: u64, answers_o
     // whole message), never 3 words found somewhere in it
     let mut hits: Vec<(usize, QuoteHit, String)> = Vec::new();
     for sp in &spans {
-        let pieces: Vec<String> = edit_pieces(sp).into_iter().filter(|p| p.chars().count() >= 2).collect();
+        let pieces: Vec<String> = edit_pieces(&strip_links(sp)).into_iter().filter(|p| p.chars().count() >= 2).collect();
         for (at, o) in &owner {
             let hit = match numbered_items(o) {
                 Some(items) => quotes_numbered(&pieces.join(" "), o, &items).map(|n| n.map_or(QuoteHit::Plain, |n| QuoteHit::Item { owner_at: *at, n })),
@@ -2666,6 +2829,10 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     };
     // R1220-10: "the owner answered" with no answer of his behind it is refused, not delivered
     if let Some(no) = owner_answer_claim_refusal(st, caller, &target, message) {
+        return err(no);
+    }
+    // R1225-14: and a rewrite of his words labelled "word for word"
+    if let Some(no) = rewritten_owner_quote_refusal(st, caller, message) {
         return err(no);
     }
     // R1220-15: so are quoted words put on him that he never wrote
