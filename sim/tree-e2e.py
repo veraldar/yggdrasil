@@ -752,7 +752,7 @@ def main():
         req(HOME_PORT, "POST", f"/api/session/{sid}/engine", {"engine": "claude"})
         info = req(HOME_PORT, "GET", f"/session/{sid}")
         check("switching the engine moves the session onto Claude Code, its role unchanged",
-              info["agent"] == "reader" and info["engine"] == "claude" and info["model"] == {"id": "claude-opus-5-5", "providerID": "claude"} and info["harness"]["kind"] == "claude", (info.get("agent"), info.get("engine"), info["model"], info.get("harness")))
+              info["agent"] == "reader" and info["engine"] == "claude" and info["model"] == {"id": "claude-opus-5-6", "providerID": "claude"} and info["harness"]["kind"] == "claude", (info.get("agent"), info.get("engine"), info["model"], info.get("harness")))
         old_word = req(HOME_PORT, "POST", "/session", {"title": "old word", "agent": "claude", "test": True})
         check("the old word claude: a build on Claude Code", old_word["agent"] == "build" and old_word["engine"] == "claude", (old_word.get("agent"), old_word.get("engine")))
         lead_agy = req(HOME_PORT, "POST", "/session", {"title": "lead on agy", "agent": "lead", "engine": "agy", "test": True})

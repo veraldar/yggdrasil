@@ -774,7 +774,7 @@ fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<
             let served = |m: &String| root_serves(st, m);
             asked.map(String::from).filter(served).or(role_here.filter(served)).or(default.filter(served)).unwrap_or_else(|| st.config.model.clone())
         }
-        // claude PINNED on the session (engine named by the caller, or switched to): opus-5-5
+        // claude PINNED on the session (engine named by the caller, or switched to): opus-5-6
         // unless the caller names a model. A role on its own default engine keeps its own model.
         Some(harness::Kind::Claude) if engine_asked => policy_model(
             harness::Kind::Claude,
@@ -784,10 +784,10 @@ fn engine_model(st: &AppState, role: Option<&profiles::Profile>, engine: Option<
     }
 }
 
-/// Owner policy (11-29): a session on the claude engine runs `claude-opus-5-5` — the engine's
-/// aliases (`opus`, `default`) resolve to it, so the card and the harness agree on one id. A
-/// model the caller named explicitly (`sonnet`, …) is theirs and stays.
-const CLAUDE_POLICY_MODEL: &str = "claude-opus-5-5";
+/// Owner policy (11-29; moved from opus-5-5 on 12-25): a session on the claude engine runs
+/// `claude-opus-5-6` — the engine's aliases (`opus`, `default`) resolve to it, so the card and the
+/// harness agree on one id. A model the caller named explicitly (`sonnet`, …) is theirs and stays.
+const CLAUDE_POLICY_MODEL: &str = "claude-opus-5-6";
 /// The one fallback of a claude session: Antigravity's neon (never the root's GLM).
 const CLAUDE_POLICY_FALLBACK_MODEL: &str = "gemini-4-neon-high";
 
@@ -6657,7 +6657,7 @@ async fn harness_loop(
         } else {
             st.config.profiles.read().unwrap().engine_model(kind.name())
         };
-        // owner policy: a claude session runs claude-opus-5-5 whatever alias an older session stamped
+        // owner policy: a claude session runs claude-opus-5-6 whatever alias an older session stamped
         let model = model.map(|m| policy_model(kind, m));
         let model = model.filter(|m| m != "default");
         let dir = info["cwd"].as_str().unwrap_or("?").to_string();
@@ -10709,7 +10709,7 @@ mod image_tests {
         with_agent(&st, &mut legacy_info);
         assert_eq!((legacy_info["agent"].as_str(), legacy_info["engine"].as_str()), (Some("build"), Some("claude")));
 
-        for (word, kind, model) in [("AGI", "claude", "claude-opus-5-5"), ("claude", "claude", "claude-opus-5-5"), ("agy", "antigravity", "default")] {
+        for (word, kind, model) in [("AGI", "claude", "claude-opus-5-6"), ("claude", "claude", "claude-opus-5-6"), ("agy", "antigravity", "default")] {
             let s = new_session(&st, &format!("from {word}"), None, Some(word), None, None);
             assert_eq!(s["agent"], "build", "{word}");
             assert_eq!(s["engine"], kind, "{word}");
@@ -10785,7 +10785,7 @@ mod image_tests {
         let b = new_session(&st, "a build", None, Some("build"), None, None);
         assert_eq!((b["engine"].as_str(), b["model"]["id"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
         let fx = new_session_on(&st, "fix with claude", None, Some("fix"), Some("claude"), None, None);
-        assert_eq!(fx["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }));
+        assert_eq!(fx["model"], json!({ "id": "claude-opus-5-6", "providerID": "claude" }));
         // MAIN runs on the root whatever is asked
         let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
         assert_eq!((main["agent"].as_str(), main["engine"].as_str()), (Some("coordinator"), Some("root")));
@@ -12690,7 +12690,7 @@ mod fallback_tests {
     }
 
     /// Owner policy 11-29 (resolver level; the turn paths are in run_turn_walks_the_chain_end_to_end):
-    /// claude → claude-opus-5-5, fallback agy neon only (a role chain naming root/glm is ignored),
+    /// claude → claude-opus-5-6, fallback agy neon only (a role chain naming root/glm is ignored),
     /// the coordinator stays on the root's GLM whatever engine is asked, an explicit model stays.
     #[test]
     fn an_antigravity_role_falls_back_within_antigravity_only() {
@@ -12732,7 +12732,7 @@ mod fallback_tests {
             let prof = st.config.profiles.read().unwrap().get(role).cloned().unwrap();
             assert!(prof.fallback_chain.iter().all(|e| e.show().starts_with("antigravity/")), "{role}: stored chain {:?}", prof.fallback_chain);
             // Claude out: the one allowed fallback is neon
-            let from_claude = t(claude, "claude-opus-5-5");
+            let from_claude = t(claude, "claude-opus-5-6");
             let c = effective_chain(&st, &prof, &from_claude);
             assert!(c.iter().all(|x| x.engine == agy), "{role}: from claude {c:?}");
             // a session on Antigravity walks on: neon, then the role's own Claude default — a Claude tail
@@ -12755,22 +12755,22 @@ mod fallback_tests {
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         let get = |n: &str| st.config.profiles.read().unwrap().get(n).cloned().unwrap();
         let claude = Some(harness::Kind::Claude);
-        // success path: pinned claude (alias, role default or nothing) is opus-5-5
+        // success path: pinned claude (alias, role default or nothing) is opus-5-6
         for asked in [None, Some("opus"), Some("default")] {
             let s = new_session_on(&st, "pinned", None, Some("review"), Some("claude"), asked, None);
-            assert_eq!(s["model"], json!({ "id": "claude-opus-5-5", "providerID": "claude" }), "{asked:?}");
+            assert_eq!(s["model"], json!({ "id": "claude-opus-5-6", "providerID": "claude" }), "{asked:?}");
         }
-        // engine=claude named, role default sonnet (the live fix/build): pinned means opus-5-5
+        // engine=claude named, role default sonnet (the live fix/build): pinned means opus-5-6
         st.config.profiles.write().unwrap().upsert("sonnetrole", &json!({"harness": "claude", "model": "sonnet"})).unwrap();
         let un = new_session_on(&st, "pinned-no-model", None, Some("sonnetrole"), Some("claude"), None, None);
-        assert_eq!(un["model"]["id"], "claude-opus-5-5", "{un}");
+        assert_eq!(un["model"]["id"], "claude-opus-5-6", "{un}");
         // a role on its own default engine keeps its own model (owner: every other role uses its role default)
         let own = new_session_on(&st, "own default", None, Some("sonnetrole"), None, None, None);
         assert_eq!(own["model"]["id"], "sonnet", "{own}");
         let explicit = new_session_on(&st, "explicit", None, Some("review"), Some("claude"), Some("sonnet"), None);
         assert_eq!(explicit["model"]["id"], "sonnet", "a model the caller names stays");
         // the review role's own chain (root/glm-5.3 first) is what sent v2/v3 to glm: now agy neon only
-        let from = t(claude, "claude-opus-5-5");
+        let from = t(claude, "claude-opus-5-6");
         assert_eq!(effective_chain(&st, &get("review"), &from), vec![t(Some(harness::Kind::Antigravity), "gemini-4-neon-high")]);
         // claude-fails -> neon takes it; neon out too -> nothing (the turn stops with an error)
         let _g = harness::TEST_PATH_LOCK.blocking_lock();
@@ -12778,8 +12778,8 @@ mod fallback_tests {
         assert_eq!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::Take(t(Some(harness::Kind::Antigravity), "gemini-4-neon-high"), vec![]));
         st.usage.mark_out("antigravity", None, "RESOURCE_EXHAUSTED: quota exceeded");
         assert!(matches!(walk_chain(&st, &get("review"), &from, &[from.clone()]), Walk::AllOut(..)));
-        let msg = both_failed_message(&from, &["claude/claude-opus-5-5 failed (hit your limit)".into()], &["antigravity/gemini-4-neon-high (quota)".into()]);
-        assert_eq!(msg, "engine policy: claude/claude-opus-5-5 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — not run; this session never falls back to glm");
+        let msg = both_failed_message(&from, &["claude/claude-opus-5-6 failed (hit your limit)".into()], &["antigravity/gemini-4-neon-high (quota)".into()]);
+        assert_eq!(msg, "engine policy: claude/claude-opus-5-6 failed (hit your limit) AND antigravity/gemini-4-neon-high (quota) — not run; this session never falls back to glm");
         clear_usage(&st);
         // coordinator: glm on the root even when claude is asked, and it never moves
         let main = new_session_on(&st, "[MAIN]", None, None, Some("claude"), None, None);
@@ -13302,11 +13302,11 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // one plain line on the reply for the owner, never read back as the session's own words
         let notice: Vec<&str> = msg["parts"].as_array().unwrap().iter().filter(|p| p["notice"] == true).map(|p| p["text"].as_str().unwrap()).collect();
         assert_eq!(notice.len(), 1, "{notice:?}");
-        assert!(notice[0].starts_with("↪ claude/claude-opus-5-5 is out") && notice[0].ends_with("continues on antigravity/gemini-4-neon-high"), "{notice:?}");
+        assert!(notice[0].starts_with("↪ claude/claude-opus-5-6 is out") && notice[0].ends_with("continues on antigravity/gemini-4-neon-high"), "{notice:?}");
         let fb = &msg["info"]["meta"]["fallback"];
         assert_eq!((fb["from"].as_str(), fb["to"].as_str()), (Some("claude"), Some("antigravity")));
         assert_eq!(fb["chain"][0]["tools_done"], 2);
-        assert_eq!(fb["chain"][0]["from"], "claude/claude-opus-5-5");
+        assert_eq!(fb["chain"][0]["from"], "claude/claude-opus-5-6");
         assert!(fb["chain"][0]["reason"].as_str().unwrap().starts_with("quota: claude: You've hit your 5-hour limit"));
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         st.usage.clear_for_test("claude");
@@ -13316,7 +13316,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         //    evaluation v2/v3" ran on glm under engine=claude)
         let (res, info) = run_one(st.clone(), "Fix again", "fix", None, "MIDWORK_QUOTA AGY_QUOTA fix it").await;
         let err = res.expect_err("both providers failed: an error, not a downgrade");
-        assert!(err.starts_with("engine policy: claude/claude-opus-5-5 failed (") && err.contains(" AND antigravity/gemini-4-neon-high failed ("), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-6 failed (") && err.contains(" AND antigravity/gemini-4-neon-high failed ("), "{err}");
         assert!(err.contains("never falls back to glm"), "{err}");
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         assert_eq!(info["engine"], "claude", "home engine kept");
@@ -13326,18 +13326,18 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let (res, info) = run_one(st.clone(), "Fix auth", "fixer", None, "QUOTA_BOUNCE please fix").await;
         let msg = res.expect("fallback to agy must succeed");
         assert_eq!(message_text(&msg), "AGY-TOOK-OVER");
-        assert_eq!((info["engine"].as_str(), info["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "home engine kept, opus pinned");
+        assert_eq!((info["engine"].as_str(), info["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-6")), "home engine kept, opus pinned");
         assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("antigravity"), Some("gemini-4-neon-high")));
         assert!(last_agy_in().contains(&fallback_takeover_note(Some(harness::Kind::Claude), Why::Quota, &(0, vec![], vec![]))), "{}", last_agy_in());
         assert!(seen_models.lock().unwrap().is_empty(), "root never called");
         clear_usage(&st);
 
         // 2b. CONTINUATION (the 11-29 report: a follow-up session_send showed glm-5.3 on a session
-        //     pinned to claude-opus-5-5): the same session, three turns. While claude is out each turn
+        //     pinned to claude-opus-5-6): the same session, three turns. While claude is out each turn
         //     is served by agy neon and the card says so; the pin is never rewritten (home engine +
         //     model restored after every turn), and the turn after claude is back runs
-        //     `--model claude-opus-5-5` — never the root.
-        let info = new_session_on(&st, "Continued", None, Some("fix"), Some("claude"), Some("claude-opus-5-5"), None);
+        //     `--model claude-opus-5-6` — never the root.
+        let info = new_session_on(&st, "Continued", None, Some("fix"), Some("claude"), Some("claude-opus-5-6"), None);
         let sid = info["id"].as_str().unwrap().to_string();
         let turn = |text: &'static str| {
             let (st, sid) = (st.clone(), sid.clone());
@@ -13352,7 +13352,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             }
         };
         let pin = |info: &Value| (info["engine"].as_str().map(String::from), info["model"]["id"].as_str().map(String::from), info["home"].is_object());
-        let want_pin = (Some("claude".to_string()), Some("claude-opus-5-5".to_string()), false);
+        let want_pin = (Some("claude".to_string()), Some("claude-opus-5-6".to_string()), false);
         let (res, info) = turn("QUOTA_BOUNCE first").await;
         assert_eq!(message_text(&res.expect("agy takes turn 1")), "AGY-TOOK-OVER");
         assert_eq!(pin(&info), want_pin);
@@ -13367,10 +13367,10 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         with_session(&st, &sid, |s| s.info["model"] = json!({ "id": "opus", "providerID": "claude" }));
         let (res, info) = turn("claude is back").await;
         assert_eq!(message_text(&res.expect("claude serves again")), "CLAUDE-OK");
-        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
+        assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-6")));
         let argv = std::fs::read_to_string(&claude_argv).unwrap_or_default();
         let last = argv.lines().nth(argv0).unwrap_or_default();
-        assert!(last.contains("--model claude-opus-5-5"), "claude ran with the pinned model: {last}");
+        assert!(last.contains("--model claude-opus-5-6"), "claude ran with the pinned model: {last}");
         clear_usage(&st);
 
         // 2b'. an agy role whose file chain names the root (owner 12-14: no glm behind a role): the
@@ -13459,7 +13459,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         for (name, prep, text, agy_serves) in states {
             clear_usage(&st);
             prep(&st.usage);
-            let info = new_session_on(&st, "Matrix", None, Some("review"), Some("claude"), Some("claude-opus-5-5"), None);
+            let info = new_session_on(&st, "Matrix", None, Some("review"), Some("claude"), Some("claude-opus-5-6"), None);
             let sid = info["id"].as_str().unwrap().to_string();
             let umsg = make_message(&sid, "user", vec![text_part(text)]);
             let tid = umsg["info"]["id"].as_str().unwrap().to_string();
@@ -13474,11 +13474,11 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             };
             assert_eq!(res.is_ok(), claude_up || agy_serves, "{name}: {res:?}");
             if agy_serves { assert_eq!(served.as_ref().map(|s| s.0.as_str()), Some("antigravity"), "{name}"); }
-            if claude_up { assert_eq!(served, Some(("claude".into(), "claude-opus-5-5".into())), "{name}"); }
+            if claude_up { assert_eq!(served, Some(("claude".into(), "claude-opus-5-6".into())), "{name}"); }
             for v in [&fin["model"]["id"], &fin["card"]["model"]] {
                 assert!(v.as_str().is_none_or(|m| !m.starts_with("glm")), "{name}: glm in {fin}");
             }
-            assert_eq!((fin["engine"].as_str(), fin["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-5")), "{name}: pin kept");
+            assert_eq!((fin["engine"].as_str(), fin["model"]["id"].as_str()), (Some("claude"), Some("claude-opus-5-6")), "{name}: pin kept");
             assert!(seen_models.lock().unwrap().is_empty(), "{name}: the root was called");
         }
         clear_usage(&st);
@@ -13495,7 +13495,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let agy0 = hits(&agy_hits);
         let (res, _) = run_one(st.clone(), "Double quota", "only_agy", None, "QUOTA_BOUNCE AGY_QUOTA double").await;
         let err = res.expect_err("both out must fail");
-        assert!(err.contains("claude/claude-opus-5-5 failed") && err.contains("antigravity/gemini-4-neon-high failed"), "{err}");
+        assert!(err.contains("claude/claude-opus-5-6 failed") && err.contains("antigravity/gemini-4-neon-high failed"), "{err}");
         assert_eq!(hits(&agy_hits), agy0 + 1, "the fallback is tried exactly once");
         assert_eq!(seen_models.lock().unwrap().len(), calls, "never chains past the role's own list");
         clear_usage(&st);
@@ -13662,7 +13662,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
             assert_eq!(message_text(&msg), "CLAUDE-OK", "{pct}%");
             assert!(msg["parts"].as_array().unwrap().iter().all(|p| p["notice"] != true), "{pct}%: no move, no hold line");
             assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0 + 1, a0, r0), "{pct}%: claude only");
-            assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-5")));
+            assert_eq!((info["card"]["engine"].as_str(), info["card"]["model"].as_str()), (Some("claude"), Some("claude-opus-5-6")));
         }
         // the same state, NOT forced: a full window moves it to its chain (agy); 95% still runs on claude
         clear_usage(&st);
@@ -13693,7 +13693,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         st.usage.set_for_test("root", vec![usage::Window { label: "5-hour".into(), pct: 97, resets_at: None, model: None }]);
         let (res, info) = run_one(st.clone(), "Fix late", "fix", None, "please fix late").await;
         let err = res.expect_err("all out");
-        assert!(err.starts_with("engine policy: claude/claude-opus-5-5 (its 5-hour window is used up) AND antigravity/gemini-4-neon-high (hit its limit"), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-6 (its 5-hour window is used up) AND antigravity/gemini-4-neon-high (hit its limit"), "{err}");
         assert!(!err.contains("root/glm") && err.contains("never falls back to glm"), "{err}");
         assert_eq!((hits(&claude_hits), hits(&agy_hits), seen_models.lock().unwrap().len()), (c0, a0, r0));
         assert_eq!(info["engine"], "claude", "nothing moved");
@@ -13741,7 +13741,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         let t0 = std::time::Instant::now();
         let (res, info) = run_one(st.clone(), "Serve on high", "fix", None, "serve on high fallback").await;
         let err = res.expect_err("both out: error, not glm");
-        assert!(err.starts_with("engine policy: claude/claude-opus-5-5") && err.contains("antigravity/gemini-4-neon-high") && err.contains("the earliest comes back at"), "{err}");
+        assert!(err.starts_with("engine policy: claude/claude-opus-5-6") && err.contains("antigravity/gemini-4-neon-high") && err.contains("the earliest comes back at"), "{err}");
         assert!(t0.elapsed() < Duration::from_secs(5) && seen_models.lock().unwrap().len() == r0);
         assert_eq!(info["engine"], "claude");
         clear_usage(&st);
@@ -13774,7 +13774,7 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
         // the quota-cascade fix: a claude child with both engines out used to "pause" with zero work
         // and no named cause; now it pauses VISIBLY (until the reset) with the providers named
         let child_err = child_res.expect_err("child must pause when both engines are out");
-        assert!(child_err.starts_with(PAUSED_PREFIX) && child_err.contains("engine policy: ") && child_err.contains("claude/claude-opus-5-5") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
+        assert!(child_err.starts_with(PAUSED_PREFIX) && child_err.contains("engine policy: ") && child_err.contains("claude/claude-opus-5-6") && child_err.contains("antigravity/gemini-4-neon-high"), "{child_err}");
         clear_usage(&st);
 
         unsafe { std::env::remove_var("YGG_FALLBACK_WAIT_MAX_MIN") };
@@ -14583,7 +14583,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let got = reports(st);
         assert_eq!(got.len(), 1, "{got:?}");
         let line = got[0]["headline"].as_str().unwrap();
-        assert!(line.starts_with("claude/claude-opus-5-5 is back before ") && line.contains("send it again"), "{line}");
+        assert!(line.starts_with("claude/claude-opus-5-6 is back before ") && line.contains("send it again"), "{line}");
         assert!(lift_stale_pauses(st).await.is_empty() && reports(st).len() == 1, "once");
         // a restart: the pause is on disk, the cache is empty — no record is no evidence
         let at = now_ms();
@@ -14820,7 +14820,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let _path_guard = harness::TEST_PATH_LOCK.lock().await;
         let r = role_rig("provider").await;
         let (out, fix) = r.start(json!({ "title": "fix asked on agy", "agent": "fix", "engine": "antigravity", "model": "gemini-4-neon-high", "brief": "x" })).await;
-        assert_eq!(on(&fix), pair("claude", "claude-opus-5-5"), "{out}");
+        assert_eq!(on(&fix), pair("claude", "claude-opus-5-6"), "{out}");
         assert!(out.contains("engine=antigravity") && out.contains("ignored"), "{out}");
         // a lead asked onto the root: its own engine — neither refused nor glm
         let (out, info) = r.start(json!({ "title": "lead asked on root", "agent": "lead", "engine": "root", "brief": "x" })).await;
@@ -14994,7 +14994,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         roots::ensure_main_proxy(&st, "omarchy-lab", Some("ses_lab_main")).unwrap();
         let info = st.sessions.lock().unwrap()[&pid].info.clone();
         assert!(info.get("engine").is_none() && info.get("model").is_none() && info.get("harness").is_none(), "repaired: {info}");
-        // 2. a fix (claude · claude-opus-5-5) whose latest turn was served by agy neon: the pair that
+        // 2. a fix (claude · claude-opus-5-6) whose latest turn was served by agy neon: the pair that
         //    served, never claude's model beside agy's name
         let fx = new_session(&st, "a fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
         record_serving_engine(&st, &fx, "antigravity", "gemini-4-neon-high");
@@ -15006,7 +15006,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         assert!(read.contains("engine=antigravity model=gemini-4-neon-high"), "{read}");
         //    ... a session that never ran: its own stamp
         let fresh = new_session(&st, "a new fix", Some(&main), Some("fix"), None, None)["id"].as_str().unwrap().to_string();
-        assert_eq!(row(&st, &fresh).await.0, json!({ "role": "fix", "engine": "claude", "model": "claude-opus-5-5" }));
+        assert_eq!(row(&st, &fresh).await.0, json!({ "role": "fix", "engine": "claude", "model": "claude-opus-5-6" }));
         // 3. held for a quota reset (its card still says "working"): held until …, in every view
         let until = now_ms() + 3_600_000;
         with_session(&st, &fx, |s| s.info["paused"] = json!({ "until": until, "told": true }));
