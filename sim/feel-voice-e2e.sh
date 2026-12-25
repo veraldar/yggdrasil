@@ -78,12 +78,16 @@ case "$NAME" in feelvoice-[0-9]*) rm -rf "$HOME/.cache/root-sim/$NAME" ;; esac
 env SIM_HARNESS=0 "${UP[@]}" SIM_VOICE_MAX_WORDS="${FV_VOICE_MAX_WORDS:-}" \
   bash "$ROOT/sim/brain-up.sh" "$NAME" "$BRAINP" "$BIN" || red "brain did not come up"
 
-# the app: the worktree's build, tailnet mode, its speech door = the fake framed door
+# the app: the worktree's build, tailnet mode, its speech door = the fake framed door. The brain takes a voice turn
+# only through the door's secret (brain-up.sh), and the app plays nothing where voice is not set up: LiveKit is
+# named, on a dead port (playing a reply only asks whether it is there)
 systemctl --user reset-failed "$NAME-app" 2>/dev/null
 systemd-run --user --unit "$NAME-app" --collect -q --working-directory="$ROOT/branch" \
   -E NODE_ENV=production -E PORT="$APPP" -E HOST=127.0.0.1 -E BIFROST_AUTH=tailnet \
   -E OPENCODE_URL="http://127.0.0.1:$BRAINP" -E ARTIFACTS_DIR="$OUT/artifacts" -E BIFROST_MAIN_TITLE='[MAIN]' \
   -E SPEACHES_URL="http://127.0.0.1:$DOORP" \
+  -E YGG_DOOR_TOKEN_FILE="$HOME/.cache/root-sim/$NAME/door-token" \
+  -E LIVEKIT_URL=ws://127.0.0.1:1 -E LIVEKIT_API_KEY=sim -E LIVEKIT_API_SECRET=sim-no-livekit-here \
   -p StandardOutput="append:$OUT/app.log" -p StandardError="append:$OUT/app.log" \
   "$NODE" node_modules/next/dist/bin/next start -p "$APPP" -H 127.0.0.1 && units+=("$NAME-app")
 for _ in $(seq 60); do curl -sf -m 2 -o /dev/null "http://127.0.0.1:$APPP/" && break; sleep 0.5; done

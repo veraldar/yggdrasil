@@ -1203,7 +1203,7 @@ async def entrypoint(ctx: JobContext) -> None:
         ctx.shutdown("session closed")
 
     session.on("close", _end_job_with_session)
-    commit_in_flight = False
+    commit_in_flight = 0  # how many commits are running: a newer one may overtake an older
 
     # A page refresh re-dispatches a job while the previous one is still
     # draining (its session survives the disconnect through the commit
@@ -1432,7 +1432,8 @@ async def entrypoint(ctx: JobContext) -> None:
         # commit_in_flight gates the human-left grace task (it must not end
         # the job while the handoff is still running)
         nonlocal commit_in_flight
-        commit_in_flight = True
+        commit_in_flight += 1
+        overtaken = False
         # words still in recognition (a segment open, or closed without its final yet): wait for
         # them. transcript_timeout must cover the Mac Studio batch STT POST after the flush: the
         # final landed ~4-5s after commit start (live 2026-09-29 room 'bug') — at 3.0 the commit
@@ -1446,13 +1447,28 @@ async def entrypoint(ctx: JobContext) -> None:
         if detach:
             session.input.set_audio_enabled(False)
         try:
-            await session.commit_user_turn(transcript_timeout=transcript_timeout, stt_flush_duration=flush)
+            # A newer commit (a second tap, an "over") cancels livekit's future of this one and takes
+            # the same buffer: these words are on their way, not lost. Awaited directly, that
+            # CancelledError left the RPC handler as an application error and the phone tore down a
+            # healthy room ("voice session stale", live 12-25 15:44:57Z). asyncio.wait raises only
+            # when this task itself is cancelled.
+            fut = asyncio.ensure_future(
+                session.commit_user_turn(transcript_timeout=transcript_timeout, stt_flush_duration=flush)
+            )
+            await asyncio.wait([fut])
+            overtaken = fut.cancelled()
+            if overtaken:
+                logger.info("commit overtaken by a newer one — that one carries the words")
+            else:
+                fut.result()  # a dead session raises here
         finally:
             if detach:
                 session.input.set_audio_enabled(True)
-            commit_in_flight = False
+            commit_in_flight -= 1
             # what the commit took is done; a final landing after it never counts for a later segment
-            speech["finals"] = speech["ended"]
+            # (overtaken: the newer commit still waits for those finals and settles the count itself)
+            if not overtaken:
+                speech["finals"] = speech["ended"]
 
     # A commit returns once livekit has STARTED its end-of-turn wait, not when the turn is
     # delivered. Speech that STARTS inside that wait cancels it (audio_recognition.py START_OF_SPEECH
@@ -1469,6 +1485,8 @@ async def entrypoint(ctx: JobContext) -> None:
         for attempt in range(1, COMMIT_RETRIES + 1):
             deadline = loop.time() + COMMIT_CONFIRM_S
             while oc_llm.runs == runs0 and loop.time() < deadline:
+                if commit_in_flight:  # a newer commit still waits for its final: not lost, never overtaken from here
+                    deadline = loop.time() + COMMIT_CONFIRM_S
                 await asyncio.sleep(0.05)
             if oc_llm.runs != runs0:
                 return
