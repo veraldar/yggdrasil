@@ -4693,6 +4693,9 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
             continue;
         }
         let (mut text, mut calls, mut results) = (String::new(), Vec::new(), Vec::new());
+        // R1225-26 (12-24 19:15, #8870): a line the brain itself wrote into this chat (`tree::post_alert_lines`) went
+        // upstream as the model's own reply, unmarked. It says whose it is — a pure function of the stored meta (cache law)
+        let mut mark = m["info"]["meta"]["brain_said"].as_str().map(|what| format!("{BRAIN_SAID_MARK} ({what}): "));
         for p in m["parts"].as_array().into_iter().flatten() {
             match p["type"].as_str() {
                 Some("text") => {
@@ -4702,6 +4705,11 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     let t = p["text"].as_str().unwrap_or_default();
                     if !text.is_empty() && !t.is_empty() {
                         text.push('\n');
+                    }
+                    if !t.is_empty() {
+                        if let Some(mk) = mark.take() {
+                            text.push_str(&mk);
+                        }
                     }
                     text.push_str(t);
                 }
@@ -4723,6 +4731,9 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
     lead_with_user(&mut out, &messages[start..]);
     out
 }
+
+/// R1225-26: how a line the brain wrote into the chat (`meta.brain_said`) is marked for the model.
+pub(crate) const BRAIN_SAID_MARK: &str = "[posted in this chat by the brain, not written by you]";
 
 /// What stands ahead of a history that starts with the session's own words: a MAIN whose first
 /// message is the line it said at a switch (C3). A strict upstream refuses a conversation whose

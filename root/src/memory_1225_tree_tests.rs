@@ -63,3 +63,25 @@ async fn only_the_coordinator_s_facts_are_checked_against_its_record() {
     setup(&st, "lead");
     assert!(remember_misquote_refusal(&st, "main", &fact(F516)).is_none(), "a lead's record holds no owner messages to check against");
 }
+
+/// R1225-26 (12-24 19:15, #8870): the brain wrote "[trunk alert] the channel to the VPS went down at 19:08 …" into
+/// MAIN's chat as an assistant message (`post_alert_lines`, R1223-14), and the model read it back as its own reply,
+/// with nothing to say it was not. Upstream, that line now says the brain posted it; MAIN's own replies are untouched.
+#[tokio::test]
+async fn a_line_the_brain_posted_in_main_s_chat_is_marked_as_the_brain_s() {
+    let st = tree_state("mem1225-brain-said");
+    setup(&st, "coordinator");
+    let line = "[trunk alert] the channel to the VPS went down at 19:08 and stayed down over 2 minutes";
+    let alert = json!({ "id": "evt_23b5", "from": "external", "title": line, "body": line, "status": "done" });
+    post_alert_lines(&st, "main", &[alert]);
+    let mut msgs = st.sessions.lock().unwrap()["main"].messages.clone();
+    let said = msgs.last().unwrap().clone();
+    assert_eq!(said["info"]["meta"]["brain_said"], "trunk alert", "the record keeps its marker");
+    let mut mine = crate::make_message("main", "assistant", vec![text_part("The trunk is back; nothing for you to do.")]);
+    mine["info"]["time"]["completed"] = json!(now_ms());
+    msgs.push(mine);
+    let up = crate::upstream_history(&msgs);
+    let texts: Vec<&str> = up.iter().filter(|m| m["role"] == "assistant").filter_map(|m| m["content"].as_str()).collect();
+    assert!(texts.contains(&format!("{} (trunk alert): {line}", crate::BRAIN_SAID_MARK).as_str()), "{texts:?}");
+    assert!(texts.contains(&"The trunk is back; nothing for you to do."), "MAIN's own reply is not marked: {texts:?}");
+}
