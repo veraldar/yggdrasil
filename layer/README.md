@@ -1,0 +1,108 @@
+# The Omarchy layer
+
+Your Yggdrasil roots on the Omarchy desktop: a mark and panel on the bar, menu rows, a notification for a new
+question, the token total in Omarchy's Agents panel, and a browser page. It is **read-only**: it shows, links
+and notifies, and never posts to a session or changes a root. The full description is
+[`docs/spec-omarchy-layer.md`](../docs/spec-omarchy-layer.md).
+
+| Folder | What it is |
+|---|---|
+| `service/` | `ygg-layer`: reads the home brain and app, writes the snapshot, serves the page (Python, standard library) |
+| `contract/` | the shape of the snapshot, and made-up examples of it |
+| `omarchy/` | the bar plugin ([README](omarchy/README.md)) |
+| `tokens/` | the token collector, run by the service every 15 minutes ([README](tokens/README.md)) |
+| `install.sh` | install, update, roll back, uninstall |
+
+## Install
+
+    layer/install.sh [install] --door https://<the app address> --brand <folder with the brand mark>
+    layer/install.sh rollback      # back to the release before
+    layer/install.sh uninstall     # the desktop as it was
+
+| Option | Meaning |
+|---|---|
+| `--door` | the address of the app; every link is built from it. Default: `http://127.0.0.1:8101` |
+| `--page` | the address of the browser page, for example `<door>/layer`. Default: the service itself |
+| `--brand` | the folder with `fork-16-mono.svg`; without it the bar says `ygg` |
+| `--no-panel` | no bar widget |
+| `--root <dir>` | install into a scratch home: nothing outside it is touched, nothing is started |
+
+Running `install` again updates. Before a file of yours is changed it is copied to
+`~/.local/state/yggdrasil/layer-backups/<date>/`. The installer:
+
+- copies a release to `~/.local/share/yggdrasil/layer/releases/<id>` and points `current` at it;
+- writes `desktop: true` (and your options) into `~/.config/yggdrasil/layer.json`;
+- copies the plugin, after `omarchy-plugin-validate` accepts it, and puts it on the bar beside Agents;
+- turns Omarchy's own Agents sync on (your sync folder if you have one);
+- adds its own block to `omarchy-menu.jsonc`, and leaves every other byte alone;
+- adds the user unit `ygg-layer.service` and a `post-update` hook. It never touches a `hub-*` unit.
+
+## Commands
+
+    ygg-layer serve      # what the unit runs
+    ygg-layer check      # the five health checks (also run after every Omarchy update)
+    ygg-layer status     # one line: roots answering, working, asking
+    journalctl --user -u ygg-layer
+
+## Config
+
+`~/.config/yggdrasil/layer.json`, mode 600, one file for the service and the token collector. Every key is
+optional. Real host names and addresses belong here and nowhere else. All names below are made up.
+
+```json
+{
+  "door": "https://home.example",
+  "page": "https://home.example/layer",
+  "computers": [
+    {"id": "desk", "here": true, "folders": {"~/oak-data": "oak"}},
+    {"id": "studio", "name": "Studio", "hosts": ["studio-box"],
+     "accounts": [{"ssh": "studio-ash", "root": "ash"}, {"ssh": "studio-elm", "root": "elm"}]}
+  ]
+}
+```
+
+| Key | Meaning | Default |
+|---|---|---|
+| `brain`, `app` | where the home brain and app answer, on loopback | `:4101`, `:8101` |
+| `door`, `page` | as the installer options | |
+| `trunk`, `relay` | the trunk pages | `<door>/trunk`, none |
+| `port` | the service's own port, loopback only | 4330 |
+| `hosts` | more `Host` names the page may be asked for | none |
+| `brand`, `mark` | the brand folder and mark name | none, `fork` |
+| `computers` | how roots are grouped, and whose logs are counted | by host name |
+| `sync_dir` | the collector's folder; normally leave it out | Omarchy's own |
+
+A computer: `id`, `name`, `link`, `roots` (root ids, as the brain names them) or `hosts`, and `here: true` on
+this one. The keys for counting (`ssh`, `accounts`, `root`, `folders`) are in the
+[collector's README](tokens/README.md). A root is put on a computer by `roots`/`hosts` first, then `here`
+for this computer's roots, then the `root` of an account.
+
+## What it reads and writes
+
+Reads, GET only: `<app>/api/roots`, `<brain>/tree` (the home root's sessions), `<brain>/root/<id>/sessions`,
+`<brain>/usage`, `<brain>/root` and the event stream `<brain>/event`.
+
+Writes, under `~/.local/state/yggdrasil/layer/`: `v1.json` (the snapshot, also `GET /v1.json`), `tokens.json`,
+`health.json`, `notified.json`.
+
+The page is `/layer`, `/layer/network`, `/layer/tokens` and `/layer/trunk` on `127.0.0.1:4330`. The app passes
+it through behind its sign-in.
+
+## Limits
+
+- A joined root's session list holds 60 rows at most, so a very old question there can be missed.
+- The brain gives no reason for a root that is off: the row says "no reason given".
+- A question on a joined root whose session this home has never opened links to the root's page.
+
+## Tests
+
+Nothing touches the real desktop, a live brain or a live session. One at a time; the browser and desktop tests
+are heavy.
+
+    uv run --with pytest --with jsonschema pytest -q layer/tests                       # skips the browser tests
+    uv run --with pytest --with jsonschema --with playwright pytest -q layer/tests/test_page_browser.py
+    uv run --with pytest --with jsonschema pytest -q layer/tests/test_chain.py        # about two minutes
+
+`test_chain.py` runs the whole thing on the plugin's hidden test desktop: fake brain, the installed service and
+collector, the real plugin, uninstall. It needs `sway`, `grim`, `wtype` and Omarchy. `YGG_SHOTS=<folder>` keeps
+pictures.
