@@ -104,6 +104,7 @@ import {
   SkinFeed,
   SessionsKey,
   SkinMainLayer,
+  TextFigure,
 } from '@/components/skin/skin-stage';
 import { useSlotReady, useSnapshot } from '@/lib/skin/feed';
 import { useRecede } from '@/lib/skin/recede';
@@ -492,7 +493,7 @@ export default function SessionView({
   const skinSnap = useSnapshot();
   const [mode, setMode] = useState<Mode>('text');
   const mainUp = !!worn && skinMain && mainReady;
-  // the full page is hands-free's alone; outside it the skin is a small figure in the header (owner 12-26)
+  // the full page is hands-free's alone; outside it the skin is a figure in the text (owner 12-26)
   const mainOn = mainUp && mode === 'free';
   const wordPlaceholder = useWord('message_placeholder', 'message…');
   const wordWorking = useWord('working', 'working…');
@@ -5181,8 +5182,10 @@ export default function SessionView({
         parent={isMainSlug(slug) || skinMain ? ROOTS_PATH : listHref}
         ready={skinMain || (!!me?.card?.root && !!homeRoot)}
       />
-      {/* skins (spec §5 `main`): in hands-free the full page behind the UI, else her face in the header */}
-      {worn && skinMain && <SkinMainLayer worn={worn} free={mode === 'free'} covered={ctxOpen} />}
+      {/* skins (spec §5 `main`): in hands-free the full page behind the UI, else her face in the text */}
+      {worn && skinMain && (
+        <SkinMainLayer worn={worn} free={mode === 'free'} covered={ctxOpen} scroller={scrollRef} />
+      )}
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
       {newHead ? (
@@ -5247,7 +5250,6 @@ export default function SessionView({
               </span>
             )}
           </Link>
-          {/* skins: outside hands-free the skin is this small round figure */}
           {worn && skinMain && <HeadFace worn={worn} snap={skinSnap} free={mode === 'free'} />}
           {voiceTest && (
             <button
@@ -5496,13 +5498,21 @@ export default function SessionView({
         data-skin-fade=""
         className={[
           'min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2',
-          mainUp && 'oz-skin-bottom flex flex-col [&>*]:shrink-0',
+          mainUp && 'oz-skin-bottom [align-content:safe_end]', // a block, not a flex box: the text runs round the figure
         ]
           .filter(Boolean)
           .join(' ')}
       >
         {/* anchored to the bottom in both of the stage's places: hands-free on / off moves no message */}
-        {mainUp && <div className="mt-auto" aria-hidden="true" />}
+        {worn && skinMain && (
+          <TextFigure
+            worn={worn}
+            snap={skinSnap}
+            free={mode === 'free'}
+            scroller={scrollRef}
+            stick={stickRef}
+          />
+        )}
         {loadingOlder && (
           <div className="pt-1 text-center text-[10px] text-[var(--oz-dim)]">{wordOlder}</div>
         )}

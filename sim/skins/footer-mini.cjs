@@ -3,7 +3,7 @@
 //   node footer-mini.cjs <outdir>     env: PW · SLOT · RIG · APP (point it at the branch point's app, :4304 + 100·SLOT, to see it red)
 //     PARTS=list,main,narrow,drop,cost,leave  SKINS=blob,vanta   (cost, leave: only when named; BASE_APP=<the branch point's app>)
 //   list    the MAIN bar on home's list and on another root's: there, in the set's look, opens MAIN, hold = talk, nothing under it
-//   main    outside hands-free: only the 36 px figure in the header; on → full, off → small, the same frame, one fetch; recede only in it
+//   main    outside hands-free: only the 72 px figure in the text, nothing in the header; on → full, off → small, the same frame, one fetch; recede only in it
 //   narrow  320 px: five keys, long names, edit mode; no overflow, no key moved by the figure
 //   drop    a main stage the host drops (slow · never ready): the header as without a skin
 const { chromium, devices } = require(process.env.PW || 'playwright');
@@ -17,7 +17,7 @@ const PORT = (n) => n + 100 * SLOT;
 const APP = process.env.APP || `http://127.0.0.1:${PORT(8300)}`;
 const RIG = process.env.RIG || path.join(HOME, `.cache/skins-apphost/rig${SLOT ? `-s${SLOT}` : ''}`);
 const PACKS = process.env.PACKS || path.join(HOME, '.cache/skins-apphost/packs');
-const PARTS = (process.env.PARTS || 'list,main,narrow,drop').split(',');
+const PARTS = (process.env.PARTS || 'list,main,text,narrow,drop').split(',');
 const SKINS = (process.env.SKINS || 'blob,vanta').split(',');
 const ROOT = 'skin0';
 fs.mkdirSync(OUT, { recursive: true });
@@ -225,7 +225,7 @@ async function watchChat(p, act, ms = 1500) {
 }
 async function mainPage(b, n, skin) {
   const full = n === 'vanta';
-  const sel = full ? '[data-testid="skin-main"]' : '.oz-head [data-testid="skin-home"]';
+  const sel = full ? '[data-testid="skin-main"]' : '[data-testid="skin-text-spot"] [data-testid="skin-home"]';
   for (const [where, root, url] of [["home's MAIN", ROOT, null], ["another root's MAIN", 'lab', 'lab']]) {
     const chk = (name, ok, d) => check(`[${n} · ${where}] ${name}`, ok, d);
     const c = await phone(b);
@@ -249,10 +249,10 @@ async function mainPage(b, n, skin) {
     const s0 = await state(p);
     const f0 = s0.stages[0];
     await p.screenshot({ path: path.join(OUT, `${n}-360-main-${root}.png`) });
-    chk('nothing of the skin above the chat: the chat starts right under the header', s0.gap <= 2 && s0.stages.every((x) => x.vis === 'hidden' || x.b <= s0.head), JSON.stringify(s0));
-    chk('the skin is one 36 px circle inside the header; no scrim, no full page behind', up && s0.stages.length === 1 && Math.round(f0.w) === 36 && Math.round(f0.h) === 36 && f0.round === '50%' && f0.clip === 'hidden' && f0.vis === 'visible' && f0.y >= 0 && f0.b <= s0.head && s0.scrim === 0 && s0.dressed === 0, JSON.stringify({ up, ...s0 }));
+    chk('nothing of the skin above the chat: the chat starts right under the header', s0.gap <= 2 && s0.stages.every((x) => x.vis === 'hidden' || x.y >= s0.chatTop), JSON.stringify(s0));
+    chk('the skin is one 72 px circle in the text, at its right edge; no scrim, no full page behind', up && s0.stages.length === 1 && Math.round(f0.w) === 72 && Math.round(f0.h) === 72 && Math.round(f0.x + f0.w) === 348 && f0.round === '50%' && f0.clip === 'hidden' && f0.vis === 'visible' && f0.y >= s0.chatTop && f0.y <= s0.chatTop + 34 && s0.scrim === 0 && s0.dressed === 0, JSON.stringify({ up, ...s0 }));
     if (!full) {
-      // MAIN's voice link is warm outside hands-free too; the pack's light for it must not lie on a 36 px face
+      // MAIN's voice link is warm outside hands-free too; the pack's light for it must not lie on a small face
       const lamp = await p.evaluate((q) => { const d = document.querySelector(q + ' iframe')?.contentDocument; const l = d?.querySelector('.lk'); return l ? { link: d.documentElement.dataset.link, seen: getComputedStyle(l).display !== 'none' && Number(getComputedStyle(l).opacity) > 0 } : null; }, sel);
       chk('no link light on the small face', lamp && !lamp.seen, JSON.stringify(lamp));
     }
@@ -262,12 +262,12 @@ async function mainPage(b, n, skin) {
       const wk = await p.waitForFunction((s) => document.querySelector(s)?.dataset.pose === 'working', sel, { timeout: 12000 }).then(() => true, () => false);
       const s1 = await state(p);
       await p.getByText('typed turn', { exact: true }).first().waitFor({ timeout: 30000 }).catch(() => {});
-      chk('a typed turn: the small figure shows "working", nothing else changes place', wk && s1.gap === s0.gap && s1.stages.length === 1 && Math.round(s1.stages[0].w) === 36, JSON.stringify(s1.stages));
+      chk('a typed turn: the small figure shows "working", nothing else changes place', wk && s1.gap === s0.gap && s1.stages.length === 1 && Math.round(s1.stages[0].w) === 72, JSON.stringify(s1.stages));
       await p.evaluate((t) => window.__ozSpeak?.(t), '[mood:happy] A reply that is spoken while the phone is not in hands-free. And a second sentence after it, so that it lasts a while. And a third one.');
       const sp = await p.waitForFunction((s) => document.querySelector(s)?.dataset.pose === 'speaking', sel, { timeout: 20000 }).then(() => true, () => false);
       await p.waitForTimeout(900);
       const s2 = await state(p);
-      chk('a spoken reply outside hands-free ("listen"): still small, it shows "speaking", the UI does not step back', sp && s2.receded === 0 && s2.stages.length === 1 && Math.round(s2.stages[0].w) === 36 && s2.dressed === 0, JSON.stringify(s2));
+      chk('a spoken reply outside hands-free ("listen"): still small, it shows "speaking", the UI does not step back', sp && s2.receded === 0 && s2.stages.length === 1 && Math.round(s2.stages[0].w) === 72 && s2.dressed === 0, JSON.stringify(s2));
       await p.getByRole('button', { name: 'stop speaking' }).click({ timeout: 4000 }).catch(() => {});
       await p.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 10000 }).catch(() => {});
       await p.waitForTimeout(600);
@@ -280,7 +280,7 @@ async function mainPage(b, n, skin) {
     const s3 = await state(p);
     await p.screenshot({ path: path.join(OUT, `${n}-360-free-${root}.png`) });
     if (full) chk('hands-free on: the full page, as today (360 × 640 behind the UI, its scrim)', w1.r && s3.stages.length === 1 && s3.stages[0].w === 360 && s3.stages[0].h === 640 && s3.stages[0].st === 'ready' && s3.scrim === 1 && s3.dressed === 1, JSON.stringify(s3));
-    else chk('hands-free on: she sits in the dock, as today, and no longer in the header', w1.r && s3.stages.length === 1 && s3.stages[0].id === 'skin-dock' && s3.stages[0].st === 'ready' && s3.stages[0].h >= 120, JSON.stringify(s3));
+    else chk('hands-free on: she sits in the dock, as today, and no longer in the text', w1.r && s3.stages.length === 1 && s3.stages[0].id === 'skin-dock' && s3.stages[0].st === 'ready' && s3.stages[0].h >= 120, JSON.stringify(s3));
     chk('switching on: the chat starts at the same place in every frame, its end stays at its end, the header keys do not move', w1.top === 0 && w1.end <= 2 && w1.scroll <= 2 && w1.key === 0, JSON.stringify(w1));
     if (full && !url) {
       await p.evaluate((t) => window.__ozSpeak?.(t), 'The first sentence of a reply in hands-free. And a second one that goes on a little longer.');
@@ -299,7 +299,7 @@ async function mainPage(b, n, skin) {
     const s4 = await state(p);
     const geo1 = await p.evaluate(HEAD);
     await p.screenshot({ path: path.join(OUT, `${n}-360-after-${root}.png`) });
-    chk('hands-free off: the small figure again, where it was, nothing left behind (no scrim, no dress)', w2.r && s4.stages.length === 1 && Math.abs(s4.stages[0].x - f0.x) < 0.6 && Math.abs(s4.stages[0].y - f0.y) < 0.6 && Math.round(s4.stages[0].w) === 36 && s4.scrim === 0 && s4.dressed === 0 && s4.gap === s0.gap, JSON.stringify(s4));
+    chk('hands-free off: the small figure again, at its place in the text (within a line), nothing left behind (no scrim, no dress)', w2.r && s4.stages.length === 1 && Math.abs(s4.stages[0].x - f0.x) < 0.6 && s4.stages[0].y >= s4.chatTop && s4.stages[0].y <= s4.chatTop + 34 && Math.round(s4.stages[0].w) === 72 && s4.scrim === 0 && s4.dressed === 0 && s4.gap === s0.gap, JSON.stringify(s4));
     chk('switching off: the chat and the header keys stay put', w2.top === 0 && w2.end <= 2 && w2.scroll <= 2 && w2.key === 0 && JSON.stringify(geo0) === JSON.stringify(geo1), JSON.stringify({ w2, geo0, geo1 }));
     if (full) {
       await goFree(p); await p.waitForTimeout(500); await endFree(p); await p.waitForTimeout(500);
@@ -313,17 +313,132 @@ async function mainPage(b, n, skin) {
         for (const w of [320, 360, 390, 420]) {
           await p.setViewportSize({ width: w, height: 640 });
           await p.waitForTimeout(1500);
-          const f = await p.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); const i = document.querySelector(s + ' iframe').getBoundingClientRect(); const e = document.querySelector('[data-testid="skin-face-spot"]').getBoundingClientRect(); return { d: r.width, off: Math.abs(r.x - e.x) + Math.abs(r.y - e.y) + Math.abs(r.width - e.width) + Math.abs(r.height - e.height), rel: [(i.x - r.x) / r.width, (i.y - r.y) / r.width, i.width / r.width, i.height / r.width].map((v) => Math.round(v * 100)), x: r.x, y: r.y }; }, sel);
+          const f = await p.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); const i = document.querySelector(s + ' iframe').getBoundingClientRect(); const e = document.querySelector('[data-testid="skin-text-spot"]').getBoundingClientRect(); return { d: r.width, off: Math.abs(r.x - e.x) + Math.abs(r.y - e.y) + Math.abs(r.width - e.width) + Math.abs(r.height - e.height), rel: [(i.x - r.x) / r.width, (i.y - r.y) / r.width, i.width / r.width, i.height / r.width].map((v) => Math.round(v * 100)), x: r.x, y: r.y }; }, sel);
           crops.push({ w, ...f });
           await p.screenshot({ path: path.join(OUT, `vanta-face-${w}.png`), clip: { x: f.x - 6, y: Math.max(0, f.y - 6), width: f.d + 12, height: f.d + 12 }, scale: 'device' });
         }
         await p.setViewportSize({ width: 360, height: 640 });
-        chk('the figure lies on its place in the header, as large as it (28 px at 320, 36 above), and shows the same part of her at 320, 360, 390 and 420 px', crops.every((x) => x.off < 1 && Math.round(x.d) === (x.w < 350 ? 28 : 36) && JSON.stringify(x.rel) === JSON.stringify(crops[0].rel)), JSON.stringify(crops));
+        chk('the figure lies on its place in the text, 72 px, and shows the same part of her at 320, 360, 390 and 420 px', crops.every((x) => x.off < 1 && Math.round(x.d) === 72 && JSON.stringify(x.rel) === JSON.stringify(crops[0].rel)), JSON.stringify(crops));
       }
     }
     await c.close();
   }
   await fsKeyboard(b, n, sel);
+}
+// ── the figure in the text ── (owner 12-26 16:26: "should not be in header, should be to right (maybe twise currwnt size) with the text going aroujd it")
+const CHAT = (() => {
+  const t0 = Date.now() - 9e6;
+  let n = 0;
+  const m = (role, text) => ({ id: `msg_t${++n}`, role, text, time: t0 + n * 6e4, images: [], done: role === 'assistant' });
+  const say = (k) => Array.from({ length: k }, (_, i) => `Sentence ${i + 1} of this answer is made of plain words that fill the line up to its end.`).join(' ');
+  return {
+    empty: [],
+    short: [m('user', 'where are we?'), m('assistant', 'The release is live. Every health check passed and nothing was rolled back, so there is nothing for you to do right now.')],
+    few: [m('user', 'update the roots please'), m('assistant', 'All six roots run the new version. Each one was backed up first, then restarted, and home can reach every one of them.'), m('user', 'and the upload?'), m('assistant', `Done too. ${say(3)}`)],
+    long: [m('user', 'tell me everything'), m('assistant', say(6)), m('user', 'more'), m('assistant', Array.from({ length: 9 }, (_, i) => `**Point ${i + 1}.** ${say(2)}`).join('\n\n'))],
+    mixed: [m('user', 'show the numbers'), m('assistant', say(5)), m('assistant', `Here they are:\n\n| root | answer | time |\n|---|---|---|\n| sigyn | 200 | 262 ms |\n| hub | 200 | 362 ms |\n| net | 200 | 277 ms |\n\n- first point, with a few more words so that it breaks\n- second point, with a few more words so that it breaks\n\n\`\`\`\nnode footer-mini.cjs --part text --and-a-long-line-that-scrolls\n\`\`\`\n\n${say(4)}`)],
+  };
+})();
+/** the figure, the transcript and the header, and every painted piece of text that comes nearer than `near` px to the circle */
+const TEXTFIG = (sel) => {
+  const el = document.querySelector(sel);
+  const sc = document.querySelector('[data-testid="skin-text-spot"]')?.parentElement;
+  const h = document.querySelector('[data-testid="session-head"]').getBoundingClientRect();
+  if (!el || !sc) return { fig: null, spot: !!sc };
+  const q = (r) => ({ x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom });
+  const f = q(el.getBoundingClientRect()), s = q(sc.getBoundingClientRect()), c = { x: f.x + f.w / 2, y: f.y + f.h / 2, r: f.w / 2 };
+  const lines = [];
+  const tw = document.createTreeWalker(sc, NodeFilter.SHOW_TEXT);
+  while (tw.nextNode()) {
+    if (!tw.currentNode.textContent.trim() || tw.currentNode.parentElement.closest('[data-testid="skin-text-spot"]')) continue;
+    const g = document.createRange(); g.selectNodeContents(tw.currentNode);
+    const own = tw.currentNode.parentElement.closest('pre, [class*="overflow-"]'); // a table or code scrolls in its own box: its text ends there
+    const o = own && own !== sc && sc.contains(own) ? own.getBoundingClientRect() : null;
+    for (const r of g.getClientRects()) if (r.width > 1 && r.height > 1) { const v = q(r); if (o) { v.r = Math.min(v.r, o.right); v.w = v.r - v.x; } if (v.w > 1) lines.push(v); }
+  }
+  const dist = (r) => Math.hypot(Math.max(r.x - c.x, 0, c.x - r.r), Math.max(r.y - c.y, 0, c.y - r.b)) - c.r;
+  const by = lines.filter((r) => r.b > f.y && r.y < f.b);
+  return {
+    fig: f, box: s, head: h.bottom, inHead: document.querySelectorAll('[data-testid="session-head"] [data-testid="skin-home"], [data-testid="session-head"] [data-testid="skin-face-spot"]').length,
+    vis: getComputedStyle(el).visibility, near: lines.length ? Math.round(Math.min(...lines.map(dist)) * 10) / 10 : null,
+    beside: by.length, besideR: by.length ? Math.round(Math.max(...by.map((r) => r.r))) : null, wide: lines.length ? Math.round(Math.max(...lines.map((r) => r.r))) : null,
+    end: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), over: sc.scrollWidth - sc.clientWidth, scrolls: sc.scrollHeight - sc.clientHeight,
+  };
+};
+async function textFigure(b, n) {
+  const sel = n === 'vanta' ? '[data-testid="skin-main"]' : '[data-testid="skin-text-spot"] [data-testid="skin-home"]';
+  const chk = (name, ok, d) => check(`[${n} · text] ${name}`, ok, d);
+  const c = await phone(b);
+  const p = await c.newPage();
+  const errs = [];
+  p.on('pageerror', (e) => errs.push(String(e).slice(0, 160)));
+  let msgs = CHAT.few;
+  await p.route(/\/api\/session\/main\/messages\?/, async (r) => {
+    if (r.request().method() !== 'GET') return r.continue();
+    const a = await r.fetch().catch(() => null);
+    if (!a) return r.abort().catch(() => {});
+    return r.fulfill({ response: a, headers: { ...a.headers(), 'x-total-count': String(msgs.length) }, body: JSON.stringify(msgs) }).catch(() => {});
+  });
+  const show = async (k) => { msgs = Array.isArray(k) ? k : CHAT[k]; await openMain(p); await p.waitForSelector(`${sel}[data-state="ready"]`, { timeout: 60000 }).catch(() => {}); await p.waitForTimeout(1500); };
+  const wrapped = (g) => g.fig && Math.round(g.fig.w) === 72 && Math.round(g.fig.h) === 72 && g.vis === 'visible' && g.inHead === 0 && g.fig.y >= g.box.y && Math.abs(g.fig.r - g.box.r) <= 1 && (g.near === null || g.near >= 6) && g.over <= 0;
+  for (const w of [320, 360, 412]) {
+    await p.setViewportSize({ width: w, height: 640 });
+    for (const k of ['empty', 'short', 'few', 'long', 'mixed']) {
+      await show(k);
+      const g = await p.evaluate(TEXTFIG, sel);
+      await p.screenshot({ path: path.join(OUT, `${n}-${w}-text-${k}.png`) });
+      const top = g.fig && g.scrolls > 4 ? g.fig.y - g.box.y <= 34 : true; // a chat longer than the screen: at the top of what is seen, within a line
+      chk(`${w} px, ${k}: 72 px, at the right edge of the text, not in the header; no word nearer than 6 px${k === 'long' || k === 'few' ? ', lines beside it' : ''}; the end stays in sight`, wrapped(g) && top && g.end <= 2 && (k !== 'long' && k !== 'few' ? true : g.beside >= 2 && g.besideR <= g.fig.r - 10 && g.wide > g.fig.x + 10), JSON.stringify(g));
+    }
+  }
+  await p.setViewportSize({ width: 360, height: 640 });
+  // reading back: it goes with the words it stands at, to the pixel, and is there again at the end
+  await show('long');
+  const a0 = await p.evaluate(TEXTFIG, sel);
+  const steps = [];
+  for (const d of [-60, -200, -9999]) {
+    const r = await p.evaluate(async ([s, dy]) => {
+      const spot = document.querySelector('[data-testid="skin-text-spot"]'), sc = spot.parentElement;
+      sc.scrollTop = dy < -5000 ? 0 : sc.scrollTop + dy;
+      await new Promise((f) => requestAnimationFrame(() => requestAnimationFrame(f)));
+      const e = document.querySelector(s).getBoundingClientRect(), t = spot.getBoundingClientRect(), b2 = sc.getBoundingClientRect();
+      return { off: Math.abs(e.y - t.y) + Math.abs(e.x - t.x), y: Math.round(t.y - b2.y), seen: t.y < b2.bottom && t.bottom > b2.y };
+    }, [sel, d]);
+    steps.push(r);
+  }
+  chk('scrolled up: it goes with the text (on its place to the pixel at every stop)', steps.slice(0, 2).every((x) => x.off < 1) && steps[1].y > steps[0].y && !steps[2].seen, JSON.stringify(steps));
+  await p.waitForTimeout(12000); // she is out of sight longer than the fps rule waits
+  await p.screenshot({ path: path.join(OUT, `${n}-360-text-up.png`) });
+  const upY = await p.evaluate(() => document.querySelector('[data-testid="skin-text-spot"]').parentElement.scrollTop);
+  // a message comes while he reads: nothing he reads moves
+  msgs = [...CHAT.long, { ...CHAT.long[1], id: 'msg_new1', text: 'A new answer that came while you were reading further up.', time: Date.now() }];
+  await p.getByTestId('new-below').waitFor({ timeout: 15000 }).catch(() => {});
+  const upY2 = await p.evaluate(() => document.querySelector('[data-testid="skin-text-spot"]').parentElement.scrollTop);
+  await p.getByTestId('new-below').click({ timeout: 5000 }).catch(() => {});
+  await p.waitForTimeout(2500);
+  const a1 = await p.evaluate(TEXTFIG, sel);
+  const st = await p.evaluate((s) => document.querySelector(s)?.dataset.state, sel);
+  chk('a message that comes while he reads further up moves nothing; back at the end it stands at the top of the visible text again, still drawn', upY === upY2 && wrapped(a1) && a1.fig.y - a1.box.y <= 34 && a1.end <= 2 && st === 'ready', JSON.stringify({ upY, upY2, st, a0: a0.fig, a1 }));
+  // up and back to the end by hand, with a message in between: it comes back to the visible text by itself
+  await p.evaluate(() => { const sc = document.querySelector('[data-testid="skin-text-spot"]').parentElement; sc.scrollTop = 0; });
+  await p.waitForTimeout(600);
+  msgs = [...msgs, { ...CHAT.long[3], id: 'msg_new2', time: Date.now() }];
+  await p.getByTestId('new-below').waitFor({ timeout: 15000 }).catch(() => {});
+  await p.evaluate(() => { const sc = document.querySelector('[data-testid="skin-text-spot"]').parentElement; sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }); });
+  await p.waitForTimeout(2500);
+  const a2 = await p.evaluate(TEXTFIG, sel);
+  chk('scrolled back to the end by hand: it is at the top of the visible text again', wrapped(a2) && a2.fig.y - a2.box.y <= 34 && a2.end <= 2, JSON.stringify(a2));
+  // an answer that grows line by line: the figure keeps its place on the screen within a line, the end stays in sight
+  const ys = [];
+  for (let i = 2; i <= 9; i++) {
+    msgs = [...CHAT.long, { ...CHAT.long[1], id: 'msg_new1', done: i === 9, text: Array.from({ length: i * 2 }, (_, k) => `Streamed sentence ${k + 1} with a handful of words.`).join(' '), time: Date.now() }];
+    await p.waitForTimeout(1300);
+    const g = await p.evaluate(TEXTFIG, sel);
+    ys.push({ y: g.fig && Math.round(g.fig.y - g.box.y), near: g.near, end: g.end });
+  }
+  chk('an answer that grows: the figure stays at the top of the visible text (within a line), no word touches it', ys.every((x) => x.y !== null && x.y >= 0 && x.y <= 34 && x.near >= 6) && ys.at(-1).end <= 2, JSON.stringify(ys));
+  chk('no error on the page', errs.length === 0, errs.join(' | '));
+  await c.close();
 }
 /** the keyboard (emulated: the visual viewport shrinks) changes nothing about the small figure */
 async function fsKeyboard(b, n, sel) {
@@ -335,13 +450,13 @@ async function fsKeyboard(b, n, sel) {
   await p.evaluate(() => { const vv = window.visualViewport; Object.defineProperty(vv, 'height', { configurable: true, get: () => 320 }); vv.dispatchEvent(new Event('resize')); });
   await p.waitForTimeout(900);
   const k = await box(p, sel);
-  check(`[${n} · home's MAIN] the keyboard opens: the small figure stays where it is`, a && Math.round(a.w) === 36 && JSON.stringify(a) === JSON.stringify(k), JSON.stringify({ a, k }));
+  check(`[${n} · home's MAIN] the keyboard opens: the small figure stays where it is`, a && Math.round(a.w) === 72 && JSON.stringify(a) === JSON.stringify(k), JSON.stringify({ a, k }));
   await c.close();
 }
 
 // ── 320 px, long names, edit mode ──
 async function narrow(b, n) {
-  const sel = n === 'vanta' ? '[data-testid="skin-main"]' : '.oz-head [data-testid="skin-home"]';
+  const sel = n === 'vanta' ? '[data-testid="skin-main"]' : '[data-testid="skin-text-spot"] [data-testid="skin-home"]';
   for (const w of [320, 360]) {
     const c = await phone(b, w);
     const p = await c.newPage();
@@ -352,8 +467,8 @@ async function narrow(b, n) {
     const g = await p.evaluate(HEAD);
     const f = await box(p, sel);
     const inOrder = g.keys.every((k, i) => k[1] >= 0 && k[1] + k[3] <= w && (i === 0 || k[1] >= g.keys[i - 1][1] + g.keys[i - 1][3]));
-    const clear = f && g.keys.every((k) => k[1] + k[3] <= f.x || k[1] >= f.r);
-    chk('five keys and the figure in one row, none over another, no overflow', g.keys.length >= 5 && inOrder && clear && g.over <= 0 && g.page <= 0, JSON.stringify({ g, f }));
+    const clear = f && f.y >= g.head[1] + g.head[3] && f.r <= w && Math.round(f.w) === 72;
+    chk('five keys in one row, none over another, no overflow; the figure under the header', g.keys.length >= 5 && inOrder && clear && g.over <= 0 && g.page <= 0, JSON.stringify({ g, f }));
     // the name: whole or ended with …, never over the figure
     const names = [];
     for (const t of ['thor', 'omarchy', 'a-very-long-root-name-of-somebody']) {
@@ -361,8 +476,8 @@ async function narrow(b, n) {
         const a = document.querySelector('[data-testid="session-title"] a');
         const was = a.textContent; a.textContent = t; a.classList.add('uppercase');
         const h = document.querySelector('[data-testid="session-title"]');
-        const fig = document.querySelector('[data-testid="skin-main"], .oz-head [data-testid="skin-home"]').getBoundingClientRect();
-        const o = { t, cut: h.scrollWidth > h.clientWidth, w: Math.round(h.clientWidth), clear: h.getBoundingClientRect().right <= fig.x + 0.5, over: h.closest('header').scrollWidth - h.closest('header').clientWidth };
+        const key = document.querySelector('.oz-hk .oz-k').getBoundingClientRect();
+        const o = { t, cut: h.scrollWidth > h.clientWidth, w: Math.round(h.clientWidth), clear: h.getBoundingClientRect().right <= key.x + 0.5, over: h.closest('header').scrollWidth - h.closest('header').clientWidth };
         a.textContent = was; return o;
       }, t));
     }
@@ -395,9 +510,9 @@ async function narrow(b, n) {
     await endFree(p);
     await p.waitForTimeout(800);
     chk('the trunk key and the name: same place, same width on the list, on MAIN and on MAIN in hands-free; OMARCHY whole on each', fr && JSON.stringify(onList) === JSON.stringify(onMainSmall) && JSON.stringify(onList) === JSON.stringify(onMainFree) && !onList.omarchy[2], JSON.stringify({ onList, onMainSmall, onMainFree }));
-    chk('THOR and OMARCHY stay whole; a longer name ends in …; none reaches the figure', !names[0].cut && !names[1].cut && names.every((x) => x.clear && x.over <= 0), JSON.stringify(names));
+    chk('THOR and OMARCHY stay whole; a longer name ends in …; none reaches the keys', !names[0].cut && !names[1].cut && names.every((x) => x.clear && x.over <= 0), JSON.stringify(names));
     await p.screenshot({ path: path.join(OUT, `${n}-${w}-main.png`) });
-    // edit mode by a long press on a key; the figure stays in the row and nothing overflows
+    // edit mode by a long press on a key; the figure is not in the row and nothing overflows
     const key = await p.getByTestId('sessions-key-header').boundingBox();
     await p.mouse.move(key.x + key.width / 2, key.y + key.height / 2);
     await p.mouse.down();
@@ -492,8 +607,8 @@ async function drop(b) {
     const c = await phone(b);
     const p = await c.newPage();
     await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
-    const spot = await p.waitForSelector('[data-testid="skin-face-spot"]', { timeout: 30000 }).then(() => true, () => false);
-    const gone = await p.waitForFunction(() => !document.querySelector('[data-testid="skin-main"], [data-testid="skin-face-spot"]') && /stage off/.test(localStorage.getItem('oz-diag') || ''), null, { timeout: 30000, polling: 250 }).then(() => true, () => false);
+    const spot = await p.waitForSelector('[data-testid="skin-text-spot"]', { state: 'attached', timeout: 30000 }).then(() => true, () => false);
+    const gone = await p.waitForFunction(() => !document.querySelector('[data-testid="skin-main"], [data-testid="skin-text-spot"], [data-testid="skin-text-lead"]') && /stage off/.test(localStorage.getItem('oz-diag') || ''), null, { timeout: 30000, polling: 250 }).then(() => true, () => false);
     await dismissAll(p);
     const g = await p.evaluate(HEAD);
     const q = await c.newPage();
@@ -501,7 +616,7 @@ async function drop(b) {
     const h = await q.evaluate(HEAD);
     // edge draws other keys than plain: only the plain one (slowmain) can be compared with the page without a skin
     const t = await p.evaluate(() => { const n = document.querySelector('[data-testid="session-title"]').getBoundingClientRect(); const k = document.querySelector('.oz-hk .oz-k').getBoundingClientRect(); return Math.round(k.x - n.right); });
-    check(`[drop · ${name}] ${why}: no figure and no empty place; the header is as without a skin`, spot && gone && t <= 9 && (name !== 'slowmain' || JSON.stringify(g) === JSON.stringify(h)), JSON.stringify({ spot, gone, t, g, h }));
+    check(`[drop · ${name}] ${why}: no figure and no gap in the text; the header is as without a skin`, spot && gone && t <= 9 && (name !== 'slowmain' || JSON.stringify(g) === JSON.stringify(h)), JSON.stringify({ spot, gone, t, g, h }));
     await c.close();
   }
   await wear(ROOT, null);
@@ -532,6 +647,7 @@ async function drop(b) {
       check(`[${n}] home and the other root wear the real pack`, a?.skin?.id === s.id && l?.skin?.id === s.id, JSON.stringify([a, l]).slice(0, 200));
       await part(`list ${n}`, () => list(b, n, s));
       await part(`main ${n}`, () => mainPage(b, n, s));
+      await part(`text ${n}`, () => textFigure(b, n));
       await part(`narrow ${n}`, () => narrow(b, n));
       if (n === 'vanta') await part(`cost ${n}`, () => cost(b, n));
       if (n === 'vanta') await part(`leave ${n}`, () => leave(b, n));

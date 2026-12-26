@@ -1,11 +1,11 @@
 'use client';
 
 /** The skin slots (spec §4, §5): `dock` (the presence file in the hands-free strip), `home` (the small round figure of the
- *  roots bar and MAIN's header) and `main` (all of MAIN's page, behind the app's UI). Owner 12-26: outside hands-free the
- *  skin is only the small round figure in MAIN's header — never a block above the chat, never behind it.
+ *  roots bar and MAIN's text) and `main` (all of MAIN's page, behind the app's UI). Owner 12-26: outside hands-free the
+ *  skin is only a small round figure at the right of MAIN's text, the lines run round it — never in the header, never behind the chat.
  *
  *  <SkinFeed> (one per page, renders nothing) turns the page's signals into the ygg-skin/1 snapshot
- *  (lib/skin/snapshot.ts = the contract's code) and publishes it; <HeadFace> / <SkinDock> / <SkinMainLayer> show the worn pack's
+ *  (lib/skin/snapshot.ts = the contract's code) and publishes it; <TextFigure> / <SkinDock> / <SkinMainLayer> show the worn pack's
  *  stage in a frame the app does not trust and keep it fed:
  *    drawn → <iframe sandbox="allow-same-origin">, no script (CSP from app/api/skin/[sha]/[...path]); the app
  *            writes the §4.1 attributes on its <html>, --v/--m every frame, and §4.4 text.
@@ -22,6 +22,8 @@ import { STAGE_FRAME_ID, behindRelay, stageEnvelope } from '@/lib/skin/envelope'
 import { errorSignal } from '@/lib/skin/error-signal';
 import {
   type Slot,
+  faceMoved,
+  onFaceMoved,
   publishSnapshot,
   setFaceSpot,
   setSlotOff,
@@ -69,13 +71,17 @@ const READY_MS = 3000;
 const FETCH_MS = 15000;
 export const DOCK_H = 130; // the hands-free dock: the presence stage at 130 px (addendum 1, ruling 3)
 export const HOME_SIZE = 54; // MAIN's figure in the home roots bar (ruling 1)
-/** MAIN's figure in its header; a set may ask for a smaller one (styles/brand.css) */
+/** MAIN's figure in its header (hands-free with the keyboard open); a set may ask for a smaller one (styles/brand.css) */
 const FACE_SIZE = 'var(--oz-head-face, 36px)';
 const FACE_GAP = 'var(--oz-head-face-gap, 4px)';
-/** A `main` stage in the header circle (a pack without a `home` stage): the same frame, kept a portrait — so the stage keeps the
+/** the figure in MAIN's text (outside hands-free): twice the header's 36 px, the clear space round it, and how far under the header it stands */
+const TEXT_FACE = 72;
+const TEXT_FACE_GAP = 10;
+const TEXT_FACE_TOP = 10;
+/** A `main` stage in the text's circle (a pack without a `home` stage): the same frame, kept a portrait — so the stage keeps the
  *  composition it has on the whole page, head and shoulders in the upper half (contract §5) — and only its face shows. In
- *  percent of the circle, so the crop is the same at every phone width and figure size; the frame is then about 67 × 90 px,
- *  a few percent of the page's pixels to draw. */
+ *  percent of the circle, so the crop is the same at every phone width and figure size; the frame is then about 134 × 180 px,
+ *  a tenth of the page's pixels to draw. */
 const FACE_CROP: React.CSSProperties = {
   position: 'absolute',
   width: '186%',
@@ -705,9 +711,16 @@ export function SkinFigure({
   );
 }
 
-/** MAIN's figure in its header, outside hands-free (owner 12-26) and while the keyboard is open: the pack's `home` stage — or,
- *  for a pack that has only `main`, the place where <SkinMainLayer> shows the face of that one frame. Nothing when the pack has
- *  neither, or when its stage was dropped: the header is then as without a skin. */
+/** the voice link's light is for the dock: MAIN keeps its link warm outside hands-free too, and at this size a drawn stage puts the
+ *  light on its own face (Mochi: over an eye). As the bar's figure: the pose alone tells what goes on. */
+const useCalm = (snap: Snapshot | null) =>
+  useMemo(
+    () => (snap ? { ...snap, voice: { ...snap.voice, link: 'off' as const } } : snap),
+    [snap]
+  );
+
+/** MAIN's figure in its header: in hands-free while the keyboard is open, for a pack with a `home` stage. Outside hands-free the
+ *  figure is in the text (<TextFigure>, owner 12-26 16:26) and the header is as without a skin. */
 export function HeadFace({
   worn,
   snap,
@@ -717,31 +730,152 @@ export function HeadFace({
   snap: Snapshot | null;
   free: boolean;
 }) {
-  const off = useSlotOff('main');
-  // the voice link's light is for the dock: MAIN keeps its link warm outside hands-free too, and at this size a drawn stage
-  // puts the light on its own face (Mochi: over an eye). As the bar's figure: the pose alone tells what goes on.
-  const calm = useMemo(
-    () => (snap ? { ...snap, voice: { ...snap.voice, link: 'off' as const } } : snap),
-    [snap]
-  );
-  if (free && !snap?.kbd) return null;
-  if (hasSlot(worn.manifest, 'home'))
-    return (
-      <SkinFigure
-        worn={worn}
-        snap={calm}
-        size={36}
-        style={{ marginInline: FACE_GAP, width: FACE_SIZE, height: FACE_SIZE }}
-      />
-    );
-  if (free || off || !hasSlot(worn.manifest, 'main')) return null;
+  const calm = useCalm(snap);
+  if (!free || !snap?.kbd) return null;
   return (
-    <span
-      ref={setFaceSpot}
-      aria-hidden="true"
-      data-testid="skin-face-spot"
-      style={{ flex: 'none', marginInline: FACE_GAP, width: FACE_SIZE, height: FACE_SIZE }}
+    <SkinFigure
+      worn={worn}
+      snap={calm}
+      size={36}
+      style={{ marginInline: FACE_GAP, width: FACE_SIZE, height: FACE_SIZE }}
     />
+  );
+}
+
+/** MAIN's figure outside hands-free (owner 12-26: "should not be in header, should be to right (maybe twise currwnt size) with the
+ *  text going aroujd it"): a circle of TEXT_FACE px at the right edge of the transcript, a float, so the messages' own lines run
+ *  round it. It is the first child of the scroller and stays that one element (a frame that moves in the document loads again); an
+ *  empty float without width before it pushes it down to where it belongs:
+ *    the reader sits at the end → at the top of the visible text; a new message, a streamed line, the keyboard: there again.
+ *    the reader scrolled up → it stays beside the words it stood at and scrolls with them.
+ *  The pack's `home` stage, or — for a pack that has only `main` — the empty circle <SkinMainLayer> shows its face in. Nothing, and
+ *  no gap in the text, when the pack has neither or its stage was dropped. */
+export function TextFigure({
+  worn,
+  snap,
+  free,
+  scroller,
+  stick,
+}: {
+  worn: Worn;
+  snap: Snapshot | null;
+  free: boolean;
+  scroller: React.RefObject<HTMLDivElement | null>;
+  /** the page's own word for "the reader sits at the end" */
+  stick: React.RefObject<boolean>;
+}) {
+  const home = hasSlot(worn.manifest, 'home');
+  const off = useSlotOff(home ? 'home' : 'main');
+  const calm = useCalm(snap);
+  const show = !free && !off && (home || hasSlot(worn.manifest, 'main'));
+  const lead = useRef<HTMLElement>(null);
+  const spot = useRef<HTMLElement | null>(null);
+  const at = useRef<{ id: string; d: number } | null>(null); // the message it stands at, and how far under that message's top
+  const seen = useRef('');
+  const place = useRef(() => {
+    const sc = scroller.current;
+    const l = lead.current;
+    const f = spot.current;
+    if (!sc || !l || !f) return;
+    const key = () => [sc.scrollHeight, sc.clientHeight, sc.clientWidth, l.offsetHeight].join();
+    const top = (el: Element) => el.getBoundingClientRect().top;
+    if (stick.current) {
+      if (key() === seen.current) return;
+      // the lines it moves aside make the text longer, and that moves the end: a few rounds; where they do not settle (a table that
+      // fits beside it or not), the round that came nearest
+      const want = () => {
+        const y0 = top(l) - top(sc) + sc.scrollTop;
+        return Math.max(0, Math.round(sc.scrollHeight - sc.clientHeight + TEXT_FACE_TOP - y0));
+      };
+      let best = { h: l.offsetHeight, off: Infinity };
+      for (let k = 0; k < 6; k++) {
+        const h = l.offsetHeight;
+        const w = want();
+        // too low is better than cut off by the header
+        const off = w > h ? (w - h) * 4 : h - w;
+        if (off < best.off) best = { h, off };
+        if (off === 0) break;
+        l.style.height = `${k < 3 ? w : Math.round((h + w) / 2)}px`;
+      }
+      if (best.h !== l.offsetHeight) l.style.height = `${best.h}px`;
+      sc.scrollTop = sc.scrollHeight;
+      const y = top(f);
+      let m: HTMLElement | null = null;
+      for (const el of sc.querySelectorAll<HTMLElement>('[data-mid]')) {
+        if (top(el) > y + 1 && m) break;
+        m = el;
+      }
+      at.current = m ? { id: m.dataset.mid || '', d: y - top(m) } : null;
+    } else if (at.current) {
+      const m = sc.querySelector(`[data-mid="${CSS.escape(at.current.id)}"]`);
+      const h = m ? Math.max(0, Math.round(top(m) + at.current.d - top(l))) : l.offsetHeight;
+      if (Math.abs(h - l.offsetHeight) > 1) l.style.height = `${h}px`;
+      else if (key() === seen.current) return;
+    }
+    seen.current = key();
+    faceMoved();
+  });
+  // before the paint, with every render of the page: that is when messages come, grow and go
+  useLayoutEffect(() => {
+    if (show) place.current();
+  });
+  useEffect(() => {
+    const sc = scroller.current;
+    if (!show || !sc) return;
+    const again = () => place.current();
+    const ro = new ResizeObserver(again); // the keyboard, a taller composer, a turned phone
+    ro.observe(sc);
+    sc.addEventListener('load', again, true); // a picture in a message has its height now
+    // the markdown of an answer lands after the page's own render: before that frame is painted
+    const mo = new MutationObserver(again);
+    mo.observe(sc, { childList: true, characterData: true, subtree: true });
+    // back at the end by hand, and it was left further up: once the finger's scroll is over
+    const back = () => {
+      const f = spot.current?.getBoundingClientRect();
+      const c = sc.getBoundingClientRect();
+      if (!stick.current || !f || (f.top >= c.top && f.bottom <= c.bottom)) return;
+      seen.current = '';
+      place.current();
+    };
+    sc.addEventListener('scrollend', back);
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+      sc.removeEventListener('scrollend', back);
+      sc.removeEventListener('load', again, true);
+      seen.current = '';
+    };
+  }, [show, scroller, stick]);
+  if (!show) return null;
+  return (
+    <>
+      <i
+        ref={lead}
+        aria-hidden="true"
+        data-testid="skin-text-lead"
+        style={{ float: 'right', width: 0, height: 0, margin: 0 }}
+      />
+      <span
+        ref={(el) => {
+          spot.current = el;
+          if (!home) setFaceSpot(el);
+        }}
+        aria-hidden="true"
+        data-testid="skin-text-spot"
+        style={{
+          float: 'right',
+          clear: 'right',
+          width: TEXT_FACE,
+          height: TEXT_FACE,
+          margin: `0 0 ${TEXT_FACE_GAP}px ${TEXT_FACE_GAP}px`,
+          shapeOutside: 'circle(50%)',
+          shapeMargin: TEXT_FACE_GAP,
+          pointerEvents: 'none',
+        }}
+      >
+        {home && <SkinFigure worn={worn} snap={calm} size={TEXT_FACE} />}
+      </span>
+    </>
   );
 }
 
@@ -769,75 +903,142 @@ export function SkinDock({ worn }: { worn: Worn }) {
  *  document, or is made again, loads its pack again (~13 MB) — so hands-free on / off only changes where this one lies:
  *  `free` → the full page behind the UI: fixed, full width, 100lvh high (the keyboard never resizes it: `kbd` is in the
  *    snapshot, only the scrim deepens), a readable scrim below the subject. The caller gives the page `data-skin-main`.
- *  else → her face in the header's circle, over the spot <HeadFace> keeps free. No scrim, nothing behind the chat.
- *  A pack that also has a `home` stage shows that one in the header; its main frame is made at the first hands-free and is
+ *  else → her face in the text's circle, over the spot <TextFigure> keeps free, cut off where the transcript is. It runs with the
+ *    transcript's scrolling on the compositor (ScrollTimeline; a browser without it: the scroll event). No scrim.
+ *  A pack that also has a `home` stage shows that one in the text; its main frame is made at the first hands-free and is
  *  hidden outside it. Taps pass through in both. */
 export function SkinMainLayer({
   worn,
   free,
   covered = false,
+  scroller,
 }: {
   worn: Worn;
   free: boolean;
   covered?: boolean;
+  scroller: React.RefObject<HTMLDivElement | null>;
 }) {
   const snap = useSnapshot();
   const ready = useSlotReady('main');
   const spot = useFaceSpot();
   const home = hasSlot(worn.manifest, 'home');
   const mini = !free && !home;
-  // Where the spot is, as custom properties on the page's box (this frame's containing block): written before the paint, with no
-  // render in between. The title takes whatever room the keys leave, so a header whose keys change resizes the title.
+  const clip = useRef<HTMLDivElement>(null);
+  const run = useRef<HTMLDivElement>(null);
+  const [away, setAway] = useState(false); // scrolled out of the transcript: hidden, or the browser slows her and the fps rule drops her
+  // Where the spot is, as custom properties on the clip box: written before the paint, with no render in between.
   useLayoutEffect(() => {
-    const page = spot?.closest('main');
-    if (!mini || !spot || !page) return;
+    const sc = scroller.current;
+    const box = clip.current;
+    const mv = run.current;
+    const page = box?.offsetParent;
+    if (!mini || !spot || !sc || !box || !mv || !page) return;
+    const TL = (window as unknown as { ScrollTimeline?: new (o: object) => AnimationTimeline })
+      .ScrollTimeline;
+    const anim = TL
+      ? mv.animate(null, {
+          timeline: new TL({ source: sc, axis: 'block' }),
+          fill: 'both',
+        } as KeyframeAnimationOptions)
+      : null;
+    let max = -1;
+    const byHand = () => {
+      mv.style.transform = `translateY(${-sc.scrollTop}px)`;
+    };
     const place = () => {
       const a = page.getBoundingClientRect();
+      const c = sc.getBoundingClientRect();
       const b = spot.getBoundingClientRect();
-      page.style.setProperty('--oz-face-x', `${b.x - a.x}px`);
-      page.style.setProperty('--oz-face-y', `${b.y - a.y}px`);
-      page.style.setProperty('--oz-face-d', `${b.width}px`); // the set's size for it is the header's (28 px on a narrow phone)
+      const set = (k: string, v: number) => box.style.setProperty(k, `${v}px`);
+      set('--oz-clip-x', c.x - a.x);
+      set('--oz-clip-y', c.y - a.y);
+      set('--oz-clip-w', c.width);
+      set('--oz-clip-h', c.height);
+      set('--oz-face-x', b.x - c.x);
+      set('--oz-face-y', b.y - c.y + sc.scrollTop);
+      set('--oz-face-d', b.width);
+      const m = sc.scrollHeight - sc.clientHeight;
+      if (anim && m !== max)
+        (anim.effect as KeyframeEffect).setKeyframes([
+          { transform: 'translateY(0px)' },
+          { transform: `translateY(${-m}px)` },
+        ]);
+      max = m;
+      if (!anim) byHand();
     };
     place();
     const ro = new ResizeObserver(place);
     ro.observe(page);
-    for (const el of [spot.parentElement, ...(spot.parentElement?.children ?? [])])
-      if (el) ro.observe(el);
+    ro.observe(sc);
+    const offMoved = onFaceMoved(place);
+    if (!anim) sc.addEventListener('scroll', byHand, { passive: true });
+    const io = new IntersectionObserver(([e]) => setAway(!e.isIntersecting), { root: sc });
+    io.observe(spot);
     return () => {
       ro.disconnect();
-      page.style.removeProperty('--oz-face-x');
-      page.style.removeProperty('--oz-face-y');
-      page.style.removeProperty('--oz-face-d');
+      io.disconnect();
+      offMoved();
+      sc.removeEventListener('scroll', byHand);
+      anim?.cancel(); // a transform here would hold the full page's fixed frame
+      mv.style.transform = '';
+      setAway(false);
     };
-  }, [spot, mini]);
+  }, [spot, mini, scroller]);
   if (!hasSlot(worn.manifest, 'main')) return null;
   if (home && !free && !ready) return null;
-  const hidden = covered || (mini ? !spot : !free);
+  const hidden = covered || (mini ? !spot || away : !free);
   return (
     <>
-      <SkinFrame
-        worn={worn}
-        slot="main"
-        snap={snap}
-        covered={hidden}
-        crop={mini ? FACE_CROP : undefined}
-        box={{
-          ...(mini
+      <div
+        ref={clip}
+        data-testid="skin-face-clip"
+        style={
+          mini
             ? {
                 position: 'absolute',
-                left: 'var(--oz-face-x, 0px)',
-                top: 'var(--oz-face-y, 0px)',
-                width: 'var(--oz-face-d, 36px)',
-                height: 'var(--oz-face-d, 36px)',
-                borderRadius: '50%',
+                left: 'var(--oz-clip-x, 0px)',
+                top: 'var(--oz-clip-y, 0px)',
+                width: 'var(--oz-clip-w, 0px)',
+                height: 'var(--oz-clip-h, 0px)',
                 overflow: 'hidden',
+                pointerEvents: 'none',
                 zIndex: 0,
               }
-            : { position: 'fixed', top: 0, left: 0, width: '100%', height: '100lvh', zIndex: -1 }),
-          // a sheet covers the page: a hidden frame stops rendering (contract §5, `main`)
-          visibility: mainLayerVisibility(hidden),
-        }}
-      />
+            : undefined
+        }
+      >
+        <div ref={run}>
+          <SkinFrame
+            worn={worn}
+            slot="main"
+            snap={snap}
+            covered={hidden}
+            crop={mini ? FACE_CROP : undefined}
+            box={{
+              ...(mini
+                ? {
+                    position: 'absolute',
+                    left: 'var(--oz-face-x, 0px)',
+                    top: 'var(--oz-face-y, 0px)',
+                    width: 'var(--oz-face-d, 72px)',
+                    height: 'var(--oz-face-d, 72px)',
+                    borderRadius: '50%',
+                    overflow: 'hidden',
+                  }
+                : {
+                    position: 'fixed',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: '100lvh',
+                    zIndex: -1,
+                  }),
+              // a sheet covers the page: a hidden frame stops rendering (contract §5, `main`)
+              visibility: mainLayerVisibility(hidden),
+            }}
+          />
+        </div>
+      </div>
       {free && <MainScrim kbd={!!snap?.kbd} />}
     </>
   );

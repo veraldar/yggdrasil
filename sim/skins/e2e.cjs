@@ -152,8 +152,11 @@ async function ensureInstalled(name) {
   const r = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': tok }, body: JSON.stringify({ dir: path.join(PACKS, name) }) });
   return r.status === 200;
 }
-// owner 12-26: outside hands-free MAIN shows a skin only as the small round figure in its header (its `home` stage)
-const stageSel = '.oz-head [data-testid="skin-home"]';
+// owner 12-26 16:26: outside hands-free MAIN shows a skin only as a round figure at the right of its text (its `home` stage), never in the header
+const stageSel = '[data-testid="skin-text-spot"] [data-testid="skin-home"]';
+const TEXT_FACE = 72; // twice the 36 px it had in the header
+/** the figure is in the text: its size, under the header, at the right edge of the 360 px page's text */
+const inText = (r) => !!r && Math.round(r.width ?? r.w) === TEXT_FACE && Math.round(r.height ?? r.h) === TEXT_FACE && r.y >= 56 && Math.round(r.x + (r.width ?? r.w)) === 348;
 
 // ── the real packs: ids from real-packs.json (ONE place), installed into the library by registry line ──
 const REAL_REV = JSON.parse(fs.readFileSync(path.join(__dirname, 'real-packs.json'), 'utf8'));
@@ -335,7 +338,7 @@ async function story(b, pack, look, { drawn, channels = null }) {
   await page.waitForSelector(`${stageSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => (ready = false));
   check(`b:${tag}`, 'the stage shows (ready) in MAIN\'s header', ready);
   const box = await stage.boundingBox().catch(() => null);
-  check(`b:${tag}`, 'outside hands-free it is a 36 px circle in the header, and nothing stands above the chat', box && Math.round(box.height) === 36 && Math.round(box.width) === 36 && box.y + box.height <= 60 && (await page.locator('.oz-skin-stage').count()) === 1, JSON.stringify(box));
+  check(`b:${tag}`, 'outside hands-free it is a 72 px circle at the right of the text, and nothing of it is in the header', inText(box) && (await page.locator('.oz-head .oz-skin-stage').count()) === 0 && (await page.locator('.oz-skin-stage').count()) === 1, JSON.stringify(box));
   check(`b:${tag}`, 'frame kind: ' + (drawn ? 'sandbox="allow-same-origin"' : 'sandbox="allow-scripts"'),
     drawn ? (await page.getAttribute(`${stageSel} iframe`, 'sandbox')) === 'allow-same-origin' : (await sealOf(page, stageSel)).ok);
   await dismissAll(page);
@@ -480,7 +483,7 @@ async function story(b, pack, look, { drawn, channels = null }) {
     check(`b:${tag}`, 'live: voice carries only speaking/listening/link', snaps.every((s) => Object.keys(s.voice).sort().join(',') === 'link,listening,speaking'));
     check(`b:${tag}`, 'live: the frame saw the look', snaps.every((s) => s.look === look), [...new Set(snaps.map((s) => s.look))].join(','));
     const hello = echoes.find((e) => e.kind === 'hello');
-    check(`b:${tag}`, 'live: hello says the slot, the frame size and the motion', hello && hello.slot === 'home' && hello.w === 36 && hello.h === 36 && hello.motion === 'full', JSON.stringify(hello));
+    check(`b:${tag}`, 'live: hello says the slot, the frame size and the motion', hello && hello.slot === 'home' && hello.w === TEXT_FACE && hello.h === TEXT_FACE && hello.motion === 'full', JSON.stringify(hello));
     const poses = new Set(snaps.map((s) => s.pose));
     check(`b:${tag}`, 'live: the frame saw every pose of the story', ['idle', 'working', 'delegating', 'done', 'in', 'out', 'error', 'speaking'].every((p) => poses.has(p)) && !poses.has('needs'), [...poses].join(','));
     const blob = JSON.stringify(echoes);
@@ -660,7 +663,7 @@ async function stalled(b) {
       let done = false;
       // a frame's `load` never reaches window: listen on the document, on the way down
       document.addEventListener('load', (e) => {
-        if (done || e.target?.tagName !== 'IFRAME' || !e.target.closest('.oz-head [data-testid="skin-home"]')) return;
+        if (done || e.target?.tagName !== 'IFRAME' || !e.target.closest('[data-testid="skin-text-spot"] [data-testid="skin-home"]')) return;
         done = true;
         setTimeout(() => {
           const end = performance.now() + 4000;
@@ -740,7 +743,7 @@ async function groupD(b) {
   await page.evaluate(() => window.dispatchEvent(new Event('ygg:skin-changed')));
   await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '#1b0f1f', null, { timeout: 15000 }).catch(() => {});
   check('d', 'beta: a look is not a theme — changing the look leaves the theme as it was (alpha, #101018)', (await css('--oz-bg')) === '#101018', await css('--oz-bg'));
-  await page.waitForFunction(() => document.querySelector('.oz-head [data-testid="skin-home"]')?.getAttribute('data-look') === 'beta', null, { timeout: 15000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelector('[data-testid="skin-text-spot"] [data-testid="skin-home"]')?.getAttribute('data-look') === 'beta', null, { timeout: 15000 }).catch(() => {});
   check('d', 'beta: the stage got the new look (data-look)', (await page.getAttribute(stageSel, 'data-look').catch(() => '')) === 'beta');
   await send(page, `reply b64: ${Buffer.from(REPLY).toString('base64')}`);
   await page.getByTestId('listen-chip').last().waitFor({ timeout: 20000 });
@@ -779,7 +782,7 @@ async function groupD(b) {
   const cleared = await setSkin(null);
   check('d', 'clear the skin (none)', !cleared.error && cleared.skin?.id === 'yggdrasil');
   await page.evaluate(() => window.dispatchEvent(new Event('ygg:skin-changed')));
-  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '' && !document.querySelector('.oz-head [data-testid="skin-home"]'), null, { timeout: 15000 }).catch(() => {});
+  await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--oz-bg').trim() === '' && !document.querySelector('[data-testid="skin-text-spot"] [data-testid="skin-home"]'), null, { timeout: 15000 }).catch(() => {});
   const style = await page.evaluate(() => document.documentElement.getAttribute('style') || '');
   check('d', 'none: no skin variable (and no colour scheme) left on <html>', !/--oz-|color-scheme/.test(style), style);
   check('d', 'none: the app\'s own words are back', (await page.getAttribute('textarea', 'placeholder')) === 'message…');
@@ -935,9 +938,9 @@ async function groupF(b) {
   const ready = await page.waitForSelector(`${mainSel}[data-state="ready"]`, { timeout: 30000 }).then(() => true).catch(() => false);
   check('f', 'the main stage is up (ready) on MAIN\'s page', ready);
   await dismissAll(page);
-  // owner 12-26: outside hands-free she is a small circle in the header (group v has the rest); the full page is hands-free's
+  // owner 12-26: outside hands-free she is a circle in the text (footer-mini.cjs has the rest); the full page is hands-free's
   const small = await rect(page, mainSel);
-  check('f', 'outside hands-free: a 36 px circle in the header, no scrim, the page not dressed as a full page', small && Math.round(small.w) === 36 && Math.round(small.h) === 36 && small.y + small.h <= 60 && (await page.locator('[data-testid="skin-main-scrim"], main[data-skin-main]').count()) === 0, JSON.stringify(small));
+  check('f', 'outside hands-free: a 72 px circle at the right of the text, no scrim, the page not dressed as a full page', inText(small) && (await page.locator('[data-testid="skin-main-scrim"], main[data-skin-main]').count()) === 0, JSON.stringify(small));
   await send(page, 'reply with exactly: firstline');
   await page.getByText('firstline', { exact: true }).first().waitFor({ timeout: 25000 });
   check('f', 'hands-free on (a tap on the mic key)', await goFree(page));
@@ -1077,7 +1080,7 @@ async function groupF(b) {
     const after = ((Date.now() - t1) / 1000).toFixed(1);
     await dismissAll(pp);
     check('f', `${name} (${why}): shown first, then dropped by the host`, shown && gone && Date.now() - t1 >= 9000, `ready, gone ${after} s after the load`);
-    check('f', `${name}: MAIN's page is today's page again (no data-skin-main, no scrim, composer usable)`, (await pp.locator('main[data-skin-main]').count()) === 0 && (await pp.locator('[data-testid="skin-main-scrim"]').count()) === 0 && (await pp.getAttribute('textarea', 'placeholder')) === 'message…' && (await pp.locator('[data-testid="skin-face-spot"], [data-skin]').count()) === 0);
+    check('f', `${name}: MAIN's page is today's page again (no data-skin-main, no scrim, composer usable)`, (await pp.locator('main[data-skin-main]').count()) === 0 && (await pp.locator('[data-testid="skin-main-scrim"]').count()) === 0 && (await pp.getAttribute('textarea', 'placeholder')) === 'message…' && (await pp.locator('[data-testid="skin-text-spot"], [data-testid="skin-text-lead"], [data-skin]').count()) === 0);
     check('f', `${name}: the stage fell back but the sessions icon stays in MAIN's header (addendum 13 I)`, (await pp.locator('.oz-head [data-testid="sessions-key-header"]').count()) === 1);
     const ev = await pp.evaluate(() => localStorage.getItem('oz-diag') || '');
     check('f', `${name}: the reason is in the diag`, /stage off/.test(ev) && /fps|perf/.test(ev), (ev.match(/[^"]*stage off[^"]*/) || [''])[0]);
@@ -1162,7 +1165,7 @@ async function groupG(b) {
     await c5.close();
   }
 
-  // MAIN outside hands-free (owner 12-26): the header's figure and nothing above the chat; the keyboard changes nothing about it
+  // MAIN outside hands-free (owner 12-26): the figure in the text and nothing above the chat; the keyboard changes nothing about it
   await setSkin('echolive', 'one');
   const c4 = await phone(b);
   await c4.addInitScript(echoInit);
@@ -1170,7 +1173,7 @@ async function groupG(b) {
   await openMain(p4);
   await p4.waitForSelector(`${stageSel}[data-state="ready"]`, { timeout: 30000 }).catch(() => {});
   const rh0 = await rect(p4, stageSel);
-  check('g', 'MAIN: a 36 px round figure in the header, no other stage on the page', rh0 && Math.round(rh0.w) === 36 && Math.round(rh0.h) === 36 && (await p4.locator('.oz-skin-stage').count()) === 1, JSON.stringify(rh0));
+  check('g', 'MAIN: a 72 px round figure at the right of the text, no other stage on the page', inText(rh0) && (await p4.locator('.oz-skin-stage').count()) === 1, JSON.stringify(rh0));
   await dismissAll(p4);
   await p4.evaluate((s) => { document.querySelector(s + ' iframe').__same = 1; }, stageSel);
   await zoomKeyboard(c4, p4, true);
@@ -1178,7 +1181,7 @@ async function groupG(b) {
   check('g', 'keyboard open: the same figure, where it was (the frame is not made again)', JSON.stringify(rh) === JSON.stringify(rh0) && (await p4.evaluate((s) => document.querySelector(s + ' iframe').__same, stageSel)) === 1, JSON.stringify(rh));
   const hk = await p4.evaluate(() => window.__echoes.filter((e) => e.kind === 'hello' && e.slot === 'home').pop());
   const sk = await p4.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap').pop());
-  check('g', 'the header figure is told hello {slot: "home", w: 36} and kbd:true', hk && hk.w === 36 && sk?.kbd === true, JSON.stringify({ hk, kbd: sk?.kbd }));
+  check('g', 'the figure is told hello {slot: "home", w: 72} and kbd:true', hk && hk.w === TEXT_FACE && sk?.kbd === true, JSON.stringify({ hk, kbd: sk?.kbd }));
   await zoomKeyboard(c4, p4, false);
   check('g', 'keyboard closed: still that one figure, nothing above the chat', JSON.stringify(await rect(p4, stageSel)) === JSON.stringify(rh0) && (await p4.locator('.oz-skin-stage').count()) === 1);
   await c4.close();
@@ -1589,7 +1592,7 @@ async function groupL(b) {
   await p.waitForTimeout(1500);
   check('l', 'her theme is on that MAIN page (the lab root\'s own skin)', (await htmlVar(p, '--oz-rule')) === 'dotted' && (await htmlVar(p, '--oz-bg')) === '#0d1b2a', `${await htmlVar(p, '--oz-rule')} ${await htmlVar(p, '--oz-bg')}`);
   const hello = await p.evaluate(() => window.__echoes.find((e) => e.kind === 'hello'));
-  check('l', 'her stage is told hello slot "home" at the header\'s size', hello && hello.slot === 'home' && hello.w === 36, JSON.stringify(hello));
+  check('l', 'her stage is told hello slot "home" at the figure\'s size', hello && hello.slot === 'home' && hello.w === TEXT_FACE, JSON.stringify(hello));
   check('l', 'the sessions icon is in that MAIN\'s header and leads to the lab root\'s own list', (await p.getByTestId('sessions-key-header').getAttribute('href')) === '/roots/lab', await p.getByTestId('sessions-key-header').getAttribute('href'));
   // rev 3.1 (P1/P5): another root's MAIN names its root; the name is a link to THAT root's settings page at #main, whose last block is that MAIN's
   // own settings (its proxy main-lab); the old /session/main-lab/settings address replaces itself with that page; a write lands on lab
@@ -1870,7 +1873,7 @@ async function groupR(b) {
     await p1.waitForSelector('textarea', { timeout: 30000 });
     const stage = await p1.waitForSelector(`${stageSel}[data-state="ready"]`, { timeout: 40000 }).then(() => true, () => false);
     const bx = await p1.locator(stageSel).boundingBox().catch(() => null);
-    check('r', 'Mochi (real) on MAIN: her figure is ready in the header, 36 px, the only stage on the page', stage && bx && Math.round(bx.height) === 36 && (await p1.locator('.oz-skin-stage').count()) === 1, JSON.stringify(bx));
+    check('r', 'Mochi (real) on MAIN: her figure is ready at the right of the text, 72 px, the only stage on the page', stage && inText(bx) && (await p1.locator('.oz-skin-stage').count()) === 1, JSON.stringify(bx));
     check('r', 'Mochi (real) on MAIN: the page wears the soft set (data-ui="soft")', (await p1.evaluate(() => document.documentElement.getAttribute('data-ui'))) === 'soft');
     // (l7) Mochi 1.3: no theme chosen → her own default mochi-day tokens (bg #ffeaf0), nothing of well-day left
     const MR = process.env.E2E_MOCHI_RED || ''; // bg | chip: test-side reds (the page keeps the old well-day bg / no chip is on)
@@ -3018,14 +3021,15 @@ async function groupX(b) {
     const names = await wholeAs(p, ['thor', 'omarchy']);
     chk('(320) MAIN: THOR and OMARCHY stay whole beside the five keys', names.every((n) => !n.cut), JSON.stringify(names));
     if (set === 'soft') {
-      // …and with the keyboard up, when soft's face folds into the header (emulated keyboard, as group g)
+      // …and with the keyboard up: the figure stays in the text, the header has none (emulated keyboard, as group g)
       await zoomKeyboard(null, p, true);
-      const face = await p.waitForSelector('header.oz-head [data-testid="skin-home"]', { timeout: 15000 }).then(() => true, () => false);
+      const face = await p.waitForSelector(stageSel, { timeout: 15000 }).then(() => true, () => false);
       await p.waitForTimeout(600);
-      const f = await rect(p, 'header.oz-head [data-testid="skin-home"]');
+      const f = await rect(p, stageSel);
+      const inHead = await p.locator('header.oz-head .oz-skin-stage').count();
       const withFace = await wholeAs(p, ['thor', 'omarchy']);
       const g = await headGeo(p);
-      chk('(c5) 320 px, keyboard up: the face in the header is 28 px, five keys beside it, THOR and OMARCHY whole, no overflow', face && !!f && Math.round(f.w) === 28 && Math.round(f.h) === 28 && withFace.every((n) => !n.cut) && g.sw <= g.vw && g.hsw <= g.hcw, JSON.stringify({ f, withFace, g }));
+      chk('(c5) 320 px, keyboard up: the 72 px figure in the text, none in the header; five keys, THOR and OMARCHY whole, no overflow', face && !!f && Math.round(f.w) === TEXT_FACE && Math.round(f.h) === TEXT_FACE && f.y >= 56 && inHead === 0 && withFace.every((n) => !n.cut) && g.sw <= g.vw && g.hsw <= g.hcw, JSON.stringify({ f, withFace, g }));
       await p.screenshot({ path: path.join(OUT, `x-${set}-head320-face.png`), clip: { x: 0, y: 0, width: 320, height: 110 } });
       await zoomKeyboard(null, p, false);
     }
@@ -4534,8 +4538,7 @@ async function groupZ(b) {
     p.evaluate(async (open) => {
       const strip = (s) => s.replace(/<span class="sub"[^>]*>[\s\S]*?<\/span>/, '');
       const h = document.querySelector('header.oz-head2');
-      // owner 12-26: a worn skin's small figure stands in MAIN's header. It is the one addition: taken out here, all the rest must be
-      // the skins head's to the character and the pixel, and the figure itself lies between the title and the keys (`fig`)
+      // owner 12-26 16:26: outside hands-free no figure of a skin stands in MAIN's header: it is the skins head's to the character and the pixel
       const f = h.querySelector('[data-testid="skin-home"], [data-testid="skin-face-spot"]');
       const fig = f ? (({ x, y, width, height, right }) => ({ x, y, w: width, h: height, right }))(f.getBoundingClientRect()) : null;
       if (fig) { fig.title = h.querySelector('.oz-slug')?.getBoundingClientRect().right ?? 0; fig.keys = h.querySelector('.oz-hk .oz-k')?.getBoundingClientRect().x ?? 0; f.style.display = 'none'; }
@@ -4586,8 +4589,7 @@ async function groupZ(b) {
       if (RED === 'shiftkey') await pa.evaluate(() => { const k = document.querySelector('header.oz-head2 .oz-k'); if (k) k.style.marginLeft = '3px'; });
       const [sa, sb] = [await snapOf(pa, pg.bar), await snapOf(pb, pg.bar)];
       chk(`${S.set} · ${pg.name}: the header's HTML is the skins head's, before any long press`, sa.html === sb.html, sa.html === sb.html ? `${sa.html.length} chars` : `new ${sa.html.slice(0, 400)} ≠ ref ${sb.html.slice(0, 400)}`);
-      if (S.set !== 'plain' && pg.name === 'MAIN') chk(`${S.set} · MAIN: the skin's small figure is in the header, between the title and the keys (36 px)`, !!sa.fig && Math.round(sa.fig.w) === 36 && sa.fig.x >= sa.fig.title && sa.fig.right <= sa.fig.keys && !sb.fig, JSON.stringify([sa.fig, sb.fig]));
-      else chk(`${S.set} · ${pg.name}: no figure in this header, in both builds`, !sa.fig && !sb.fig, JSON.stringify([sa.fig, sb.fig]));
+      chk(`${S.set} · ${pg.name}: no figure in this header, in both builds`, !sa.fig && !sb.fig, JSON.stringify([sa.fig, sb.fig]));
       const same = JSON.stringify(sa.boxes) === JSON.stringify(sb.boxes);
       chk(`${S.set} · ${pg.name}: every key's box (and the title's x / width, the header's box) is the skins head's`, same, same ? `${Object.keys(sa.boxes).length} boxes` : `new ${JSON.stringify(sa.boxes)} ≠ ref ${JSON.stringify(sb.boxes)}`);
       if (pg.bar) {
