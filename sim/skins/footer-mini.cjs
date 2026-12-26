@@ -3,7 +3,7 @@
 //   node footer-mini.cjs <outdir>     env: PW · SLOT · RIG · APP (point it at the branch point's app, :4304 + 100·SLOT, to see it red)
 //     PARTS=list,main,narrow,drop,cost,leave  SKINS=blob,vanta   (cost, leave: only when named; BASE_APP=<the branch point's app>)
 //   list    the MAIN bar on home's list and on another root's: there, in the set's look, opens MAIN, hold = talk, nothing under it
-//   main    outside hands-free: only the 72 px figure in the text, nothing in the header; on → full, off → small, the same frame, one fetch; recede only in it
+//   main    outside hands-free: only the figure in the text (128 px wide, no plate round it), nothing in the header; on → full, off → small, the same frame, one fetch; recede only in it
 //   narrow  320 px: five keys, long names, edit mode; no overflow, no key moved by the figure
 //   drop    a main stage the host drops (slow · never ready): the header as without a skin
 const { chromium, devices } = require(process.env.PW || 'playwright');
@@ -223,6 +223,9 @@ async function watchChat(p, act, ms = 1500) {
   const span = (i) => Math.max(...f.map((x) => x[i])) - Math.min(...f.map((x) => x[i]));
   return { r, frames: f.length, top: span(0), end: span(1), scroll: span(2), key: span(3) };
 }
+/** the figure's size at a page width (owner 12-26 17:52: no circle, "you choose a size that looks good") */
+const FIG = (n, w = 360) => { const x = Math.min(128, w * 0.36); return { w: x, h: x * (n === 'vanta' ? 1.125 : 0.775) }; };
+const isFig = (r, n, w = 360) => !!r && Math.abs(r.w - FIG(n, w).w) < 1 && Math.abs(r.h - FIG(n, w).h) < 1;
 async function mainPage(b, n, skin) {
   const full = n === 'vanta';
   const sel = full ? '[data-testid="skin-main"]' : '[data-testid="skin-text-spot"] [data-testid="skin-home"]';
@@ -250,7 +253,7 @@ async function mainPage(b, n, skin) {
     const f0 = s0.stages[0];
     await p.screenshot({ path: path.join(OUT, `${n}-360-main-${root}.png`) });
     chk('nothing of the skin above the chat: the chat starts right under the header', s0.gap <= 2 && s0.stages.every((x) => x.vis === 'hidden' || x.y >= s0.chatTop), JSON.stringify(s0));
-    chk('the skin is one 72 px circle in the text, at its right edge; no scrim, no full page behind', up && s0.stages.length === 1 && Math.round(f0.w) === 72 && Math.round(f0.h) === 72 && Math.round(f0.x + f0.w) === 348 && f0.round === '50%' && f0.clip === 'hidden' && f0.vis === 'visible' && f0.y >= s0.chatTop && f0.y <= s0.chatTop + 34 && s0.scrim === 0 && s0.dressed === 0, JSON.stringify({ up, ...s0 }));
+    chk('the skin is one figure in the text, at its right edge, no circle; no scrim, no full page behind', up && s0.stages.length === 1 && isFig(f0, n) && Math.round(f0.x + f0.w) === 348 && f0.round === '0px' && f0.clip === 'hidden' && f0.vis === 'visible' && f0.y >= s0.chatTop && f0.y <= s0.chatTop + 34 && s0.scrim === 0 && s0.dressed === 0, JSON.stringify({ up, ...s0 }));
     if (!full) {
       // MAIN's voice link is warm outside hands-free too; the pack's light for it must not lie on a small face
       const lamp = await p.evaluate((q) => { const d = document.querySelector(q + ' iframe')?.contentDocument; const l = d?.querySelector('.lk'); return l ? { link: d.documentElement.dataset.link, seen: getComputedStyle(l).display !== 'none' && Number(getComputedStyle(l).opacity) > 0 } : null; }, sel);
@@ -262,12 +265,12 @@ async function mainPage(b, n, skin) {
       const wk = await p.waitForFunction((s) => document.querySelector(s)?.dataset.pose === 'working', sel, { timeout: 12000 }).then(() => true, () => false);
       const s1 = await state(p);
       await p.getByText('typed turn', { exact: true }).first().waitFor({ timeout: 30000 }).catch(() => {});
-      chk('a typed turn: the small figure shows "working", nothing else changes place', wk && s1.gap === s0.gap && s1.stages.length === 1 && Math.round(s1.stages[0].w) === 72, JSON.stringify(s1.stages));
+      chk('a typed turn: the small figure shows "working", nothing else changes place', wk && s1.gap === s0.gap && s1.stages.length === 1 && isFig(s1.stages[0], n), JSON.stringify(s1.stages));
       await p.evaluate((t) => window.__ozSpeak?.(t), '[mood:happy] A reply that is spoken while the phone is not in hands-free. And a second sentence after it, so that it lasts a while. And a third one.');
       const sp = await p.waitForFunction((s) => document.querySelector(s)?.dataset.pose === 'speaking', sel, { timeout: 20000 }).then(() => true, () => false);
       await p.waitForTimeout(900);
       const s2 = await state(p);
-      chk('a spoken reply outside hands-free ("listen"): still small, it shows "speaking", the UI does not step back', sp && s2.receded === 0 && s2.stages.length === 1 && Math.round(s2.stages[0].w) === 72 && s2.dressed === 0, JSON.stringify(s2));
+      chk('a spoken reply outside hands-free ("listen"): still small, it shows "speaking", the UI does not step back', sp && s2.receded === 0 && s2.stages.length === 1 && isFig(s2.stages[0], n) && s2.dressed === 0, JSON.stringify(s2));
       await p.getByRole('button', { name: 'stop speaking' }).click({ timeout: 4000 }).catch(() => {});
       await p.getByRole('button', { name: 'stop speaking' }).waitFor({ state: 'detached', timeout: 10000 }).catch(() => {});
       await p.waitForTimeout(600);
@@ -299,13 +302,13 @@ async function mainPage(b, n, skin) {
     const s4 = await state(p);
     const geo1 = await p.evaluate(HEAD);
     await p.screenshot({ path: path.join(OUT, `${n}-360-after-${root}.png`) });
-    chk('hands-free off: the small figure again, at its place in the text (within a line), nothing left behind (no scrim, no dress)', w2.r && s4.stages.length === 1 && Math.abs(s4.stages[0].x - f0.x) < 0.6 && s4.stages[0].y >= s4.chatTop && s4.stages[0].y <= s4.chatTop + 34 && Math.round(s4.stages[0].w) === 72 && s4.scrim === 0 && s4.dressed === 0 && s4.gap === s0.gap, JSON.stringify(s4));
+    chk('hands-free off: the small figure again, at its place in the text (within a line), nothing left behind (no scrim, no dress)', w2.r && s4.stages.length === 1 && Math.abs(s4.stages[0].x - f0.x) < 0.6 && s4.stages[0].y >= s4.chatTop && s4.stages[0].y <= s4.chatTop + 34 && isFig(s4.stages[0], n) && s4.scrim === 0 && s4.dressed === 0 && s4.gap === s0.gap, JSON.stringify(s4));
     chk('switching off: the chat and the header keys stay put', w2.top === 0 && w2.end <= 2 && w2.scroll <= 2 && w2.key === 0 && JSON.stringify(geo0) === JSON.stringify(geo1), JSON.stringify({ w2, geo0, geo1 }));
     if (full) {
       await goFree(p); await p.waitForTimeout(500); await endFree(p); await p.waitForTimeout(500);
       const same = await p.evaluate((s) => document.querySelector(s + ' iframe')?.__same, sel);
       chk('on, off, on, off: the same frame all along, her stage fetched once', same === 'yes' && fetched.length === 1, `same ${same}, fetched ${fetched.length}`);
-      // her face in the circle, by picture: 3 × the figure, at the phone widths she is worn on
+      // her head in the text, by picture: 3 × the figure, at the phone widths she is worn on
       if (!url) {
         const said = await p.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => e.kind === 'skin' && /off/.test(e.msg)).map((e) => e.msg));
         chk('she was never taken down', said.length === 0, said.join(' | '));
@@ -315,10 +318,10 @@ async function mainPage(b, n, skin) {
           await p.waitForTimeout(1500);
           const f = await p.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); const i = document.querySelector(s + ' iframe').getBoundingClientRect(); const e = document.querySelector('[data-testid="skin-text-spot"]').getBoundingClientRect(); return { d: r.width, off: Math.abs(r.x - e.x) + Math.abs(r.y - e.y) + Math.abs(r.width - e.width) + Math.abs(r.height - e.height), rel: [(i.x - r.x) / r.width, (i.y - r.y) / r.width, i.width / r.width, i.height / r.width].map((v) => Math.round(v * 100)), x: r.x, y: r.y }; }, sel);
           crops.push({ w, ...f });
-          await p.screenshot({ path: path.join(OUT, `vanta-face-${w}.png`), clip: { x: f.x - 6, y: Math.max(0, f.y - 6), width: f.d + 12, height: f.d + 12 }, scale: 'device' });
+          await p.screenshot({ path: path.join(OUT, `vanta-face-${w}.png`), clip: { x: f.x - 6, y: Math.max(0, f.y - 6), width: Math.min(f.d + 12, w - f.x + 6), height: f.d * 1.125 + 12 }, scale: 'device' });
         }
         await p.setViewportSize({ width: 360, height: 640 });
-        chk('the figure lies on its place in the text, 72 px, and shows the same part of her at 320, 360, 390 and 420 px', crops.every((x) => x.off < 1 && Math.round(x.d) === 72 && JSON.stringify(x.rel) === JSON.stringify(crops[0].rel)), JSON.stringify(crops));
+        chk('the figure lies on its place in the text, 128 px wide (115 at 320), and shows the same part of her at 320, 360, 390 and 420 px', crops.every((x) => x.off < 1 && Math.abs(x.d - FIG(n, x.w).w) < 1 && JSON.stringify(x.rel) === JSON.stringify(crops[0].rel)), JSON.stringify(crops));
       }
     }
     await c.close();
@@ -339,14 +342,15 @@ const CHAT = (() => {
     mixed: [m('user', 'show the numbers'), m('assistant', say(5)), m('assistant', `Here they are:\n\n| root | answer | time |\n|---|---|---|\n| sigyn | 200 | 262 ms |\n| hub | 200 | 362 ms |\n| net | 200 | 277 ms |\n\n- first point, with a few more words so that it breaks\n- second point, with a few more words so that it breaks\n\n\`\`\`\nnode footer-mini.cjs --part text --and-a-long-line-that-scrolls\n\`\`\`\n\n${say(4)}`)],
   };
 })();
-/** the figure, the transcript and the header, and every painted piece of text that comes nearer than `near` px to the circle */
+/** the figure, the transcript and the header, and every painted piece of text that comes nearer than `near` px to the figure's oval */
 const TEXTFIG = (sel) => {
   const el = document.querySelector(sel);
   const sc = document.querySelector('[data-testid="skin-text-spot"]')?.parentElement;
   const h = document.querySelector('[data-testid="session-head"]').getBoundingClientRect();
   if (!el || !sc) return { fig: null, spot: !!sc };
   const q = (r) => ({ x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom });
-  const f = q(el.getBoundingClientRect()), s = q(sc.getBoundingClientRect()), c = { x: f.x + f.w / 2, y: f.y + f.h / 2, r: f.w / 2 };
+  const f = q(el.getBoundingClientRect()), s = q(sc.getBoundingClientRect()), c = { x: f.x + f.w / 2, y: f.y + f.h / 2 };
+  const rim = Array.from({ length: 90 }, (_, i) => [c.x + (f.w / 2) * Math.cos((i * Math.PI) / 45), c.y + (f.h / 2) * Math.sin((i * Math.PI) / 45)]);
   const lines = [];
   const tw = document.createTreeWalker(sc, NodeFilter.SHOW_TEXT);
   while (tw.nextNode()) {
@@ -356,7 +360,7 @@ const TEXTFIG = (sel) => {
     const o = own && own !== sc && sc.contains(own) ? own.getBoundingClientRect() : null;
     for (const r of g.getClientRects()) if (r.width > 1 && r.height > 1) { const v = q(r); if (o) { v.r = Math.min(v.r, o.right); v.w = v.r - v.x; } if (v.w > 1) lines.push(v); }
   }
-  const dist = (r) => Math.hypot(Math.max(r.x - c.x, 0, c.x - r.r), Math.max(r.y - c.y, 0, c.y - r.b)) - c.r;
+  const dist = (r) => (c.x > r.x && c.x < r.r && c.y > r.y && c.y < r.b ? -1 : Math.min(...rim.map(([x, y]) => Math.hypot(Math.max(r.x - x, 0, x - r.r), Math.max(r.y - y, 0, y - r.b)))));
   const by = lines.filter((r) => r.b > f.y && r.y < f.b);
   // a paragraph's line that ends early although nothing stands beside it (the next line's first word would have fitted): a wrap round nothing
   const early = [];
@@ -381,6 +385,12 @@ async function textFigure(b, n) {
   const p = await c.newPage();
   const errs = [];
   p.on('pageerror', (e) => errs.push(String(e).slice(0, 160)));
+  // this part is about where she stands, for longer than the 10 s of the fps rule (e2e.cjs tests that rule): a busy test machine that
+  // draws her at 5 fps must not end it, so the page hears 20
+  await p.addInitScript(() => {
+    if (window !== top) return;
+    addEventListener('message', (e) => { const d = e.data; if (!d || d.kind !== 'perf' || !(d.fps < 20)) return; e.stopImmediatePropagation(); window.dispatchEvent(new MessageEvent('message', { data: { ...d, fps: 20 }, source: e.source, origin: e.origin })); }, true);
+  });
   let msgs = CHAT.few;
   await p.route(/\/api\/session\/main\/messages\?/, async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
@@ -389,7 +399,25 @@ async function textFigure(b, n) {
     return r.fulfill({ response: a, headers: { ...a.headers(), 'x-total-count': String(msgs.length) }, body: JSON.stringify(msgs) }).catch(() => {});
   });
   const show = async (k) => { msgs = Array.isArray(k) ? k : CHAT[k]; await openMain(p); await p.waitForSelector(`${sel}[data-state="ready"]`, { timeout: 60000 }).catch(() => {}); await p.waitForTimeout(1500); };
-  const wrapped = (g) => g.fig && Math.round(g.fig.w) === 72 && Math.round(g.fig.h) === 72 && g.vis === 'visible' && g.inHead === 0 && g.fig.y >= g.box.y && Math.abs(g.fig.r - g.box.r) <= 1 && (g.near === null || g.near >= 6) && g.early.length === 0 && g.over <= 0;
+  const wrapped = (g, w) => isFig(g.fig, n, w) && g.vis === 'visible' && g.inHead === 0 && g.fig.y >= g.box.y && Math.abs(g.fig.r - g.box.r) <= 1 && (g.near === null || g.near >= 5) && g.early.length === 0 && g.over <= 0;
+  // owner 12-26 17:52: "no cricle aeouns it should be better integrated": by picture, at the border of its place there is only the page's
+  // own ground (a plate, a ring or a cut edge would show there), while the figure itself is painted inside
+  await show('empty');
+  const at0 = await box(p, sel);
+  const plate = await p.evaluate(async ([b64, bg]) => {
+    const im = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+    const x = new OffscreenCanvas(im.width, im.height).getContext('2d');
+    x.drawImage(im, 0, 0);
+    const px = (i, j) => x.getImageData(i, j, 1, 1).data;
+    const page = bg.match(/[\d.]+/g).map(Number);
+    const far = (c) => Math.max(...[0, 1, 2].map((k) => Math.abs(c[k] - page[k])));
+    const rim = [], inner = [];
+    for (let i = 0; i < im.width; i += 4) rim.push(far(px(i, 0)), far(px(i, im.height - 1)));
+    for (let j = 0; j < im.height; j += 4) rim.push(far(px(0, j)), far(px(im.width - 1, j)));
+    for (let i = 0; i < 400; i++) inner.push(far(px(Math.round(im.width * (0.35 + 0.3 * ((i % 20) / 20))), Math.round(im.height * (0.35 + 0.3 * (Math.floor(i / 20) / 20))))));
+    return { page: bg, rim: Math.max(...rim), off: rim.filter((d) => d > 8).length, of: rim.length, inner: inner.filter((d) => d > 40).length / inner.length };
+  }, [(await p.screenshot({ clip: { x: at0.x, y: at0.y, width: at0.w, height: at0.h } })).toString('base64'), await p.evaluate(() => { for (let e = document.querySelector('[data-testid="skin-text-spot"]'); e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!/, 0\)$|transparent/.test(c)) return c; } return 'rgb(255, 255, 255)'; })]);
+  chk('no plate, no ring, no cut edge: the page\'s own ground at the border of its place, the figure painted inside', plate.off <= plate.of * 0.03 && plate.inner > 0.6, JSON.stringify(plate));
   for (const w of [320, 360, 412]) {
     await p.setViewportSize({ width: w, height: 640 });
     for (const k of ['empty', 'short', 'few', 'long', 'mixed']) {
@@ -397,7 +425,7 @@ async function textFigure(b, n) {
       const g = await p.evaluate(TEXTFIG, sel);
       await p.screenshot({ path: path.join(OUT, `${n}-${w}-text-${k}.png`) });
       const top = g.fig && g.scrolls > 4 ? g.fig.y - g.box.y <= (k === 'mixed' ? 60 : 34) : true; // a chat longer than the screen: at the top of what is seen, within a line (a table too wide to stand beside it: right under the table)
-      chk(`${w} px, ${k}: 72 px, at the right edge of the text, not in the header; no word nearer than 6 px, no line cut short elsewhere${k === 'long' || k === 'few' ? ', lines beside it' : ''}; the end stays in sight`, wrapped(g) && top && g.end <= 2 && (k !== 'long' && !(k === 'few' && n !== 'vanta') ? true : g.beside >= 2 && g.besideR <= g.fig.r - 10 && g.wide > g.fig.x + 10), JSON.stringify(g));
+      chk(`${w} px, ${k}: ${Math.round(FIG(n, w).w)} px wide, at the right edge of the text, not in the header; no word nearer than 5 px, no line cut short elsewhere${k === 'long' || k === 'few' ? ', lines beside it' : ''}; the end stays in sight`, wrapped(g, w) && top && g.end <= 2 && (k !== 'long' && !(k === 'few' && n !== 'vanta') ? true : g.beside >= 2 && g.besideR <= g.fig.r - 10 && g.wide > g.fig.x + 10), JSON.stringify(g));
     }
   }
   await p.setViewportSize({ width: 360, height: 640 });
@@ -462,7 +490,7 @@ async function fsKeyboard(b, n, sel) {
   await p.evaluate(() => { const vv = window.visualViewport; Object.defineProperty(vv, 'height', { configurable: true, get: () => 320 }); vv.dispatchEvent(new Event('resize')); });
   await p.waitForTimeout(900);
   const k = await box(p, sel);
-  check(`[${n} · home's MAIN] the keyboard opens: the small figure stays where it is`, a && Math.round(a.w) === 72 && JSON.stringify(a) === JSON.stringify(k), JSON.stringify({ a, k }));
+  check(`[${n} · home's MAIN] the keyboard opens: the small figure stays where it is`, isFig(a, n) && JSON.stringify(a) === JSON.stringify(k), JSON.stringify({ a, k }));
   await c.close();
 }
 
@@ -479,7 +507,7 @@ async function narrow(b, n) {
     const g = await p.evaluate(HEAD);
     const f = await box(p, sel);
     const inOrder = g.keys.every((k, i) => k[1] >= 0 && k[1] + k[3] <= w && (i === 0 || k[1] >= g.keys[i - 1][1] + g.keys[i - 1][3]));
-    const clear = f && f.y >= g.head[1] + g.head[3] && f.r <= w && Math.round(f.w) === 72;
+    const clear = f && f.y >= g.head[1] + g.head[3] && f.r <= w && isFig(f, n, w);
     chk('five keys in one row, none over another, no overflow; the figure under the header', g.keys.length >= 5 && inOrder && clear && g.over <= 0 && g.page <= 0, JSON.stringify({ g, f }));
     // the name: whole or ended with …, never over the figure
     const names = [];

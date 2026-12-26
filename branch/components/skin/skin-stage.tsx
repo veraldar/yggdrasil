@@ -74,21 +74,33 @@ export const HOME_SIZE = 54; // MAIN's figure in the home roots bar (ruling 1)
 /** MAIN's figure in its header (hands-free with the keyboard open); a set may ask for a smaller one (styles/brand.css) */
 const FACE_SIZE = 'var(--oz-head-face, 36px)';
 const FACE_GAP = 'var(--oz-head-face-gap, 4px)';
-/** the figure in MAIN's text (outside hands-free): twice the header's 36 px, the clear space round it, and how far under the header it stands */
-const TEXT_FACE = 72;
-const TEXT_FACE_GAP = 10;
-const TEXT_FACE_TOP = 10;
-/** A `main` stage in the text's circle (a pack without a `home` stage): the same frame, kept a portrait — so the stage keeps the
- *  composition it has on the whole page, head and shoulders in the upper half (contract §5) — and only its face shows. In
- *  percent of the circle, so the crop is the same at every phone width and figure size; the frame is then about 134 × 180 px,
- *  a tenth of the page's pixels to draw. */
+/** The figure in MAIN's text (outside hands-free; owner 12-26 17:52: "no cricle aeouns it should be better integrated witht he rest of
+ *  the us and you choose a size that looks good"): no plate and no ring, the figure stands on the page itself. About 128 px wide on a
+ *  phone, a little less on a narrow one: a drawn pack shows its larger drawing (`presence`, 16 : 12.4) without its ground, a `main`
+ *  stage is a bust that fades out into the page, and a pack with only a small `home` stage of its own ground a square that fades too.
+ *  The clear space round it, and how far under the header it stands. */
+const TEXT_FIG = {
+  drawn: { w: 'min(128px, 36vw)', h: 'calc(min(128px, 36vw) * .775)' },
+  home: { w: 'min(96px, 27vw)', h: 'min(96px, 27vw)' },
+  bust: { w: 'min(128px, 36vw)', h: 'calc(min(128px, 36vw) * 1.125)' },
+};
+const TEXT_FIG_GAP = 8;
+const TEXT_FIG_TOP = 6;
+/** A `main` stage in the text (a pack without a `home` stage): the same frame, kept a portrait — so the stage keeps the
+ *  composition it has on the whole page, head and shoulders in the upper half (contract §5) — and only its head shows. In
+ *  percent of the box, so the crop is the same at every phone width; the frame is then about 192 × 257 px, a fifth of the page's
+ *  pixels to draw. */
 const FACE_CROP: React.CSSProperties = {
   position: 'absolute',
-  width: '186%',
-  height: '250%',
-  left: '-44%',
-  top: '-28%',
+  width: '150%',
+  height: '179%',
+  left: '-25%',
+  top: '-16%',
 };
+/** its ground fades out into the page: there is no edge to see, the head stands in its own light */
+const FADE_SHAPE =
+  'radial-gradient(ellipse 50% 47% at 50% 47%, #000 44%, rgba(0, 0, 0, .55) 70%, transparent 100%)';
+const FADE: React.CSSProperties = { maskImage: FADE_SHAPE, WebkitMaskImage: FADE_SHAPE };
 const FPS_MIN = 15; // under this for 10 s and the stage is dropped (spec §4.5)
 const FPS_WINDOW_MS = 10_000;
 
@@ -355,6 +367,8 @@ function SkinFrame({
   size,
   crop,
   covered = false,
+  stage = slot,
+  bare = false,
 }: {
   worn: Worn;
   slot: Slot;
@@ -365,11 +379,15 @@ function SkinFrame({
   crop?: React.CSSProperties;
   /** something covers this stage (a sheet): it is hidden (contract §5, `main`) and its frame rate is not judged */
   covered?: boolean;
+  /** the stage this place shows, when it is not the one of its own name (the figure in the text shows the larger presence stage) */
+  stage?: Slot;
+  /** a drawn stage without its ground: it stands on the page */
+  bare?: boolean;
 }) {
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const kind = worn.manifest.kind;
-  const file = stagePath(kind, FILE_SLOT(slot) as 'presence' | 'home' | 'main');
+  const file = stagePath(kind, FILE_SLOT(stage) as 'presence' | 'home' | 'main');
   const src = `/api/skin/${worn.sha}/${file}`;
   // a live stage stands in its envelope: `frame` is then the envelope's window, which relays the ygg-skin/1 messages both ways
   const envelope = useMemo(
@@ -404,7 +422,8 @@ function SkinFrame({
   snapRef.current = snap;
   const name = worn.manifest.name || worn.id;
 
-  /** the envelope takes the colour scheme the frame has here: with another one the browser would paint it an opaque ground */
+  /** the envelope (and a drawn stage without its ground) takes the colour scheme the frame has here: with another one the browser would
+   *  paint it an opaque ground */
   const dress = () => {
     const f = frame.current;
     const root = f?.contentDocument?.documentElement;
@@ -451,7 +470,7 @@ function SkinFrame({
       }
     };
     window.addEventListener('message', onMsg);
-    const themed = kind === 'live' ? new MutationObserver(dress) : null;
+    const themed = kind === 'live' || bare ? new MutationObserver(dress) : null;
     themed?.observe(document.documentElement, {
       attributeFilter: ['style', 'class', 'data-theme'],
     });
@@ -504,7 +523,12 @@ function SkinFrame({
     try {
       const html = f.contentDocument?.documentElement;
       if (!html || html.dataset.kind !== 'drawn') return gate.fail('not a drawn stage');
-      if (snapRef.current) writeDrawn(html, snapRef.current, slot, motionRef.current);
+      if (snapRef.current) writeDrawn(html, snapRef.current, stage, motionRef.current);
+      if (bare) {
+        for (const el of [html, f.contentDocument?.body])
+          el?.style.setProperty('background', 'transparent', 'important');
+        dress();
+      }
       gate.ready();
     } catch (e) {
       gate.fail(`frame unreadable: ${String(e)}`);
@@ -522,7 +546,7 @@ function SkinFrame({
     try {
       if (kind === 'drawn') {
         const doc = f.contentDocument;
-        if (doc?.documentElement) writeDrawn(doc.documentElement, snapRef.current, slot, motion);
+        if (doc?.documentElement) writeDrawn(doc.documentElement, snapRef.current, stage, motion);
         if (doc && text) writeText(doc, snapRef.current, '');
       } else {
         f.contentWindow?.postMessage(liveMessage(snapRef.current), '*');
@@ -743,12 +767,12 @@ export function HeadFace({
 }
 
 /** MAIN's figure outside hands-free (owner 12-26: "should not be in header, should be to right (maybe twise currwnt size) with the
- *  text going aroujd it"): a circle of TEXT_FACE px at the right edge of the transcript, a float, so the messages' own lines run
- *  round it. It is the first child of the scroller and stays that one element (a frame that moves in the document loads again); an
+ *  text going aroujd it"): at the right edge of the transcript, a float, so the messages' own lines run round its outline. It is the first child of the scroller and stays that one element (a frame that moves in the document loads again); an
  *  empty float without width before it pushes it down to where it belongs:
  *    the reader sits at the end → at the top of the visible text; a new message, a streamed line, the keyboard: there again.
  *    the reader scrolled up → it stays beside the words it stood at and scrolls with them.
- *  The pack's `home` stage, or — for a pack that has only `main` — the empty circle <SkinMainLayer> shows its face in. Nothing, and
+ *  The pack's `home` stage, in its larger drawing (`presence`) when it has one, or — for a pack that has
+ *  only `main` — the empty place <SkinMainLayer> shows its head in. Nothing, and
  *  no gap in the text, when the pack has neither or its stage was dropped. */
 export function TextFigure({
   worn,
@@ -768,9 +792,18 @@ export function TextFigure({
   pad: React.RefObject<HTMLDivElement | null>;
 }) {
   const home = hasSlot(worn.manifest, 'home');
+  const drawn = home && worn.manifest.kind === 'drawn' && hasSlot(worn.manifest, 'presence');
+  const { w, h } = TEXT_FIG[drawn ? 'drawn' : home ? 'home' : 'bust'];
   const off = useSlotOff(home ? 'home' : 'main');
   const calm = useCalm(snap);
-  const show = !free && !off && (home || hasSlot(worn.manifest, 'main'));
+  // A stage that was dropped stays dropped: its frame leaves with this figure, and the slot's own word "off" leaves with the frame — without
+  // this one it would be made again, fail again, and so on. The next try is after hands-free, or with another pack.
+  const [dropped, setDropped] = useState('');
+  useEffect(() => {
+    if (free) setDropped('');
+    else if (off) setDropped(worn.sha);
+  }, [free, off, worn.sha]);
+  const show = !free && !off && dropped !== worn.sha && (home || hasSlot(worn.manifest, 'main'));
   const lead = useRef<HTMLElement>(null);
   const spot = useRef<HTMLElement | null>(null);
   const at = useRef<{ id: string; d: number } | null>(null); // the message it stands at, and how far under that message's top
@@ -820,18 +853,37 @@ export function TextFigure({
         const y0 = top(l) - top(sc) + sc.scrollTop;
         return Math.max(
           0,
-          Math.round(sc.scrollHeight - sc.clientHeight + TEXT_FACE_TOP - TEXT_FACE_GAP - y0)
+          Math.round(sc.scrollHeight - sc.clientHeight + TEXT_FIG_TOP - TEXT_FIG_GAP - y0)
         );
       };
       let best = { h: l.offsetHeight, off: Infinity };
-      for (let k = 0; k < 6; k++) {
-        const h = l.offsetHeight;
+      let from = Infinity;
+      /** how far from where it belongs it stands with this height; cut off by the header (over 4 px: her faded border) never wins */
+      const at0 = (h: number) => {
+        if (h !== l.offsetHeight) l.style.height = `${h}px`;
         const w = want();
-        // too low is better than cut off by the header
-        const off = w > h ? (w - h) * 4 : h - w;
+        const off = w > h + 4 ? 1e4 + w - h : Math.abs(h - w);
         if (off < best.off) best = { h, off };
-        if (off === 0) break;
-        l.style.height = `${k < 3 ? w : Math.round((h + w) / 2)}px`;
+        from = Math.min(from, w);
+        return w;
+      };
+      for (let k = 0, h = best.h; k < 6; k++) {
+        const w = at0(h);
+        if (w === h) break;
+        h = k < 3 ? w : Math.round((h + w) / 2);
+      }
+      // a block too wide to stand beside it (a table, code) goes under it and takes the end along: then the first place further down
+      // where it is whole, which is right under that block
+      if (best.off > 40) {
+        const step = 24;
+        let h = from;
+        const to = from + sc.clientHeight;
+        while (h < to && at0(h) > h + 4) h += step;
+        for (let lo = h - step, hi = h, k = 0; k < 3 && hi < to && lo >= from; k++) {
+          const mid = Math.round((lo + hi) / 2);
+          if (at0(mid) > mid + 4) lo = mid;
+          else hi = mid;
+        }
       }
       if (best.h !== l.offsetHeight) l.style.height = `${best.h}px`;
       sc.scrollTop = sc.scrollHeight;
@@ -845,7 +897,7 @@ export function TextFigure({
     } else if (at.current) {
       const m = sc.querySelector(`[data-mid="${CSS.escape(at.current.id)}"]`);
       const h = m
-        ? Math.max(0, Math.round(top(m) + at.current.d - TEXT_FACE_GAP - top(l)))
+        ? Math.max(0, Math.round(top(m) + at.current.d - TEXT_FIG_GAP - top(l)))
         : l.offsetHeight;
       if (Math.abs(h - l.offsetHeight) > 1) l.style.height = `${h}px`;
       else if (key() === seen.current) return;
@@ -899,7 +951,7 @@ export function TextFigure({
         ref={lead}
         aria-hidden="true"
         data-testid="skin-text-lead"
-        style={{ float: 'right', width: 0, height: 0, margin: `-${TEXT_FACE_GAP}px 0 0` }} // the clear space above the figure is not a step down
+        style={{ float: 'right', width: 0, height: 0, margin: `-${TEXT_FIG_GAP}px 0 0` }} // the clear space above the figure is not a step down
       />
       <span
         ref={(el) => {
@@ -911,15 +963,24 @@ export function TextFigure({
         style={{
           float: 'right',
           clear: 'right',
-          width: TEXT_FACE,
-          height: TEXT_FACE,
-          margin: `${TEXT_FACE_GAP}px 0 ${TEXT_FACE_GAP}px ${TEXT_FACE_GAP}px`,
-          shapeOutside: `circle(${TEXT_FACE / 2}px at calc(100% - ${TEXT_FACE / 2}px) 50%)`,
-          shapeMargin: TEXT_FACE_GAP,
+          width: w,
+          height: h,
+          margin: `${TEXT_FIG_GAP}px 0 ${TEXT_FIG_GAP}px ${TEXT_FIG_GAP}px`,
+          shapeOutside: `ellipse(calc(${w} / 2) calc(${h} / 2) at calc(100% - ${w} / 2) 50%)`,
+          shapeMargin: TEXT_FIG_GAP,
           pointerEvents: 'none',
         }}
       >
-        {home && <SkinFigure worn={worn} snap={calm} size={TEXT_FACE} />}
+        {home && (
+          <SkinFrame
+            worn={worn}
+            slot="home"
+            stage={drawn ? 'dock' : 'home'}
+            snap={calm}
+            bare
+            box={{ width: '100%', height: '100%', overflow: 'hidden', ...(drawn ? null : FADE) }}
+          />
+        )}
       </span>
     </>
   );
@@ -949,7 +1010,7 @@ export function SkinDock({ worn }: { worn: Worn }) {
  *  document, or is made again, loads its pack again (~13 MB) — so hands-free on / off only changes where this one lies:
  *  `free` → the full page behind the UI: fixed, full width, 100lvh high (the keyboard never resizes it: `kbd` is in the
  *    snapshot, only the scrim deepens), a readable scrim below the subject. The caller gives the page `data-skin-main`.
- *  else → her face in the text's circle, over the spot <TextFigure> keeps free, cut off where the transcript is. It runs with the
+ *  else → her head in the text, fading out into the page, over the spot <TextFigure> keeps free, cut off where the transcript is. It runs with the
  *    transcript's scrolling on the compositor (ScrollTimeline; a browser without it: the scroll event). No scrim.
  *  A pack that also has a `home` stage shows that one in the text; its main frame is made at the first hands-free and is
  *  hidden outside it. Taps pass through in both. */
@@ -1002,7 +1063,8 @@ export function SkinMainLayer({
       set('--oz-clip-h', c.height);
       set('--oz-face-x', b.x - c.x);
       set('--oz-face-y', b.y - c.y + sc.scrollTop);
-      set('--oz-face-d', b.width);
+      set('--oz-face-w', b.width);
+      set('--oz-face-h', b.height);
       const m = sc.scrollHeight - sc.clientHeight;
       if (anim && m !== max)
         (anim.effect as KeyframeEffect).setKeyframes([
@@ -1066,10 +1128,10 @@ export function SkinMainLayer({
                     position: 'absolute',
                     left: 'var(--oz-face-x, 0px)',
                     top: 'var(--oz-face-y, 0px)',
-                    width: 'var(--oz-face-d, 72px)',
-                    height: 'var(--oz-face-d, 72px)',
-                    borderRadius: '50%',
+                    width: 'var(--oz-face-w, 128px)',
+                    height: 'var(--oz-face-h, 144px)',
                     overflow: 'hidden',
+                    ...FADE,
                   }
                 : {
                     position: 'fixed',
