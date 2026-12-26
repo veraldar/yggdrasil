@@ -482,12 +482,19 @@ function SkinFrame({
     themed?.observe(document.documentElement, {
       attributeFilter: ['style', 'class', 'data-theme'],
     });
-    // a `main` stage that sends no perf for 10 s is dropped too (spec §4.5)
+    // a `main` stage that sends no perf for 10 s is dropped too (spec §4.5). It draws nothing, and says nothing, while the page is hidden
+    // (another app, the screen off), and a page that stood still itself has not read what the stage said: neither is the stage's silence
+    let lastTick = Date.now();
     const watch =
       kind === 'live' && slot === 'main'
         ? setInterval(() => {
+            const late = Date.now() - lastTick > 3000;
+            lastTick = Date.now();
             if (gate.state !== 'ready') return;
-            if (!lastPerf || coveredRef.current) lastPerf = Date.now(); // a hidden frame is not judged
+            if (!lastPerf || coveredRef.current || document.hidden || late) {
+              lastPerf = Date.now(); // not judged
+              lowSince = null;
+            }
             if (Date.now() - lastPerf >= FPS_WINDOW_MS) gate.fail('no perf for 10 s');
           }, 1000)
         : null;
