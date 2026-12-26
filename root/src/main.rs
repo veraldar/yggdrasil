@@ -136,6 +136,9 @@ mod route_r1223_tests;
 #[path = "route_r1225_tests.rs"]
 mod route_r1225_tests;
 #[cfg(test)]
+#[path = "route_live_1226_tests.rs"]
+mod route_live_1226_tests;
+#[cfg(test)]
 #[path = "rollup_facts_tests.rs"]
 mod rollup_facts_tests;
 #[cfg(test)]

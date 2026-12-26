@@ -767,6 +767,10 @@ deploy() {
     exit 1
   fi
   deploy_record "$id" "$t_deploy" true "deploy:$running"
+  # R1226-21: the brain keeps a route item open until its fix is live: tell it which are (report only)
+  if [ -d "$PV/data" ]; then
+    python3 "$TREE/scripts/routes-live.py" "$HUB" "$TREE" "$PV/data/routes-live.json" || echo "!! route items not marked live — run scripts/routes-live.py by hand"
+  fi
   echo "== deploy $id: done"
   # the release check (report only): its first hour after the units answered again against the
   # hour before the switch, into MAIN's inbox

@@ -220,7 +220,7 @@ or an earlier roll-up: list as waiting on the owner ONLY these, never another it
 Waiting on the owner: {waits}.\n\
 An item marked \"asked …, no answer yet\" was put to the owner and is still waiting on him: list it under \"Waiting on \
 the owner\" as asked <when>, no answer yet — never as answered or settled (only his own words answer it), and never ask it again.\n\
-Owed by the agent (to hand off, not the owner's): {}.\n\
+Owed by the agent (to hand off, or in work and not live yet; not the owner's): {}.\n\
 Done — never list these as open or waiting on anyone: {}.\n\
 An ask, a \"waiting on you\" or an open item in the lines that is not in this ledger is not waiting on the owner: leave it out (the sessions' own open questions are shown live every turn).",
         list(owed),

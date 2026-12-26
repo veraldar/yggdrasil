@@ -139,7 +139,7 @@ async fn a_done_report_without_a_route_keeps_the_plain_ask() {
 }
 
 #[tokio::test]
-async fn a_dispatch_that_names_the_id_or_quotes_the_text_closes_the_item() {
+async fn a_dispatch_that_names_the_id_or_quotes_the_text_hands_the_item_off() {
     let m = scripted().await;
     let main = m.session("[MAIN]", "coordinator", None);
     let eval = m.session("Coordinator evaluation", "build", Some(&main));
@@ -154,7 +154,8 @@ async fn a_dispatch_that_names_the_id_or_quotes_the_text_closes_the_item() {
     let o = tree::run(&m.st, &main, "session_send", &json!({ "id": fixer, "message": format!("Fix {} please: no live checks into MAIN", id2.to_lowercase()) })).await;
     assert!(o.output.starts_with("SENT"), "{}", o.output);
     let i2 = item(&m, &main, 1);
-    assert_eq!((i2.state.as_str(), i2.closed_by.as_ref().and_then(|c| c.session.clone())), ("dispatched", Some(fixer.clone())));
+    // handed to the fixer, and (R1226-21) not over until the fix is live
+    assert_eq!((i2.state.as_str(), &i2.sessions, &i2.closed_by), ("dispatched", &vec![fixer.clone()], &None));
     // by quoting the item's own words, no id
     let o = tree::run(&m.st, &main, "session_send", &json!({ "id": fixer, "message": "MAIN's clock is UTC only; show local time with zone — build that" })).await;
     assert!(o.output.starts_with("SENT"), "{}", o.output);
