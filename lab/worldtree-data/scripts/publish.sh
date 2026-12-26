@@ -7,6 +7,7 @@ set -e
 cd "$(dirname "$0")/.."
 H=veraldar
 W=/var/www/veraldar
+T="$HOME/.cache/worldtree-publish"; mkdir -p "$T"  # 12-26: not /tmp, a shared tmpfs with a quota that other jobs fill
 [ -f out/realms.json ] || { echo "no out/realms.json — run first"; exit 1; }
 # github-trends.json (model-side curves + the 0.5.0 tools block) ships only if its provenance file still chains (sha256)
 if [ -f out/github-trends.json ]; then
@@ -14,7 +15,7 @@ if [ -f out/github-trends.json ]; then
     || { echo "github-trends.json → provenance sha256 chain broken — refusing"; exit 1; }
 fi
 
-python3 - "$W" <<'PY' > /tmp/wt-feed.xml
+python3 - "$W" <<'PY' > "$T/feed.xml"
 import json, sys, email.utils, datetime
 r = json.load(open('out/realms.json'))
 w = r['weights']; webroot = sys.argv[1]
@@ -33,7 +34,7 @@ print(f'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title
 PY
 
 # /data/: repo-relative layout (budget: see MAX below) so DATA.md's query commands run unchanged on a download
-D=/tmp/wt-data
+D="$T/data"
 rm -rf "$D"; mkdir -p "$D/out"
 cp -r series catalog method "$D/"
 cp manifest.json DATA.md "$D/"
@@ -103,7 +104,7 @@ scp -q out/realms-history.json "$H:$W/"
 [ -f out/evolution.json ] && scp -q out/evolution.json "$H:$W/evolution.json" && ssh "$H" "chmod 644 $W/evolution.json"  # any-scale lines, models, global chart (scripts/evolution_data.py)
 scp -q out/realms.provenance.json "$H:$W/"
 scp -q out/realms.json "$H:$W/"
-scp -q /tmp/wt-feed.xml "$H:$W/feed.xml"
+scp -q "$T/feed.xml" "$H:$W/feed.xml"
 # country layer (expansion E3/E4): per-country scores next to realms.json, map paths under /data/
 [ -f out/countries.json ] && scp -q out/countries.json "$H:$W/countries.json"
 [ -f data/countries-paths.json ] && scp -q data/countries-paths.json "$H:$W/data/countries-paths.json"
