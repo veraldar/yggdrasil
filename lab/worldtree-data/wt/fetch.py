@@ -24,6 +24,7 @@ PUBMED_QUERY = ('(artificial intelligence[Title/Abstract]) AND (drug discovery[T
                 'OR molecular[Title/Abstract] OR battery[Title/Abstract] OR catalyst[Title/Abstract]) '
                 'AND ("{y:04d}/{m:02d}/01"[PDAT]:"{y:04d}/{m:02d}/{last:02d}"[PDAT])')
 ARI_URL = "https://dweeb-xzys-mac-studio.tail5435b1.ts.net/api/artifact/report-ari.html"  # tailnet; .jsonl is 415 there
+WB_MIN_SHARE = 0.8  # World Bank: fewer rows than this share of the stored snapshot = a cut-down answer
 LOG_HEADER = ["attempted_at", "url", "http_status", "bytes", "sha256", "stored", "error"]
 
 
@@ -246,8 +247,38 @@ def fetch(sources=None, getter=None, sleep=time.sleep, clock=time.monotonic):
     return 1 if failed else 0
 
 
+def wb_total(body):
+    """Rows the World Bank says it holds for this query (header `total`); None when the body is not that shape."""
+    try:
+        return int(json.loads(body)[0]["total"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def wb_short(d, body):
+    """12-23/24 2026: the API answered 200 with 5 years instead of 66 (total 1,330 of ~17,500) and we published it.
+    (new, kept) row totals when `body` holds under WB_MIN_SHARE of the newest stored snapshot's rows, else None."""
+    metas = [json.loads(p.read_text()) for p in d.glob("*.json.prov.json")]
+    if not metas:
+        return None
+    last = max(metas, key=lambda x: (x["retrieved_at"], x["path"]))
+    p = root() / last["path"]
+    new, kept = wb_total(body), wb_total(p.read_bytes()) if p.exists() else None
+    if kept and new is not None and new < WB_MIN_SHARE * kept:
+        return new, kept
+    return None
+
+
 def store(src, slug, d, log, u, srcmeta, got):
     """Write each response not already stored (dedupe by sha256 vs newest of its kind / url) + sidecar + log line."""
+    if src == "worldbank":  # a cut-down answer never replaces the full one: the last good snapshot stays in use and ages
+        for r in [r for r in got if r["ext"] == "json"]:
+            short = wb_short(d, r["body"])
+            if short:
+                got = [x for x in got if x is not r]
+                why = f"short answer: {short[0]} rows, {short[1]} kept"
+                append_csv(log, LOG_HEADER, [iso(r["t"]), r["url"], r["status"], len(r["body"]), sha256_bytes(r["body"]), 0, why])
+                print(f"fetch SHORT {src}/{slug}: {why}", file=sys.stderr)
     by_ext = {r["ext"]: r for r in got}
     # upstream dates + attribution
     upd = nxt = None

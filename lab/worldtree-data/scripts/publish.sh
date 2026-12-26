@@ -32,7 +32,7 @@ print(f'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title
       f'</channel></rss>')
 PY
 
-# /data/: repo-relative layout (budget 20MB per expansion-ceiling.md §5) so DATA.md's query commands run unchanged on a download
+# /data/: repo-relative layout (budget: see MAX below) so DATA.md's query commands run unchanged on a download
 D=/tmp/wt-data
 rm -rf "$D"; mkdir -p "$D/out"
 cp -r series catalog method "$D/"
@@ -40,7 +40,11 @@ cp manifest.json DATA.md "$D/"
 cp out/realms.provenance.json out/realms-history.json out/realms-history.provenance.json "$D/out/"
 [ -f out/github-trends.json ] && cp out/github-trends.json out/github-trends.provenance.json "$D/out/"
 BYTES=$(du -sb "$D" | cut -f1)
-[ "$BYTES" -lt 20000000 ] || { echo "data payload $BYTES B ≥ 20 MB — refusing"; exit 1; }
+# 12-26: 20 MB → 30 MB. The full country panel is ~16 MB and manifest.json + the trends provenance grow ~22 KB a night, so 20 MB
+# was reached by age alone and froze the live page for two nights. Room for about a year; from 90 % on every night says so.
+MAX=${WT_DATA_MAX:-30000000}
+[ "$BYTES" -lt "$MAX" ] || { echo "publish: data payload $BYTES B ≥ $MAX B — refusing"; exit 1; }
+[ "$BYTES" -lt $((MAX / 10 * 9)) ] || echo "publish: WARNING data payload $BYTES B is over 90 % of the $MAX B limit"
 # Caddy serves index.txt for /data/ (no directory browsing): DATA.md + file list with sha256
 { cat DATA.md; echo; echo "## Files (sha256  path)"; (cd "$D" && find . -type f ! -name index.txt | sort | sed 's|^\./||' | xargs sha256sum); } > "$D/index.txt"
 # frictionless datapackage.json (PATH A adoptable: specs.frictionlessdata.io) — machine-readable /data/ for any standard tooling
