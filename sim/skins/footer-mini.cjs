@@ -374,6 +374,7 @@ const TEXTFIG = (sel) => {
   return {
     fig: f, box: s, head: h.bottom, inHead: document.querySelectorAll('[data-testid="session-head"] [data-testid="skin-home"], [data-testid="session-head"] [data-testid="skin-face-spot"]').length,
     vis: getComputedStyle(el).visibility, near: lines.length ? Math.round(Math.min(...lines.map(dist)) * 10) / 10 : null,
+    under: ((b) => (b.length ? Math.round(f.y - Math.max(...b)) : null))([...sc.querySelectorAll('table, pre')].map((e) => e.getBoundingClientRect().bottom).filter((y) => y <= f.y + 1)),
     early, beside: by.length, besideR: by.length ? Math.round(Math.max(...by.map((r) => r.r))) : null, wide: lines.length ? Math.round(Math.max(...lines.map((r) => r.r))) : null,
     end: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), over: sc.scrollWidth - sc.clientWidth, scrolls: sc.scrollHeight - sc.clientHeight,
   };
@@ -424,7 +425,7 @@ async function textFigure(b, n) {
       await show(k);
       const g = await p.evaluate(TEXTFIG, sel);
       await p.screenshot({ path: path.join(OUT, `${n}-${w}-text-${k}.png`) });
-      const top = g.fig && g.scrolls > 4 ? g.fig.y - g.box.y <= (k === 'mixed' ? 60 : 34) : true; // a chat longer than the screen: at the top of what is seen, within a line (a table too wide to stand beside it: right under the table)
+      const top = g.fig && g.scrolls > 4 ? g.fig.y - g.box.y <= 34 || (k === 'mixed' && g.under !== null && g.under <= 40) : true; // a chat longer than the screen: at the top of what is seen, within a line; a table or code too wide to stand beside it: right under that
       chk(`${w} px, ${k}: ${Math.round(FIG(n, w).w)} px wide, at the right edge of the text, not in the header; no word nearer than 5 px, no line cut short elsewhere${k === 'long' || k === 'few' ? ', lines beside it' : ''}; the end stays in sight`, wrapped(g, w) && top && g.end <= 2 && (k !== 'long' && !(k === 'few' && n !== 'vanta') ? true : g.beside >= 2 && g.besideR <= g.fig.r - 10 && g.wide > g.fig.x + 10), JSON.stringify(g));
     }
   }
