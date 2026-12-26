@@ -127,6 +127,9 @@ async function list(b, n, skin) {
     });
     chk('the MAIN bar is at the foot of the list, on the screen', g.bar && g.bar.b <= 640 && g.bar.b >= 625 && g.bar.h >= 56 && g.bar.w >= 330, JSON.stringify(g));
     if (!g.bar) { await c.close(); continue; }
+    // another root's bar is a <button> (home's is a link): its text was centred under the name. The painted text, not the boxes
+    const left = await p.evaluate(() => { const x = (s) => { const r = document.createRange(); r.selectNodeContents(document.querySelector(s)); return Math.min(...[...r.getClientRects()].filter((q) => q.width > 0).map((q) => q.x)); }; return { nm: x('.oz-roots .nm'), ln: x('.oz-roots .ln') }; });
+    chk('the name and the line under it start at the same place at the left', Math.abs(left.nm - left.ln) <= 1, JSON.stringify(left));
     chk(`it wears the set (${skin.ui}), no tree roots drawing, its name whole`, g.ui === skin.ui && g.trees === 0 && !g.cut && (soft ? parseInt(g.round) >= 20 && /Rounded/.test(g.font) : /polygon/.test(g.clip) && /Commit/.test(g.font)) && /main/i.test(g.text), JSON.stringify(g));
     if (soft) {
       const f = await p.waitForSelector('.oz-roots [data-testid="skin-home"][data-state="ready"]', { timeout: 20000 }).then(() => box(p, '.oz-roots [data-testid="skin-home"]'), () => null);

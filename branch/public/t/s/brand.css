@@ -1118,7 +1118,7 @@ html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .lbl {
 }
 html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .nm { height: 20px; padding: 0; border: 0; background: none; box-shadow: none; }
 html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .bars { height: 20px; padding: 0; background: none; }
-html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .ln { grid-column: 1 / -1; max-width: none; height: 18px; line-height: 18px; padding: 0; background: none; }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .ln { grid-column: 1 / -1; max-width: none; text-align: left; height: 18px; line-height: 18px; padding: 0; background: none; }
 /* the pinned channel's word stands over the bar, at the left: soft's round + has the right */
 html:is([data-ui='soft'], [data-ui='edge']) body:has(.oz-roots) .oz-pin { left: max(12px, calc(50% - 14rem + 12px)); right: auto; bottom: calc(var(--oz-roots-h) + 5px + env(safe-area-inset-bottom)); }
 
