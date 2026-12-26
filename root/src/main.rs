@@ -169,6 +169,9 @@ mod tools;
 mod transcript_pull;
 mod tree;
 mod usage;
+mod voice;
+#[cfg(test)]
+mod voice_tests;
 
 // ── TIME-AWARENESS (owner ADD to the 200k context-cap slice, 11-05) ─────────
 // Every turn carries a compact clock header to the upstream model: current
@@ -9440,6 +9443,8 @@ async fn main() {
         .route("/file/{hash}/info", get(files::file_info))
         .route("/root/theme", axum::routing::put(roots::put_self_theme))
         .route("/root/{name}/theme", axum::routing::put(roots::put_peer_theme))
+        .route("/root/voice", axum::routing::put(voice::put_self))
+        .route("/root/{name}/voice", axum::routing::put(voice::put_peer))
         .route("/skins", get(skins::get_skins))
         .route("/skins/registry", get(skins::get_registry))
         .route("/skins/install", post(skins::post_install))
@@ -9470,6 +9475,7 @@ async fn main() {
     roots::load_removed(&state);
     roots::load_shares(&state);
     roots::load_look(&state);
+    voice::load(&state);
     skins::load_choice(&state);
     roots::load_snapshots(&state);
     roots::ensure_main(&state);

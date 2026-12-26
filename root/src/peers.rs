@@ -78,6 +78,8 @@ pub struct Peers {
     pub skin: Mutex<(Value, u64)>,
     /// the theme each skin keeps on this root, `{"<skin id>": "<theme id>" | null}` (`data/root.json` `skin_themes`); yggdrasil's is the world (`look`)
     pub skin_themes: Mutex<Value>,
+    /// the voice this root speaks with, `{en?, fr?}` (`{}` = home's) and its revision (`data/voice.json`, voice.rs)
+    pub voice: Mutex<(Value, u64)>,
     /// last-known snapshot of each peer (loaded from & persisted to `data/roots/<name>.json`)
     pub snapshots: Mutex<HashMap<String, Value>>,
     /// trunk v1: root id → sha256 hex of that root's own peer token (from YGG_PEERS_FROM)
@@ -221,6 +223,7 @@ impl Peers {
             look: Mutex::new((default_theme, 0)),
             skin: Mutex::new((Value::Null, 0)),
             skin_themes: Mutex::new(serde_json::json!({})),
+            voice: Mutex::new((serde_json::json!({}), 0)),
             snapshots: Mutex::new(HashMap::new()),
             root_tokens: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
@@ -567,11 +570,13 @@ pub fn describe(st: &AppState) -> Value {
     let profiles: Vec<Value> = st.config.profiles.read().unwrap().by_name.values().map(|p| json!({ "name": p.name, "description": p.description, "harness": p.harness })).collect();
     let (theme, theme_rev) = crate::roots::current_look(st);
     let (skin, skin_rev) = crate::skins::current_skin(st);
+    let (voice, voice_rev) = crate::voice::current(st);
     json!({
         "name": st.config.peers.me, "label": st.config.peers.label(&st.config.peers.me), "note": st.config.peers.note, "models": models, "profiles": profiles,
         "theme": theme, "theme_rev": theme_rev,
         "skin": skin, "skin_rev": skin_rev,
         "skin_themes": crate::skins::current_skin_themes(st),
+        "voice": voice, "voice_rev": voice_rev,
         "caps": crate::skins::caps(),
         "counts": crate::run_lines::main_counts(st),
         "build": build_info(),

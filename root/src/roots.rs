@@ -256,6 +256,8 @@ pub fn load_snapshots(st: &AppState) {
                 "skin": snap["skin"],
                 "skin_rev": snap["skin_rev"],
                 "skin_themes": snap["skin_themes"],
+                "voice": snap["voice"],
+                "voice_rev": snap["voice_rev"],
                 "caps": snap["caps"],
                 "hardware": snap["hardware"],
                 "models": snap["models"].as_array().into_iter().flatten().map(|m| if m.is_object() { m.clone() } else { json!({ "id": m }) }).collect::<Vec<_>>(),
@@ -319,6 +321,9 @@ pub fn record_peer_root(st: &AppState, name: &str, at: u64, v: &Value) {
         snap["skin"] = if v["skin"]["id"].as_str().is_some_and(|i| i != crate::skins::BUILTIN) { v["skin"].clone() } else { Value::Null };
         snap["skin_rev"] = json!(v["skin_rev"].as_u64().unwrap_or(0));
         snap["skin_themes"] = crate::skins::clean_skin_themes(&v["skin_themes"]);
+        // a brain without voices says none: an older copy must not outlive it
+        snap["voice"] = crate::voice::clean(&v["voice"]);
+        snap["voice_rev"] = json!(v["voice_rev"].as_u64().unwrap_or(0));
         snap["caps"] = if v["caps"].is_object() { v["caps"].clone() } else { Value::Null };
         if v["hardware"].is_object() {
             snap["hardware"] = v["hardware"].clone();
@@ -460,6 +465,8 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 "theme": theme,
                 "theme_rev": theme_rev,
                 "skin": skin, "skin_rev": skin_rev, "skin_themes": skin_themes,
+                // the voice it speaks with ({} = home's; null: its brain is older than voices)
+                "voice": crate::voice::clean(&pick("voice")), "voice_rev": pick("voice_rev").as_u64().unwrap_or(0),
                 // what that root's brain can supply (null: older than skins)
                 "caps": if caps.is_object() { caps } else { Value::Null },
                 "os": hw["os"], "arch": hw["arch"], "cpus": hw["cpus"], "mem_gb": hw["mem_gb"],
@@ -1361,6 +1368,8 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             "skin": skin,
             "skin_rev": skin_rev,
             "skin_themes": crate::skins::current_skin_themes(&st),
+            "voice": desc["voice"],
+            "voice_rev": desc["voice_rev"],
             "caps": crate::skins::caps(),
             "hardware": desc["hardware"],
             "models": models,
@@ -1418,6 +1427,8 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
             "skin": crate::skins::skin_or_default(&v["skin"], theme),
             "skin_rev": v["skin_rev"].as_u64().unwrap_or(0),
             "skin_themes": crate::skins::clean_skin_themes(&v["skin_themes"]),
+            "voice": crate::voice::clean(&v["voice"]),
+            "voice_rev": v["voice_rev"].as_u64().unwrap_or(0),
             "caps": if v["caps"].is_object() { v["caps"].clone() } else { Value::Null },
             "hardware": v["hardware"],
             "models": models,
@@ -1442,6 +1453,8 @@ pub async fn get_settings(State(st): State<AppState>, Path(name): Path<String>) 
         "skin": crate::skins::skin_or_default(&snap["skin"], theme),
         "skin_rev": snap["skin_rev"].as_u64().unwrap_or(0),
         "skin_themes": crate::skins::clean_skin_themes(&snap["skin_themes"]),
+        "voice": crate::voice::clean(&snap["voice"]),
+        "voice_rev": snap["voice_rev"].as_u64().unwrap_or(0),
         "caps": snap["caps"],
         "hardware": if snap["hardware"].is_object() { snap["hardware"].clone() } else { json!({}) },
         "models": if snap["models"].is_array() { snap["models"].clone() } else { json!([]) },
@@ -1870,6 +1883,8 @@ pub(crate) mod tests {
             .route("/root", get(crate::get_root))
             .route("/root/theme", axum::routing::put(put_self_theme))
             .route("/root/{name}/theme", axum::routing::put(put_peer_theme))
+            .route("/root/voice", axum::routing::put(crate::voice::put_self))
+            .route("/root/{name}/voice", axum::routing::put(crate::voice::put_peer))
             .route("/root/skin", axum::routing::put(crate::skins::put_self_skin))
             .route("/root/{name}/skin", axum::routing::put(crate::skins::put_peer_skin))
             .route("/roots/{name}/skin", axum::routing::put(crate::skins::put_peer_skin))

@@ -35,7 +35,7 @@ use crate::{AppState, door, now_ms, peers, publish};
 /// What this brain can do for skins and the signals a skin reads (`GET /root` → `caps`). An old
 /// brain has no `caps` at all, and a skin is then told `delegating: false` etc. by the app.
 pub fn caps() -> Value {
-    json!({ "skins": 1, "delegating": true, "error": true, "fileIn": true, "fileOut": true })
+    json!({ "skins": 1, "delegating": true, "error": true, "fileIn": true, "fileOut": true, "voice": 1 })
 }
 
 pub const MAX_DRAWN: usize = 300 * 1024;

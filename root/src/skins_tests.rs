@@ -784,7 +784,7 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
     // nothing chosen: yggdrasil in the root's world, rev 0 — and `caps` says what this brain does
     let root = req("GET", &format!("{hurl}/root"), &[], None).await.1;
     assert_eq!((root["skin"].clone(), root["skin_rev"].clone()), (yggdrasil("aether"), json!(0)));
-    assert_eq!(root["caps"], json!({ "skins": 1, "delegating": true, "error": true, "fileIn": true, "fileOut": true }));
+    assert_eq!(root["caps"], json!({ "skins": 1, "delegating": true, "error": true, "fileIn": true, "fileOut": true, "voice": 1 }));
 
     // home's own choice
     let r = req("PUT", &format!("{hurl}/root/skin"), &[], Some(choice.clone())).await;
