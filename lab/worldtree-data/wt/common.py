@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 REALMS = ["utopia", "divergence", "drift", "control", "terminus", "stagnation", "transcendence"]
-UA = "worldtree-data/0.1 (+https://veraldar.org; dweeb.xyz@gmail.com)"
+UA = "worldtree-data/0.1 (+https://veraldar.org)"
 FETCHER = "wt.fetch 0.1.0"
 LOCK = "/tmp/worldtree-data.lock"
 

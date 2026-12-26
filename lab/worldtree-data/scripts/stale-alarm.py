@@ -19,6 +19,16 @@ def get(url, timeout=20):
         return json.load(r)
 
 
+def refused(path="nightly.log"):
+    """The line with which this night's publish refused (runs passed, nothing uploaded), or ''."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            night = f.read().rsplit("=== nightly ", 1)[-1]
+    except OSError:
+        return ""
+    return next((l.strip() for l in night.splitlines() if l.rstrip().endswith("— refusing")), "")
+
+
 def main():
     try:
         updated = get(URL)["updated"]
@@ -26,7 +36,8 @@ def main():
                  - dt.datetime.strptime(updated, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)).total_seconds() / 3600
     except Exception as e:  # noqa: BLE001 — cannot read the live file is itself an alarm
         updated, age_h = f"unreadable ({e})", float("inf")
-    if age_h <= STALE_H:
+    held = refused()  # 12-25: the upload refused and this alarm still said ok for a day, then blamed an unknown gate
+    if age_h <= STALE_H and not held:
         print(f"stale-alarm: ok · live realms.json updated {updated} ({age_h:.1f} h)")
         return 0
     last = ""
@@ -35,9 +46,10 @@ def main():
             last = json.loads(f.read().splitlines()[-1]).get("first_gate_failure") or ""
     except Exception:  # noqa: BLE001
         pass
-    msg = (f"[worldtree nightly] veraldar.org/world-tree.html shows STALE: live realms.json updated {updated}"
-           f" ({age_h:.0f} h ago). Last run held by gate: {last or '?'}. Log: ~/Work/bifrost/lab/worldtree-data/nightly.log,"
-           f" gates: runs/<latest>/gates.json.")
+    why = f"The upload refused: {held}" if held else f"Last run held by gate: {last}" if last else "No gate failed and the upload did not refuse: read the log"
+    state = "shows STALE" if age_h > 24 else "was not updated tonight"
+    msg = (f"[worldtree nightly] veraldar.org/world-tree.html {state}: live realms.json updated {updated}"
+           f" ({age_h:.0f} h ago). {why}. Log: {os.path.abspath('nightly.log')}, gates: runs/<latest>/gates.json.")
     print("stale-alarm: STALE · " + msg)
     try:
         main_id = next(s["id"] for s in get(f"{BRAIN}/session", 10) if s.get("title") == "[MAIN]" and not s.get("parentID"))
