@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..'); // branch/
 const MARKER = '/* § skins (ygg-skin/1 §5)';
 // sha256 of brand.css up to the marker (= the file at d816ce74, before skins, plus the six model-tag lines of tree-next dd45b1cc and the hands-free mute key's of 0680046d)
-const BASE_SHA = '3eb17b0bec2eaebc17eb8a8d7e1317992127621ec335628214c0ee6829323d87';
+// 12-26: `.oz-film iframe` became `.oz-film > iframe` (the film's own frame only: it hid the figure on a root's tile, c355fd06)
+const BASE_SHA = 'a963d9b5ca867131b131e5252c7511cff3f488b2577cdb6e628f41e25926e83a';
 
 /** a selector is scoped when it can only match under a skin / UI-set root or inside a tile's own body */
 const SCOPE = [
