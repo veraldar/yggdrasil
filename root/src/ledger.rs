@@ -16,7 +16,9 @@
 //! text, (b) calls `route_skip <id> <reason>`, (c) for a "MAIN itself" item, keeps a fact naming it
 //! with `librarian_remember` — or, when the item asks for a send (`session_send`), sends a message
 //! naming its id; a remember never closes a send (R1222-55) — or (d) for an alert, answers the owner in
-//! the turn that carried it. An item skipped at the session cap "until a slot frees" waits, and is
+//! the turn that carried it. A Broken item handed to a session is not over (R1226-21): it stays in view on its
+//! own line, `ROUTE in work` (`in_work_line`), until a deployed release carries its fix (`settle_live`) or MAIN
+//! says where it is live (`route_skip`). An item skipped at the session cap "until a slot frees" waits, and is
 //! open again once a slot is free (R1222-56, `reopen_for_slots`).
 //! While anything is open every MAIN turn shows one `ROUTE open:` line (`open_line`, appended to
 //! the live `[tree]` view, so history keeps its bytes), and a session whose items are open is not
@@ -47,7 +49,7 @@ static LOCK: Mutex<()> = Mutex::new(());
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct ClosedBy {
     /// `dispatched` | `skipped` | `answered` | `remembered` | `asked` (an Owner's call put to the
-    /// owner; `answered` once the owner's own words answer it)
+    /// owner; `answered` once the owner's own words answer it) | `live` (a Broken item: its fix runs)
     pub how: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -81,7 +83,7 @@ pub struct Item {
     #[serde(default)]
     pub event: String,
     pub opened_at: u64,
-    /// `open` | `dispatched` | `skipped` | `closed`
+    /// `open` | `dispatched` (a Broken item with no `closed_by` is still in work, `in_work`) | `skipped` | `closed`
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_by: Option<ClosedBy>,
@@ -112,6 +114,13 @@ fn one() -> u32 {
 impl Item {
     fn is_open(&self) -> bool {
         self.state == "open"
+    }
+    /// R1226-21: a Broken item its sessions have, whose fix is not live yet. A started session closed it for good, so
+    /// `fix/word-guards-r1225` (R1225-4..14) was made, never released, and gone from MAIN's view. It is not `open`
+    /// (nothing to hand off, the turn owes nothing) and not over. An item handed off before this rule has its
+    /// `closed_by` and stays closed.
+    fn in_work(&self) -> bool {
+        self.kind == "Broken" && self.state == "dispatched" && self.closed_by.is_none()
     }
     /// R1225-15: a New line is a pitch. It closes only when a `review` (or an `architect`) is started with
     /// its id in the brief, or on the owner's own "no", quoted — never on a skip's reason, never by a build
@@ -1093,7 +1102,8 @@ pub fn shares_words_for_test(have: &HashSet<String>, text: &str) -> bool {
 
 /// MAIN called a tree tool: a `session_start` / `session_send` that went through counts for the
 /// Broken / New items its brief names (or, for an item that takes one session, quotes). An item
-/// that takes N sessions closes at the Nth distinct session that names its id. An Owner's call, an
+/// that takes N sessions closes at the Nth distinct session that names its id. A Broken item does not close
+/// here: it is in work until its fix is live (R1226-21). An Owner's call, an
 /// alert, and a MAIN-itself item never close by a dispatch — except a MAIN-itself item that asks for
 /// that send (R1222-55), by its id. An item waiting for a slot (R1222-56) is dispatched like an open one.
 pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: &str) {
@@ -1114,7 +1124,7 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
     let pitch_start = name == "session_start" && matches!(input["agent"].as_str().map(str::trim), Some("review" | "architect"));
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
+        for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot || i.in_work()) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
             let need = i.need.max(1);
             let by_id = mentions_id(brief, &i.id) || mentions_id(title, &i.id);
             if i.is_pitch() && !(pitch_start && by_id) {
@@ -1137,11 +1147,49 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
             if i.sessions.len() as u32 >= need {
                 i.state = "dispatched".into();
                 i.wait_slot = false;
-                i.closed_by = Some(ClosedBy { how: "dispatched".into(), session: session.clone(), at: now, ..Default::default() });
+                i.closed_by = (i.kind != "Broken").then(|| ClosedBy { how: "dispatched".into(), session: session.clone(), at: now, ..Default::default() });
             }
         }
         ((), any)
     });
+}
+
+/// What `hub-units.sh deploy` leaves in the data dir once a release passed its health check (scripts/routes-live.py):
+/// the route ids whose fix runs now. A root that is not deployed that way has no such file.
+#[derive(Deserialize)]
+struct RoutesLive {
+    release: String,
+    routes: HashSet<String>,
+}
+
+/// R1226-21: the items in work whose fix a deployed release carries are over. Called where the door's [tree] view is
+/// built, every turn (`tree::snapshot`): a deploy that restarts only the app is seen too.
+pub fn settle_live(st: &AppState, door: &str) {
+    let Some(live) = std::fs::read_to_string(st.data_dir.join("routes-live.json")).ok().and_then(|t| serde_json::from_str::<RoutesLive>(&t).ok()) else { return };
+    let now = now_ms();
+    edit(st, door, |d| {
+        let mut any = false;
+        for i in d.items.iter_mut().filter(|i| i.in_work() && live.routes.contains(&i.id)) {
+            i.state = "closed".into();
+            i.closed_by = Some(ClosedBy { how: "live".into(), reason: Some(format!("in release {}", live.release)), at: now, ..Default::default() });
+            any = true;
+        }
+        ((), any)
+    });
+}
+
+/// R1226-21: does a skip's reason say the fix runs ("live on hub since 08:10") — not "not live yet", "will be live",
+/// "until it is live"?
+fn says_live(reason: &str) -> bool {
+    const NOT_YET: &[&str] = &["not", "never", "isnt", "t", "until", "till", "once", "when", "before", "after", "will", "ll", "goes", "go", "going", "be", "if", "almost", "nearly", "yet"];
+    let w = tokens(reason);
+    (0..w.len()).any(|k| w[k] == "live" && !w[k.saturating_sub(3)..k].iter().any(|x| NOT_YET.contains(&x.as_str())))
+}
+
+/// R1226-21: does a skip's reason say there is no fix to wait for?
+fn says_no_fix(reason: &str) -> bool {
+    let t = format!(" {} ", norm(reason));
+    [" nothing to fix ", " no fix needed ", " not a bug ", " duplicate of "].iter().any(|p| t.contains(p))
 }
 
 /// R1224-13: does `message` carry the owner's own words, quoted — a faithful quote of a message of his
@@ -1286,6 +1334,25 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
                 false,
             );
         }
+        // R1226-21: "dispatched", "pushed" or "merged" is no end: only a fix that runs, or none to make, is
+        if i.in_work() {
+            let live = says_live(reason);
+            if !live && !says_no_fix(reason) && !owner_no(&his, reason) {
+                return (
+                    Err(format!(
+                        "{} is in work with {} and stays open until its fix is live: it closes by itself when a deployed release carries a commit that names {}. A fix no release carries: route_skip it once it runs, with where as the reason (\"live on …\"); no fix to make: \"nothing to fix: …\" or \"duplicate of …\"; or the owner's own no, quoted.",
+                        i.id,
+                        i.sessions.join(", "),
+                        i.id
+                    )),
+                    false,
+                );
+            }
+            let (state, how) = if live { ("closed", "live") } else { ("skipped", "skipped") };
+            i.state = state.into();
+            i.closed_by = Some(ClosedBy { how: how.into(), reason: Some(reason.to_string()), at: now, ..Default::default() });
+            return (Ok(format!("closed {} ({}): {reason}", i.id, clip(&i.text, LABEL_CHARS))), true);
+        }
         if !i.is_open() {
             return (Err(format!("{} is already {} — nothing to skip", i.id, i.state)), false);
         }
@@ -1424,6 +1491,7 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
         match (i.state.as_str(), i.closed_by.as_ref()) {
             ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
             ("open", _) => owed.push(label(i)),
+            _ if i.in_work() => owed.push(format!("{} — in work with {}, not live yet", label(i), i.sessions.join(", "))),
             (_, Some(c)) if i.is_asked() => waiting.push(format!("{} — {}", label(i), asked_note(c.at))),
             ("dispatched", _) => done.push(format!("{} — handed to {}", label(i), if i.sessions.is_empty() { "a session".to_string() } else { i.sessions.join(", ") })),
             (state, Some(c)) => {
@@ -1548,6 +1616,25 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
     }
     line.push_str(&tail);
     Some(line)
+}
+
+/// R1226-21: the items handed to a session whose fix is not live yet, oldest first — beside `open_line`, which
+/// names only what still needs a hand-off, so none of these is started twice.
+pub fn in_work_line(st: &AppState, door: &str) -> Option<String> {
+    const SHOWN: usize = 12;
+    let mut work: Vec<Item> = read(st, door, |d| d.items.iter().filter(|i| i.in_work()).cloned().collect());
+    if work.is_empty() {
+        return None;
+    }
+    work.sort_by_key(|i| i.opened_at);
+    let mut list: Vec<String> = work.iter().take(SHOWN).map(|i| format!("{} ({}) with {}", i.id, clip(&i.text, LABEL_CHARS), i.sessions.join(", "))).collect();
+    if work.len() > SHOWN {
+        list.push(format!("+{} more", work.len() - SHOWN));
+    }
+    Some(format!(
+        "ROUTE in work (handed off, not live yet — never call one done, no second session while its own still works): {} — each closes by itself when a deployed release carries a commit that names its id; a finished branch: send it to the integrator; a fix no release carries: route_skip <id> \"live on <where>\" once it runs",
+        list.join("; ")
+    ))
 }
 
 fn clip(s: &str, n: usize) -> String {

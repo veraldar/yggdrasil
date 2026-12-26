@@ -2988,6 +2988,12 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push_str(&l);
             out.push('\n');
         }
+        // R1226-21: what was handed off stays in view until its fix is live
+        crate::ledger::settle_live(st, caller);
+        if let Some(l) = crate::ledger::in_work_line(st, caller) {
+            out.push_str(&l);
+            out.push('\n');
+        }
         // R1224-17: the owner's list as the ledger holds it now, never only the roll-up's frozen one
         if let Some(l) = crate::ledger::owner_now_line(st, caller) {
             out.push_str(&l);
