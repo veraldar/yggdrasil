@@ -116,6 +116,9 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
         raise RuntimeError("livekit did not come up")
     log(f"livekit {lk_name} on :{lk_port}")
     upstream, stt = speaches_url(), stt_model()
+    # the PRODUCT's speech only (the app's voice and the agent's recognition, through the gate) can go to another door — the rig's own
+    # voice and scoring stay where choose_speech put them, so two arms are measured with one instrument
+    upstream = os.environ.get("VSIM_GATE_UPSTREAM") or upstream
     gate_port = port + 10
     stt_dump = os.path.join(st_dir, "stt")
     shutil.rmtree(stt_dump, ignore_errors=True)
