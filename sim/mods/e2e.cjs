@@ -96,15 +96,21 @@ const seedSessions = async () => {
 
 // ── the phone ──
 let browser;
-const phone = async (extra = {}) => {
-  const ctx = await browser.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 1, hasTouch: true, serviceWorkers: 'block', reducedMotion: 'reduce', ...extra });
+const phone = async (extra = {}, from = browser) => {
+  const ctx = await from.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 1, hasTouch: true, serviceWorkers: 'block', reducedMotion: 'reduce', ...extra });
   const page = await ctx.newPage();
   page.errors = [];
-  page.on('pageerror', (e) => page.errors.push(String(e)));
+  // `serviceWorkers: 'block'` is Playwright's own script in every frame: in a sandboxed one it throws by itself, with no
+  // script of ours there
+  page.on('pageerror', (e) => /'serviceWorker' property from 'Navigator'/.test(String(e)) || page.errors.push(String(e)));
   return { ctx, page };
 };
 const MAIN = () => `${APP}/session/main?id=${SID}`;
-const labPage = `${APP}/roots/${LAB}`;
+// another root's MAIN as the phone opens it (its header is where that root's app keys live; the plain list header has no ⋮)
+const goLab = async (page) => {
+  const t = (await api('/api/roots')).body;
+  await go(page, `${APP}/session/main-${LAB}?id=${encodeURIComponent(t.roots.find((r) => r.name === LAB).main_proxy)}`);
+};
 const go = async (page, url) => {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.locator('main').first().waitFor({ timeout: 30000 });
@@ -162,10 +168,11 @@ async function groupA() {
     await go(page, origin + url);
     await page.waitForTimeout(5000);
     const dom = await page.evaluate(() => [...document.querySelectorAll('main')].map((m) => m.outerHTML).join('\n'));
-    const png = await page.screenshot({ animations: 'disabled', caret: 'hide' });
+    // masked: the tree band (it walks) and the about block (the two builds are stamped with different versions)
+    const png = await page.screenshot({ animations: 'disabled', caret: 'hide', mask: [page.locator('.oz-band'), page.locator('[data-testid="settings-about"]')] });
     await ctx.close();
     // what may differ between two looks a few seconds apart: ages, generated ids
-    return { dom: dom.replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png };
+    return { dom: dom.replace(/\b\d+\.\d+\.\d+-[\w.-]+/g, 'VERSION').replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png };
   };
   for (const [name, url] of pages) {
     let before = await look(BASE, url);
@@ -314,7 +321,7 @@ async function groupP() {
     calls.push({ call: b.call, status: r.status(), body: await r.json().catch(() => null) });
   });
   const read = () => calls.filter((c) => c.call === 'sessions.list');
-  await go(page, labPage);
+  await goLab(page);
   await openApp(page, 'kanban');
   const ask = tid(page, 'app-ask');
   await ask.waitFor({ timeout: 20000 });
@@ -345,6 +352,17 @@ async function groupP() {
   await until(async () => read().some((c) => c.body?.ok));
   await until(async () => (await inner(page).locator('body').innerText()).includes('voice'));
   check(g, 'allow once: the app reads that root’s sessions', (await inner(page).locator('body').innerText()).includes('voice'));
+  // a row in the app opens that session (bifrost answers ui.open itself)
+  const here = page.url();
+  await inner(page).getByText('voice', { exact: true }).first().click();
+  await page.waitForURL((u) => String(u) !== here, { timeout: 15000 }).catch(() => {});
+  check(g, 'ui.open: a row in the app opens that session and closes the app', page.url() !== here && /\/session\/[^?]+\?id=/.test(page.url()) && (await tid(page, 'app-page').count()) === 0, page.url());
+  await goLab(page);
+  calls.length = 0;
+  await openApp(page, 'kanban');
+  await ask.waitFor({ timeout: 20000 });
+  await tid(page, 'ask-once').click();
+  await until(async () => read().some((c) => c.body?.ok));
   check(g, 'allow once stores nothing', Object.keys((await rootMods(LAB)).kanban.grants).length === 0);
   check(g, 'the bar says once', (await text(tid(page, 'app-bar'))).includes('read sessions: once'), await text(tid(page, 'app-bar')));
   // the phone's back
@@ -375,12 +393,12 @@ async function groupP() {
   const perms = tid(page, 'app-perms');
   await perms.waitFor();
   const words = await text(perms);
-  check(g, 'D8: the permissions page', new RegExp(`^## ?kanban · 0\\.1\\.0 read sessions always · since \\d{1,2} \\w{3} \\d{2}:\\d{2} × built by ${HOME} · on for ${LAB} turn kanban off on ${LAB}$`, 'i').test(words), words);
+  check(g, 'D8: the permissions page', new RegExp(`^(## ?)?kanban · 0\\.1\\.0 read sessions always · since \\d{1,2} \\w{3} \\d{2}:\\d{2} × built by ${HOME} · on for ${LAB} turn kanban off on ${LAB}$`, 'i').test(words), words);
   await tid(page, 'revoke-sessions.read').click();
   await until(async () => !(await rootMods(LAB)).kanban.grants['sessions.read']);
   check(g, 'G3: × takes the grant back at once', !(await rootMods(LAB)).kanban.grants['sessions.read']);
   calls.length = 0;
-  await go(page, labPage);
+  await goLab(page);
   await openApp(page, 'kanban');
   const bar = tid(page, 'app-removed');
   await bar.waitFor({ timeout: 20000 });
@@ -500,7 +518,8 @@ async function groupX() {
   };
   const { ctx, page } = await phone();
   const tree = [];
-  page.on('request', (r) => r.url().includes('/api/tree') && tree.push(r.url()));
+  // from a frame: bifrost's own page asks for the tree all the time
+  page.on('request', (r) => r.url().includes('/api/tree') && r.frame() !== page.mainFrame() && tree.push(r.url()));
   await go(page, MAIN());
   let n = 0;
   for (const [name, fn] of Object.entries(NAV)) {
@@ -572,9 +591,16 @@ async function groupY() {
   await on(HOME, 'mute');
   await on(HOME, 'throws');
   await on(HOME, 'busy');
-  const { ctx, page } = await phone();
-  await go(page, MAIN());
+  // `busy` never yields: only a browser that gives a sandboxed frame its own process (desktop Chromium does, the headless
+  // shell does not) keeps bifrost running beside it — that one app is tried there
+  const full = await chromium.launch({ channel: 'chromium' });
+  let ctx, page;
   for (const [id, within] of [['mute', 14000], ['throws', 6000], ['busy', 25000]]) {
+    if (!page || id === 'busy') {
+      await ctx?.close();
+      ({ ctx, page } = await phone({}, id === 'busy' ? full : browser));
+      await go(page, MAIN());
+    }
     await openApp(page, id);
     const t0 = Date.now();
     const dead = tid(page, 'app-dead');
@@ -587,12 +613,14 @@ async function groupY() {
       check(g, 'D9: reload starts it again', (await appState(page)) === 'starting');
       await dead.waitFor({ timeout: within });
     }
+    if (id === 'throws' && got) check(g, 'D9: a page that broke says so', /Its page broke, so bifrost stopped it\./.test(await text(dead)), await text(dead));
     if (got) {
       await tid(page, 'app-remove-key').click();
       check(g, `D9: “remove the key” closes the page and takes ${id}’s key out`, (await tid(page, 'app-page').count()) === 0 && (await tid(page, `app-key-${id}`).count()) === 0);
-    } else await page.reload({ waitUntil: 'domcontentloaded' });
+    }
   }
   await ctx.close();
+  await full.close();
 }
 
 // ── skins (the three UI sets) ──
@@ -632,7 +660,41 @@ async function groupQ() {
   await until(async () => (await appState(page)) === 'on');
   check(g, 'G13: with weather open the live skin has no frame, its picture stands there', (await skinFrames()) === 0 && (await page.locator('img[src*="/preview.webp"]').count()) > 0, `${await skinFrames()} frames`);
   check(g, 'G13: the only script frames are the app’s envelope and its page', (await scriptFrames()) === 2, `${await scriptFrames()} of ${page.frames().length}`);
+  // text posted by the app to every frame of the page: counted by whoever else runs a script
+  const app = await innerFrame(page);
+  await page.evaluate(() => {
+    window.__heard = 0;
+    window.addEventListener('message', (e) => e.data === 'g13-heard' && window.__heard++);
+  });
+  const listen = () => Promise.all(page.frames().filter((f) => f !== page.mainFrame() && f !== app && f !== app.parentFrame()).map((f) => f.evaluate(() => window.addEventListener('message', (e) => e.data === 'g13' && top.postMessage('g13-heard', '*'))).catch(() => {})));
+  const shout = () => app.evaluate(() => {
+    const walk = (w, depth) => {
+      for (let i = 0; i < w.length; i++) {
+        if (w[i] !== window) w[i].postMessage('g13', '*');
+        if (depth < 3) walk(w[i], depth + 1);
+      }
+    };
+    walk(top, 0);
+  });
+  await listen();
+  await shout();
+  await page.waitForTimeout(1000);
+  check(g, 'G13: text posted to top.frames is heard 0 times', (await page.evaluate(() => window.__heard)) === 0, await page.evaluate(() => window.__heard));
+  await page.evaluate(() => {
+    const i = document.createElement('iframe');
+    i.id = 'g13-red';
+    i.setAttribute('sandbox', 'allow-scripts');
+    i.srcdoc = "<script>addEventListener('message',function(e){if(e.data==='g13')top.postMessage('g13-heard','*')})</script>";
+    document.body.append(i);
+  });
+  await page.waitForTimeout(800);
+  await shout();
+  await page.waitForTimeout(1000);
+  check(g, 'G13 red arm: with a second script frame on the page it is heard', (await page.evaluate(() => window.__heard)) > 0);
+  await page.evaluate(() => document.getElementById('g13-red').remove());
   await openApp(page, 'leads');
+  // leads asks before its first read; the sheet covers the header until it is answered
+  await tid(page, 'ask-no').click({ timeout: 20000 });
   check(g, 'one app page at a time: leads closes weather', (await tid(page, 'app-page').count()) === 1 && (await tid(page, 'app-page').getAttribute('data-app')) === 'leads');
   await tid(page, 'app-key-leads').click();
   await until(async () => (await skinFrames()) > 0);
@@ -707,7 +769,7 @@ async function groupD() {
       await tid(page, 'apps-block').evaluate((e) => e.scrollIntoView({ block: 'start' }));
     });
     await step('D3-first-use', async () => {
-      await go(page, labPage);
+      await goLab(page);
       await openApp(page, 'kanban');
       await tid(page, 'app-ask').waitFor({ timeout: 20000 });
     });
@@ -722,7 +784,7 @@ async function groupD() {
     await step('D8B-no-access', async () => {
       await tid(page, 'revoke-sessions.read').click();
       await until(async () => !(await rootMods(LAB)).kanban.grants['sessions.read']);
-      await go(page, labPage);
+      await goLab(page);
       await openApp(page, 'kanban');
       await tid(page, 'app-removed').waitFor({ timeout: 20000 });
     });

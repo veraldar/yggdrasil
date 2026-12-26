@@ -64,6 +64,8 @@ export function AppHost({
   const router = useRouter();
   const [gen, setGen] = useState(0);
   const [state, setState] = useState<'starting' | 'on' | 'dead'>('starting');
+  // why it stopped: it threw, or it said nothing for QUIET_MS
+  const [broke, setBroke] = useState(false);
   const [asking, setAsking] = useState<{ perm: string; done: (a: Answer) => void } | null>(null);
   const [removed, setRemoved] = useState<string[]>([]);
   const [once, setOnce] = useState<string[]>([]);
@@ -172,7 +174,10 @@ export function AppHost({
       const d = e.data as { ygg?: string; kind?: string } | null;
       if (!d || d.ygg !== 'mod/1') return;
       if (d.kind === 'pong') heard.current = Date.now();
-      else if (d.kind === 'error') setState('dead');
+      else if (d.kind === 'error') {
+        setBroke(true);
+        setState('dead');
+      }
       else broker.current?.handle(d);
     };
     window.addEventListener('message', onMsg);
@@ -219,6 +224,7 @@ export function AppHost({
   }, [state, post]);
 
   const reload = () => {
+    setBroke(false);
     setState('starting');
     setGen((g) => g + 1);
   };
@@ -264,7 +270,8 @@ export function AppHost({
           <div className="oz-app-dead" data-testid="app-dead">
             <b>{app.name} didn’t answer</b>
             <p>
-              Nothing for 10 s, so bifrost stopped waiting. Its page can’t hold up the header or the rest of bifrost.
+              {broke ? 'Its page broke, so bifrost stopped it.' : 'Nothing for 10 s, so bifrost stopped waiting.'} Its page can’t
+              hold up the header or the rest of bifrost.
             </p>
             <div className="pbs">
               <button type="button" className="oz-k sm ok" data-testid="app-reload" onClick={reload}>
