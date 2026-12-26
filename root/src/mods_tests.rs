@@ -1066,17 +1066,70 @@ fn g12_which_addresses_are_public() {
     assert_eq!(modnet::names_of(&["https://ap.example.org:443/t".into(), "'example.net.'".into(), "".into()]), ["ap.example.org", "example.net"]);
 }
 
-/// The four apps as their builder packed them, when the test is told where they are.
+/// The four apps as their builder packed and listed them, when the test is told where they are:
+/// `YGG_TEST_APPS=<folder holding the app repos> YGG_TEST_APP_LINES=<file, one registry line a row>`.
+/// Neither is part of this tree. Each line is offered as a root's session offers it (the fetch at its
+/// commit, over file://), turned on, allowed what its card names and asked what its page asks.
 #[tokio::test]
-async fn the_apps_on_this_machine_pass_the_checks() {
-    let Some(base) = std::env::var_os("YGG_TEST_APPS") else { return };
-    let (_st, url, _) = home("real-apps").await;
-    let mut seen = 0;
-    for name in ["ygg-mod-weather", "ygg-mod-leads", "ygg-mod-usage", "ygg-mod-kanban"] {
-        let r = offer(&url, &Path::new(&base).join(name)).await;
-        assert_eq!(r.0, 200, "{name}: {:?}", r.1);
-        eprintln!("{name}: {} {}", r.1["offer"]["version"], r.1["offer"]["sha256"]);
-        seen += 1;
+async fn the_apps_on_this_machine_install_from_their_lines_and_answer_their_pages() {
+    let (Some(base), Some(lines)) = (std::env::var_os("YGG_TEST_APPS"), std::env::var_os("YGG_TEST_APP_LINES")) else { return };
+    let (st, url, _) = home("real-apps").await;
+    let lead = crate::new_session(&st, "a lead", None, Some("lead"), None, None)["id"].as_str().unwrap().to_string();
+    with_session(&st, &lead, |s| s.info["card"] = json!({ "status": "blocked", "needs": "which port?", "headline": "waits" }));
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(",");
+    let mut seen = Vec::new();
+    for raw in std::fs::read_to_string(lines).unwrap().lines().filter(|l| l.starts_with('{')) {
+        let line: Value = serde_json::from_str(raw).unwrap();
+        let (id, sha, name) = (line["id"].as_str().unwrap().to_string(), line["sha256"].as_str().unwrap().to_string(), line["repo"].as_str().unwrap().to_string());
+        let at = PathBuf::from(&base).join(name.rsplit('/').next().unwrap());
+        packs::TEST_REPOS.lock().unwrap().insert(name, format!("file://{}", at.display()));
+        let r = req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "line": line }))).await;
+        assert_eq!((r.0, r.1["offer"]["sha256"].as_str(), r.1["offer"]["id"].as_str()), (200, Some(sha.as_str()), Some(id.as_str())), "{:?}", r.1);
+        for f in ["mod.json", "page.html", "icon.svg"] {
+            let got = reqwest::get(format!("{url}/mod/{sha}/{f}")).await.unwrap();
+            assert_eq!(got.status(), 200, "{id} {f}");
+            assert_eq!(got.bytes().await.unwrap(), std::fs::read(at.join("pack").join(f)).unwrap(), "{id} {f}");
+        }
+        turn_on(&url, "", &id, &sha).await;
+        let card = mods::kept_card(&st, &sha).unwrap();
+        for perm in card.perms() {
+            let (name, args) = match perm.as_str() {
+                "sessions.read" => ("sessions.list", json!({})),
+                "sessions.read.all" => ("roots.sessions", json!({})),
+                "usage.read" => ("usage.get", json!({})),
+                p => ("net.get", json!({ "site": p.strip_prefix("net.read:").unwrap(), "path": "/v1/forecast?latitude=59.91" })),
+            };
+            let no = call(&url, &id, "home", name, args.clone(), None).await;
+            assert_eq!((no.0, no.1["error"].as_str(), no.1["perm"].as_str()), (403, Some("denied"), Some(perm.as_str())), "{id}: {:?}", no.1);
+            let r = put_mods(&url, "", json!({ "op": "grant", "id": id, "perm": perm })).await;
+            assert_eq!(r.0, 200, "{id}: {:?}", r.1);
+            // usage.get on a home root reads this machine's own engine logins: its answer is tried on stub roots above
+            if name == "usage.get" {
+                continue;
+            }
+            let r = call(&url, &id, "home", name, args, None).await;
+            match name {
+                "sessions.list" => {
+                    let row = r.1["data"].as_array().unwrap().iter().find(|s| s["id"] == lead.as_str()).unwrap().clone();
+                    assert_eq!(keys(&row), "agent,asks,busy,headline,id,parentID,status,title,updated");
+                    assert_eq!((row["status"].as_str(), row["asks"].clone(), row["headline"].as_str()), (Some("stalled"), json!(true), Some("waits")));
+                }
+                "roots.sessions" => {
+                    let root = r.1["data"][0].clone();
+                    assert_eq!((keys(&root).as_str(), root["home"].clone()), ("home,name,online,root,sessions", json!(true)));
+                    let row = root["sessions"].as_array().unwrap().iter().find(|s| s["id"] == lead.as_str()).unwrap().clone();
+                    assert_eq!(keys(&row), "agent,asks,busy,headline,id,status,subs,title,updated");
+                    assert_eq!(row["agent"], "lead", "leads shows the rows with this agent");
+                }
+                // no test reaches the net: past the card and the grant, the name has no address here
+                _ => assert_eq!(r.1["error"].as_str(), Some("offline"), "{id}: {:?}", r.1),
+            }
+        }
+        // weather keeps its city this way
+        let put = call(&url, &id, "home", "store.put", json!({ "value": { "city": "Oslo" } }), None).await;
+        assert_eq!(put.1, json!({ "ok": true, "data": null }), "{id}");
+        assert_eq!(call(&url, &id, "home", "store.get", json!({}), None).await.1["data"], json!({ "city": "Oslo" }), "{id}");
+        seen.push(id);
     }
-    assert_eq!(seen, 4);
+    assert_eq!(seen, ["weather", "leads", "usage", "kanban"]);
 }
