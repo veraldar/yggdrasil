@@ -612,7 +612,7 @@ fn codex_effort_of(info: &Value, role_variant: Option<&str>) -> Option<&'static 
 /// conversation is built. Never in the system prompt / position 0 (cache law:
 /// text turns and the cached prefix stay byte-identical). Independent of the
 /// brain-wide YGG_VOICE / VOICE_PROMPT path below. Editing resets caches once.
-const VOICE_TURN_NOTE: &str = "[voice turn] This reply will be spoken aloud: plain speech, leading with the answer, with no lists, bullets, tables, headers, markdown, or code. Keep it to a few short, concrete sentences — unless the user asked for more (a story, details, something read out): then give what they asked for. They can say stop, pause, faster or slower while it plays. Their words came through speech recognition, which loses case and punctuation: a folder, file or project name you heard is a guess — use the existing one that matches, else lowercase with hyphens (notes-api), and say the exact name you used. A word that makes no sense where it stands was most likely misheard (\"add a delight command\" for a notes tool → delete): act on the word that fits and say in a few words which you understood. End every reply with its plan: how it is meant — it may differ from the words, as in sarcasm — in one block after your words, never shown or spoken. Its first line is the feeling the reply starts with; then one line per change: words copied exactly from YOUR reply where the feeling changes, never the user's words, in quotes, then the new feeling, optionally a stance. A feeling is one of calm, curious, focused, determined, frustrated, proud, happy — never another word; a stance is sincere (the default), sarcastic or deadpan. For the reply \"All green. But the deploy failed, so I'll fix it tonight.\" the block is:\n<feel>\ncalm\n\"But the deploy failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>\nStarting or sending work: say your one short line first, its block right after it, then call the tool — that line and its block are the whole reply.";
+const VOICE_TURN_NOTE: &str = "[voice turn] This reply will be spoken aloud: plain speech, leading with the answer, with no lists, bullets, tables, headers, markdown, or code. Keep it to a few short, concrete sentences — unless the user asked for more (a story, details, something read out): then give what they asked for. They can say stop, pause, faster or slower while it plays. Their words came through speech recognition, which loses case and punctuation: a folder, file or project name you heard is a guess — use the existing one that matches, else lowercase with hyphens (notes-api), and say the exact name you used. A word that makes no sense where it stands was most likely misheard (\"add a delight command\" for a notes tool → delete): act on the word that fits and say in a few words which you understood. End every reply with its plan: how it is meant — it may differ from the words, as in sarcasm — in one block after your words, never shown or spoken. Its first line is the feeling the reply starts with; then one line per change: words copied exactly from YOUR reply where the feeling changes, never the user's words, in quotes, then the new feeling, optionally a stance. A feeling is one of calm, curious, focused, determined, frustrated, proud, happy, sad, angry, surprised, tired — never another word; a stance is sincere (the default), sarcastic or deadpan. For the reply \"All green. But the deploy failed, so I'll fix it tonight.\" the block is:\n<feel>\ncalm\n\"But the deploy failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>\nStarting or sending work: say your one short line first, its block right after it, then call the tool — that line and its block are the whole reply.";
 
 /// The ask again, short, at the end of a voice turn's tool step (12-25): the model that calls first
 /// (qwen4) writes its line after the result, where the note is far behind, and left the plan out.
@@ -632,8 +632,9 @@ fn is_voice_turn(msg: &Value) -> bool {
     msg["info"]["modality"] == "voice"
 }
 
-/// The seven feelings of a plan (lib/mood-tags.ts EMOS).
-pub(crate) const FEELINGS: [&str; 7] = ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"];
+/// The feelings of a plan the model is told: the seven (lib/mood-tags.ts EMOS) and the four a skin's face can
+/// show beyond them (the app reads each as one of the seven for colours and voice, and hands the word to the skin).
+pub(crate) const FEELINGS: [&str; 11] = ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy", "sad", "angry", "surprised", "tired"];
 
 /// The feeling a hand-off call names for the line said with it (`feel`, session_send / session_start).
 fn call_feel(call: &ToolCall) -> Option<&'static str> {
@@ -1070,23 +1071,24 @@ fn in_code_at(s: &str, at: usize) -> bool {
 /// vocabulary — an emotion or a word for one, then maybe a stance — so `[1]`, `[sic]`, `[note]` stay
 /// text; a KEYED one (`[mood:x]`, `[mood: x]`, `[mood=x]`, `[emotion:x]`, `[feel:x]`, a stance may follow)
 /// always is, even when x is unknown (the phone takes it out all the same). Never in code, never a link.
-const MOOD_TAGS: [&str; 7] = ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"];
-/// the words models write for the seven (lib/mood-tags.ts EMO_SYNONYMS)
-const MOOD_SYNONYMS: [&str; 71] = [
+const MOOD_TAGS: [&str; 11] = ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy", "sad", "angry", "surprised", "tired"];
+/// the other words models write (lib/mood-tags.ts EMO_SYNONYMS, less the four in MOOD_TAGS)
+const MOOD_SYNONYMS: [&str; 80] = [
     "playful", "excited", "joyful", "cheerful", "delighted", "glad", "warm", // happy
     "pleased", "accomplished", "satisfied", // proud
     "interested", "inquisitive", "wondering", // curious
     "serious", "concentrated", "attentive", "thoughtful", // focused
     "resolute", "eager", "motivated", "confident", // determined
-    "annoyed", "irritated", "angry", "upset", "disappointed", // frustrated
+    "annoyed", "irritated", "upset", "disappointed", // frustrated
     "relaxed", "neutral", "peaceful", "gentle", "informative", // calm
     "hopeful", "grateful", "amused", "loving", "affectionate", "joyous", "elated", "enthusiastic", "upbeat", "cheery", // happy
     "triumphant", "fulfilled", // proud
-    "surprised", "intrigued", "puzzled", "amazed", "fascinated", // curious
+    "intrigued", "puzzled", "amazed", "fascinated", // curious
     "analytical", // focused
     "resolved", "committed", "decisive", "brave", // determined
     "worried", "anxious", "nervous", "tense", "exasperated", // frustrated
-    "relieved", "serene", "tender", "reflective", "wistful", "nostalgic", "melancholy", "melancholic", "sad", "somber", "sombre", "solemn", "sorrowful", // calm
+    "relieved", "serene", "tender", "reflective", "wistful", "nostalgic", "melancholy", "melancholic", "somber", "sombre", "solemn", "sorrowful", // calm
+    "skeptical", "smug", "sly", "greed", "shy", "jealous", "envy", "suspicious", "furious", "bored", "exhausted", "pride", // a skin's faces
 ];
 /// the stances and their words (lib/mood-tags.ts STANCES, STANCE_SYNONYMS)
 const STANCE_WORDS: [&str; 5] = ["sincere", "sarcastic", "deadpan", "ironic", "dry"];
@@ -11003,7 +11005,7 @@ mod voice_turn_tests {
         assert!(VOICE_TURN_NOTE.contains(
             "Its first line is the feeling the reply starts with; then one line per change: words copied exactly from YOUR reply where the feeling changes"
         ));
-        assert!(VOICE_TURN_NOTE.contains("A feeling is one of calm, curious, focused, determined, frustrated, proud, happy — never another word"));
+        assert!(VOICE_TURN_NOTE.contains("A feeling is one of calm, curious, focused, determined, frustrated, proud, happy, sad, angry, surprised, tired — never another word"));
         let sample = "All green. But the deploy failed, so I'll fix it tonight.";
         assert!(VOICE_TURN_NOTE.contains(&format!("For the reply \"{sample}\" the block is:\n<feel>\ncalm\n\"But the deploy failed\": frustrated\n\"I'll fix it tonight\": determined\n</feel>")));
         // every quote of the example stands in its sample reply
@@ -11013,7 +11015,7 @@ mod voice_turn_tests {
         assert_eq!(VOICE_TURN_NOTE.matches("<feel>").count(), 1, "one example, no more");
         // it sits in every voice turn: keep it short
         assert!(VOICE_TURN_NOTE.len() < 1800, "note is {} bytes", VOICE_TURN_NOTE.len());
-        for e in ["calm", "curious", "focused", "determined", "frustrated", "proud", "happy"] {
+        for e in FEELINGS {
             assert!(VOICE_TURN_NOTE.contains(e), "emotion {e}");
         }
         for s in ["sincere", "sarcastic", "deadpan"] {
@@ -11043,11 +11045,30 @@ mod voice_turn_tests {
     }
 
     #[test]
+    fn every_word_a_face_knows_stays_a_tag() {
+        // the speech shaping keeps a tag whole, brackets and all (the phone takes it out and reads its word): the eleven the
+        // note names and every other word a skin's face can show, keyed or bare
+        for w in FEELINGS.into_iter().chain([
+            "neutral", "skeptical", "smug", "sly", "greed", "shy", "jealous", "envy", "suspicious", "eager", "furious", "bored", "exhausted", "pride",
+        ]) {
+            assert!(is_mood_tag(w), "[{w}]");
+            assert!(is_mood_tag(&format!("{w} sarcastic")), "[{w} sarcastic]");
+        }
+        assert!(!is_mood_tag("whimsical") && !is_mood_tag("sic") && !is_mood_tag("1"));
+        let both: std::collections::HashSet<&str> = MOOD_TAGS.into_iter().chain(MOOD_SYNONYMS).collect();
+        assert_eq!(both.len(), MOOD_TAGS.len() + MOOD_SYNONYMS.len(), "no word twice");
+    }
+
+    #[test]
     fn a_hand_off_call_names_the_feeling_of_its_line() {
         let call = |name: &str, args: Value| ToolCall { id: "c".into(), name: name.into(), arguments: args.to_string() };
         assert_eq!(call_feel(&call("session_send", json!({ "id": "x", "message": "m", "feel": " Proud" }))), Some("proud"));
         assert_eq!(call_feel(&call("session_start", json!({ "feel": "calm" }))), Some("calm"));
-        // never made up: no word, a word outside the seven, another tool
+        // the four beyond the seven are the model's own words too (the app sends them to the skin's face)
+        for f in ["sad", "angry", "surprised", "tired"] {
+            assert_eq!(call_feel(&call("session_send", json!({ "feel": f }))), Some(f));
+        }
+        // never made up: no word, a word outside the list, another tool
         assert_eq!(call_feel(&call("session_send", json!({ "id": "x" }))), None);
         assert_eq!(call_feel(&call("session_send", json!({ "feel": "wistful" }))), None);
         assert_eq!(call_feel(&call("read", json!({ "feel": "calm" }))), None);
