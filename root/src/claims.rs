@@ -148,27 +148,41 @@ const PASSIVE_OFFERS: &[&str] = &["yes", "say", "approve", "tap", "reply", "word
 
 /// Is the passive verb at `i` of the sentence words `w` hedged: a negation in the 4 words before it,
 /// a condition anywhere before it, or an offer it answers ("a yes … and it's dispatched")?
+///
+/// `on_way`: the claim is "on the way" (R1226-19, 12-25 #9118: "nothing changes until you tap it , that's on the way
+/// with <lead>"). A condition in a clause before it hedges it only when that clause OPENS with it ("once you say yes,
+/// that's on the way"): in "nothing changes until you tap it" the condition has its own statement. `clause[k]` =
+/// the comma-clause of word `k`.
 /// `aside[k]`: word `k` stands in parentheses — an aside ("fallbacks, briefs that stop before
 /// shipping") is no condition on the claim after it, so only the 4-word window reads it.
-fn passive_hedged(w: &[String], aside: &[bool], i: usize) -> bool {
+fn passive_hedged(w: &[String], aside: &[bool], clause: &[usize], i: usize, on_way: bool) -> bool {
     if w[i.saturating_sub(4)..i].iter().any(|x| PASSIVE_HEDGES.contains(&x.as_str())) {
         return true;
     }
     let open = |k: usize| !aside.get(k).copied().unwrap_or(false);
-    if (0..i).any(|k| open(k) && (PASSIVE_CONDITIONS.contains(&at(w, k)) || PASSIVE_CONDITION_PHRASES.iter().any(|p| phrase_at(w, k, p)))) {
+    let binds = |k: usize| {
+        let c = |k: usize| clause.get(k).copied().unwrap_or(0);
+        let from = (0..k).rev().take_while(|&j| c(j) == c(k)).last().unwrap_or(k);
+        !on_way || c(k) == c(i) || w[from..k].iter().all(|x| matches!(x.as_str(), "and" | "but" | "so" | "then" | "only" | "just"))
+    };
+    if (0..i).any(|k| open(k) && binds(k) && (PASSIVE_CONDITIONS.contains(&at(w, k)) || PASSIVE_CONDITION_PHRASES.iter().any(|p| phrase_at(w, k, p)))) {
         return true;
     }
     (0..i).any(|k| open(k) && PASSIVE_OFFERS.contains(&at(w, k)) && w[k + 1..i].iter().any(|x| matches!(x.as_str(), "and" | "then")))
 }
 
-/// The words of a sentence, and which of them stand inside parentheses.
-fn words_with_asides(sent: &str) -> (Vec<String>, Vec<bool>) {
-    let (mut w, mut aside) = (Vec::new(), Vec::new());
-    let (mut depth, mut seg) = (0usize, String::new());
+/// The words of a sentence, which of them stand inside parentheses, and the comma-clause each is in.
+fn words_with_asides(sent: &str) -> (Vec<String>, Vec<bool>, Vec<usize>) {
+    let (mut w, mut aside, mut clause) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut depth, mut seg, mut commas) = (0usize, String::new(), 0usize);
     let mut flush = |seg: &mut String, depth: usize| {
-        for x in words(seg) {
-            w.push(x);
-            aside.push(depth > 0);
+        for (n, part) in seg.split(',').enumerate() {
+            commas += usize::from(n > 0);
+            for x in words(part) {
+                w.push(x);
+                aside.push(depth > 0);
+                clause.push(commas);
+            }
         }
         seg.clear();
     };
@@ -186,7 +200,7 @@ fn words_with_asides(sent: &str) -> (Vec<String>, Vec<bool>) {
         }
     }
     flush(&mut seg, depth);
-    (w, aside)
+    (w, aside, clause)
 }
 
 /// The sentences of one line, as written (split after `.`, `!`, `?` that end a word, and at `;`).
@@ -217,9 +231,12 @@ fn claim_sentences(line: &str) -> Vec<&str> {
 /// strong forms are measured on MAIN's whole record (3770 replies): 2 hits without a start, both
 /// real claims. The weak form ("is being written / fixed / drafted") is also said of work a session
 /// really does, so it counts only while the route ledger has something open (`weak`).
-fn passive_in_words(w: &[String], aside: &[bool], weak: bool) -> Option<usize> {
+fn passive_in_words(w: &[String], aside: &[bool], clause: &[usize], weak: bool) -> Option<usize> {
     for i in 0..w.len() {
-        if passive_hedged(w, aside, i) {
+        if weak && on_the_way_at(w, i) && !passive_hedged(w, aside, clause, i, true) {
+            return Some(i);
+        }
+        if passive_hedged(w, aside, clause, i, false) {
             continue;
         }
         let x = at(w, i);
@@ -257,6 +274,15 @@ const HANDOFF_SUBJECTS: &[&str] = &[
     "lead", "integrator", "session", "architect", "reviewer", "builder", "fixer", "junior", "agent", "worker", "team", "sub-session", "subsession", "review", "research", "build", "fix", "lead's", "integrator's", "session's",
     "leads", "sessions", "integrators", "fixers", "builders",
 ];
+
+/// R1226-19 (12-25 #9118, every send of the turn refused: "that's on the way with Voice full-duplex lead"): "on the
+/// way", like "on its way" but said of the work. A true line about work an earlier turn sent reads the same, so it
+/// is one of the weak forms ("is on it"). It takes its "is": "a bug it found on the way" (#988) is no hand-off, and
+/// "on the way back" is a direction.
+fn on_the_way_at(w: &[String], i: usize) -> bool {
+    let is = i > 0 && (matches!(at(w, i - 1), "is" | "are" | "now" | "already" | "both" | "all") || at(w, i - 1).ends_with("'s") || at(w, i - 1).ends_with("'re"));
+    is && at(w, i) == "on" && at(w, i + 1) == "the" && at(w, i + 2) == "way" && !matches!(at(w, i + 3), "back" | "out" | "home" | "there" | "here")
+}
 
 /// Is a hand-off subject among the 3 words before `i` (or the word itself, "lead's")?
 fn subject_before(w: &[String], i: usize) -> bool {
@@ -328,11 +354,11 @@ pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
             if sent.trim_end().ends_with('?') {
                 continue;
             }
-            let (w, aside) = words_with_asides(sent);
-            if let Some(i) = passive_in_words(&w, &aside, weak) {
+            let (w, aside, clause) = words_with_asides(sent);
+            if let Some(i) = passive_in_words(&w, &aside, &clause, weak) {
                 // a long sentence: the stretch around the claim, not its first words
                 let low = sent.to_lowercase().replace('’', "'");
-                let pos = low.find(at(&w, i)).map(|b| low[..b].chars().count()).unwrap_or(0);
+                let pos = low.find(&format!("{} {}", at(&w, i), at(&w, i + 1))).or_else(|| low.find(at(&w, i))).map(|b| low[..b].chars().count()).unwrap_or(0);
                 return Some(sent.chars().skip(pos.saturating_sub(100)).take(160).collect::<String>().trim().to_string());
             }
         }
