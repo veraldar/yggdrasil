@@ -434,3 +434,94 @@ async fn main_s_replies_have_a_length_limit() {
     assert_eq!(rig.chats()[0]["max_tokens"], 8192);
     done(&st);
 }
+
+// ── 12-26 20:24–20:38: the Mac's GPU ran out of memory in the middle of the work ─────────────────────
+
+/// What the Mac sent every open reply at 20:24:05, 20:29:33, 20:35:30 and 20:38:57 (brain.log 197025).
+const CRASHED: &str = "[METAL] Command buffer execution failed: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory).";
+
+fn crash() -> Response {
+    sse(&[], &[json!({ "error": { "message": CRASHED, "type": "server_error" } })])
+}
+
+/// MAIN's 29k-token turn died with everyone else's when loki's 274k-token prompt filled the Mac. The memory was
+/// free again 0.2 s later (76.7 -> 31.4 GB): the same call goes out again, and the owner gets the reply.
+#[tokio::test]
+async fn a_reply_lost_to_a_gpu_memory_crash_is_tried_again() {
+    let body = json!({ "error": { "message": CRASHED, "type": "server_error" } }).to_string();
+    for frame in [true, false] {
+        let body = body.clone();
+        let (url, rig) = rig(move |_, n| match n {
+            0 if frame => crash(),
+            0 => refused(500, &body),
+            _ => sse(&["Here ", "again."], &[finish("stop")]),
+        })
+        .await;
+        let st = brain("metal-again", "omarchy", &url);
+        let main = session(&st, "[MAIN]", "coordinator");
+        let reply = ask(&st, &main, "what's the status?").await.expect("the turn ends with the reply");
+        assert_eq!(message_text(&reply), "Here again.");
+        assert_eq!(rig.chats().len(), 2);
+        done(&st);
+    }
+}
+
+/// It never works: one plain sentence, not the driver's text.
+#[tokio::test]
+async fn a_lasting_gpu_memory_crash_is_one_plain_sentence() {
+    let (url, rig) = rig(|_, _| crash()).await;
+    let st = brain("metal-full", "omarchy", &url);
+    let main = session(&st, "[MAIN]", "coordinator");
+    let e = ask(&st, &main, "hello").await.expect_err("no room");
+    assert_eq!(e, provider::MEMORY_FULL);
+    assert!(rig.chats().len() < 8, "{} tries", rig.chats().len());
+    done(&st);
+}
+
+/// A large prompt is the likely cause of the crash, and a crash ends every reply on that computer: it never goes
+/// out a second time as it was. The run is folded, then tried once.
+#[tokio::test]
+async fn a_large_prompt_is_folded_before_it_goes_out_again() {
+    let big = |b: &Value| b.to_string().len() > CAP_BYTES + 60_000;
+    let (url, rig) = rig(move |b, _| if is_rollup(b) { say("SUM") } else if big(b) { crash() } else { sse(&["Done."], &[finish("stop")]) }).await;
+    let mut st = brain("metal-large", "omarchy", &url);
+    Arc::get_mut(&mut st.config).unwrap().rollup_tokens = 200_000;
+    let id = session(&st, "[MAIN]", "coordinator");
+    fill(&st, &id, 2, 300); // ~600 KB of text, under the roll-up limit of 200k estimated tokens
+    let reply = ask(&st, &id, "go on").await.expect("the reply, after the fold");
+    assert_eq!(message_text(&reply), "Done.");
+    assert_eq!(rig.chats().iter().filter(|b| big(b)).count(), 1, "the large prompt went out again");
+    done(&st);
+}
+
+/// loki's MAIN: a run of 12-17 with 1303 tool calls was one of the last two owner turns, which stay word for word.
+/// ~190k estimated tokens, under the 200k limit: nothing cut it, and every wake sent it (274k tokens on the Mac).
+#[tokio::test]
+async fn an_old_run_of_a_main_does_not_fill_every_later_prompt() {
+    let (url, rig) = rig(|_, _| sse(&["Fine."], &[finish("stop")])).await;
+    let mut st = brain("metal-oldrun", "loki", &url);
+    let cfg = Arc::get_mut(&mut st.config).unwrap();
+    (cfg.rollup_tokens, cfg.rollup_keep_tokens) = (200_000, 50_000);
+    let main = session(&st, "[MAIN]", "coordinator");
+    let call = |i: usize| {
+        json!({ "type": "tool", "callID": format!("call_{i}"), "tool": "librarian_search",
+            "state": { "status": "completed", "input": { "query": "shared folder loki SFTP" }, "output": format!("hit-{i}- {}", "x".repeat(300)) } })
+    };
+    with_session(&st, &main, |s| {
+        s.messages.push(make_message(&main, "user", vec![text_part("open the shared folder")]));
+        s.messages.push(make_message(&main, "assistant", std::iter::once(text_part("I'll look.")).chain((0..1303).map(call)).collect()));
+    });
+    ask(&st, &main, "and now?").await.expect("a reply");
+    let sent = &rig.chats()[0];
+    let est = rollup::est_tokens(sent["messages"].as_array().unwrap());
+    assert!(est < 60_000, "~{est} tokens went out");
+    // the newest calls of that run are still there, each with its result
+    let msgs = sent["messages"].as_array().unwrap();
+    let calls: Vec<&str> = msgs.iter().flat_map(|m| m["tool_calls"].as_array().into_iter().flatten()).filter_map(|c| c["id"].as_str()).collect();
+    let results: Vec<&str> = msgs.iter().filter(|m| m["role"] == "tool").filter_map(|m| m["tool_call_id"].as_str()).collect();
+    assert!(calls == results && calls.last() == Some(&"call_1302"), "{calls:?} / {results:?}");
+    assert!(sent.to_string().contains("hit-1302-") && sent.to_string().contains("I'll look."));
+    // the stored run is whole
+    assert_eq!(st.sessions.lock().unwrap()[&main].messages[1]["parts"].as_array().unwrap().len(), 1304);
+    done(&st);
+}

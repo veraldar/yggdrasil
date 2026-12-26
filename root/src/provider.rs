@@ -762,7 +762,15 @@ pub fn is_key_balance(status: u16, body: &str) -> bool {
 /// running replies, and a model it is unloading (a 409). The request itself is fine.
 pub fn is_memory_refusal(body: &str) -> bool {
     let low = body.to_ascii_lowercase();
-    ["prefill_memory_exceeded", "prefill_memory_aborted", "prefill memory guard", "process memory limit exceeded", "unload is pending"].iter().any(|k| low.contains(k))
+    is_memory_crash(body)
+        || ["prefill_memory_exceeded", "prefill_memory_aborted", "prefill memory guard", "process memory limit exceeded", "unload is pending"].iter().any(|k| low.contains(k))
+}
+
+/// 12-26 20:24–20:38: the GPU itself ran out of memory in the middle of the work, past the server's guard. Every
+/// open reply on that computer ends with this text, whichever prompt filled it; the memory is free again at once.
+pub fn is_memory_crash(body: &str) -> bool {
+    let low = body.to_ascii_lowercase();
+    low.contains("kiogpucommandbuffercallbackerroroutofmemory") || (low.contains("[metal]") && low.contains("insufficient memory"))
 }
 
 /// What the owner reads (and hears) when it still had none after the last try.
@@ -2056,6 +2064,7 @@ mod tests {
             (400, r#"{"error":{"message":"oMLX prefill memory guard rejected this prompt","type":"invalid_request_error","code":"prefill_memory_exceeded"}}"#),
             (400, r#"{"error":{"message":"Request aborted mid-prefill","code":"prefill_memory_aborted"}}"#),
             (409, r#"{"error":{"message":"Cannot start work while unload is pending"}}"#),
+            (500, r#"{"error":{"message":"[METAL] Command buffer execution failed: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)."}}"#),
         ] {
             let e = UpstreamError::from_response(&r, status, &h, body, 0);
             assert_eq!(e.kind, Kind::Memory, "{body}");
