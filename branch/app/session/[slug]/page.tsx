@@ -1066,6 +1066,7 @@ export default function SessionView({
   });
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const padRef = useRef<HTMLDivElement>(null); // a full-page skin: the room above a chat shorter than the screen
   // auto-scroll only while the user is parked at (or near) the bottom;
   // scrolling up to read history must not be fought by the poller
   const stickRef = useRef(true);
@@ -5498,7 +5499,8 @@ export default function SessionView({
         data-skin-fade=""
         className={[
           'min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2',
-          mainUp && 'oz-skin-bottom [align-content:safe_end]', // a block, not a flex box: the text runs round the figure
+          // outside hands-free a block, not a flex box: the text runs round the figure (TextFigure sets the room above it)
+          mainUp && (mode === 'free' ? 'oz-skin-bottom flex flex-col [&>*]:shrink-0' : 'oz-skin-bottom'),
         ]
           .filter(Boolean)
           .join(' ')}
@@ -5511,7 +5513,11 @@ export default function SessionView({
             free={mode === 'free'}
             scroller={scrollRef}
             stick={stickRef}
+            pad={padRef}
           />
+        )}
+        {mainUp && (
+          <div ref={padRef} className={mode === 'free' ? 'mt-auto' : undefined} aria-hidden="true" />
         )}
         {loadingOlder && (
           <div className="pt-1 text-center text-[10px] text-[var(--oz-dim)]">{wordOlder}</div>

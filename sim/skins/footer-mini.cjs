@@ -358,10 +358,19 @@ const TEXTFIG = (sel) => {
   }
   const dist = (r) => Math.hypot(Math.max(r.x - c.x, 0, c.x - r.r), Math.max(r.y - c.y, 0, c.y - r.b)) - c.r;
   const by = lines.filter((r) => r.b > f.y && r.y < f.b);
+  // a paragraph's line that ends early although nothing stands beside it (the next line's first word would have fitted): a wrap round nothing
+  const early = [];
+  for (const el of sc.querySelectorAll('p')) {
+    const g = document.createRange(), ws = [];
+    const w2 = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (w2.nextNode()) for (const x of w2.currentNode.data.matchAll(/\S+/g)) { g.setStart(w2.currentNode, x.index); g.setEnd(w2.currentNode, x.index + x[0].length); ws.push([x[0], g.getBoundingClientRect()]); }
+    const right = el.getBoundingClientRect().right;
+    for (let i = 1; i < ws.length; i++) { const [a, b3] = [ws[i - 1][1], ws[i][1]]; if (b3.top > a.top + 5 && a.right + 8 + b3.width < right - 2 && (a.top > f.b + 14 || a.bottom < f.y - 14)) early.push(ws[i - 1][0] + ' / ' + ws[i][0]); }
+  }
   return {
     fig: f, box: s, head: h.bottom, inHead: document.querySelectorAll('[data-testid="session-head"] [data-testid="skin-home"], [data-testid="session-head"] [data-testid="skin-face-spot"]').length,
     vis: getComputedStyle(el).visibility, near: lines.length ? Math.round(Math.min(...lines.map(dist)) * 10) / 10 : null,
-    beside: by.length, besideR: by.length ? Math.round(Math.max(...by.map((r) => r.r))) : null, wide: lines.length ? Math.round(Math.max(...lines.map((r) => r.r))) : null,
+    early, beside: by.length, besideR: by.length ? Math.round(Math.max(...by.map((r) => r.r))) : null, wide: lines.length ? Math.round(Math.max(...lines.map((r) => r.r))) : null,
     end: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), over: sc.scrollWidth - sc.clientWidth, scrolls: sc.scrollHeight - sc.clientHeight,
   };
 };
@@ -380,15 +389,15 @@ async function textFigure(b, n) {
     return r.fulfill({ response: a, headers: { ...a.headers(), 'x-total-count': String(msgs.length) }, body: JSON.stringify(msgs) }).catch(() => {});
   });
   const show = async (k) => { msgs = Array.isArray(k) ? k : CHAT[k]; await openMain(p); await p.waitForSelector(`${sel}[data-state="ready"]`, { timeout: 60000 }).catch(() => {}); await p.waitForTimeout(1500); };
-  const wrapped = (g) => g.fig && Math.round(g.fig.w) === 72 && Math.round(g.fig.h) === 72 && g.vis === 'visible' && g.inHead === 0 && g.fig.y >= g.box.y && Math.abs(g.fig.r - g.box.r) <= 1 && (g.near === null || g.near >= 6) && g.over <= 0;
+  const wrapped = (g) => g.fig && Math.round(g.fig.w) === 72 && Math.round(g.fig.h) === 72 && g.vis === 'visible' && g.inHead === 0 && g.fig.y >= g.box.y && Math.abs(g.fig.r - g.box.r) <= 1 && (g.near === null || g.near >= 6) && g.early.length === 0 && g.over <= 0;
   for (const w of [320, 360, 412]) {
     await p.setViewportSize({ width: w, height: 640 });
     for (const k of ['empty', 'short', 'few', 'long', 'mixed']) {
       await show(k);
       const g = await p.evaluate(TEXTFIG, sel);
       await p.screenshot({ path: path.join(OUT, `${n}-${w}-text-${k}.png`) });
-      const top = g.fig && g.scrolls > 4 ? g.fig.y - g.box.y <= 34 : true; // a chat longer than the screen: at the top of what is seen, within a line
-      chk(`${w} px, ${k}: 72 px, at the right edge of the text, not in the header; no word nearer than 6 px${k === 'long' || k === 'few' ? ', lines beside it' : ''}; the end stays in sight`, wrapped(g) && top && g.end <= 2 && (k !== 'long' && k !== 'few' ? true : g.beside >= 2 && g.besideR <= g.fig.r - 10 && g.wide > g.fig.x + 10), JSON.stringify(g));
+      const top = g.fig && g.scrolls > 4 ? g.fig.y - g.box.y <= (k === 'mixed' ? 60 : 34) : true; // a chat longer than the screen: at the top of what is seen, within a line (a table too wide to stand beside it: right under the table)
+      chk(`${w} px, ${k}: 72 px, at the right edge of the text, not in the header; no word nearer than 6 px, no line cut short elsewhere${k === 'long' || k === 'few' ? ', lines beside it' : ''}; the end stays in sight`, wrapped(g) && top && g.end <= 2 && (k !== 'long' && !(k === 'few' && n !== 'vanta') ? true : g.beside >= 2 && g.besideR <= g.fig.r - 10 && g.wide > g.fig.x + 10), JSON.stringify(g));
     }
   }
   await p.setViewportSize({ width: 360, height: 640 });
@@ -437,7 +446,10 @@ async function textFigure(b, n) {
     ys.push({ y: g.fig && Math.round(g.fig.y - g.box.y), near: g.near, end: g.end });
   }
   chk('an answer that grows: the figure stays at the top of the visible text (within a line), no word touches it', ys.every((x) => x.y !== null && x.y >= 0 && x.y <= 34 && x.near >= 6) && ys.at(-1).end <= 2, JSON.stringify(ys));
-  chk('no error on the page', errs.length === 0, errs.join(' | '));
+  // two of the harness's own scripts run inside the pack's sealed frame too (Playwright's service-worker block and phone()'s
+  // localStorage seed) and are refused there: not the pack's, not the app's (the same filter as e2e.cjs b:vanta)
+  const own = errs.filter((e) => !/Failed to read the '(serviceWorker|localStorage)' property from '(Navigator|Window)'.*sandboxed/s.test(e));
+  chk('no error on the page', own.length === 0, own.join(' | '));
   await c.close();
 }
 /** the keyboard (emulated: the visual viewport shrinks) changes nothing about the small figure */

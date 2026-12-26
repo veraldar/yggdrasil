@@ -756,6 +756,7 @@ export function TextFigure({
   free,
   scroller,
   stick,
+  pad,
 }: {
   worn: Worn;
   snap: Snapshot | null;
@@ -763,6 +764,8 @@ export function TextFigure({
   scroller: React.RefObject<HTMLDivElement | null>;
   /** the page's own word for "the reader sits at the end" */
   stick: React.RefObject<boolean>;
+  /** the empty box above the messages, for a chat that stands at the bottom of the page (a full-page skin); it is given its height here */
+  pad: React.RefObject<HTMLDivElement | null>;
 }) {
   const home = hasSlot(worn.manifest, 'home');
   const off = useSlotOff(home ? 'home' : 'main');
@@ -777,15 +780,48 @@ export function TextFigure({
     const l = lead.current;
     const f = spot.current;
     if (!sc || !l || !f) return;
-    const key = () => [sc.scrollHeight, sc.clientHeight, sc.clientWidth, l.offsetHeight].join();
     const top = (el: Element) => el.getBoundingClientRect().top;
+    const p = pad.current;
+    // where the messages end, against the end of the box (0 = they fill it)
+    const spare = () => {
+      const last = sc.lastElementChild;
+      if (!last) return 0;
+      const pb = parseFloat(getComputedStyle(sc).paddingBottom) || 0;
+      return Math.round(
+        sc.getBoundingClientRect().bottom - pb - last.getBoundingClientRect().bottom
+      );
+    };
+    const key = () =>
+      [
+        sc.scrollHeight,
+        sc.clientHeight,
+        sc.clientWidth,
+        l.offsetHeight,
+        p?.offsetHeight ?? -1,
+        p && sc.scrollHeight <= sc.clientHeight ? spare() : 0,
+      ].join();
     if (stick.current) {
       if (key() === seen.current) return;
+      if (p) {
+        // a chat shorter than the page stands at its bottom; the figure stays at the top, and only lines beside it make room for it
+        p.style.height = '0px';
+        l.style.height = '0px';
+        for (let k = 0; k < 4 && sc.scrollHeight <= sc.clientHeight; k++) {
+          const d = spare();
+          if (d === 0) break;
+          p.style.height = `${Math.max(0, p.offsetHeight + d)}px`;
+        }
+        if (sc.scrollHeight > sc.clientHeight)
+          p.style.height = `${Math.max(0, p.offsetHeight - (sc.scrollHeight - sc.clientHeight))}px`;
+      }
       // the lines it moves aside make the text longer, and that moves the end: a few rounds; where they do not settle (a table that
       // fits beside it or not), the round that came nearest
       const want = () => {
         const y0 = top(l) - top(sc) + sc.scrollTop;
-        return Math.max(0, Math.round(sc.scrollHeight - sc.clientHeight + TEXT_FACE_TOP - y0));
+        return Math.max(
+          0,
+          Math.round(sc.scrollHeight - sc.clientHeight + TEXT_FACE_TOP - TEXT_FACE_GAP - y0)
+        );
       };
       let best = { h: l.offsetHeight, off: Infinity };
       for (let k = 0; k < 6; k++) {
@@ -808,13 +844,23 @@ export function TextFigure({
       at.current = m ? { id: m.dataset.mid || '', d: y - top(m) } : null;
     } else if (at.current) {
       const m = sc.querySelector(`[data-mid="${CSS.escape(at.current.id)}"]`);
-      const h = m ? Math.max(0, Math.round(top(m) + at.current.d - top(l))) : l.offsetHeight;
+      const h = m
+        ? Math.max(0, Math.round(top(m) + at.current.d - TEXT_FACE_GAP - top(l)))
+        : l.offsetHeight;
       if (Math.abs(h - l.offsetHeight) > 1) l.style.height = `${h}px`;
       else if (key() === seen.current) return;
     }
     seen.current = key();
     faceMoved();
   });
+  useLayoutEffect(() => {
+    const box = pad;
+    if (!show) return;
+    return () => {
+      seen.current = '';
+      if (box.current) box.current.style.height = '';
+    };
+  }, [show, pad]);
   // before the paint, with every render of the page: that is when messages come, grow and go
   useLayoutEffect(() => {
     if (show) place.current();
@@ -853,7 +899,7 @@ export function TextFigure({
         ref={lead}
         aria-hidden="true"
         data-testid="skin-text-lead"
-        style={{ float: 'right', width: 0, height: 0, margin: 0 }}
+        style={{ float: 'right', width: 0, height: 0, margin: `-${TEXT_FACE_GAP}px 0 0` }} // the clear space above the figure is not a step down
       />
       <span
         ref={(el) => {
@@ -867,8 +913,8 @@ export function TextFigure({
           clear: 'right',
           width: TEXT_FACE,
           height: TEXT_FACE,
-          margin: `0 0 ${TEXT_FACE_GAP}px ${TEXT_FACE_GAP}px`,
-          shapeOutside: 'circle(50%)',
+          margin: `${TEXT_FACE_GAP}px 0 ${TEXT_FACE_GAP}px ${TEXT_FACE_GAP}px`,
+          shapeOutside: `circle(${TEXT_FACE / 2}px at calc(100% - ${TEXT_FACE / 2}px) 50%)`,
           shapeMargin: TEXT_FACE_GAP,
           pointerEvents: 'none',
         }}
