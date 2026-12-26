@@ -796,6 +796,7 @@ export function SkinMainLayer({
       const b = spot.getBoundingClientRect();
       page.style.setProperty('--oz-face-x', `${b.x - a.x}px`);
       page.style.setProperty('--oz-face-y', `${b.y - a.y}px`);
+      page.style.setProperty('--oz-face-d', `${b.width}px`); // the set's size for it is the header's (28 px on a narrow phone)
     };
     place();
     const ro = new ResizeObserver(place);
@@ -806,6 +807,7 @@ export function SkinMainLayer({
       ro.disconnect();
       page.style.removeProperty('--oz-face-x');
       page.style.removeProperty('--oz-face-y');
+      page.style.removeProperty('--oz-face-d');
     };
   }, [spot, mini]);
   if (!hasSlot(worn.manifest, 'main')) return null;
@@ -825,8 +827,8 @@ export function SkinMainLayer({
                 position: 'absolute',
                 left: 'var(--oz-face-x, 0px)',
                 top: 'var(--oz-face-y, 0px)',
-                width: FACE_SIZE,
-                height: FACE_SIZE,
+                width: 'var(--oz-face-d, 36px)',
+                height: 'var(--oz-face-d, 36px)',
                 borderRadius: '50%',
                 overflow: 'hidden',
                 zIndex: 0,

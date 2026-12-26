@@ -310,12 +310,12 @@ async function mainPage(b, n, skin) {
         for (const w of [320, 360, 390, 420]) {
           await p.setViewportSize({ width: w, height: 640 });
           await p.waitForTimeout(1500);
-          const f = await p.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); const i = document.querySelector(s + ' iframe').getBoundingClientRect(); const e = document.querySelector('[data-testid="skin-face-spot"]').getBoundingClientRect(); return { d: r.width, off: Math.abs(r.x - e.x) + Math.abs(r.y - e.y), rel: [(i.x - r.x) / r.width, (i.y - r.y) / r.width, i.width / r.width, i.height / r.width].map((v) => Math.round(v * 100)), x: r.x, y: r.y }; }, sel);
+          const f = await p.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); const i = document.querySelector(s + ' iframe').getBoundingClientRect(); const e = document.querySelector('[data-testid="skin-face-spot"]').getBoundingClientRect(); return { d: r.width, off: Math.abs(r.x - e.x) + Math.abs(r.y - e.y) + Math.abs(r.width - e.width) + Math.abs(r.height - e.height), rel: [(i.x - r.x) / r.width, (i.y - r.y) / r.width, i.width / r.width, i.height / r.width].map((v) => Math.round(v * 100)), x: r.x, y: r.y }; }, sel);
           crops.push({ w, ...f });
           await p.screenshot({ path: path.join(OUT, `vanta-face-${w}.png`), clip: { x: f.x - 6, y: Math.max(0, f.y - 6), width: f.d + 12, height: f.d + 12 }, scale: 'device' });
         }
         await p.setViewportSize({ width: 360, height: 640 });
-        chk('the figure lies on its place in the header and shows the same part of her at 320, 360, 390 and 420 px', crops.every((x) => x.off < 1 && JSON.stringify(x.rel) === JSON.stringify(crops[0].rel)), JSON.stringify(crops));
+        chk('the figure lies on its place in the header, as large as it (28 px at 320, 36 above), and shows the same part of her at 320, 360, 390 and 420 px', crops.every((x) => x.off < 1 && Math.round(x.d) === (x.w < 350 ? 28 : 36) && JSON.stringify(x.rel) === JSON.stringify(crops[0].rel)), JSON.stringify(crops));
       }
     }
     await c.close();
