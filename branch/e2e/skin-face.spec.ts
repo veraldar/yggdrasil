@@ -96,8 +96,9 @@ test('a spoken "sad" sentence reaches the stage as mood.face = sad, with the mou
   await page.goto(`/session/${SLUG}`);
   await expect(page.getByTestId('skin-home')).toHaveAttribute('data-state', 'ready', { timeout: 30_000 });
   await page.getByTestId('listen-chip').click();
+  // "angry" was already read before there was a face: once it is here the stage is up and the reply is playing
   await expect
-    .poll(async () => (await got(page)).some((m) => m.kind === 'mood' && m.face === 'tired'), { timeout: 60_000, message: 'the last feeling reaches the stage' })
+    .poll(async () => (await got(page)).some((m) => m.kind === 'mood' && m.emo === 'frustrated'), { timeout: 60_000, message: 'the second feeling reaches the stage' })
     .toBe(true);
   // the reply ends by itself: the feeling goes, and one quiet levels message with no shape
   await expect

@@ -145,7 +145,9 @@ today's PCM (the Mac cuts its own sentence pieces only).
   quotes = the feeling from the first word, then `"exact words": emotion [stance]`, each quote searched
   forward from the previous cue. 7 emotions (and the words for them, `EMO_SYNONYMS`), 3 stances (sincere
   default, sarcastic, deadpan); other lines and quotes not in the reply are dropped (diag `feel plan:
-  dropped …`). Read leniently (12-09, what the roots' models wrote): an arrow (`→ -> => ⇒`) wherever `:`
+  dropped …`). The word as the model wrote it travels beside the seven (skin contract 1.1 `mood.face`, so a face can
+  tell smug from proud; colours and voice read the seven only), and while the voice plays a live skin also gets the
+  mouth shape `levels.shape` = open/wide/round/closed, estimated from the audio (`mouthShaper`). Read leniently (12-09, what the roots' models wrote): an arrow (`→ -> => ⇒`) wherever `:`
   stands; an in-line chain `"words": calm → proud` shares the quoted words out (feeling k from the quote's
   sentence k, else from the clause past its share); several blocks (or lines) with no quoted words share the whole
   reply the same way (otherwise the last block counts). A quote not in the reply word for word is read
