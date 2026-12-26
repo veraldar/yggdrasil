@@ -26,6 +26,7 @@ import { ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { runStepMessage } from '@/lib/run-step';
 import { readTranscript } from '@/lib/transcript-tail';
 import { idem } from '@/lib/idem';
+import { failedRun } from '@/lib/failed-run';
 import { brainFailure, offlineAge, offlineRunState, peerStall } from '@/lib/peer-error';
 
 export const dynamic = 'force-dynamic';
@@ -284,6 +285,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         // (owner 11-30: "I don't see if you are working" — an inbox-woken 5-minute turn
         // showed nothing on the phone, the page only knew the runs it sent itself)
         'X-Run-Busy': brainBusy ? '1' : '0',
+        // the owner's last turn failed (its message has no text, so it is not in the list): lib/failed-run.ts
+        'X-Run-Failed': brainBusy || offlineMs !== null ? '' : failedRun(msgs, ownerTurns),
         // epoch ms the last run finished — an authoritative "the run you are
         // waiting on is over" even when opencode leaves completed=0 behind
         'X-Run-Ended': String(runEndedAt(sid) || 0),

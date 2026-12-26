@@ -116,6 +116,8 @@ export type PageSignals = Pick<Signals, 'busy' | 'error' | 'filesIn' | 'voice'> 
   title?: string;
   /** which error the page shows (one banner = one key): an error the run started under is not that run's (lib/skin/error-signal.ts) */
   errorKey?: string;
+  /** the owner's turn that failed without a banner (a spoken one): its message id, else '' */
+  failedRun?: string;
 };
 
 /** the caps the snapshot reports: what the root's brain says it sends, plus what the app can still poll for
@@ -267,9 +269,12 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
         : 0;
   const needs = run.treeLive ? run.needs : brainSays ? (start?.needs ?? 0) : tree.needs;
   const errSig = useRef(errorSignal());
+  const failSig = useRef(errorSignal());
+  const failed = page.failedRun ?? '';
+  const spokenFail = failSig.current(page.busy, !!failed, failed);
   const sig: Signals = {
     ...page,
-    error: errSig.current(page.busy, page.error, page.errorKey ?? ''),
+    error: errSig.current(page.busy, page.error, page.errorKey ?? '') || spokenFail,
     filesIn: page.filesIn + run.filesIn,
     subs,
     needs,
