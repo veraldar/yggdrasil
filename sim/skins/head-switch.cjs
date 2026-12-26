@@ -70,7 +70,7 @@ const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.
   const ins = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': TOKEN }, body: JSON.stringify({ dir }) });
   check('the pack with both heads is installed', ins.ok && m.looks.includes(SECOND), `${m.version} ${JSON.stringify(m.looks)} ${ins.status}`);
   const wear = (look) => put({ id: m.id, sha256, look, theme: null });
-  fs.writeFileSync(path.join(RIG, 'mock-script.json'), JSON.stringify({ turns: ALL.map(({ say, reply, nap, pace, tools, fail }) => ({ say, reply, nap, pace, tools, fail })) }));
+  fs.writeFileSync(path.join(RIG, 'mock-script.json'), JSON.stringify({ turns: [{ say: '[inbox] Rep', reply: '(quiet)' }, ...ALL.map(({ say, reply, nap, pace, tools, fail }) => ({ say, reply, nap, pace, tools, fail }))] }));
   const wav = path.join(OUT, 'silence.wav');
   const h = Buffer.alloc(44 + 96000); h.write('RIFF', 0); h.writeUInt32LE(36 + 96000, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(48000, 24); h.writeUInt32LE(96000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(96000, 40);
   fs.writeFileSync(wav, h);
