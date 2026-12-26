@@ -1,7 +1,7 @@
 {
   "_": "Conversations an agent with feelings has with the owner (sim/skins/emotions.cjs). `say` = his words; `reply` = the agent's, with its feeling plan the way MAIN writes it; `cues` = the feelings the figure must show, in order, each with the word it starts at. `tools` / `nap` = work before the answer; `fail` = the run fails; `sub` = seconds a sub-session goes on working after the answer.",
   "scenes": [
-    { "id": "good-news", "say": "did the upload fix make it out?", "nap": 1,
+    { "id": "good-news", "say": "did the upload fix make it out?", "nap": 4,
       "reply": "It did. The upload fix is live on every computer, and a sixty megabyte file now goes up in half a minute. I am really proud of that one, it took three tries. Want to send one and see?\n\n<feel>\nhappy\n\"I am really proud\": proud\n\"Want to send one\": curious\n</feel>",
       "cues": [["happy", null, "It"], ["proud", null, "I"], ["curious", null, "Want"]] },
     { "id": "all-seven", "say": "walk me through the whole night, with feeling", "nap": 1,
@@ -10,8 +10,7 @@
     { "id": "sarcasm", "say": "how is the printer doing?", "nap": 1,
       "reply": "Oh, the printer is wonderful, it has been offline since Tuesday. It says it is ready. It has said so for four days. I will find out what is wrong with it tonight.\n\n<feel>\nhappy sarcastic\n\"It says it is ready\": calm deadpan\n\"I will find out\": determined\n</feel>",
       "cues": [["happy", "sarcastic", "Oh"], ["calm", "deadpan", "It"], ["determined", null, "I"]] },
-    { "id": "work-then-relief", "say": "please check the backups and tell me honestly", "nap": 1,
-      "tools": [["bash", { "command": "sleep 2; echo checked" }], ["bash", { "command": "sleep 2; echo restored" }]],
+    { "id": "work-then-relief", "say": "please check the backups and tell me honestly", "nap": 6,
       "reply": "I looked at all of them. One backup was empty, and that annoys me, because nobody was told. The other six restore fine, I tried each of them. You are safe, and from tonight an empty one rings the bell.\n\n<feel>\nfocused\n\"One backup was empty\": frustrated\n\"The other six\": calm\n\"You are safe\": happy\n</feel>",
       "cues": [["focused", null, "I"], ["frustrated", null, "One"], ["calm", null, "The"], ["happy", null, "You"]] },
     { "id": "tags", "say": "say it with tags this time", "nap": 1,
