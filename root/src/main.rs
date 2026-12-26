@@ -10,7 +10,8 @@
 //!                          dialect sends it as `x-api-key` AND `Authorization: Bearer`)
 //!   YGG_UPSTREAM_STYLE     slice 7: `openai` (default: `{base}/chat/completions`) | `anthropic`
 //!                          (`{base}/v1/messages`, block SSE; `anthropic.rs`)
-//!   YGG_MAX_TOKENS         anthropic dialect's required `max_tokens` (default 16384)
+//!   YGG_MAX_TOKENS         anthropic dialect's required `max_tokens` (default 16384); in both dialects also the
+//!                          ceiling of the coordinator's replies (at most 8192 on openai) and of a roll-up's summary
 //!   YGG_DEFAULT_VARIANT    thinking variant stamped on every NEW session as `info.model.variant`:
 //!                          `high` (default) | `low` | `off`. Anthropic dialect only: `high` adds
 //!                          `thinking:{type:enabled,budget_tokens:YGG_THINK_HIGH}` to the body, low/off
@@ -111,6 +112,9 @@ mod memory_1225_tests;
 #[path = "owner_context_1226_tests.rs"]
 mod owner_context_1226_tests;
 #[cfg(test)]
+#[path = "mac_memory_1226_tests.rs"]
+mod mac_memory_1226_tests;
+#[cfg(test)]
 #[path = "claim_conditional_tests.rs"]
 mod claim_conditional_tests;
 #[cfg(test)]
@@ -158,6 +162,7 @@ mod profiles;
 mod provider;
 mod relay;
 mod rollup;
+mod rollup_gate;
 mod roots;
 mod run_lines;
 mod skin_builtin;
@@ -1300,6 +1305,8 @@ struct AppState {
     files: Arc<files::Files>,
     /// what this brain knows of each engine's plan: numbers read, quota errors its turns hit (usage.rs)
     usage: Arc<usage::Cache>,
+    /// one roll-up call at a time, behind the owner's turns (rollup_gate.rs)
+    rolls: Arc<rollup_gate::RollGate>,
 }
 
 #[derive(Deserialize)]
@@ -4432,6 +4439,12 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // R1225-25: a session's send (a lead, a peer root, a script) waits while an owner message is queued
     let class = if auto_turn { gate::Class::Auto } else if from_owner { gate::Class::Owner } else { gate::Class::Session };
     let ticket = gate.ticket_as(class);
+    // R1226-10: his turn on the root's model stops a roll-up of any session (a harness turn never asks that model)
+    let owner_turn = (class == gate::Class::Owner && user_msg["info"]["meta"]["internal"] != true && {
+        let info = st.sessions.lock().unwrap().get(id).map(|s| s.info.clone()).unwrap_or(Value::Null);
+        engine_of(st, &info).is_none()
+    })
+    .then(|| st.rolls.owner_turn(id));
     let (tx, rx) = mpsc::channel::<Event>(64);
     let (done_tx, done_rx) = oneshot::channel::<Result<Value, String>>();
     let (st, id, turn_id) = (st.clone(), id.to_string(), user_msg["info"]["id"].as_str().unwrap_or_default().to_string());
@@ -4453,6 +4466,7 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
                 let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
                 permit.finish(&result);
                 let _ = done_tx.send(result.clone());
+                drop(owner_turn);
                 // roll-up runs AFTER the reply, still inside the run slot (item 2). R1225-24 (12-24 13:14:17-13:19:50):
                 // a 5.5 min roll-up on MAIN's own model held the slot while the owner's question waited 10.5 min —
                 // it stops the moment a message (his, or a session's send) waits; a later turn rolls up
@@ -7954,31 +7968,19 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     let cutoff = cutoff_ms.map(rollup::cutoff_label).unwrap_or_default();
     let owner_list = rollup_owner_list(st, id);
     // R1224-15: what MAIN stored as a correction overrides the earlier roll-up it reads
-    let prompt = rollup::with_corrections(rollup::prompt_for(digests, &cutoff, owner_list.as_deref()), &stored_corrections(&messages, now_ms()));
-    let mut text = rollup::transcript(&covered);
-    if digests {
-        // a range of days: keep the old summary at the head and the newest lines, cut the middle
-        let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
-        if text.len() > max_bytes {
-            let (head, tail) = (max_bytes / 4, max_bytes - max_bytes / 4);
-            let (mut a, mut b) = (head, text.len() - tail);
-            while !text.is_char_boundary(a) {
-                a -= 1;
+    let corrections = stored_corrections(&messages, now_ms());
+    let system = |cutoff: &str| rollup::with_corrections(rollup::prompt_for(digests, cutoff, owner_list.as_deref()), &corrections);
+    // a range of days: keep the old summary at the head and the newest lines, cut the middle
+    let max_bytes = if digests { st.config.rollup_tokens.max(10_000) * 3 } else { usize::MAX };
+    let parts = rollup::parts(rollup::entries(&covered), max_bytes, max_bytes / 4, "[the middle of this range is left out]");
+    let slot = st.run_locks.lock().unwrap().get(id).cloned();
+    let summary = match roll_parts(st, id, id, rollup_gate::Caller::AfterReply(slot), &parts, &system(""), &system(&cutoff)).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            eprintln!("roll-up {id}: gave its place up, something waits for this session (a later turn rolls up)");
+            if digests {
+                digest_rollup_uncool(id);
             }
-            while !text.is_char_boundary(b) {
-                b += 1;
-            }
-            text = format!("{}\n[the middle of this range is left out]\n{}", &text[..a], &text[b..]);
-        }
-    }
-    let req = json!([
-        { "role": "system", "content": prompt },
-        { "role": "user", "content": text },
-    ]);
-    let summary = match summarize(st, id, &req).await {
-        Ok(s) if !s.trim().is_empty() => s,
-        Ok(_) => {
-            eprintln!("roll-up {id}: empty summary, keeping full history");
             return convo;
         }
         Err(e) => {
@@ -8214,26 +8216,13 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
     if cut <= u + 1 && u == head {
         return false; // nothing between the ask and the tail to fold
     }
-    let mut text = rollup::transcript(&convo[head..cut]);
     let max_bytes = st.config.rollup_tokens.max(10_000) * 3;
-    if text.len() > max_bytes {
-        let mut from = text.len() - max_bytes;
-        while !text.is_char_boundary(from) {
-            from += 1;
-        }
-        text = format!("[the earlier part of this run is left out]\n{}", &text[from..]);
-    }
+    let parts = rollup::parts(rollup::entries(&convo[head..cut]), max_bytes, 0, "[the earlier part of this run is left out]");
     let stored = st.sessions.lock().unwrap().get(id).map(|s| stored_corrections(&s.messages, now_ms())).unwrap_or_default();
-    let req = json!([
-        { "role": "system", "content": rollup::with_corrections(rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()), &stored) },
-        { "role": "user", "content": text },
-    ]);
-    let summary = match summarize(st, id, &req).await {
-        Ok(s) if !s.trim().is_empty() => s,
-        Ok(_) => {
-            eprintln!("roll-up {id}: empty summary of the run in progress, kept as it was");
-            return false;
-        }
+    let system = rollup::with_corrections(rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()), &stored);
+    let summary = match roll_parts(st, id, &format!("{id}/run"), rollup_gate::Caller::InRun(id.to_string()), &parts, &system, &system).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return false,
         Err(e) => {
             eprintln!("roll-up {id}: {e}; the run in progress kept as it was");
             return false;
@@ -8251,13 +8240,47 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
     true
 }
 
+/// The summary of `parts` (`rollup::parts`), one capped call each (R1226-9): every part is read with the summary of
+/// the ones before it. `system` heads each call, `last` the final one (it names the cutoff). `Ok(None)`: it gave its
+/// place up before a call. `key` = whose failures and unfinished parts these are; after a failure nothing is sent
+/// until its wait is over (R1226-11: the skins lead's empty summary was sent again after each of 17 turns).
+async fn roll_parts(st: &AppState, id: &str, key: &str, caller: rollup_gate::Caller, parts: &[String], system: &str, last: &str) -> Result<Option<String>, String> {
+    if let Some((fails, until)) = st.rolls.waits(&st.data_dir, key, now_ms()) {
+        return Err(format!("not sent, it failed {fails} time(s) and waits until {}", rollup::cutoff_label(until)));
+    }
+    let n = parts.len();
+    let (from, mut summary) = st.rolls.resume(key, parts);
+    for i in from..n {
+        let mut head = if i + 1 == n { last.to_string() } else { system.to_string() };
+        if n > 1 {
+            head.push_str(&rollup::part_note(i, n));
+        }
+        let req = rollup::request(&head, &summary, &parts[i]);
+        let Some(r) = st.rolls.run(&caller, || summarize(st, id, &req)).await else { return Ok(None) };
+        summary = match r {
+            Ok(s) if !s.trim().is_empty() => s,
+            bad => {
+                let why = bad.err().unwrap_or_else(|| "empty summary".into());
+                let (fails, until) = st.rolls.failed(&st.data_dir, key, now_ms());
+                return Err(format!("part {} of {n}: {why} (failure {fails}, next try after {})", i + 1, rollup::cutoff_label(until)));
+            }
+        };
+        st.rolls.keep(key, &parts[..=i], &summary);
+    }
+    st.rolls.succeeded(&st.data_dir, key);
+    Ok(Some(summary))
+}
+
+/// The longest summary one roll-up call may write.
+const ROLLUP_MAX_TOKENS: u64 = 16_384;
+
 /// The roll-up's extra upstream call: no tools, no streaming to the client. It runs on the
 /// session's own model (R1221-1: the default upstream is z.ai on a root whose sessions run on a
 /// provider's model — every roll-up there failed).
 async fn summarize(st: &AppState, id: &str, messages: &Value) -> Result<String, String> {
     let model = session_model(st, id);
     let convo = messages.as_array().cloned().unwrap_or_default();
-    side_call(st, &model, &convo, None).await
+    side_call(st, &model, &convo, Some(ROLLUP_MAX_TOKENS)).await
 }
 
 /// Executes one call: stores a running tool part, emits `message.part.updated`, runs it,
@@ -8465,7 +8488,17 @@ async fn side_call(st: &AppState, model: &str, convo: &[Value], max_tokens: Opti
     let ups = ups_for(st, model)?;
     let mut last = format!("no upstream serves {model}");
     for up in &ups {
-        match side_call_on(st, up, convo, max_tokens).await {
+        let mut tries = 0;
+        let r = loop {
+            match side_call_on(st, up, convo, max_tokens).await {
+                Err(e) if tries < MEMORY_WAITS_MS.len() && provider::is_memory_refusal(&e) => {
+                    memory_wait(up, tries).await;
+                    tries += 1;
+                }
+                r => break r,
+            }
+        };
+        match r {
             Ok(text) => return Ok(text),
             Err(e) => {
                 eprintln!("side call on {}: {e}", up.show());
@@ -8524,6 +8557,10 @@ async fn side_call_on(st: &AppState, up: &Up, convo: &[Value], max_tokens: Optio
         return Err(format!("upstream {status}: {}", body.chars().take(300).collect::<String>()));
     }
     if let Ok(v) = serde_json::from_str::<Value>(&body) {
+        // R1226-13: a 200 whose body is an error read as an empty reply ("empty summary")
+        if !v["error"].is_null() {
+            return Err(format!("upstream error: {}", v["error"]));
+        }
         return Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string());
     }
     // Some providers stream regardless of `stream: false`.
@@ -8533,6 +8570,15 @@ async fn side_call_on(st: &AppState, up: &Up, convo: &[Value], max_tokens: Optio
         .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
         .filter_map(|v| v["choices"][0]["delta"]["content"].as_str().map(String::from))
         .collect())
+}
+
+/// R1226-12: the waits between tries while the model's computer has no free memory. On 12-25 there was room again
+/// 1.6 s after MAIN's turn was refused; the refusal is a 400, so nothing tried it again.
+const MEMORY_WAITS_MS: [u64; 4] = if cfg!(test) { [50, 50, 50, 50] } else { [1_500, 4_000, 10_000, 20_000] };
+
+async fn memory_wait(up: &Up, tries: usize) {
+    eprintln!("LAT-RETRY {} has no free memory — waiting {} ms (retry #{})", up.show(), MEMORY_WAITS_MS[tries], tries + 1);
+    tokio::time::sleep(Duration::from_millis(MEMORY_WAITS_MS[tries])).await;
 }
 
 /// One upstream call with `stream: true` (and the tool set): forwards each content delta
@@ -8551,9 +8597,22 @@ async fn relay(
     let ups = ups_for(st, &model)?;
     let n = ups.len();
     for (i, up) in ups.iter().enumerate() {
-        let r = match up.dialect {
-            Dialect::Anthropic => relay_anthropic(st, session_id, convo, tx, run, up, &variant, tools.as_ref()).await,
-            Dialect::OpenAi => relay_openai(st, session_id, convo, tx, run, up, &variant, tools.as_ref()).await,
+        let mut tries = 0;
+        let r = loop {
+            let said = run.text.len();
+            let r = match up.dialect {
+                Dialect::Anthropic => relay_anthropic(st, session_id, convo, tx, run, up, &variant, tools.as_ref()).await,
+                Dialect::OpenAi => relay_openai(st, session_id, convo, tx, run, up, &variant, tools.as_ref()).await,
+            };
+            // nothing of this reply is out yet: the same call again, once there is room
+            match r {
+                Err(e) if e.memory && run.text.len() == said && tries < MEMORY_WAITS_MS.len() => {
+                    memory_wait(up, tries).await;
+                    run.retries += 1;
+                    tries += 1;
+                }
+                r => break r,
+            }
         };
         let (Some(route), Some(ps)) = (&up.route, providers()) else { return r.map_err(|e| e.msg) };
         let now = provider::now_ms();
@@ -8565,7 +8624,7 @@ async fn relay(
                 run.served = (route.show() != model).then(|| route.show());
                 return Ok(calls);
             }
-            Err(RelayErr { msg, upstream: Some(err) }) => {
+            Err(RelayErr { msg, upstream: Some(err), .. }) => {
                 ps.health.fail(&err, now);
                 // another provider could answer this call (quota, limit, key, down…) and nothing
                 // reached the reply yet: the next one in the chain takes it
@@ -8614,11 +8673,13 @@ impl Up {
 struct RelayErr {
     msg: String,
     upstream: Option<provider::UpstreamError>,
+    /// the model's computer had no free memory for the call (`provider::is_memory_refusal`)
+    memory: bool,
 }
 
 impl From<String> for RelayErr {
     fn from(msg: String) -> Self {
-        RelayErr { msg, upstream: None }
+        RelayErr { msg, upstream: None, memory: false }
     }
 }
 
@@ -8683,7 +8744,9 @@ fn classify(up: &Up, status: Option<(u16, &reqwest::header::HeaderMap, &str)>, l
         Some((code, _, body)) => Some((code, body)),
         None => line.strip_prefix("upstream 429 Too Many Requests: ").map(|body| (429, body)),
     };
+    let memory = resp_pair.is_some_and(|(_, body)| provider::is_memory_refusal(body));
     let msg = match resp_pair {
+        _ if memory => provider::MEMORY_FULL.to_string(),
         Some((code, body)) if provider::is_unknown_model(code, body) => {
             provider::unknown_model_message(&up.model, &up.provider_label())
         }
@@ -8699,7 +8762,39 @@ fn classify(up: &Up, status: Option<(u16, &reqwest::header::HeaderMap, &str)>, l
             None => provider::UpstreamError::network(r, line),
         },
     });
-    RelayErr { msg, upstream }
+    RelayErr { msg, upstream, memory }
+}
+
+/// R1226-14 (#9212: one reply of 31,407 tokens, 12 minutes): the longest answer of one of MAIN's calls. Its
+/// longest whole turn since 12-07 (#8344, 38 calls) is ~25 KB, about 7,000 tokens; at 43 tokens/s this is 3 minutes.
+const DOOR_MAX_TOKENS: u64 = 8_192;
+
+/// An error the server sent inside a 200 reply (an `error` frame or body), classified like a refused call.
+fn reply_error(up: &Up, err: &Value) -> RelayErr {
+    let body = json!({ "error": err }).to_string();
+    let said = err["message"].as_str().or(err.as_str()).map(String::from).unwrap_or_else(|| err.to_string());
+    let mut e = classify(up, Some((200, &reqwest::header::HeaderMap::new(), &body)), &format!("upstream error: {said}"));
+    e.upstream = up.route.as_ref().map(|r| provider::UpstreamError::stream_event(r, err, provider::now_ms()));
+    e
+}
+
+/// R1226-13: where a server's own error line starts in a content piece. oMLX writes `\n\n[Error: <reason>]` as
+/// ordinary text, whole and last, when it aborts a reply. A model's own words come a token at a time.
+fn error_line_at(piece: &str) -> Option<usize> {
+    let at = piece.find("[Error: ").filter(|_| piece.trim_end().ends_with(']'))?;
+    let before = &piece[..at];
+    (before.is_empty() || before.ends_with("\n\n")).then(|| before.trim_end_matches('\n').len())
+}
+
+/// The error a held line stands for, once the stream ended after it: unless the model finished the reply itself
+/// (then the line is its own words) or the reason is the memory guard's.
+fn held_error(held: &str, finish: Option<&str>) -> Option<Value> {
+    if held.is_empty() {
+        return None;
+    }
+    let why = held.trim().trim_start_matches("[Error: ").trim_end_matches(']');
+    let own = matches!(finish, Some("stop" | "length" | "tool_calls")) && !provider::is_memory_refusal(why);
+    (!own).then(|| json!({ "message": why }))
 }
 
 /// The OpenAI wire: `{base}/chat/completions`, the key as bearer.
@@ -8723,6 +8818,15 @@ async fn relay_openai(
     if let Some(t) = tools {
         body["tools"] = t.clone();
     }
+    let door_cap = (session_profile(st, session_id).name == "coordinator").then(|| up.max_tokens.min(DOOR_MAX_TOKENS));
+    if let Some(cap) = door_cap {
+        body["max_tokens"] = json!(cap);
+    }
+    let cut_by_cap = |reason: Option<&str>| {
+        if let (Some(cap), Some("length")) = (door_cap, reason) {
+            eprintln!("LAT-CUT session={session_id} the reply reached its limit of {cap} tokens");
+        }
+    };
     // G1: the exact wire body, captured before the key joins (the key rides headers, never here)
     context::capture(st, session_id, run.upstream_calls as usize + 1, model, variant, "openai", &body, run.dropped.clone());
     let _permit = st.upstream.acquire().await.map_err(|e| e.to_string())?;
@@ -8758,6 +8862,10 @@ async fn relay_openai(
         .is_some_and(|ct| ct.starts_with("application/json"));
     if is_json {
         let v: Value = resp.json().await.map_err(|e| format!("bad json: {e}"))?;
+        if !v["error"].is_null() {
+            return Err(reply_error(up, &v["error"]));
+        }
+        cut_by_cap(v["choices"][0]["finish_reason"].as_str());
         let m = &v["choices"][0]["message"];
         let text = m["content"].as_str().unwrap_or_default();
         full.push_str(text);
@@ -8779,8 +8887,11 @@ async fn relay_openai(
     }
 
     let mut buf = String::new();
+    // a line that reads as the server's own error: kept back until the stream says whose it is
+    let mut held = String::new();
+    let mut finish: Option<String> = None;
     let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
+    'read: while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("stream error: {e}"))?;
         buf.push_str(&String::from_utf8_lossy(&chunk));
         while let Some(nl) = buf.find('\n') {
@@ -8788,19 +8899,29 @@ async fn relay_openai(
             let Some(data) = line.trim().strip_prefix("data:") else { continue };
             let data = data.trim();
             if data == "[DONE]" {
-                return Ok(calls);
+                break 'read;
             }
             let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+            if !v["error"].is_null() {
+                return Err(reply_error(up, &v["error"]));
+            }
+            if let Some(f) = v["choices"][0]["finish_reason"].as_str() {
+                finish = Some(f.to_string());
+            }
             let delta = &v["choices"][0]["delta"];
-            if let Some(text) = delta["content"].as_str() {
-                full.push_str(text);
+            // hidden thinking is counted (LAT reasoning_chars), never shown
+            run.reasoning_chars += delta["reasoning_content"].as_str().map_or(0, |t| t.chars().count());
+            if let Some(text) = delta["content"].as_str().filter(|t| !t.is_empty()) {
+                let mut text = std::mem::take(&mut held) + text; // more came after it: the model's own words
+                if let Some(at) = error_line_at(&text) {
+                    held = text.split_off(at);
+                }
                 if !text.is_empty() {
+                    full.push_str(&text);
                     run.first_token_seen = true;
+                    first_delta_ms.get_or_insert(started.elapsed().as_millis() as u64);
+                    send_delta(st, session_id, tx, &text).await;
                 }
-                if first_delta_ms.is_none() && !text.is_empty() {
-                    *first_delta_ms = Some(started.elapsed().as_millis() as u64);
-                }
-                send_delta(st, session_id, tx, text).await;
             }
             for tc in delta["tool_calls"].as_array().into_iter().flatten() {
                 let i = tc["index"].as_u64().unwrap_or(0) as usize;
@@ -8820,6 +8941,14 @@ async fn relay_openai(
             }
         }
     }
+    if let Some(err) = held_error(&held, finish.as_deref()) {
+        return Err(reply_error(up, &err));
+    }
+    if !held.is_empty() {
+        full.push_str(&held);
+        send_delta(st, session_id, tx, &held).await;
+    }
+    cut_by_cap(finish.as_deref());
     Ok(calls)
 }
 
@@ -9419,6 +9548,7 @@ async fn main() {
         relay: Arc::default(),
         files: Arc::default(),
         usage: Arc::default(),
+        rolls: Arc::default(),
         harness_labels: Arc::new(Mutex::new(HashMap::from([
             (
                 "claude".to_string(),
@@ -11240,6 +11370,7 @@ mod image_tests {
             relay: Arc::default(),
             files: Arc::default(),
             usage: Arc::default(),
+            rolls: Arc::default(),
         };
         (st, dir)
     }
@@ -11648,6 +11779,7 @@ mod context_tests {
             relay: Arc::default(),
             files: Arc::default(),
             usage: Arc::default(),
+            rolls: Arc::default(),
         };
         (st, dir)
     }
@@ -11880,6 +12012,7 @@ mod c5_tests {
             relay: Arc::default(),
             files: Arc::default(),
             usage: Arc::default(),
+            rolls: Arc::default(),
         };
         (st, dir)
     }
@@ -12978,6 +13111,7 @@ mod fallback_tests {
             relay: Arc::default(),
             files: Arc::default(),
             usage: Arc::default(),
+            rolls: Arc::default(),
         };
         (st, dir)
     }

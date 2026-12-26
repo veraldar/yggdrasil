@@ -1058,6 +1058,7 @@ mod tests {
             relay: Arc::default(),
             files: Arc::default(),
             usage: Arc::default(),
+            rolls: Arc::default(),
         }
     }
 
