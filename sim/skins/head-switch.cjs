@@ -74,7 +74,7 @@ const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.
   const wav = path.join(OUT, 'silence.wav');
   const h = Buffer.alloc(44 + 96000); h.write('RIFF', 0); h.writeUInt32LE(36 + 96000, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(48000, 24); h.writeUInt32LE(96000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(96000, 40);
   fs.writeFileSync(wav, h);
-  const b = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${wav}`, '--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'] });
+  const b = process.env.CDP ? await chromium.connectOverCDP(process.env.CDP) : await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${wav}`, '--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'] });
   const judge = await b.newPage();
   const gl = await judge.evaluate(() => { const g = document.createElement('canvas').getContext('webgl'); const x = g?.getExtension('WEBGL_debug_renderer_info'); return g ? String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER)) : 'none'; });
   const soft = /llvmpipe|swiftshader|softpipe|none/i.test(gl);
@@ -88,9 +88,21 @@ const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.
     c.on('request', (r) => { if (/\/stage\/main\.live\.html/.test(r.url())) fetches++; });
     await c.addInitScript((keep) => {
       try { localStorage.setItem('bifrost-door', 'v2'); localStorage.setItem('bifrost-first-turn', '1'); } catch { /* the sealed frame has no storage */ }
-      if (!keep) return;
-      window.__YGG_HOLD_3D = true;
-      if (window === top) addEventListener('message', (e) => { const d = e.data; if (d?.ygg === 'skin/1' && d.kind === 'perf' && !d.kept && d.fps < 20) { e.stopImmediatePropagation(); dispatchEvent(new MessageEvent('message', { data: { ...d, fps: 20, kept: true }, source: e.source, origin: e.origin })); } }, true);
+      if (keep) window.__YGG_HOLD_3D = true;
+      if (window !== top) return;
+      // the longest silence of the stage: the app takes one that says nothing for 10 s off the screen. Without a GPU that rule and the
+      // "under 15 fps" one are held off (a word is said in her name every 3 s), and the silence is written down
+      const P = (window.__perf = { last: 0, gap: 0, fps: [] });
+      let from = null;
+      addEventListener('message', (e) => {
+        const d = e.data;
+        if (d?.ygg !== 'skin/1' || d.kind !== 'perf' || d.kept) return;
+        const t = performance.now();
+        if (P.last) P.gap = Math.max(P.gap, t - P.last);
+        P.last = t; P.fps.push(d.fps); from = e;
+        if (keep && d.fps < 20) { e.stopImmediatePropagation(); dispatchEvent(new MessageEvent('message', { data: { ...d, fps: 20, kept: true }, source: e.source, origin: e.origin })); }
+      }, true);
+      if (keep) setInterval(() => { if (from) dispatchEvent(new MessageEvent('message', { data: { ygg: 'skin/1', kind: 'perf', fps: 20, kept: true }, source: from.source, origin: from.origin })); }, 3000);
     }, soft);
     const p = await c.newPage();
     const errs = [];
@@ -110,19 +122,21 @@ const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.
     const change = async (how, look, act) => {
       const t0 = Date.now();
       const gone = [];
+      await p.evaluate(() => { window.__perf.gap = 0; window.__perf.fps = []; });
       await act();
       const saved = Date.now() - t0;
       const r = await until(async () => { const k = await kept(p).catch(() => null); if (!k || k.state !== 'ready') gone.push(k?.state ?? 'no figure'); return inside(p); }, (x) => wears(x, look), 45000);
       await sleep(2500); // the 3-D head takes over from its own picture
       const k = await kept(p);
       const i = await inside(p);
+      const perf = await p.evaluate(() => ({ silentMs: Math.round(Math.max(window.__perf.gap, performance.now() - window.__perf.last)), fps: window.__perf.fps }));
       const pic = await picture(p, judge, `${mode}-${nums.switches.length + 1}-${look}-${how}.png`);
       const other = look === FIRST ? SECOND : FIRST;
       const diff = seen[other] ? apart(pic, seen[other]) : null;
       const same = seen[look] ? apart(pic, seen[look]) : null;
       seen[look] = pic;
-      nums.switches.push({ mode, how, look, savedMs: saved, shownMs: r.ok ? Date.now() - t0 - 2500 : null, sinceCallMs: r.ok ? r.at - t0 : null, canvas: i?.on, frame: i?.w, painted: pic.full, fromOther: diff, fromItself: same, load: load() });
-      check(`[${mode}] → ${look} by ${how}: worn live, same page, same frame, no new fetch of the stage`, r.ok && k.page && k.frame && fetches === 0 && gone.length === 0 && wears(i, look), JSON.stringify({ ms: r.ok ? r.at - t0 : null, ...k, fetches, gone: gone.slice(0, 3), i }));
+      nums.switches.push({ mode, how, look, savedMs: saved, sinceCallMs: r.ok ? r.at - t0 : null, canvas: i?.on, silentMs: perf.silentMs, fps: perf.fps, frame: i?.w, painted: pic.full, fromOther: diff, fromItself: same, load: load() });
+      check(`[${mode}] → ${look} by ${how}: worn live, same page, same frame, no new fetch of the stage`, r.ok && k.page && k.frame && fetches === 0 && gone.length === 0 && wears(i, look), JSON.stringify({ ms: r.ok ? r.at - t0 : null, ...k, fetches, gone: gone.slice(0, 3), silentMs: perf.silentMs, i }));
       check(`[${mode}] → ${look} by ${how}: it is painted, and it is not the other head`, pic.full >= 10 && diff > 3, `${pic.full} % painted, ${diff} from the other head, ${same ?? '–'} from itself before`);
     };
 
@@ -196,7 +210,7 @@ const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.
   await put({ id: null });
   await b.close();
   const ok = nums.switches.filter((x) => x.sinceCallMs != null).map((x) => x.sinceCallMs).sort((a, z) => a - z);
-  const sum = { webgl: nums.webgl, switches: nums.switches.length, worn: ok.length, ms: { p50: ok[ok.length >> 1], max: ok.at(-1) }, sameTabMs: nums.sameTabMs, checks: `${results.filter((r) => r.ok).length}/${results.length}`, failed: results.filter((r) => !r.ok).map((r) => r.name) };
+  const sum = { webgl: nums.webgl, switches: nums.switches.length, worn: ok.length, ms: { p50: ok[ok.length >> 1], max: ok.at(-1) }, silentMs: { max: Math.max(...nums.switches.map((x) => x.silentMs)), limit: 10000 }, sameTabMs: nums.sameTabMs, checks: `${results.filter((r) => r.ok).length}/${results.length}`, failed: results.filter((r) => !r.ok).map((r) => r.name) };
   fs.writeFileSync(path.join(OUT, 'numbers.json'), JSON.stringify({ ...sum, all: nums.switches }, null, 1));
   console.log(JSON.stringify(sum, null, 1));
   process.exit(sum.failed.length ? 1 : 0);
