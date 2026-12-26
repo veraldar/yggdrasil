@@ -67,7 +67,7 @@ export function OfferCard({ offer, label, onDone }: { offer: Offer; label: (root
 
   return (
     <div className="oz-offer" data-testid="app-offer" data-app={offer.id} data-for={offer.for}>
-      <span className="oz-app-box">
+      <span className="oz-k sm oz-app-box">
         <AppIcon src={fileUrl(offer.sha256, 'icon.svg')} />
       </span>
       <span className="nm">

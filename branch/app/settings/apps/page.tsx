@@ -76,7 +76,7 @@ export default function AppLibraryPage() {
               <ul className="oz-app-list">
                 {lib.mods.map((m) => (
                   <li key={m.id} className="oz-app-row" data-testid={`library-${m.id}`}>
-                    <span className="oz-app-box">
+                    <span className="oz-k sm oz-app-box">
                       <AppIcon src={fileUrl(m.sha256, m.icon)} />
                     </span>
                     <span className="nm">

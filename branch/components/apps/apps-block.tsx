@@ -63,7 +63,7 @@ export function AppsBlock({
             );
             return (
               <li key={m.id} className="oz-app-row" data-testid={`app-row-${m.id}`}>
-                <span className="oz-app-box">
+                <span className="oz-k sm oz-app-box">
                   <AppIcon src={fileUrl(on?.sha256 ?? newest, m.icon)} />
                 </span>
                 {on ? (
