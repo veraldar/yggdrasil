@@ -50,9 +50,7 @@ test("loki's MAIN: runs on loki's root alone, on qwen3.8-27b-uncensored — noth
   const models = groups.first().locator('.oz-chips button');
   await expect(models).toHaveText(['qwen3.8-27b-uncensored']);
   await expect(models.first()).toHaveAttribute('aria-pressed', 'true');
-  await expect(block.getByTestId('engine-note')).toHaveText(
-    'locked: MAIN always runs on the root'
-  );
+  await expect(block.getByTestId('engine-note')).toHaveText('locked: MAIN always runs on the root');
   // the model block: loki's model, as the default
   const pick = page.locator('section.oz-blk:has(> h2:text-is("model")) .oz-pick');
   await expect(pick).toContainText('yggdrasil/qwen3.8-27b-uncensored');
@@ -108,6 +106,8 @@ test("lab's settings page: MAIN's block loads lab's MAIN though its id is not it
   await expect(main.getByTestId('runs-on-providers')).toBeVisible({ timeout: 20_000 });
   await shot(page, 'lab-root-page');
   await expect(main).toHaveAttribute('data-main-slug', 'main-lab');
+  // the group wears lab's name, not its id
+  await expect(main.locator('.oz-pgrp .oz-pl > span').first()).toHaveText('lab');
   // lab's own models, as one group: not home's
   await expect(main.locator('.oz-pgrp .oz-chips button')).toHaveText([
     'glm-5.3-flash',

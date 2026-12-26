@@ -13,6 +13,8 @@ import type { ProviderInfo } from './providers.ts';
 /** GET /api/roots/<root>/settings, as far as the session page reads it */
 export type RootSettings = {
   root?: string;
+  /** the name it wears; its id can be another word (sigyn is rt_mNHY…, thor is thor-2) */
+  label?: unknown;
   reachable?: boolean;
   models?: unknown;
   roles?: unknown;
@@ -85,6 +87,7 @@ export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
       labels: e.labels && typeof e.labels === 'object' ? (e.labels as Record<string, string>) : {},
       more: e.more === true,
     }));
+  const name = str(s.label) ?? root;
   const listed = strs(s.models);
   const rootRow = rows.find((e) => e.name === 'root');
   const rootModels = rootRow?.models.length ? rootRow.models : listed;
@@ -107,7 +110,7 @@ export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
     ? [
         {
           id: ROOT_PROVIDER,
-          name: root,
+          name,
           models: rootModels.map((id) => ({ id, name: id, variants: [] })),
         },
       ]
@@ -116,7 +119,7 @@ export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
     ? [
         {
           id: ROOT_PROVIDER,
-          name: root,
+          name,
           type: 'openai-compatible',
           dialect: '',
           baseURL: '',

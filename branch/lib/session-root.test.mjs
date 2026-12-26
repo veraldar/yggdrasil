@@ -195,3 +195,11 @@ test('a model has one name: provider/model, never a second prefix (12-26 omarchy
   // a harness's own ids may hold a slash: they keep the harness in front
   assert.equal(modelName('opencode', 'openai/gpt-5'), 'opencode/openai/gpt-5');
 });
+
+test("a root's model group wears its name, not its id (12-26 sigyn read rt_mNHY…)", () => {
+  const r = remoteRoster('rt_mNHY', { ...LOKI, root: 'rt_mNHY', label: 'sigyn' });
+  assert.equal(r.providers[0].name, 'sigyn');
+  assert.equal(r.rootProviders[0].name, 'sigyn');
+  // an older root's answer has no label: the id, as before
+  assert.equal(remoteRoster('loki', LOKI).rootProviders[0].name, 'loki');
+});
