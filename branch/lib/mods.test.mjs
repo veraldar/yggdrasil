@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 const M = await import('./mods.ts');
+const { askedAtOpen, offersFor, offerSlot } = M;
 
 const lib = (x) => ({ id: 'kanban', name: 'kanban', version: '0.1.0', sha256: 'a'.repeat(64), state: 'installed', built_by: 'omarchy', scope: 'all', wants: ['sessions.read'], sites: [], icon: 'icon.svg', page: 'page.html', update: null, roots: {}, ...x });
 const weather = lib({ id: 'weather', name: 'weather', wants: [], sites: ['api.open-meteo.com'] });
@@ -88,4 +89,37 @@ test('D1: an app with a newer pack that some root has not moved to says so; what
 
 test('D8: when a grant was given', () => {
   assert.equal(M.since(new Date(2026, 11, 24, 17, 2).getTime()), 'since 24 Dec 17:02');
+});
+
+test('turn-on sheet: what is asked at first open, none for an app that reads nothing', () => {
+  assert.equal(askedAtOpen(['sessions.read.all'], [], 'omarchy'), 'read sessions on every root');
+  assert.equal(askedAtOpen(['sessions.read'], [], 'thor'), 'read thor’s sessions');
+  assert.equal(askedAtOpen([], [], 'thor'), '');
+});
+
+test('offer cards: a MAIN shows the open offers for its root and the ones it made for another', () => {
+  const o = (oid, built_by, target, state = 'open') => ({ oid, built_by, for: target, state });
+  const all = [o('a', 'home', 'home'), o('b', 'home', 'thor'), o('c', 'thor', 'thor'), o('d', 'home', 'home', 'on'), o('e', 'home', 'home', 'dismissed')];
+  assert.deepEqual(offersFor(all, 'home').map((x) => x.oid), ['a', 'b']);
+  assert.deepEqual(offersFor(all, 'thor').map((x) => x.oid), ['b', 'c']);
+  assert.deepEqual(offersFor(all, ''), []);
+  // a brain that records who offered it: the card is in that MAIN, not in the builder's
+  assert.deepEqual(offersFor([{ ...o('f', 'thor', 'lab'), by: 'home' }], 'home').length, 1);
+  assert.deepEqual(offersFor([{ ...o('f', 'thor', 'lab'), by: 'home' }], 'thor').length, 0);
+});
+
+test('offer cards: the card sits before the owner’s first message after the offer, else at the end', () => {
+  const msgs = [
+    { role: 'user', time: 10 },
+    { role: 'assistant', time: 20 },
+    { role: 'user', time: 40, from: { session: 's' } },
+    { role: 'user', time: 41, auto: true },
+    { role: 'assistant', time: 45 },
+    { role: 'user', time: 60 },
+  ];
+  assert.equal(offerSlot(msgs, 30), 5);
+  assert.equal(offerSlot(msgs, 70), 6);
+  // a message just sent from here (no time yet) is newer than any offer
+  assert.equal(offerSlot([...msgs.slice(0, 5), { role: 'user', time: 0 }], 50), 5);
+  assert.equal(offerSlot([], 30), 0);
 });

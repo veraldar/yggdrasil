@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -30,6 +31,8 @@ import { headKeys, useNewHeader } from '@/lib/skin/header';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { ContextSheet } from '@/components/context-sheet';
 import { type Msg, SessionMessage, senderName, userProse } from '@/components/session-message';
+import { OfferCard, useOffers } from '@/components/apps/offer-cards';
+import { offerSlot } from '@/lib/mods';
 import { MessageHistory } from '@/components/message-history';
 import { useSwipeX } from '@/lib/use-swipe-x';
 import { useLocatorToast } from '@/lib/locator-toast';
@@ -1299,6 +1302,14 @@ export default function SessionView({
   // rev 3.0 (item 7): a MAIN page's header names its root (home's MAIN: home's name; another root's MAIN, `main-<root>`: that root);
   // every other session keeps its slug. The name is still the link to this page's own session settings.
   const mainPage = onMain || remoteMain || (!!sessionRoot && slug === proxySlug(sessionRoot));
+  // apps offered to this MAIN's root: bifrost's own cards, drawn from the brain's record (never from a message)
+  const offerRoot = mainPage ? (onMain ? homeRoot : (keyRoot ?? '')) : '';
+  const { offers, reload: reloadOffers } = useOffers(offerRoot, msgs.length);
+  // a card that arrives under the newest message stays in view, as a message would
+  useLayoutEffect(() => {
+    const sc = scrollRef.current;
+    if (sc && offers.length && stickRef.current) sc.scrollTop = sc.scrollHeight;
+  }, [offers.length]);
   // (a root's name is drawn in caps by CSS, addendum 22 C2; a session's own title as it was typed)
   const rootName = onMain
     ? homeRoot
@@ -5212,6 +5223,18 @@ export default function SessionView({
   const cards = !figPage || cardUp;
   const lineMsg = figPage ? (shownMsgs.findLast((m) => m.time > freeFrom && !!m.text.trim()) ?? null) : null;
 
+  // each card at its own place among the messages; with no offer the rows are today's, untouched
+  const withOffers = (rows: ReactNode[]): ReactNode[] => {
+    if (!offers.length) return rows;
+    const out = [...rows];
+    offers
+      .map((o) => ({ o, at: offerSlot(msgs, o.at) }))
+      .sort((a, b) => b.at - a.at || b.o.at - a.o.at)
+      .forEach(({ o, at }) =>
+        out.splice(at, 0, <OfferCard key={`offer-${o.oid}`} offer={o} label={(r) => rootLabel(r, rootRows)} onDone={reloadOffers} />)
+      );
+    return out;
+  };
   return (
     <main
       className={[
@@ -5581,7 +5604,7 @@ export default function SessionView({
         )}
         {logOn &&
           logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} raw />)}
-        {!(logOn && logMsgs) && msgs.map((m, i) => (whoOn !== 'all' && writers.keys[i] !== whoOn) || (hideActivity && isSessionActivity(m)) ? null : (
+        {!(logOn && logMsgs) && withOffers(msgs.map((m, i) => (whoOn !== 'all' && writers.keys[i] !== whoOn) || (hideActivity && isSessionActivity(m)) ? null : (
           <SessionMessage
             key={msgKey(m, i)}
             m={m}
@@ -5616,7 +5639,7 @@ export default function SessionView({
             }
             sessionHref={locatorHref}
           />
-        ))}
+        )))}
         {/* the cancel only when NO deck is up (req 09-30 live pass): while
             speech plays, the deck's red corner ■ already stops work + audio —
             one stop, not two */}

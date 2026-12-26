@@ -64,6 +64,7 @@ import {
 import { type StageGate, type StageState, stageGate } from '@/lib/skin/stage-gate';
 import { getCaption, mouthLevel, subscribeCaption } from '@/lib/speech';
 import { type Worn, useUiSet, useWornSkin } from './skin-provider';
+import { useSiteAppOpen } from '@/lib/mods-open';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
  *  15 s (a live stage is ~13 MB on the first visit, then cached) — spec §4.5 */
@@ -359,17 +360,35 @@ const FILE_SLOT = (slot: Slot) => (slot === 'dock' ? 'presence' : slot);
 /** The frame of one slot: the stage file, its readiness and fallbacks, and its feed. `box` is the wrapper's
  *  style (each slot has its own place); the wrapper carries the test hooks. Renders nothing for a slot the
  *  pack does not claim, and nothing once the stage has failed. */
-function SkinFrame({
-  worn,
-  slot,
-  snap,
-  box,
-  size,
-  crop,
-  covered = false,
-  stage = slot,
-  bare = false,
-}: {
+function SkinFrame(props: FrameProps) {
+  // while an app that reads a site is open no other script runs on the page (spec §11.3): a live skin shows its picture
+  const quiet = useSiteAppOpen();
+  return quiet && props.worn.manifest.kind === 'live' ? <SkinStill {...props} /> : <SkinStageFrame {...props} />;
+}
+
+function SkinStill({ worn, slot, box, crop }: FrameProps) {
+  return (
+    <div
+      className="oz-skin-stage"
+      data-testid={`skin-${slot}`}
+      data-skin={worn.id}
+      data-look={worn.look}
+      data-slot={slot}
+      data-state="still"
+      aria-hidden="true"
+      style={{ pointerEvents: 'none', ...box }}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={`/api/skin/${worn.sha}/preview.webp`}
+        alt=""
+        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', ...crop }}
+      />
+    </div>
+  );
+}
+
+type FrameProps = {
   worn: Worn;
   slot: Slot;
   snap: Snapshot | null;
@@ -383,7 +402,19 @@ function SkinFrame({
   stage?: Slot;
   /** a drawn stage without its ground: it stands on the page */
   bare?: boolean;
-}) {
+};
+
+function SkinStageFrame({
+  worn,
+  slot,
+  snap,
+  box,
+  size,
+  crop,
+  covered = false,
+  stage = slot,
+  bare = false,
+}: FrameProps) {
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const kind = worn.manifest.kind;

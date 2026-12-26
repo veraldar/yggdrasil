@@ -9,6 +9,10 @@ import type { BrainAnswer } from './mod-broker';
 const CHANGED = 'ygg:apps';
 /** something turned on, off or was granted: every list on screen reads again */
 export const appsChanged = () => window.dispatchEvent(new Event(CHANGED));
+export function onAppsChanged(run: () => void): () => void {
+  window.addEventListener(CHANGED, run);
+  return () => window.removeEventListener(CHANGED, run);
+}
 
 const send = (url: string, method: string, body?: unknown) =>
   fetch(url, {
@@ -57,9 +61,9 @@ export async function putRootMods(root: string, op: RootOp): Promise<RootAnswer>
   return a;
 }
 
-export async function getOffers(root: string): Promise<Offer[] | null> {
+export async function getOffers(): Promise<Offer[] | null> {
   try {
-    const r = await send(`/api/mods/offers?root=${encodeURIComponent(root)}`, 'GET');
+    const r = await send('/api/mods/offers', 'GET');
     if (!r.ok) return null;
     const d = (await r.json()) as { offers?: Offer[] };
     return Array.isArray(d.offers) ? d.offers : [];
