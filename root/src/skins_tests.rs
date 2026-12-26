@@ -882,6 +882,47 @@ async fn the_skin_choice_persists_per_root_and_home_sets_a_joined_roots() {
     assert_eq!((h[0]["reachable"].clone(), h[0]["skin"]["id"].clone(), h[0]["skin_rev"].clone(), h[0]["caps"]["skins"].clone()), (json!(false), json!("hearth"), json!(4), json!(1)), "{:?}", h[0]);
 }
 
+/// Owner 12-26, "on sigyn root can not change skin": a v1 joined root (every root the installer joins today) runs its own
+/// MAIN (`YGG_ROOT_MAIN=1`) and names no home (`YGG_HOME_ROOT` is v0.9's). It only stores the choice, as a v0.9 one does.
+#[tokio::test]
+async fn a_v1_joined_root_wears_a_pack_only_home_holds() {
+    let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
+    let home = state("skin-v1-home", peers_of("home", &format!("sigyn={lurl}"), Some(TOKEN)));
+    let mut lp = peers_of("sigyn", "", Some(TOKEN));
+    lp.own_main = true;
+    assert!(lp.home.is_none() && !lp.is_home_root());
+    let v1 = state("skin-v1-joined", lp);
+    serve(hl, home.clone()).await;
+    serve(ll, v1.clone()).await;
+    let sha = install_dir(&hurl, &pack_dir("v1", "hearth", DRAWN)).await;
+    let choice = json!({ "id": "hearth", "sha256": sha, "look": "deep", "theme": null });
+    let r = req("PUT", &format!("{hurl}/roots/sigyn/skin"), &[], Some(choice.clone())).await;
+    assert_eq!((r.0, r.1["skin"].clone(), r.1["skin_rev"].clone()), (200, choice.clone(), json!(1)), "{:?}", r.1);
+    assert_eq!(current_skin(&v1), (choice.clone(), 1));
+    assert!(!v1.data_dir.join("skins").exists(), "it keeps the choice, not the bytes");
+    // home still answers for its own library, before anything is sent
+    assert_eq!(req("PUT", &format!("{hurl}/roots/sigyn/skin"), &[], Some(json!({ "id": "hearth", "sha256": "1".repeat(64) }))).await.0, 404);
+    assert_eq!(current_skin(&v1).1, 1);
+    // and back to a world
+    let r = req("PUT", &format!("{hurl}/roots/sigyn/skin"), &[], Some(json!({ "id": "yggdrasil", "theme": "drift" }))).await;
+    assert_eq!((r.0, current_skin(&v1).0["id"].clone(), current_look_of(&v1)), (200, json!("yggdrasil"), "drift".to_string()), "{:?}", r.1);
+}
+
+/// A joined root still on 033a3ee4 refuses the pack in its own words: it needs an update; it is not "too old for skins".
+#[tokio::test]
+async fn a_root_that_asks_for_the_bytes_needs_an_update_and_is_not_too_old() {
+    let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
+    let home = state("skin-asks-home", peers_of("home", &format!("lab={lurl}"), Some(TOKEN)));
+    // no YGG_ROOT_MAIN either: this brain answers for its own library, as every v1 root did
+    let lab = state("skin-asks-lab", peers_of("lab", "", Some(TOKEN)));
+    serve(hl, home.clone()).await;
+    serve(ll, lab.clone()).await;
+    let sha = install_dir(&hurl, &pack_dir("asks", "hearth", DRAWN)).await;
+    let r = req("PUT", &format!("{hurl}/roots/lab/skin"), &[], Some(json!({ "id": "hearth", "sha256": sha, "look": "deep" }))).await;
+    assert_eq!((r.0, r.1["needs_update"].clone(), r.1["too_old"].clone()), (409, json!(true), Value::Null), "{:?}", r.1);
+    assert_eq!(current_skin(&lab).1, 0, "nothing was stored");
+}
+
 /// A root whose brain is older than skins has no `/root/skin`: the app is told, and `caps` is null.
 #[tokio::test]
 async fn a_brain_older_than_skins_is_told_apart() {

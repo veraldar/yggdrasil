@@ -127,3 +127,19 @@ export function skinDisplayName(c: SkinChoice, installed: unknown): string {
   const hit = list.find((x) => x && x.sha256 === c.sha256) ?? list.find((x) => x && x.id === c.id);
   return plain(hit?.name) || c.id;
 }
+
+/** The brain's answer when a root did not take a skin choice. */
+export type SkinRefusal = {
+  error?: string;
+  outdated?: boolean;
+  too_old?: boolean;
+  needs_update?: boolean;
+  peer?: string;
+};
+/** Why it did not: 'old' = that root's brain has no skins at all (no such route); 'update' = it has them, but asks for the pack's own
+ *  bytes, which live at home (joined roots up to 033a3ee4; owner 12-26: sigyn said "too old for skins"); '' = its own words, shown as they are. */
+export function refusalKind(status: number, d: SkinRefusal | null): 'old' | 'update' | '' {
+  if (d?.needs_update || d?.peer?.includes('is not installed on the home root')) return 'update';
+  if (d?.too_old || d?.outdated) return 'old';
+  return (status === 404 || status === 405 || status === 409) && !d?.error ? 'old' : '';
+}

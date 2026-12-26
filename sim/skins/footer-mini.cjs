@@ -49,8 +49,8 @@ async function realPacks() {
     const m = JSON.parse(fs.readFileSync(path.join(dir, 'pack/skin.json'), 'utf8'));
     const sha256 = packDir(path.join(dir, 'pack')).id;
     const line = { id: n, repo: `dweeb-xyz/${pins[n].repo}`, commit, sha256 };
-    // both brains hold it: a root wears a pack from its own library
-    for (const [base, tok] of [[PORT(4300), 'door-token'], [PORT(4311), 'lab/door-token']]) {
+    // home alone holds it: a joined root keeps only its choice
+    for (const [base, tok] of [[PORT(4300), 'door-token']]) {
       const r = await fetch(`http://127.0.0.1:${base}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': fs.readFileSync(path.join(RIG, tok), 'utf8').trim() }, body: JSON.stringify({ line }) });
       if (r.status !== 200) console.log(`  install ${n} on :${base}: ${r.status} ${(await r.text()).slice(0, 160)}`);
     }

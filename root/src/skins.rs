@@ -1320,12 +1320,15 @@ fn read_choice(body: &Value) -> Result<Option<Choice>, String> {
     Ok(Some(Choice { id, sha256, look, theme, theme_given }))
 }
 
+/// How a brain refuses a pack that is not in its library (`put_peer_skin` reads it in a peer's 404).
+const NOT_HELD: &str = "is not installed on the home root";
+
 /// The home root holds the bytes: a choice of another skin must name an installed pack, one of its
 /// looks (null = its first) and one of its themes (null = its default).
 fn check_installed(st: &AppState, c: &Choice) -> Result<(), (StatusCode, String)> {
     let Some(sha) = c.sha256.as_deref().filter(|_| c.id != BUILTIN) else { return Ok(()) };
     let Some(m) = stored_manifest(st, sha) else {
-        return Err((StatusCode::NOT_FOUND, format!("skin {} ({}) is not installed on the home root", c.id, &sha[..12])));
+        return Err((StatusCode::NOT_FOUND, format!("skin {} ({}) {NOT_HELD}", c.id, &sha[..12])));
     };
     if m.id != c.id {
         return Err((StatusCode::BAD_REQUEST, format!("pack {} is skin {:?}, not {:?}", &sha[..12], m.id, c.id)));
@@ -1366,7 +1369,9 @@ pub async fn put_self_skin(State(st): State<AppState>, headers: HeaderMap, Json(
         Ok(c) => c,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
-    if let (Some(c), None) = (&choice, &st.config.peers.home) {
+    // a joined root is told by YGG_ROOT_MAIN, not by a home it can name: a v1 join writes no YGG_HOME_ROOT
+    // (owner 12-26, sigyn: Mochi was refused there because the pack is not in sigyn's own, empty library)
+    if let (Some(c), true) = (&choice, st.config.peers.is_home_root()) {
         if let Err((code, e)) = check_installed(&st, c) {
             return err(code, &e);
         }
@@ -1380,7 +1385,8 @@ pub async fn put_self_skin(State(st): State<AppState>, headers: HeaderMap, Json(
 /// `PUT /root/{name}/skin` (also `/roots/{name}/skin`) — from this computer only (the app): sets
 /// `name`'s skin on `name` itself and updates home's cached copy. A peer that answers 404 has a
 /// brain older than skins: it can only wear yggdrasil, so a world is sent as `PUT /root/theme`
-/// (and clearing is a no-op); any other skin answers 404 `{error, too_old: true}`.
+/// (and clearing is a no-op); any other skin answers 404 `{error, too_old: true}`. A joined root that
+/// refuses a pack for not holding it answers 409 `{error, needs_update: true}`.
 pub async fn put_peer_skin(
     State(st): State<AppState>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
@@ -1396,7 +1402,7 @@ pub async fn put_peer_skin(
         Ok(c) => c,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
-    if let (Some(c), None) = (&choice, &st.config.peers.home) {
+    if let (Some(c), true) = (&choice, st.config.peers.is_home_root()) {
         if let Err((code, e)) = check_installed(&st, c) {
             return err(code, &e);
         }
@@ -1462,6 +1468,13 @@ pub async fn put_peer_skin(
                 None => answer(&name, &default_skin(&cached_theme()), 0, cached_themes()),
             }
         }
+        // the route is there, and the brain asks for the bytes: 033a3ee4 and before on a v1 joined root (no YGG_HOME_ROOT).
+        // Not "too old for skins" (it wears yggdrasil's worlds); it takes a pack once it is updated
+        Err(e) if e.status == Some(404) && e.msg.contains(NOT_HELD) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": format!("root {name} needs an update before it can wear this skin"), "needs_update": true })),
+        )
+            .into_response(),
         Err(e) if matches!(e.status, Some(404 | 405)) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": format!("root {name}'s brain is too old for skins"), "too_old": true, "peer": e.msg })),
