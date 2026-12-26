@@ -7341,8 +7341,22 @@ async fn agent_loop(
                 roll_convo(st, id, &mut convo).await;
             }
         }
+        let said = run.text.len();
         let calls = match relay(st, id, &convo, tx, run).await {
             Ok(c) => c,
+            // 12-26 20:19–20:38: a large prompt its computer has no memory for never goes out again as it was
+            Err(e) if !ctx_retried && e == provider::MEMORY_FULL && run.text.len() == said && is_large_prompt(&convo) => {
+                ctx_retried = true;
+                eprintln!("CTX-MEMORY session={id} no memory for ~{} tokens — rolling up and retrying once", rollup::est_tokens(&convo));
+                if !roll_convo(st, id, &mut convo).await {
+                    rollup::prune(&mut convo, rollup::REQUEST_TOKENS);
+                    if is_large_prompt(&convo) {
+                        return Err(e);
+                    }
+                }
+                step -= 1;
+                continue;
+            }
             // F2: the upstream refused the size: roll up (or cut hard) and try again ONCE
             Err(e) if !ctx_retried && loopguard::is_context_error(&e) => {
                 ctx_retried = true;
@@ -7924,6 +7938,9 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
     let mut dropped = context::Dropped::default();
     if prof.fold {
         dropped.fold_lines = cap_digest_lines(&mut convo);
+        if st.config.rollup_tokens > 0 {
+            rollup::prune_past_runs(&mut convo, st.config.rollup_keep_tokens);
+        }
     }
     // the stored messages behind the roll-up summary (the viewer said "0, no compaction yet" over the 12-07 one)
     let compacted = last_compaction(messages);
@@ -8666,6 +8683,11 @@ async fn side_call_on(st: &AppState, up: &Up, convo: &[Value], max_tokens: Optio
 /// 1.6 s after MAIN's turn was refused; the refusal is a 400, so nothing tried it again.
 const MEMORY_WAITS_MS: [u64; 4] = if cfg!(test) { [50, 50, 50, 50] } else { [1_500, 4_000, 10_000, 20_000] };
 
+/// Larger than any roll-up request may be: what filled the Mac on 12-25 and 12-26 (prompts of 126,000 to 367,000 tokens).
+fn is_large_prompt(convo: &[Value]) -> bool {
+    rollup::est_tokens(convo) > rollup::REQUEST_TOKENS
+}
+
 async fn memory_wait(up: &Up, tries: usize) {
     eprintln!("LAT-RETRY {} has no free memory — waiting {} ms (retry #{})", up.show(), MEMORY_WAITS_MS[tries], tries + 1);
     tokio::time::sleep(Duration::from_millis(MEMORY_WAITS_MS[tries])).await;
@@ -8686,6 +8708,7 @@ async fn relay(
     let model = vision_model(st, model, run.vision);
     let ups = ups_for(st, &model)?;
     let n = ups.len();
+    let large = is_large_prompt(convo);
     for (i, up) in ups.iter().enumerate() {
         let mut tries = 0;
         let r = loop {
@@ -8694,9 +8717,10 @@ async fn relay(
                 Dialect::Anthropic => relay_anthropic(st, session_id, convo, tx, run, up, &variant, tools.as_ref()).await,
                 Dialect::OpenAi => relay_openai(st, session_id, convo, tx, run, up, &variant, tools.as_ref()).await,
             };
-            // nothing of this reply is out yet: the same call again, once there is room
+            // nothing of this reply is out yet: the same call again, once there is room. Not a large prompt after a
+            // crash: it is the likely cause, and the next crash ends every reply there again (agent_loop folds it)
             match r {
-                Err(e) if e.memory && run.text.len() == said && tries < MEMORY_WAITS_MS.len() => {
+                Err(e) if e.memory && !(e.crash && large) && run.text.len() == said && tries < MEMORY_WAITS_MS.len() => {
                     memory_wait(up, tries).await;
                     run.retries += 1;
                     tries += 1;
@@ -8765,11 +8789,13 @@ struct RelayErr {
     upstream: Option<provider::UpstreamError>,
     /// the model's computer had no free memory for the call (`provider::is_memory_refusal`)
     memory: bool,
+    /// ...and it failed in the middle of the work, with every other reply there (`provider::is_memory_crash`)
+    crash: bool,
 }
 
 impl From<String> for RelayErr {
     fn from(msg: String) -> Self {
-        RelayErr { msg, upstream: None, memory: false }
+        RelayErr { msg, upstream: None, memory: false, crash: false }
     }
 }
 
@@ -8835,6 +8861,7 @@ fn classify(up: &Up, status: Option<(u16, &reqwest::header::HeaderMap, &str)>, l
         None => line.strip_prefix("upstream 429 Too Many Requests: ").map(|body| (429, body)),
     };
     let memory = resp_pair.is_some_and(|(_, body)| provider::is_memory_refusal(body));
+    let crash = resp_pair.is_some_and(|(_, body)| provider::is_memory_crash(body));
     let msg = match resp_pair {
         _ if memory => provider::MEMORY_FULL.to_string(),
         Some((code, body)) if provider::is_unknown_model(code, body) => {
@@ -8852,7 +8879,7 @@ fn classify(up: &Up, status: Option<(u16, &reqwest::header::HeaderMap, &str)>, l
             None => provider::UpstreamError::network(r, line),
         },
     });
-    RelayErr { msg, upstream, memory }
+    RelayErr { msg, upstream, memory, crash }
 }
 
 /// R1226-14 (#9212: one reply of 31,407 tokens, 12 minutes): the longest answer of one of MAIN's calls. Its
