@@ -71,6 +71,7 @@ export const DOCK_H = 130; // the hands-free dock: the presence stage at 130 px 
 export const HOME_SIZE = 54; // MAIN's figure in the home roots bar (ruling 1)
 /** MAIN's figure in its header; a set may ask for a smaller one (styles/brand.css) */
 const FACE_SIZE = 'var(--oz-head-face, 36px)';
+const FACE_GAP = 'var(--oz-head-face-gap, 4px)';
 /** A `main` stage in the header circle (a pack without a `home` stage): the same frame, kept a portrait — so the stage keeps the
  *  composition it has on the whole page, head and shoulders in the upper half (contract §5) — and only its face shows. In
  *  percent of the circle, so the crop is the same at every phone width and figure size; the frame is then about 67 × 90 px,
@@ -730,7 +731,7 @@ export function HeadFace({
         worn={worn}
         snap={calm}
         size={36}
-        style={{ marginInline: 4, width: FACE_SIZE, height: FACE_SIZE }}
+        style={{ marginInline: FACE_GAP, width: FACE_SIZE, height: FACE_SIZE }}
       />
     );
   if (free || off || !hasSlot(worn.manifest, 'main')) return null;
@@ -739,7 +740,7 @@ export function HeadFace({
       ref={setFaceSpot}
       aria-hidden="true"
       data-testid="skin-face-spot"
-      style={{ flex: 'none', marginInline: 4, width: FACE_SIZE, height: FACE_SIZE }}
+      style={{ flex: 'none', marginInline: FACE_GAP, width: FACE_SIZE, height: FACE_SIZE }}
     />
   );
 }

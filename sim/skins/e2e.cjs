@@ -934,10 +934,12 @@ async function groupF(b) {
   const hello = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'hello').pop());
   check('f', 'hello says slot "main", the frame size and the motion', hello && hello.slot === 'main' && hello.w === 360 && hello.h === 640 && hello.motion === 'full', JSON.stringify(hello));
   check('f', 'no presence frame and no separate stage above the chat while a main stage is worn (it has no presence slot)', (await page.locator('[data-testid="skin-stage"]').count()) === 0);
-  check('f', 'the app\'s UI sits above it: header, transcript, dock are visible and tappable', (await page.evaluate(() => {
-    const at = (s) => { const r = document.querySelector(s).getBoundingClientRect(); const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!e && !e.closest('.oz-skin-stage') && !!e.closest(s); };
-    return at('[data-testid="free-strip"]') && at('[data-testid="sessions-key-header"]');
-  })));
+  const over = await page.evaluate(() => ['[data-testid="free-strip"]', '[data-testid="sessions-key-header"]'].map((s) => {
+    const r = document.querySelector(s).getBoundingClientRect();
+    const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return { s, box: [r.x, r.y, r.width, r.height].map(Math.round), ok: !!e && !e.closest('.oz-skin-stage') && !!e.closest(s), hit: e?.outerHTML.slice(0, 160) };
+  }));
+  check('f', 'the app\'s UI sits above it: header, transcript, dock are visible and tappable', over.every((x) => x.ok), JSON.stringify(over));
   // the context sheet covers MAIN's page: the main layer is hidden while it is open (contract §5), and back when it closes
   const visOf = () => page.evaluate((x) => getComputedStyle(document.querySelector(x)).visibility, mainSel);
   check('f', 'nothing covers the page: the main layer is visible', (await visOf()) === 'visible');
@@ -4495,6 +4497,11 @@ async function groupZ(b) {
     p.evaluate(async (open) => {
       const strip = (s) => s.replace(/<span class="sub"[^>]*>[\s\S]*?<\/span>/, '');
       const h = document.querySelector('header.oz-head2');
+      // owner 12-26: a worn skin's small figure stands in MAIN's header. It is the one addition: taken out here, all the rest must be
+      // the skins head's to the character and the pixel, and the figure itself lies between the title and the keys (`fig`)
+      const f = h.querySelector('[data-testid="skin-home"], [data-testid="skin-face-spot"]');
+      const fig = f ? (({ x, y, width, height, right }) => ({ x, y, w: width, h: height, right }))(f.getBoundingClientRect()) : null;
+      if (fig) { fig.title = h.querySelector('.oz-slug')?.getBoundingClientRect().right ?? 0; fig.keys = h.querySelector('.oz-hk .oz-k')?.getBoundingClientRect().x ?? 0; f.style.display = 'none'; }
       const box = (e) => {
         const r = e.getBoundingClientRect();
         return [Math.round(r.x * 100) / 100, Math.round(r.y * 100) / 100, Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100];
@@ -4514,7 +4521,9 @@ async function groupZ(b) {
         more.click();
         await new Promise((r) => setTimeout(r, 200));
       }
-      return { html: strip(h.outerHTML), boxes, barHtml, barBoxes };
+      const html = strip(h.outerHTML.replace(f ? f.outerHTML : '\0', ''));
+      if (f) f.style.display = '';
+      return { html, boxes, barHtml, barBoxes, fig };
     }, openBar);
   const identity = async (S, ctxA, ctxB) => {
     const pages = [
@@ -4540,6 +4549,8 @@ async function groupZ(b) {
       if (RED === 'shiftkey') await pa.evaluate(() => { const k = document.querySelector('header.oz-head2 .oz-k'); if (k) k.style.marginLeft = '3px'; });
       const [sa, sb] = [await snapOf(pa, pg.bar), await snapOf(pb, pg.bar)];
       chk(`${S.set} · ${pg.name}: the header's HTML is the skins head's, before any long press`, sa.html === sb.html, sa.html === sb.html ? `${sa.html.length} chars` : `new ${sa.html.slice(0, 400)} ≠ ref ${sb.html.slice(0, 400)}`);
+      if (S.set !== 'plain' && pg.name === 'MAIN') chk(`${S.set} · MAIN: the skin's small figure is in the header, between the title and the keys (36 px)`, !!sa.fig && Math.round(sa.fig.w) === 36 && sa.fig.x >= sa.fig.title && sa.fig.right <= sa.fig.keys && !sb.fig, JSON.stringify([sa.fig, sb.fig]));
+      else chk(`${S.set} · ${pg.name}: no figure in this header, in both builds`, !sa.fig && !sb.fig, JSON.stringify([sa.fig, sb.fig]));
       const same = JSON.stringify(sa.boxes) === JSON.stringify(sb.boxes);
       chk(`${S.set} · ${pg.name}: every key's box (and the title's x / width, the header's box) is the skins head's`, same, same ? `${Object.keys(sa.boxes).length} boxes` : `new ${JSON.stringify(sa.boxes)} ≠ ref ${JSON.stringify(sb.boxes)}`);
       if (pg.bar) {

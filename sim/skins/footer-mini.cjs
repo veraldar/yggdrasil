@@ -75,7 +75,7 @@ const phone = async (b, w = 360, extra = {}) => {
 };
 const dismissAll = async (p) => {
   for (let k = 0; k < 6; k++) {
-    const d = p.locator('button', { hasText: /^dismiss$/ });
+    const d = p.locator('button', { hasText: /^(dismiss|fine|ok, got it)$/ });
     if (!(await d.count())) break;
     await d.first().click({ timeout: 3000 }).catch(() => {});
     await p.waitForTimeout(250);
@@ -84,7 +84,7 @@ const dismissAll = async (p) => {
 const openMain = async (p, url = '/session/main?hook') => {
   await p.goto(APP + url, { waitUntil: 'domcontentloaded' });
   await p.waitForSelector('textarea, [data-testid="free-strip"]', { timeout: 40000 });
-  await p.locator('button', { hasText: /^dismiss$/ }).first().waitFor({ timeout: 5000 }).catch(() => {});
+  await p.locator('button', { hasText: /^(dismiss|fine|ok, got it)$/ }).first().waitFor({ timeout: 5000 }).catch(() => {});
   await dismissAll(p);
 };
 const goFree = async (p) => {
@@ -232,7 +232,7 @@ async function mainPage(b, n, skin) {
       await p.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
       await p.locator('[data-testid="root-row"][data-root="lab"]').click({ timeout: 40000 });
       await p.waitForSelector('textarea', { timeout: 40000 });
-      await p.locator('button', { hasText: /^dismiss$/ }).first().waitFor({ timeout: 4000 }).catch(() => {});
+      await p.locator('button', { hasText: /^(dismiss|fine|ok, got it)$/ }).first().waitFor({ timeout: 4000 }).catch(() => {});
       await dismissAll(p);
     } else await openMain(p);
     const up = await p.waitForSelector(`${sel}[data-state="ready"]`, { timeout: 60000 }).then(() => true, () => false);
@@ -288,7 +288,7 @@ async function mainPage(b, n, skin) {
       await p.waitForTimeout(500);
     }
     // off again, twice round (the rig has no voice agent: its red note under the header goes first)
-    await p.getByRole('button', { name: /ok, got it/ }).click({ timeout: 15000 }).catch(() => {});
+    await p.getByRole('button', { name: /^(dismiss|fine|ok, got it)$/ }).first().click({ timeout: 15000 }).catch(() => {});
     await p.waitForTimeout(300);
     const w2 = await watchChat(p, () => endFree(p));
     await p.waitForTimeout(800);
@@ -365,6 +365,35 @@ async function narrow(b, n) {
         a.textContent = was; return o;
       }, t));
     }
+    // owner 12-25 / 12-26: the trunk key and the name stand in the same place on the list and on MAIN, hands-free on and off, the name as wide
+    const place = (q) => q.evaluate(() => {
+      const h = document.querySelector('.oz-head');
+      let n = h.querySelector('[data-testid="session-title"], [data-testid="home-title"]');
+      const slug = n.closest('.oz-slug');
+      while (n.firstChild) n = n.firstChild; // the name's own text node
+      const tx = (s) => {
+        const was = n.nodeValue; if (s) n.nodeValue = s;
+        const r = document.createRange(); r.selectNodeContents(n); const b = r.getBoundingClientRect();
+        let cut = false; for (let e = n.parentElement; e; e = e === slug ? null : e.parentElement) cut ||= e.scrollWidth > e.clientWidth && getComputedStyle(e).display !== 'inline';
+        n.nodeValue = was; return [Math.round(b.x * 10) / 10, Math.round(b.width * 10) / 10, cut];
+      };
+      const k = h.querySelector('[data-testid="roots-key"]').getBoundingClientRect();
+      return { key: [k.x, k.y, k.width], name: tx(), omarchy: tx('omarchy') };
+    });
+    const onMainSmall = await place(p);
+    const l0 = await c.newPage();
+    await l0.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
+    await l0.waitForSelector('[data-testid="home-title"]', { timeout: 30000 });
+    await l0.waitForTimeout(1200);
+    const onList = await place(l0);
+    await l0.close();
+    const fr = await goFree(p);
+    await p.waitForTimeout(1200);
+    const onMainFree = await place(p);
+    await p.getByRole('button', { name: /^(dismiss|fine|ok, got it)$/ }).first().click({ timeout: 15000 }).catch(() => {});
+    await endFree(p);
+    await p.waitForTimeout(800);
+    chk('the trunk key and the name: same place, same width on the list, on MAIN and on MAIN in hands-free; OMARCHY whole on each', fr && JSON.stringify(onList) === JSON.stringify(onMainSmall) && JSON.stringify(onList) === JSON.stringify(onMainFree) && !onList.omarchy[2], JSON.stringify({ onList, onMainSmall, onMainFree }));
     chk('THOR and OMARCHY stay whole; a longer name ends in …; none reaches the figure', !names[0].cut && !names[1].cut && names.every((x) => x.clear && x.over <= 0), JSON.stringify(names));
     await p.screenshot({ path: path.join(OUT, `${n}-${w}-main.png`) });
     // edit mode by a long press on a key; the figure stays in the row and nothing overflows
