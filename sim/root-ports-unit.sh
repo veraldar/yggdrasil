@@ -32,7 +32,9 @@
 #      started from that environment, do not inherit it)
 #   j  a v0.9 join's brain.env as join.sh writes it (a comment block, a blank line, the model lines in paragraph 2,
 #      then the join's lines): a re-run with no model given keeps URL, style, model, key and YGG_MODELS, one line
-#      each (1.2.0 read only paragraph 1: the brain lost its model, "YGG_UPSTREAM_BASE_URL is required")
+#      each (1.2.0 read only paragraph 1: the brain lost its model, "YGG_UPSTREAM_BASE_URL is required"), and
+#      every other line the owner put above the join's lines — YGG_PROFILES, YGG_ROOT_NOTE … (the 12-15 lab lost
+#      its roles file that way) — while the join's own lines (YGG_HOME_ROOT, YGG_PEERS) go
 # Keyless 1.1.0–1.1.2 root healing (break #10b: brain.env has a keyed provider URL like Z AI, but no key):
 #   m  no terminal: plain re-run and --rejoin -y stop with exit 64 before changing anything (saying no key + exact
 #      line to run); openrouter/anthropic/openai stop too; "other" (local URL) is left alone; --upstream-env FILE
@@ -370,7 +372,8 @@ case $CASE in
       "# YGG_* you add) are kept; the lines below the blank line come from the join and are rewritten." \
       "# After editing: re-run join.sh (or restart the brain service)." "" \
       "YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9" "YGG_UPSTREAM_STYLE=anthropic" "YGG_UPSTREAM_MODEL=unit-v09" \
-      "YGG_UPSTREAM_API_KEY=$KEY" "YGG_MODELS=unit-v09,unit-big" "" \
+      "YGG_UPSTREAM_API_KEY=$KEY" "YGG_MODELS=unit-v09,unit-big" "YGG_PROFILES=$C/d1/agents.json" \
+      "YGG_DEFAULT_VARIANT=high" "YGG_ROOT_NOTE=the unit's own note, kept" "YGG_ROLLUP_TOKENS=123456" "" \
       "YGG_LISTEN=127.0.0.1:4290" "YGG_DATA_DIR=$C/d1/data" "YGG_PROJECT_DIR=$C/home" "YGG_ROOT_NAME=unitv09" \
       "YGG_ROOT_MAIN=1" "YGG_HOME_ROOT=hub" "YGG_PEERS=hub=http://127.0.0.1:4291/local" "YGG_PEER_TOKEN=ygp-v09" >"$C/d1/brain.env"
     chmod 600 "$C/d1/brain.env"
@@ -382,7 +385,17 @@ case $CASE in
         [ "$(grep -cx -- "$l" "$C/d1/brain.env")" = 1 ] || miss="$miss ${l%%=*}"
       done
       [ "$(grep -c '^YGG_UPSTREAM_\|^YGG_MODELS=' "$C/d1/brain.env")" = 5 ] || miss="$miss (duplicates)"
-      [ -z "$miss" ] && ok "run $n on a join.sh brain.env: the model lines kept, one each" ||
+      # every other line the owner added to paragraph 2 too (the 12-15 lab: YGG_PROFILES lost → the brain
+      # read a freshly seeded data/agents.json instead of the owner's roles); the join's own lines go
+      for l in "YGG_PROFILES=$C/d1/agents.json" YGG_DEFAULT_VARIANT=high "YGG_ROOT_NOTE=the unit's own note, kept" \
+               YGG_ROLLUP_TOKENS=123456; do
+        [ "$(grep -cx -- "$l" "$C/d1/brain.env")" = 1 ] || miss="$miss ${l%%=*}"
+      done
+      for k in YGG_HOME_ROOT YGG_PEERS YGG_LISTEN YGG_DATA_DIR YGG_PEER_TOKEN; do
+        [ "$(grep -c "^$k=" "$C/d1/brain.env")" -le 1 ] || miss="$miss $k(doubled)"
+      done
+      grep -q '^YGG_HOME_ROOT=\|^YGG_PEERS=\|=ygp-v09$\|:4290$' "$C/d1/brain.env" && miss="$miss (a v0.9 join line kept)"
+      [ -z "$miss" ] && ok "run $n on a join.sh brain.env: the model lines and the owner's own lines kept, one each" ||
         bad "run $n on a join.sh brain.env: lost or doubled:$miss — $(grep -c . "$C/d1/brain.env") lines"
     done
     key_where "$KEY" "$C/d1" "$C/j2.log" "a join.sh brain.env, re-run with no model given"

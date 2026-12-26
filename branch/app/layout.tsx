@@ -29,7 +29,6 @@ const commitMono = localFont({
 export const metadata: Metadata = {
   title: 'Bifrost',
   description: 'Voice & text sessions',
-  manifest: '/manifest.json',
   appleWebApp: { capable: true, statusBarStyle: 'black-translucent', title: 'Bifrost' },
 };
 
@@ -56,6 +55,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={commitMono.variable} suppressHydrationWarning>
       <head>
+        {/* with the cookie: a browser asks for the manifest without it, and behind the sign-in door that is a 401 and no app icon on Android */}
+        <link rel="manifest" href="/manifest.json" crossOrigin="use-credentials" />
         <script dangerouslySetInnerHTML={{ __html: BOOT }} />
         <script dangerouslySetInnerHTML={{ __html: BOOT_CHUNK_GUARD }} />
         <script dangerouslySetInnerHTML={{ __html: SKIN_PAINT }} />

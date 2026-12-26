@@ -78,8 +78,8 @@ const MODEL_PRESETS = [
     label: 'Anthropic',
     url: 'https://api.anthropic.com',
     style: 'anthropic' as const,
-    model: 'claude-fable-5-2',
-    models: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+    model: 'claude-opus-5-6', // not fable: a root runs non-stop on this pick (owner paused the fable switch 12-21)
+    models: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'],
   },
   {
     id: 'openai',
