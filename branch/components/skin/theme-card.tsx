@@ -182,7 +182,7 @@ export function ThemeCard({
           ...vars,
           ...split,
           ...(halves
-            ? { background: 'linear-gradient(90deg, var(--oz-day-bg) 50%, var(--oz-night-bg) 50%)' }
+            ? { background: 'linear-gradient(90deg, var(--oz-day-bg) 47%, var(--oz-night-bg) 47%)' }
             : {}),
         } as React.CSSProperties
       }
@@ -224,7 +224,16 @@ export function ThemeCard({
           }}
         />
       )}
-      <span>
+      {/* a split card's words stand on its night half (the picture on the day half; the line between runs through the gap at 47 %), so they
+          wear the night theme's colours: the day's are dark on dark there */}
+      <span
+        data-testid="theme-words"
+        style={
+          halves
+            ? ({ ...halves.night, color: 'var(--oz-text)' } as React.CSSProperties)
+            : undefined
+        }
+      >
         <b
           style={
             builtin

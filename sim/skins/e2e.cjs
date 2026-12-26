@@ -861,6 +861,19 @@ async function groupE(b) {
   await page.waitForFunction(() => !!document.querySelector('[data-testid="skin-theme"][data-skin="blob"][data-theme-id="as-the-phone"]'), null, { timeout: 10000 }).catch(() => {}); // the theme files tell light from dark
   const mThemes = await chips('blob', 'theme');
   check('e', 'real Mochi: the cards are the manifest\'s own themes, "as the phone" first (a light and a dark theme)', mThemes.join() === ['as-the-phone', ...real.blob.m.themes].join(), `${mThemes}`);
+  // the split card's words stand on the night half: each line reads on that ground (12-26: the day's dark words were on it, 1.0 to 2.9 : 1)
+  const phoneWords = await page.evaluate(() => {
+    const card = document.querySelector('[data-testid="skin-theme"][data-skin="blob"][data-theme-id="as-the-phone"]');
+    if (!card) return null;
+    const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const rgb = (c) => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+    const lum = (c) => { const [r, g, b] = rgb(c).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const ground = getComputedStyle(card).getPropertyValue('--oz-night-bg').trim(), g = lum(ground), box = card.getBoundingClientRect();
+    const words = ['b', '[data-testid="theme-desc"]', '.cur'].map((q) => { const l = lum(getComputedStyle(card.querySelector(q)).color); return Math.round((Math.max(l, g) + 0.05) / (Math.min(l, g) + 0.05) * 10) / 10; });
+    const stop = Number((getComputedStyle(card).backgroundImage.match(/([\d.]+)%/) || [])[1]);
+    return { ground, words, stop, from: Math.round((card.querySelector('b').getBoundingClientRect().left - box.left) / box.width * 1000) / 10 };
+  });
+  check('e', 'real Mochi: every line of the "as the phone" card reads on the night half it stands on (4.5 : 1 or more, and starts right of the split)', !!phoneWords && phoneWords.words.every((x) => x >= 4.5) && phoneWords.from > phoneWords.stop, JSON.stringify(phoneWords));
   const vThemes = await chips('vanta', 'theme');
   check('e', 'real Vanta: the cards are the manifest\'s own themes (both dark: no "as the phone")', vThemes.join() === real.vanta.m.themes.join(), vThemes.join());
   const prevReal = await page.locator('[data-testid="skin-item"][data-skin="blob"] [data-testid="skin-row-preview"]').last().evaluate((i) => new Promise((ok) => (i.complete ? ok(i.naturalWidth > 0) : (i.onload = () => ok(true), i.onerror = () => ok(false), setTimeout(() => ok(false), 8000)))));
