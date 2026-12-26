@@ -1872,7 +1872,10 @@ async function groupR(b) {
     const r2 = await setReal('vanta', lines.vanta.m.looks[0], lines.vanta.m.default || null);
     check('r', 'the root wears vanta (live, flow main)', !r2.error && r2.skin?.id === 'vanta', JSON.stringify(r2).slice(0, 140));
     const c2 = await phone(b, { permissions: ['microphone'] });
-    await c2.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    await c2.addInitScript(() => {
+      localStorage.setItem('bifrost-door', 'v2');
+      localStorage.setItem('bifrost-first-turn', '1'); // this phone has talked once: a tap on the mic is hands-free (a new phone's first tap teaches the hold)
+    });
     await c2.addInitScript(echoInit);
     await c2.addInitScript(speakHook);
     const p2 = await c2.newPage();
@@ -1930,12 +1933,15 @@ async function groupR(b) {
       check('r', 'Vanta (real): one tap — the app answers within one frame (tap → data-recede off, in the page; the frame is this renderer\'s own longest, software GL)', aR.ok, aR.text, { tap: tapR });
       check('r', 'Vanta (real): the UI is back within 250 ms + one frame (first visible frame → header ≥ 0.99, in the page; the frame is this renderer\'s own longest, software GL)', fR.ok, fR.text, { tap: tapR });
       await p2.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+      const tN = Date.now();
       await p2.getByTestId('sessions-key-header').click();
-      const onList = await urlIs(p2, new RegExp(`^/${ROOT}/?$`));
+      const tC = Date.now() - tN;
+      const onList = await p2.waitForURL(new RegExp(`/${ROOT}/?$`), { timeout: 20000, waitUntil: 'commit' }).then(() => true, (e) => String(e.message).slice(0, 200));
+      const tL = Date.now() - tN;
       await p2.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
       await p2.waitForTimeout(1500);
-      const l = await p2.evaluate(() => ({ ui: document.documentElement.getAttribute('data-ui'), frames: document.querySelectorAll('iframe, img, canvas').length, bg: document.documentElement.style.getPropertyValue('--oz-bg'), rows: Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => t.innerText.trim()) }));
-      check('r', 'Vanta (real): `sessions` opens the session list — no frame, her colours stay (every page of the root), every row starts with its role tag', onList && l.ui === 'edge' && l.frames === 0 && l.bg !== '' && l.rows.length >= 2 && l.rows.every((t) => /^\[[A-Z]{3}\]/.test(t)), JSON.stringify(l));
+      const l = await p2.evaluate(() => ({ at: location.pathname, ui: document.documentElement.getAttribute('data-ui'), frames: document.querySelectorAll('iframe, img, canvas').length, bg: document.documentElement.style.getPropertyValue('--oz-bg'), rows: Array.from(document.querySelectorAll('.oz-r1 .t')).filter((t) => !t.closest('.oz-roots')).map((t) => t.innerText.trim()) }));
+      check('r', 'Vanta (real): `sessions` opens the session list — no frame, her colours stay (every page of the root), every row starts with its role tag', onList === true && l.ui === 'edge' && l.frames === 0 && l.bg !== '' && l.rows.length >= 2 && l.rows.every((t) => /^\[[A-Z]{3}\]/.test(t)), JSON.stringify({ onList, click: tC, list: tL, ...l }));
       await p2.goBack();
       const m2 = await urlIs(p2, /^\/session\/main/);
       await p2.goBack();

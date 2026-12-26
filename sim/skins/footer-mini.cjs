@@ -1,7 +1,7 @@
 // Owner 12-26: "there is no footer to go from session list to main. Also if not in hand free mochi/vanta should be minimized".
 // The two defects on a rig (sim/skins/rig.sh, SLOT), with the REAL Mochi and Vanta (real-packs.json), her WebGL on the GPU.
 //   node footer-mini.cjs <outdir>     env: PW · SLOT · RIG · APP (point it at the branch point's app, :4304 + 100·SLOT, to see it red)
-//     PARTS=list,main,narrow,drop,cost  SKINS=blob,vanta   (cost: only when named; BASE_APP=<the branch point's app>)
+//     PARTS=list,main,narrow,drop,cost,leave  SKINS=blob,vanta   (cost, leave: only when named; BASE_APP=<the branch point's app>)
 //   list    the MAIN bar on home's list and on another root's: there, in the set's look, opens MAIN, hold = talk, nothing under it
 //   main    outside hands-free: only the 36 px figure in the header; on → full, off → small, the same frame, one fetch; recede only in it
 //   narrow  320 px: five keys, long names, edit mode; no overflow, no key moved by the figure
@@ -342,9 +342,6 @@ async function narrow(b, n) {
   for (const w of [320, 360]) {
     const c = await phone(b, w);
     const p = await c.newPage();
-    const plain = await c.newPage();
-    await openMain(plain, '/session/main?skin=off');
-    await plain.waitForTimeout(500);
     await openMain(p);
     await p.waitForSelector(`${sel}[data-state="ready"]`, { timeout: 60000 }).catch(() => {});
     await p.waitForTimeout(1500);
@@ -420,6 +417,39 @@ async function narrow(b, n) {
 }
 
 // ── a stage the host drops ──
+/** leaving MAIN for the list by the sessions key, her stage up: tap → the list's address and its first row, this build beside BASE_APP */
+async function leave(b, n) {
+  const out = {};
+  for (let round = 0; round < 2; round++) for (const [arm, app] of [['base', process.env.BASE_APP], ['new', APP]]) for (const mode of ['small', 'free', 'spoken']) {
+    if (!app) continue;
+    const c = await phone(b);
+    const p = await c.newPage();
+    await p.goto(`${app}/session/main?hook`, { waitUntil: 'domcontentloaded' });
+    const up = await p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }).then(() => true, () => false);
+    await dismissAll(p);
+    await p.waitForTimeout(1500);
+    const on = mode === 'small' ? null : await goFree(p);
+    await p.waitForTimeout(1500);
+    if (mode === 'spoken') { // right after a reply spoken in hands-free: the UI stepped back, a tap brought it back, ■ stop
+      await p.evaluate((t) => window.__ozSpeak?.(t), 'The first sentence of a reply in hands-free. And a second one that goes on a little longer.');
+      await p.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
+      await p.waitForTimeout(600);
+      await p.touchscreen.tap(180, 200);
+      await p.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+    }
+    const still = await p.locator('[data-testid="skin-main"]').count();
+    const t = Date.now();
+    await p.getByTestId('sessions-key-header').click();
+    await p.waitForURL(new RegExp(`/${ROOT}/?$`), { timeout: 40000, waitUntil: 'commit' }).catch(() => {});
+    const at = Date.now() - t;
+    await p.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
+    (out[`${arm} ${mode}`] ??= []).push({ up, on, still, ms: at, row: Date.now() - t });
+    await c.close();
+  }
+  for (const [k, v] of Object.entries(out)) console.log(`  leave ${n} · ${k}: ${JSON.stringify(v)}`);
+  const best = (k) => Math.min(...(out[k] || [{ ms: Infinity }]).map((x) => x.ms));
+  check(`[${n} · leave] from MAIN to the list by the sessions key: no slower than the branch point`, ['small', 'free', 'spoken'].every((m) => best(`new ${m}`) <= Math.max(1000, best(`base ${m}`) * 1.3)), JSON.stringify(Object.fromEntries(Object.keys(out).map((k) => [k, best(k)]))));
+}
 /** what a main stage costs to draw, on MAIN outside hands-free and in it: her own fps messages, and the processor time of the
  *  browser's processes per second (this build against BASE_APP, one page at a time in the same browser, two rounds) */
 async function cost(b, n) {
@@ -499,6 +529,7 @@ async function drop(b) {
       await part(`main ${n}`, () => mainPage(b, n, s));
       await part(`narrow ${n}`, () => narrow(b, n));
       if (n === 'vanta') await part(`cost ${n}`, () => cost(b, n));
+      if (n === 'vanta') await part(`leave ${n}`, () => leave(b, n));
     }
     await part('drop', () => drop(b));
   } finally {
