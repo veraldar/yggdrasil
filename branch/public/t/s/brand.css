@@ -1300,3 +1300,70 @@ html[data-ui='edge'] [data-slot='bubble-content'] { border-radius: 0; clip-path:
   .oz-conv [data-on='true'] { color: var(--oz-active); font-weight: 700; }
   .oz-conv .bar { opacity: .5; }
 }
+
+/* apps (ygg-mod/1, wireframes D1–D12) — every class from here on is only on elements the apps markup draws: with no app on,
+   offered or in the library none of them exists, so no page changes. */
+.oz-app-ic { display: block; flex: none; background: currentColor; -webkit-mask-position: center; mask-position: center; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-size: contain; mask-size: contain; }
+.oz-app-box { flex: none; padding: 0; cursor: default; }
+/* the rows of the library, of a root's apps block and of an app's permissions (D1, D2, D8) */
+.oz-app-list { margin: 0; list-style: none; }
+.oz-blk > .oz-app-list { padding: 0; }
+.oz-app-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--oz-border); font-size: 12.5px; }
+.oz-app-row:last-child { border-bottom: 0; }
+.oz-app-row .nm { display: block; flex: 1; min-width: 0; color: var(--oz-text); }
+.oz-app-row .nm small { display: block; font-size: 10.5px; color: var(--oz-dim); }
+.oz-app-row .cv { font-size: 10.5px; color: var(--oz-dim); }
+.oz-apps.oz-gone .oz-app-row { opacity: .5; }
+.oz-tgl { position: relative; flex: none; width: 30px; height: 17px; padding: 0; border: 0; border-radius: 9px; background: var(--oz-border); cursor: pointer; }
+.oz-tgl::after { content: ''; position: absolute; inset: -13px -7px; }
+.oz-tgl i { position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--oz-dim); }
+.oz-tgl[aria-checked='true'] { background: var(--oz-success); }
+.oz-tgl[aria-checked='true'] i { left: 15px; background: var(--oz-bg); }
+.oz-tgl:disabled { background: transparent; box-shadow: inset 0 0 0 1px var(--oz-border); cursor: default; }
+.oz-app-crumb { margin: 6px 12px; font-size: 10.5px; color: var(--oz-dim); }
+.oz-blk > .oz-app-say { padding: 8px 12px 4px; font-size: 12px; }
+.oz-blk > .oz-app-ask { display: flex; flex-direction: column; padding: 6px 12px 8px; }
+.oz-app-ask > .oz-k { align-self: flex-start; }
+.oz-blk > .oz-app-off { padding: 8px 12px 12px; }
+.oz-app-off > .oz-k { justify-content: center; width: 100%; }
+/* bifrost's own sheets (D1C, D3, D11): outside the app's page, over everything */
+.oz-app-scrim { position: fixed; inset: 0; z-index: 64; background: rgba(0, 0, 0, .45); }
+.oz-app-sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 65; box-sizing: border-box; max-width: 28rem; margin: 0 auto;
+  padding: 8px 16px calc(18px + env(safe-area-inset-bottom)); background: var(--oz-surface); color: var(--oz-text);
+  border-top: 1px solid var(--oz-border); border-radius: 16px 16px 0 0;
+}
+html[data-ui='soft'] .oz-app-sheet { border-radius: 26px 26px 0 0; font-family: var(--oz-round); }
+html[data-ui='edge'] .oz-app-sheet { border-radius: 0; border-left: 3px solid var(--oz-info); clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%); }
+.oz-app-sheet .pq { margin: 2px 0 4px; font-size: 14px; }
+.oz-app-sheet .pw { margin: 0 0 10px; font-size: 11.5px; color: var(--oz-dim); }
+.oz-app-sheet .pbs { display: flex; gap: 8px; margin: 0 0 8px; }
+.oz-app-sheet .pbs .oz-k { height: 34px; padding: 0 14px; }
+.oz-app-sheet .pn { margin: 0; font-size: 10px; color: var(--oz-dim); }
+/* the app's page (D4, D7, D9, D12): it takes the content area under the header; the rest of the page stands aside */
+.oz-app { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: 8px 0 12px; border: 1.5px dashed #c792ea; background: var(--oz-bg); }
+html[data-ui='soft'] .oz-app { overflow: hidden; border-radius: 20px; }
+.oz-app[data-state='dead'] { border-color: var(--oz-danger); }
+.oz-app-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--oz-border); font-size: 12.5px; color: var(--oz-text); }
+.oz-app-bar small { flex-basis: 100%; font-size: 10px; color: var(--oz-dim); }
+.oz-app-tag { margin-left: auto; padding: 1px 6px; border: 1px solid #c792ea; border-radius: 99px; color: #c792ea; font-size: 9.5px; letter-spacing: .08em; }
+.oz-app-body { position: relative; display: flex; flex: 1; min-height: 0; }
+.oz-app-body > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.oz-app-wait { margin: auto; font-size: 12px; color: var(--oz-dim); }
+.oz-app-dead { margin: auto 14px; text-align: center; font-size: 12px; color: var(--oz-text); }
+.oz-app-dead b { display: block; margin-bottom: 6px; font-size: 14px; }
+.oz-app-dead p { margin: 0 0 10px; color: var(--oz-dim); }
+.oz-app-dead .pbs { display: flex; justify-content: center; gap: 8px; }
+.oz-app-abar { margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--oz-active); background: color-mix(in srgb, var(--oz-active) 16%, var(--oz-surface)); font-size: 11px; color: var(--oz-text); }
+.oz-app-abar button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.oz-app-abar + .oz-app { margin-top: 6px; }
+main:has(> .oz-app) { height: 100dvh; min-height: 0; overflow: hidden; padding-bottom: env(safe-area-inset-bottom) !important; }
+main:has(> .oz-app) > :not(.oz-head):not(.oz-bar):not(.oz-htray):not(.oz-app):not(.oz-app-abar) { display: none !important; }
+body:has(main > .oz-app) .oz-roots { display: none !important; }
+/* the offer card in a root's MAIN (D1B, D1D): bifrost's own, never a message */
+.oz-offer { display: flex; align-items: center; gap: 10px; margin: 8px 0; padding: 10px; border: 1px solid var(--oz-success); background: var(--oz-surface); font-size: 12.5px; color: var(--oz-text); }
+.oz-offer .nm { flex: 1; min-width: 0; }
+.oz-offer .nm small { display: block; font-size: 10.5px; color: var(--oz-dim); }
+.oz-offer > .oz-k { flex: none; }
+html[data-ui='soft'] .oz-offer { border-radius: 16px; }
+html[data-ui='edge'] .oz-offer { clip-path: var(--oz-cut-12); }

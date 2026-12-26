@@ -10,10 +10,12 @@ import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MainBlock } from '@/components/app/main-block';
+import { AppsBlock } from '@/components/apps/apps-block';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
 import { VoiceBlock } from '@/components/voice-block';
 import { useTrunkMode } from '@/lib/auth-mode';
+import { useLibrary } from '@/lib/mods-client';
 import { VERSION } from '@/lib/version';
 import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from '@/lib/voice-test';
 import { chosenWorld } from '@/lib/worlds';
@@ -78,6 +80,9 @@ export default function SettingsPage() {
       setVtBusy(false);
     }
   }
+
+  // apps: the library's row and home's apps block show once there is an app
+  const { lib } = useLibrary();
 
   // the home root's own pages: /roots/<home name>/… (the name is known once the tree is read)
   const homeBase = homeRoot ? `/roots/${encodeURIComponent(homeRoot)}` : '';
@@ -164,6 +169,13 @@ export default function SettingsPage() {
               </span>
             )}
           </li>
+          {!!lib?.mods.length && (
+            <li className="prow">
+              <Link href="/settings/apps" data-testid="library-link" className="oz-k bar">
+                <span className="truncate">app library ›</span>
+              </Link>
+            </li>
+          )}
           <li className="prow">
             <button
               type="button"
@@ -205,6 +217,10 @@ export default function SettingsPage() {
         {walkErr && <p className="note text-[var(--oz-danger)]">{walkErr}</p>}
         {vtErr && <p className="note text-[var(--oz-danger)]">{vtErr}</p>}
       </section>
+
+      {homeRoot && (
+        <AppsBlock root={homeRoot} label={homeRoot} slug={encodeURIComponent(homeRoot)} reachable />
+      )}
 
       {/* MAIN's own session settings, last (rev 3.1 P5): the home root's MAIN is the session `main` */}
       <MainBlock slug="main" />
