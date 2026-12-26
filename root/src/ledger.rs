@@ -1398,6 +1398,17 @@ pub fn has_open_work(st: &AppState, door: &str) -> bool {
     read(st, door, |d| d.items.iter().any(|i| i.is_open() && !i.is_alert()))
 }
 
+/// The door's Owner's calls as `(id, text)`: the ones put to the owner and not answered (`asked`), or the ones
+/// MAIN has yet to put.
+pub fn owner_calls(st: &AppState, door: &str, asked: bool) -> Vec<(String, String)> {
+    read(st, door, |d| d.items.iter().filter(|i| if asked { i.is_asked() } else { i.kind == "Owner's call" && i.is_open() }).map(|i| (i.id.clone(), i.text.clone())).collect())
+}
+
+/// Does `said` name the Owner's call `id` / `text`: its id, or its words?
+pub fn names_call(said: &str, id: &str, text: &str) -> bool {
+    mentions_id(said, id) || shares_words(&tokens(said).into_iter().collect(), text)
+}
+
 /// Every item of the door (tests and the phone's view).
 #[allow(dead_code)]
 pub fn items(st: &AppState, door: &str) -> Vec<Item> {
@@ -1447,10 +1458,28 @@ fn asked_note(at: u64) -> String {
 /// headed "(route ledger)" — it listed z.ai (R1220-1) as waiting days after the owner settled it, and
 /// the per-turn `ROUTE open:` line shows open items only, so an ask fell out of every live view. Every
 /// MAIN turn now carries the ledger's owner list as it stands (`rollup_lists`): what waits on the owner,
-/// asked or not yet asked (R1225-18: an ask is no answer). `None`: the door has no ledger yet.
+/// asked or not yet asked (R1225-18: an ask is no answer). `None`: the door has no ledger yet and no session
+/// of its holds a question.
+///
+/// R1226-24 (12-26 02:42): the line read the ledger alone. The voice lead's question (the mute key) lived on its
+/// card, so the line said nothing of it — not that it waited, nor, after his yes, that it no longer did — while
+/// the roll-up of 21:12 still listed it. The sessions' open questions (`door_asks::held_questions`) stand in the
+/// same line, in a clause of their own (the ledger's items never crowd them out), and "none" is said too.
 pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
     const SHOWN: usize = 8;
-    let (waiting, _, _) = rollup_lists(st, door)?;
+    let held = crate::door_asks::held_questions(st, door);
+    let ledger = rollup_lists(st, door);
+    if ledger.is_none() && held.is_empty() {
+        return None;
+    }
+    let waiting = ledger.map(|(w, _, _)| w).unwrap_or_default();
+    let asks: Vec<String> = held
+        .iter()
+        .map(|h| {
+            let put = h.asked_at.map_or("not put to them yet: it goes out alone, in its own message".to_string(), |t| format!("asked {}, no answer yet", crate::usage::short_time(t)));
+            format!("\"{}\": {} — {put}", clip(&h.title, 60), clip(&h.question, 140))
+        })
+        .collect();
     let list = |v: &[String], empty: &str| {
         if v.is_empty() {
             return empty.to_string();
@@ -1469,8 +1498,12 @@ pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
         }
         l.join("; ")
     };
+    let mut held_part = if asks.is_empty() { "none".to_string() } else { asks[..asks.len().min(SHOWN)].join("; ") };
+    if asks.len() > SHOWN {
+        held_part.push_str(&format!("; +{} more", asks.len() - SHOWN));
+    }
     Some(format!(
-        "Owner's list now (route ledger, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}.",
+        "Owner's list now (route ledger and your sessions' cards, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}. Your sessions' questions still with the owner: {held_part} (a session's question that is not here is answered or dropped: never say it waits).",
         list(&waiting, "nothing")
     ))
 }

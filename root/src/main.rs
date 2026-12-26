@@ -108,6 +108,9 @@ mod ledger_tests;
 #[path = "memory_1225_tests.rs"]
 mod memory_1225_tests;
 #[cfg(test)]
+#[path = "owner_context_1226_tests.rs"]
+mod owner_context_1226_tests;
+#[cfg(test)]
 #[path = "claim_conditional_tests.rs"]
 mod claim_conditional_tests;
 #[cfg(test)]
@@ -5171,7 +5174,12 @@ fn collapse_stale_owner(messages: &mut [Value]) {
             .map_or_else(|| first_line(&owner_text, 160), |h| format!("{} {h}", first_line(&owner_text, 40)));
         let listed = replies.iter().find_map(|&j| list_heads_of_reply(&message_text(&messages[j])));
         let line = match first_done {
-            Some(j) => format!("[earlier turn] {asked} => {tag}{}{}", first_line(&message_text(&messages[j]), 160), listed.map(|l| format!(" {l}")).unwrap_or_default()),
+            Some(j) => {
+                let head = first_line(&message_text(&messages[j]), 160);
+                // R1226-23: what MAIN itself recommended stays, wherever in the reply it said it
+                let advice = replies.iter().find_map(|&j| advice_of_reply(&message_text(&messages[j]), &head));
+                format!("[earlier turn] {asked} => {tag}{head}{}{}", advice.map(|a| format!(" {a}")).unwrap_or_default(), listed.map(|l| format!(" {l}")).unwrap_or_default())
+            }
             None => format!("[earlier turn] {asked} => {tag}(no reply recorded)"),
         };
         messages[i]["info"]["meta"]["digest"] = json!(line);
@@ -5194,6 +5202,52 @@ fn list_heads_of_reply(text: &str) -> Option<String> {
     let width = (2400 / items.len()).clamp(40, 100);
     let heads: Vec<String> = items.iter().take(40).map(|(n, t)| format!("{n} {}", first_line(t, width))).collect();
     Some(format!("[list: {}]", heads.join("; ")))
+}
+
+/// How MAIN opens a recommendation of its own.
+const ADVICE_OPENS: &[&str] = &[
+    "my recommendation", "my opinion", "my advice", "my suggestion", "my pick", "my vote", "i recommend", "i'd recommend", "i would recommend", "i suggest", "i'd suggest", "i would suggest", "i advise",
+    "i'd pick", "i'd go with", "i would go with", "i'd keep", "i'd choose",
+];
+
+/// R1226-23 (12-25): a folded reply kept its first 160 characters. #8931 went on "My opinion: **\"apps\" is the
+/// better name.**", #9058 was cut at "the name is yours alone to settle: **m…" before "my recommendation is to keep
+/// \"mods\"" — MAIN no longer saw what it had advised and advised the other, twice. The first two
+/// recommendations of the reply, each from the words that open it to the end of its sentence, clipped:
+/// `[you advised: …]`. `None` when it gave none, or `head` (the line's own cut of the reply) holds it whole. A line
+/// that hands on a session's question ("Waiting on you — **lead**: …? I suggest yes.") is the session's advice.
+fn advice_of_reply(text: &str, head: &str) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    for l in text.lines().map(str::trim).filter(|l| !l.starts_with(door_asks::ASK_OPENS) && !l.contains("QUESTION:")) {
+        for s in door_asks::sentences_of(l).into_iter().map(|r| &l[r]) {
+            let Some(at) = ADVICE_OPENS.iter().filter_map(|o| find_words(s, o)).min() else { continue };
+            let said = first_line(&s[at..], 160);
+            // inside quotes it is a session's; a bare "I suggest yes" says nothing without its question
+            let open = |t: &str| t.matches('"').count() % 2 == 1 || t.matches('“').count() > t.matches('”').count();
+            if open(&s[..at]) || said.split_whitespace().count() <= 3 {
+                continue;
+            }
+            if !head.contains(&said) && found.len() < 2 {
+                found.push(said);
+            }
+        }
+    }
+    (!found.is_empty()).then(|| format!("[you advised: {}]", found.join("; ")))
+}
+
+/// Where the words `want` (lower case, `'`) start in `s`, in any case, with `'` or `’`, on their own.
+fn find_words(s: &str, want: &str) -> Option<usize> {
+    let mut before = ' ';
+    for (at, c) in s.char_indices() {
+        if !before.is_alphanumeric() {
+            let mut rest = s[at..].chars().map(|c| if c == '’' { '\'' } else { c.to_ascii_lowercase() });
+            if want.chars().all(|w| rest.next() == Some(w)) && rest.next().is_none_or(|n| !n.is_alphanumeric()) {
+                return Some(at);
+            }
+        }
+        before = c;
+    }
+    None
 }
 
 /// The same for the owner's numbered answer ("1 not on the computer … 2 why? 3 yes …", the numbers run on
@@ -7692,9 +7746,18 @@ fn digests_dropped_since_rollup(messages: &[Value], threshold: usize) -> bool {
     threshold > 0 && digest_drop_count(digest_messages(live).len()) >= threshold
 }
 
+/// R1226-22: the most OWNER lines behind the cut that stay until a roll-up covers them. A roll-up comes after 24
+/// dropped lines, so this holds two missed ones; past it (roll-ups that keep failing) the oldest go.
+const OWNER_LINES_KEEP: usize = 48;
+
 /// The door's context keeps between 12 and 23 one-line digests of older exchanges; the cut
 /// moves every 12 turns, so the cached prefix changes once per 12 turns, not every turn.
 /// G1: returns how many one-liner digests it dropped (the context viewer's fold count).
+///
+/// R1226-22 (12-26 00:03): the cut drops 12 lines at 24, a roll-up waits for 24 dropped ones. The owner's
+/// "good go" to the mute key (12-25 18:04) went out with the first twelve and stood in no roll-up until 07:03;
+/// MAIN asked for that yes three times in between. The owner's own lines behind the cut now stay until a roll-up
+/// covers them (its cut is the same one, and the history starts at the roll-up): only the sessions' lines go.
 fn cap_digest_lines(convo: &mut Vec<Value>) -> usize {
     let idx: Vec<usize> = convo
         .iter()
@@ -7706,14 +7769,17 @@ fn cap_digest_lines(convo: &mut Vec<Value>) -> usize {
     if dropped == 0 {
         return 0;
     }
-    let drop: HashSet<usize> = idx[..dropped].iter().copied().collect();
+    let behind = &idx[..dropped];
+    let his: Vec<usize> = behind.iter().copied().filter(|&i| convo[i]["content"].as_str().is_some_and(|c| c.starts_with("[earlier turn] OWNER: "))).collect();
+    let keep: HashSet<usize> = his[his.len().saturating_sub(OWNER_LINES_KEEP)..].iter().copied().collect();
+    let drop: HashSet<usize> = behind.iter().copied().filter(|i| !keep.contains(i)).collect();
     let mut i = 0;
     convo.retain(|_| {
         let k = !drop.contains(&i);
         i += 1;
         k
     });
-    dropped
+    drop.len()
 }
 
 /// Live vs preview assembly (G1): the exact view agent_loop sends, and the same function the
