@@ -3738,7 +3738,7 @@ async function groupY(b) {
       await cand.c.close();
     }
     // the settings pages (rev 3.1, master "Group y"): their blocks are compared one element at a time. The base is the release head (slice H),
-    // which has the skin block and the MAIN block itself: there is no named difference left. The version line ("bifrost · <version>") differs
+    // which has the skin block and the MAIN block itself; the one named difference is the voice block (12-26). The version line ("bifrost · <version>") differs
     // between two builds by definition and is hidden in both.
     if (!process.env.E2E_Y_PAGES || process.env.E2E_Y_PAGES.split(',').includes('settings')) {
       const rowsSel = '[data-testid="root-rows-block"]';
@@ -3802,7 +3802,9 @@ async function groupY(b) {
           }
           chk(`${bl.name}: the block both builds share is pixel-equal to the branch point (2-level tolerance)`, !!both && px.frac === 0, `${bs.n}/${cs.n} element(s); ${px.n} of ${px.outside} px differ by more than 2 levels${noisy ? ` (after taking out ${noisy} noise pixels)` : ''}; ${px.soft} more by 1-2 levels${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') : ''}`);
         }
-        chk('no named difference: the same blocks in both builds, in one order (skin block, MAIN block last, a header with no key)', first.b.h2.join() === first.c.h2.join() && first.b.skin === 'skin' && first.c.skin === 'skin' && first.b.main && first.c.main && first.b.keys === 0 && first.c.keys === 0, JSON.stringify(first));
+        // named difference, 12-26: the voice block (voice per root), right after the skin block, when the branch point is from before it
+        const want = first.b.h2.includes('voice') ? first.b.h2 : first.b.h2.flatMap((h) => (h === 'skin' ? [h, 'voice'] : [h]));
+        chk('the same blocks in both builds, in one order (skin block, then the voice block, MAIN block last, a header with no key)', want.join() === first.c.h2.join() && first.b.skin === 'skin' && first.c.skin === 'skin' && first.b.main && first.c.main && first.b.keys === 0 && first.c.keys === 0, JSON.stringify(first));
       }
     }
     }
