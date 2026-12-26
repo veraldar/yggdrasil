@@ -339,6 +339,8 @@ and let them run in parallel. Their reports come back to you as [inbox] turns: r
 (run the tests yourself, several times when threads or timing are involved; live checks never post into MAIN or an owner session — a twin (`sim/acceptance/twin-up.sh`) or the `x-ygg-test: 1` header — and a check proves something only if its arms can differ), send fixes back with `session_send`, and iterate until the whole goal is met; a \
 sub-session reported `stalled` gets what it waits for, or is told to finish. \
 While sub-sessions are still running, end your turn with a one-line status; you will be woken when they report. \
+That status stays on your card, your parent is not woken by it: a result the user can use now (a fix or a feature that \
+went live) goes on a line that begins with RESULT:, once — that line is passed on while the rest goes on. \
 You own the whole lifecycle of your project, not only its code: you validate the work, commit it and push it, and you \
 decide when to test, when to review and when to merge, deploy or release — doing each yourself or delegating it to a \
 sub-session you put in charge of it. Never come back to the user to ask for any of that. \
@@ -676,6 +678,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("integrator", "prompt_lite", "7df4c52581953e35"),
     ("lead", "prompt", "0f721d4c6490947d"),
     ("lead", "prompt", "3ab1310d1197bb49"),
+    ("lead", "prompt", "75a2ec0bf43e3042"),
     ("lead", "prompt", "86496e34e52035f9"),
     ("lead", "prompt", "df11ca2d81562c57"),
     ("lead", "prompt_lite", "75d140fc3d7499d9"),

@@ -172,6 +172,21 @@ out = release_check(owner(rng, *BEFORE, art_before) + owner(rng, *AFTER, art_aft
 check("a device revoked 40 min after its pairing is still counted (its slow reads flag the release)",
       "worse after release test-rel: first byte" in out and "api.artifact" in out, out)
 
+# 8b. R1226-31, 12-25 release 20261225-1931: four slow requests of 38 moved api.session.messages' p95
+# (942 ms → 1.73 s) while its median FELL (264 → 220 ms), and the line said "worse"
+def msgs(start, ttfbs):
+    return [{"kind": "stream", "via": "tunnel", "route": "api.session.messages", "target": "app", "st": 200, "in": 300,
+             "out": 45000, "ttfb_ms": v, "ms": 0, "gate": "ok", "device": DEV, "ts": start + i * 1000} for i, v in enumerate(ttfbs)]
+
+
+hour = msgs(BEFORE[0], [264] * 90 + [942] * 10)
+out = release_check(hour + msgs(AFTER[0] + 60_000, [220] * 34 + [1530, 1728, 1910, 2161]))
+check("four slow requests with a faster median are not a slower release (12-25, 1931)", out.startswith("[trunk] ✓"), out)
+check("…and the line still tells them, with the median", "a few slow requests only" in out and "median 264 ms → 220 ms" in out, out)
+out = release_check(hour + msgs(AFTER[0] + 60_000, [400] * 34 + [1530, 1728, 1910, 2161]))
+check("the same four with a slower median: worse, and the line gives the median",
+      "! worse after release test-rel: first byte" in out and "median 264 ms → 400 ms" in out, out)
+
 # ---- failed answers (12-05, release 20261205-1758 read "5xx per hour: 1 → 12": 2 × 502 in the
 # second the app units restarted + 1 diag ping a sleeping phone never read, × 4 from 15 minutes)
 

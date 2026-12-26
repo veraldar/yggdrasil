@@ -2,7 +2,8 @@
 //! history can't go upstream raw every turn).
 //!
 //! Two mechanisms, both keyed on `YGG_ROLLUP_TOKENS` (estimated tokens, 0 = off):
-//! - **Roll-up** (run start, one extra upstream call): the older part of the history is
+//! - **Roll-up** (after the reply; one extra upstream call per part of at most `REQUEST_TOKENS`, one call at a
+//!   time over all sessions, behind the owner's turns: rollup_gate.rs): the older part of the history is
 //!   summarized and the summary is stored opencode-style — a user message with a
 //!   `{"type":"compaction","auto":true}` part, then an assistant message with
 //!   `info.summary: true` carrying the summary text. Upstream history starts at the latest
@@ -219,7 +220,7 @@ or an earlier roll-up: list as waiting on the owner ONLY these, never another it
 Waiting on the owner: {waits}.\n\
 An item marked \"asked …, no answer yet\" was put to the owner and is still waiting on him: list it under \"Waiting on \
 the owner\" as asked <when>, no answer yet — never as answered or settled (only his own words answer it), and never ask it again.\n\
-Owed by the agent (to hand off, not the owner's): {}.\n\
+Owed by the agent (to hand off, or in work and not live yet; not the owner's): {}.\n\
 Done — never list these as open or waiting on anyone: {}.\n\
 An ask, a \"waiting on you\" or an open item in the lines that is not in this ledger is not waiting on the owner: leave it out (the sessions' own open questions are shown live every turn).",
         list(owed),
@@ -292,8 +293,10 @@ pub fn release_in(path: &str) -> Option<String> {
 /// (`[earlier turn] OWNER: …`) and is written as it is; the summary after a compaction ask is an
 /// `EARLIER ROLL-UP:`. A user line without a mark (the in-run fold, whose convo is already stripped)
 /// is `SESSION` when its header names one, else `USER`.
-pub fn transcript(convo: &[Value]) -> String {
-    let mut out = String::new();
+///
+/// One entry per line of the transcript (`parts` packs them into requests).
+pub fn entries(convo: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
     let mut after_ask = false;
     for m in convo {
         let role = m["role"].as_str().unwrap_or("?");
@@ -304,20 +307,96 @@ pub fn transcript(convo: &[Value]) -> String {
                 continue;
             }
             if role == "user" {
-                out.push_str(&user_line(m, c));
+                out.push(user_line(m, c));
                 continue;
             }
             let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else { c.to_string() };
             let label = if summary { "EARLIER ROLL-UP".to_string() } else { role.to_uppercase() };
-            out.push_str(&format!("{label}: {c}\n\n"));
+            out.push(format!("{label}: {c}\n\n"));
         }
         for tc in m["tool_calls"].as_array().into_iter().flatten() {
             let f = &tc["function"];
-            out.push_str(&format!("ASSISTANT called {}({})\n\n", f["name"].as_str().unwrap_or("?"),
+            out.push(format!("ASSISTANT called {}({})\n\n", f["name"].as_str().unwrap_or("?"),
                 clip(f["arguments"].as_str().unwrap_or(""), TRANSCRIPT_TOOL_CHARS)));
         }
     }
     out
+}
+
+/// R1226-9 (12-25): the largest roll-up request, in estimated tokens. One prompt held a session's whole history
+/// (126,000 to 320,000 tokens); all 5 memory refusals of that day came within 7 minutes of a prompt over 100,000.
+pub const REQUEST_TOKENS: usize = 60_000;
+const REQUEST_BYTES: usize = REQUEST_TOKENS * 4;
+/// Of one request: the transcript lines; the rest is shared by the system text and the summary of the parts before.
+const PART_BYTES: usize = REQUEST_BYTES * 2 / 3;
+const SIDE_BYTES: usize = REQUEST_BYTES / 6 - 64;
+
+/// Packs transcript `entries` into parts of at most `PART_BYTES`, in order. An entry that is larger by itself is
+/// cut, each further piece under its own sender again (R1222-47: a line without one could be read as the owner's).
+/// Over `max_bytes` in all, the entries after the first `head` bytes are left out, up to the newest that fit.
+pub fn parts(entries: Vec<String>, max_bytes: usize, head: usize, left_out: &str) -> Vec<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    for e in entries {
+        if e.len() <= PART_BYTES {
+            pieces.push(e);
+            continue;
+        }
+        let label = e.split_once(": ").map(|(l, _)| l).filter(|l| l.len() <= 200 && !l.contains('\n')).unwrap_or("USER").to_string();
+        let mut rest = e.as_str();
+        while !rest.is_empty() {
+            let lead = if rest.len() == e.len() { String::new() } else { format!("{label} (continued): ") };
+            let mut cut = (PART_BYTES - lead.len() - 2).min(rest.len());
+            while !rest.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let (a, b) = rest.split_at(cut);
+            pieces.push(format!("{lead}{}\n\n", a.trim_end_matches('\n')));
+            rest = b;
+        }
+    }
+    let total: usize = pieces.iter().map(String::len).sum();
+    if total > max_bytes {
+        let (mut a, mut used) = (0, 0);
+        while a < pieces.len() && used + pieces[a].len() <= head {
+            used += pieces[a].len();
+            a += 1;
+        }
+        let mut b = pieces.len();
+        while b > a && used + pieces[b - 1].len() <= max_bytes {
+            used += pieces[b - 1].len();
+            b -= 1;
+        }
+        pieces.splice(a..b, [format!("{left_out}\n\n")]);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for p in pieces {
+        match out.last_mut() {
+            Some(last) if last.len() + p.len() <= PART_BYTES => last.push_str(&p),
+            _ => out.push(p),
+        }
+    }
+    out
+}
+
+/// The request for one part: `prior` = the summary of the parts before it (empty for the first).
+pub fn request(system: &str, prior: &str, part: &str) -> Value {
+    let text = if prior.is_empty() { part.to_string() } else { format!("EARLIER ROLL-UP: {}\n\n{part}", clip(prior.trim(), SIDE_BYTES)) };
+    json!([
+        { "role": "system", "content": clip(system, SIDE_BYTES) },
+        { "role": "user", "content": text },
+    ])
+}
+
+/// Added to the system text when the conversation goes out in several parts.
+pub fn part_note(i: usize, n: usize) -> String {
+    let carry = if i == 0 { "" } else { " The EARLIER ROLL-UP line at the top is your summary of the parts before it: keep in your summary what it holds, \
+unless a line below corrects it." };
+    format!("\nThe conversation is long and comes in {n} parts, oldest first. This is part {} of {n}.{carry}", i + 1)
+}
+
+#[cfg(test)]
+pub fn transcript(convo: &[Value]) -> String {
+    entries(convo).concat()
 }
 
 /// One user message of the transcript, labelled by its sender (see `transcript`).

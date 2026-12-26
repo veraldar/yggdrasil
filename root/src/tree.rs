@@ -1337,6 +1337,42 @@ fn is_content_word(w: &str) -> bool {
     w.chars().count() >= 4 && !FILLER.contains(&w) && !w.chars().all(|c| c.is_ascii_digit())
 }
 
+/// The head of the refusal for a kept fact that lists questions waiting on the owner.
+pub(crate) const OPEN_ASKS_IN_FACT: &str = "not kept: the fact lists questions that still wait on the owner";
+
+/// Words of a fact that say a question to the owner is open NOW ("yet", "still", "standing"): a rule about
+/// questions ("anything with a pending owner decision") says none of them.
+const OPEN_ASK_WORDS: &[&str] = &[
+    "no answer yet", "not answered yet", "not yet answered", "still unanswered", "unanswered questions", "questions unanswered", "standing questions", "open questions", "outstanding questions",
+    "pending questions", "questions pending", "questions still open", "still waiting on the owner", "still waiting for the owner", "still waits on the owner", "still waits for the owner",
+    "still waiting on his", "still waiting for his", "still waits on his", "still waits for his", "still pending his", "still waiting on the user", "still waiting for the user",
+];
+
+/// R1226-26 (12-26 03:42, #523): MAIN kept "standing questions with no answer yet: … (b) the mute key as drawn …" as
+/// a fact. The mute key had its yes since 18:04; a fact stays current until somebody replaces it, a list of open
+/// questions is out of date with the owner's next message. The live list is in front of MAIN every turn
+/// (`ledger::owner_now_line`), so a coordinator's fact that lists them is not kept. One that names a route id is: the
+/// ledger follows that item, and an evaluation asks for such facts by id (R1226-34).
+pub(crate) fn remember_open_asks_refusal(st: &AppState, caller: &str, input: &Value) -> Option<String> {
+    let fact = input["fact"].as_str().unwrap_or_default();
+    if crate::names_route_id(fact) {
+        return None;
+    }
+    let words = format!(" {} ", claim_words(fact).join(" "));
+    let has = |w: &str| words.contains(&format!(" {w} "));
+    let said = OPEN_ASK_WORDS.iter().find(|w| has(w))?;
+    if !["owner", "owners", "user", "users", "he", "his", "him"].iter().any(|w| has(w)) {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    if crate::profile_name_of(st, &sessions.get(caller)?.info) != "coordinator" {
+        return None;
+    }
+    Some(format!(
+        "{OPEN_ASKS_IN_FACT} (\u{201c}{said}\u{201d}). It is out of date with the owner's next message, and the open questions are in front of you every turn (\"Owner's list now\"). Keep what was decided, in the owner's words with the time, or nothing; a fact about one route item names its id.",
+    ))
+}
+
 /// R1222-46 (12-22 #8422: on a wake that held only a trunk alert, MAIN's quote "I want a second Mochi speed
 /// run on the Mac" was refused twice, and the same order went out unquoted — "The owner asked, in the chat,
 /// for a second Mochi speed run on the Mac" — and the work ran on it; the owner had asked for nothing of the
@@ -1412,7 +1448,7 @@ fn claim_words(t: &str) -> Vec<String> {
 }
 
 /// A word without its ending ("runs", "checked", "checking" → "run", "check").
-fn stem(w: &str) -> String {
+pub(crate) fn stem(w: &str) -> String {
     for suf in ["ing", "ed", "es", "s"] {
         if let Some(b) = w.strip_suffix(suf).filter(|b| b.chars().count() >= 3) {
             return b.to_string();
@@ -2050,6 +2086,13 @@ pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String,
         .collect()
 }
 
+/// A done card whose done report is newer than its question (needs_at) has settled it: the
+/// question left over on the card is no ask (12-16 #7463)
+/// (a question MAIN left with the user on purpose — `deferred` — is not settled by any report)
+pub(crate) fn question_settled(card: &Value) -> bool {
+    card["status"] == "done" && card["deferred"].is_null() && card["done_at"].as_u64().is_some_and(|d| d > card["needs_at"].as_u64().unwrap_or(0))
+}
+
 pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> String {
     let card = &s.info["card"];
     // live truth first: a run in flight is `running` whatever the last card said
@@ -2067,10 +2110,7 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
         (Some(at), None) => format!(" (MAIN answered this without the owner at {}: still theirs)", crate::usage::short_time(at)),
         _ => String::new(),
     };
-    // a done card whose done report is newer than its question (needs_at) has settled it: the
-    // question left over on the card is no ask (12-16 #7463)
-    // (a question MAIN left with the user on purpose — `deferred` — is not settled by any report)
-    let settled = card["status"] == "done" && card["deferred"].is_null() && card["done_at"].as_u64().is_some_and(|d| d > card["needs_at"].as_u64().unwrap_or(0));
+    let settled = question_settled(card);
     let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running && !settled).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
     let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {}", st.config.peers.label(r)))
@@ -3311,6 +3351,12 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push_str(&l);
             out.push('\n');
         }
+        // R1226-21: what was handed off stays in view until its fix is live
+        crate::ledger::settle_live(st, caller);
+        if let Some(l) = crate::ledger::in_work_line(st, caller) {
+            out.push_str(&l);
+            out.push('\n');
+        }
         // R1224-17: the owner's list as the ledger holds it now, never only the roll-up's frozen one
         if let Some(l) = crate::ledger::owner_now_line(st, caller) {
             out.push_str(&l);
@@ -3562,10 +3608,13 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     // the door never woke); only in-progress turns may be routine — and not one that hands over
     // a file (RF, eval 12-05: a lead's rev-4 wireframe link stayed `working` while its voice child
     // ran, so it never reached MAIN and the owner got no link)
+    // — nor one that says a result is live (R1226-7: four releases of 12-25 were reported while a sub-session
+    // ran, and none reached MAIN)
+    let news = if automation || f.outcome != "ok" { None } else { crate::news::news_in(&f.reply) };
     if !needs.is_empty() {
         relevance = "needs_you".into();
     } else if status == "working" {
-        relevance = if links.is_empty() { "routine" } else { "worth_knowing" }.into();
+        relevance = if links.is_empty() && news.is_none() { "routine" } else { "worth_knowing" }.into();
     } else if relevance == "routine" {
         relevance = "worth_knowing".into();
     }
@@ -3603,6 +3652,9 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     }
     if !links.is_empty() {
         ev["links"] = json!(links);
+    }
+    if let Some(n) = news {
+        ev["news"] = json!(n);
     }
     // the question whole (`needs` is its first 300 characters: the board line, and what tells two apart)
     if question.is_some() {
@@ -3918,7 +3970,7 @@ pub(crate) fn drop_invented_needs(s: &mut Session) -> bool {
 
 /// A report from another root (a joined root may run an older brain): the same two rules as
 /// `digest` — `needs` only when that session asked (a `QUESTION:` line, or blocked; RH), and a
-/// `working` report that hands over a file is no noise (RF). Its links open on that root.
+/// `working` report that hands over a file (RF) or says a result is live (R1226-7) is no noise. Its links open on that root.
 fn settle_peer_event(ev: &mut Value, remote: Option<(String, String)>) {
     let body = ev["body"].as_str().unwrap_or_default().to_string();
     if ev["status"] != "blocked" && crate::asks::question_in(&body).is_none() && ev["needs"].as_str().is_some_and(|n| !n.is_empty()) {
@@ -3926,6 +3978,14 @@ fn settle_peer_event(ev: &mut Value, remote: Option<(String, String)>) {
         if ev["relevance"] == "needs_you" {
             ev["relevance"] = json!("worth_knowing");
         }
+    }
+    if ev["news"].is_null() && ev["from"] != "external" && !matches!(ev["status"].as_str(), Some("failed" | "aborted")) {
+        if let Some(n) = crate::news::news_in(&body) {
+            ev["news"] = json!(n);
+        }
+    }
+    if ev["news"].is_string() && ev["status"] == "working" && ev["relevance"] == "routine" {
+        ev["relevance"] = json!("worth_knowing");
     }
     let mut links = crate::files::artifact_links(&body);
     if links.is_empty() {
@@ -4406,16 +4466,25 @@ fn post_alert_lines(st: &AppState, parent: &str, alerts: &[Value]) {
 /// since — is `told_before`: one forced answer per change of state. (12-06 night: the Hub session
 /// filed `done` six times in 17 minutes and each forced a message to a sleeping owner; 12-08: 12
 /// forced `(quiet)` retries in one window.)
+///
+/// R1226-28: the reports of ONE wake reach the door together (`take_events` has marked them all
+/// delivered by now), so none of them was "told before" by another. (12-26 01:00, #9233: release 1931's
+/// "worse" read "told before" because eight other release checks came in the same wake.) What a wake
+/// carries still counts as a change of state between an older report and a newer one.
 fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(parent) else { return };
     let owner_since = |t: u64| s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
+    let batch: HashSet<String> = events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect();
+    let in_batch = |o: &Value| o["id"].as_str().is_some_and(|id| batch.contains(id));
     for e in events.iter_mut() {
         let at = e["at"].as_u64().unwrap_or(u64::MAX);
         if trunk_alert_line(e) {
             // R1222-45: a trunk alert is told once per outage. A repeat of an alert the door was
             // given (same words, or the same ongoing "… since" line with a later time) with no
-            // "answers again" in between is told before; a recovery, or a new outage, never is
+            // "answers again" in between is told before; a recovery, or a new outage, never is.
+            // Alerts of the same wake count here: the brain says each new one itself
+            // (`post_alert_lines`), and one outage is one line
             let line = |o: &Value| o["body"].as_str().filter(|b| !b.trim().is_empty()).or(o["title"].as_str()).unwrap_or_default().to_string();
             let mine = line(e);
             let earlier = s
@@ -4432,12 +4501,14 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
                 }
             }
         } else if matches!(e["status"].as_str(), Some("done" | "failed")) {
-            let last = s
-                .inbox
-                .iter()
-                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at)
-                .max_by_key(|o| o["at"].as_u64().unwrap_or(0));
-            if last.is_some_and(|o| o["status"] == e["status"] && !owner_since(o["at"].as_u64().unwrap_or(0))) {
+            let when = |o: &Value| o["at"].as_u64().unwrap_or(u64::MAX);
+            let earlier = |o: &&Value| o["id"] != e["id"] && same_source(o, e) && when(o) < at;
+            let last = s.inbox.iter().filter(earlier).filter(|o| o["delivered"] == true && !in_batch(o)).max_by_key(|o| when(o));
+            let told = last.is_some_and(|l| {
+                let changed = s.inbox.iter().filter(earlier).any(|o| in_batch(o) && when(o) > when(l) && o["status"] != e["status"]);
+                l["status"] == e["status"] && !changed && !owner_since(when(l))
+            });
+            if told {
                 e["told_before"] = json!(true);
             }
         }
@@ -4448,6 +4519,14 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
             };
             if links.iter().all(given) {
                 e["links_told"] = json!(true);
+            }
+        }
+        // the same sentence again ("The mute key is live since 19:35" opens the lead's next status too)
+        if let Some(n) = e["news"].as_str().map(plain_words) {
+            if s.inbox.iter().any(|o| {
+                o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at && o["news"].as_str().is_some_and(|on| plain_words(on) == n)
+            }) {
+                e["news_told"] = json!(true);
             }
         }
         // a session's own message to MAIN that MAIN answered (not quiet), owner silent since, is
@@ -4525,7 +4604,9 @@ fn same_source(o: &Value, e: &Value) -> bool {
 
 /// An automation report's identity: its `[tag]` and the first words of its subject, up to the
 /// first number, time or bracket ("[trunk alert] the trunk is not answering since 06:09 (…)" →
-/// "trunk alert|the trunk is not answering since"). Two lines about different things differ.
+/// "trunk alert|the trunk is not answering since"). Two lines about different things differ, and so
+/// do two releases: the id after the word "release" stays in the key (R1226-29: every "! worse after
+/// release <id>: …" was "trunk|worse after release", so one release's verdict hid the next one's).
 fn automation_key(e: &Value) -> String {
     let text = [&e["body"], &e["title"], &e["headline"]].iter().find_map(|v| v.as_str().filter(|t| !t.trim().is_empty())).unwrap_or_default();
     automation_key_of(text)
@@ -4538,13 +4619,21 @@ pub(crate) fn automation_key_of(text: &str) -> String {
         Some((tag, rest)) if tag.chars().count() <= 24 => (tag.trim().to_lowercase(), rest.trim()),
         _ => (String::new(), first),
     };
-    let subject: Vec<String> = rest
-        .split_whitespace()
-        .take_while(|w| !w.starts_with('(') && !w.chars().any(|c| c.is_ascii_digit()))
-        .take(8)
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '✓' && c != '✗').to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect();
+    let mut subject: Vec<String> = Vec::new();
+    for w in rest.split_whitespace().take(8) {
+        let word = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '✓' && c != '✗').to_lowercase();
+        let numbered = w.chars().any(|c| c.is_ascii_digit());
+        let release_id = numbered && !w.starts_with('(') && subject.last().is_some_and(|l| l == "release");
+        if (w.starts_with('(') || numbered) && !release_id {
+            break;
+        }
+        if !word.is_empty() {
+            subject.push(word);
+        }
+        if release_id {
+            break;
+        }
+    }
     format!("{tag}|{}", subject.join(" "))
 }
 
@@ -4604,10 +4693,16 @@ fn outgrows_note(messages: &[Value], e: &Value) -> bool {
 /// or one MAIN answered without the owner that the door was not yet told about (RY). A stalled or
 /// blocked card with no question of its own offers (quiet) (RL, eval 12-06: MAIN's (quiet) was
 /// refused five times for a lead that only waited on its own timer and on the owner). A watcher's
-/// routine "✓" line is no result to force (RT).
+/// routine "✓" line is no result to force (RT). A result that is live is one whatever its session still does
+/// (`new_news`).
 fn makes_door_answer(e: &Value) -> bool {
     let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
-    result || is_new_ask(e) || new_trunk_alert(e)
+    result || new_news(e) || is_new_ask(e) || new_trunk_alert(e)
+}
+
+/// The report says something is live (`news::news_in`), and the door was not told so before.
+fn new_news(e: &Value) -> bool {
+    e["news"].is_string() && e["news_told"] != true && e["told_before"] != true
 }
 
 /// A question for the user that the user was not given yet: a new one, or one MAIN answered without them.
@@ -4624,9 +4719,11 @@ fn ask_with_user(e: &Value) -> bool {
 }
 
 /// Does a report whose question goes out as `line` bring other news too: a result, a link the line does not
-/// give, a route? (A blocked session's progress notes are none: the card has them.)
+/// give, a route, something that is live (R1226-8: the skins release of 12-25 17:16)? (A blocked session's
+/// progress notes are none: the card has them.)
 pub(crate) fn more_than_its_question(e: &Value, line: &str) -> bool {
     (matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true)
+        || new_news(e)
         || (new_link(e) && e["links"].as_array().is_some_and(|l| l.iter().filter_map(Value::as_str).any(|l| !line.contains(l))))
         || crate::ledger::has_route(e["body"].as_str().unwrap_or_default())
 }
@@ -4640,6 +4737,29 @@ fn new_trunk_alert(e: &Value) -> bool {
 /// reports were re-forced because `told_before` is set only for done/failed).
 fn new_link(e: &Value) -> bool {
     e["told_before"] != true && e["links_told"] != true && e["links"].as_array().is_some_and(|l| !l.is_empty())
+}
+
+/// The release a release check found worse ("[trunk] ! worse after release <id>: …",
+/// scripts/trunk-report.py), or None for any other report.
+fn worse_release(e: &Value) -> Option<&str> {
+    if e["from"] != "external" {
+        return None;
+    }
+    [&e["body"], &e["title"]].iter().find_map(|v| {
+        let line = v.as_str()?.trim_start();
+        let line = line.strip_prefix("[trunk]").unwrap_or(line).trim_start();
+        let id = line.strip_prefix("! worse after release ")?.split_whitespace().next()?;
+        Some(id.trim_end_matches(':'))
+    })
+}
+
+/// R1226-30: the reports of a door wake in the order MAIN reads them: releases that came out worse
+/// first, the rest as they came. (#9233 had two "worse" releases 5th and 6th of ten; MAIN read the
+/// first and the last and wrote "Overnight releases all held".)
+fn worse_first(events: &[Value]) -> Vec<&Value> {
+    let (mut worse, rest): (Vec<&Value>, Vec<&Value>) = events.iter().partition(|e| worse_release(e).is_some());
+    worse.extend(rest);
+    worse
 }
 
 /// An automation's "✓ …" report (the trunk watcher's "✓ release 2331"): routine, never forced.
@@ -5024,6 +5144,9 @@ pub const ALERT_ASK: &str = "A trunk alert above is new: tell the user in ONE li
 /// The same, when the wake also carries other news that makes the door answer.
 pub const ALERT_ALSO: &str = " The trunk alert above is one line of that reply: what is down, since when, and whether the user must act.";
 
+/// R1226-30: added to the ask when release checks came out worse; the releases' ids follow it.
+pub const WORSE_ASK: &str = " Release checks above came out worse. Name each of these releases to the user, by its id and with what got worse, and never sum them up with the ones that passed: ";
+
 /// R1222-45: how a door wake ends when it carries only trunk alerts the user was already told
 /// (the same outage said again).
 pub const ALERT_TOLD: &str = "The trunk alert above repeats one the user was already told (the same outage, nothing new): reply exactly (quiet).";
@@ -5047,8 +5170,8 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
         }
         out
     };
-    events
-        .iter()
+    worse_first(events)
+        .into_iter()
         .take(3)
         .map(|e| {
             format!(
@@ -5103,11 +5226,11 @@ pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
 /// `line`, the one line the user reads.
 pub(crate) fn ask_wake_text(events: &[Value], line: &str) -> String {
     let ask = if events.iter().any(answered_untold) { crate::door_asks::ASK_STILL_THEIRS } else { crate::door_asks::ASK_ALONE };
-    format!("{}{ask}\n{line}", wake_lines(events))
+    format!("{}{ask}\n{line}", wake_lines(&events.iter().collect::<Vec<_>>()))
 }
 
 /// The reports of a door wake, as MAIN reads them.
-fn wake_lines(events: &[Value]) -> String {
+fn wake_lines(events: &[&Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
         let question = e["needs"].as_str().filter(|n| !n.is_empty() && e["ask_replaced"] != true).map(|n| {
@@ -5144,7 +5267,7 @@ fn wake_lines(events: &[Value]) -> String {
         // 1000th character and MAIN routed only what it saw ("cut: 1000/2855 chars")
         // eval 12-09 SB: the lead's own words ride a stalled wake and a wake with links too — the
         // card digest is a model's reading and once invented "returns to the 3D milestone plan"
-        if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled")) || e["links"].as_array().is_some_and(|l| !l.is_empty()) {
+        if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled")) || e["links"].as_array().is_some_and(|l| !l.is_empty()) || e["news"].is_string() {
             let full = one_line(e["body"].as_str().unwrap_or_default(), usize::MAX);
             // eval 12-18: a ROUTE block is shown whole whatever the usual cut is; only the prose after it is cut
             let head = WAKE_REPORT_CHARS.max(crate::ledger::route_head_chars(e["body"].as_str().unwrap_or_default()));
@@ -5178,7 +5301,7 @@ fn wake_lines(events: &[Value]) -> String {
 }
 
 pub(crate) fn door_wake_text(events: &[Value]) -> String {
-    let mut t = wake_lines(events);
+    let mut t = wake_lines(&worse_first(events));
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
     let forced: Vec<&Value> = events.iter().filter(|e| makes_door_answer(e)).collect();
@@ -5194,6 +5317,10 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
         }
         if forced.iter().any(|e| new_trunk_alert(e)) {
             t.push_str(ALERT_ALSO);
+        }
+        let worse: Vec<&str> = worse_first(events).into_iter().filter(|e| e["told_before"] != true).filter_map(worse_release).collect();
+        if !worse.is_empty() {
+            t.push_str(&format!("{WORSE_ASK}{}.", worse.join(", ")));
         }
     } else if events.iter().all(trunk_alert_line) && !events.is_empty() {
         t.push_str(ALERT_TOLD);
@@ -5266,12 +5393,16 @@ fn lead_wake_text(events: &[Value]) -> String {
 pub(crate) fn inbox_line(e: &Value) -> String {
     // RF: the files it handed over ride the line too — the owner's turn may take the report first
     let links: Vec<&str> = e["links"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    // the headline is a model's: the news rides in the session's own words
+    let headline = e["headline"].as_str().unwrap_or_default();
+    let news = e["news"].as_str().filter(|n| new_news(e) && !plain_words(headline).contains(&plain_words(n)));
     format!(
-        "\"{}\" ({}, {}): {}{}{}{}",
+        "\"{}\" ({}, {}): {}{}{}{}{}",
         e["title"].as_str().unwrap_or("?"),
         e["status"].as_str().unwrap_or("?"),
         e["relevance"].as_str().unwrap_or("?"),
-        e["headline"].as_str().unwrap_or_default(),
+        headline,
+        news.map(|n| format!(" — result: {n}")).unwrap_or_default(),
         e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| if ask_with_user(e) { format!(" — asked, already put to the user: {n}") } else { format!(" — asks: {n}") }).unwrap_or_default(),
         if links.is_empty() { String::new() } else { format!(" — links: {}", links.join(" ")) },
         e["ran_on"].as_str().map(|r| format!(" — ran on {r}")).unwrap_or_default()
@@ -5719,6 +5850,9 @@ mod cap_leads_tests;
 mod cap_1224_tests;
 
 #[cfg(test)]
+#[path = "release_checks_1226_tests.rs"]
+mod release_checks_1226_tests;
+#[cfg(test)]
 #[path = "alert_cards_tests.rs"]
 mod alert_cards_tests;
 
@@ -5753,6 +5887,10 @@ mod put_reword_tests;
 #[cfg(test)]
 #[path = "lead_question_1225_tests.rs"]
 mod lead_question_1225_tests;
+
+#[cfg(test)]
+#[path = "report_news_1226_tests.rs"]
+mod report_news_1226_tests;
 
 #[cfg(test)]
 #[path = "claims_1224_tests.rs"]
@@ -6199,6 +6337,7 @@ pub(crate) mod tests {
             relay: Arc::default(),
             files: Arc::default(),
             usage: Arc::default(),
+            rolls: Arc::default(),
         }
     }
 

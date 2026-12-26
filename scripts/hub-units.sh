@@ -767,14 +767,27 @@ deploy() {
     exit 1
   fi
   deploy_record "$id" "$t_deploy" true "deploy:$running"
+  # R1226-21: the brain keeps a route item open until its fix is live: tell it which are (report only)
+  if [ -d "$PV/data" ]; then
+    python3 "$TREE/scripts/routes-live.py" "$HUB" "$TREE" "$PV/data/routes-live.json" || echo "!! route items not marked live — run scripts/routes-live.py by hand"
+  fi
   echo "== deploy $id: done"
   # the release check (report only): its first hour after the units answered again against the
   # hour before the switch, into MAIN's inbox
-  if [ -f "$HUB/current/scripts/trunk-report.py" ]; then
-    systemd-run --user -q --on-active=62min --unit="$P-trunk-release-check-$(date +%s)" \
-      /usr/bin/python3 "$HUB/current/scripts/trunk-report.py" release-check "$id" "$t_deploy" --post || true
-  fi
+  if [ -f "$HUB/current/scripts/trunk-report.py" ]; then release_check_later "$id" "$t_deploy" || true; fi
   status || true
+}
+
+# release_check_later ID SWITCH_MS — the release check of ID, 62 minutes from now, at a fixed clock time.
+# R1226-27: it was `--on-active=62min`, and systemd starts such a wait again at every `daemon-reload`,
+# which every deploy runs (render): 12-25 evening's nine checks all came at 01:00:24, 62 min after the
+# last reload. A calendar time survives a reload (sim/release-check-timer-e2e.sh).
+release_check_later() {
+  local id=$1 switch_ms=$2 now
+  now=$(date +%s)
+  systemd-run --user -q --on-calendar="@$((now + ${HUB_RELEASE_CHECK_S:-3720}))" --timer-property=AccuracySec=1s \
+    --unit="$P-trunk-release-check-$now" \
+    /usr/bin/python3 "$HUB/current/scripts/trunk-report.py" release-check "$id" "$switch_ms" --post
 }
 
 # the brain's data backed up; prints the backup's folder on its last line (empty: it failed)

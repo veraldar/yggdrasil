@@ -406,4 +406,11 @@ case $loc in
 esac
 rm -rf "$WORK"
 say "$TAG is published and Latest: https://github.com/$REPO/releases/tag/$TAG"
+# veraldar.org shows the newest release: stamp it with this tag (the site's own script; it changes nothing when up to date)
+SITE=${SITE_REPO:-$HOME/Work/veraldar-site}
+if [ "$REPO" = veraldar/yggdrasil ]; then
+  say "the site: veraldar.org/start.html shows $TAG"
+  "$SITE/scripts/site-release.sh" ||
+    printf '\033[1;31mxx\033[0m  %s is published, but the site still shows the release before it: run  %s/scripts/site-release.sh\n' "$TAG" "$SITE" >&2
+fi
 say "NOT DONE until the door shows it: upgrade ljoolq, then  scripts/release-gate.sh door --url https://ljoolq.veraldar.org/login [--absent REGEX] [--present REGEX]"

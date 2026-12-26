@@ -183,6 +183,10 @@ pub async fn call(st: &AppState, caller: &str, name: &str, input: &Value) -> Too
         if let Some(why) = crate::tree::remember_misquote_refusal(st, caller, input) {
             return ToolResult { ok: false, title: name.to_string(), output: why, metadata: json!({ "misquote": true }) };
         }
+        // R1226-26: nor one that lists what waits on the owner (out of date with his next message)
+        if let Some(why) = crate::tree::remember_open_asks_refusal(st, caller, input) {
+            return ToolResult { ok: false, title: name.to_string(), output: why, metadata: json!({ "open_asks": true }) };
+        }
     }
     let Some(f) = st.config.ext.find(name) else {
         return ToolResult { ok: false, title: name.to_string(), output: format!("no extension tool {name}"), metadata: json!({}) };

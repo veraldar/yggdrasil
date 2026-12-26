@@ -505,6 +505,37 @@ def questions(main_id, say):
         check("two different questions are two messages, one each", len(a) == 1 and len(b) == 1 and qb not in a[0] and qa not in b[0], [x[:160] for x in chat()[n:]])
         check("…a long suggestion arrives whole, without the paragraph after it", len(a) == 1 and a[0].strip().endswith("SUGGESTION-END.") and "PROGRESS-NOTE" not in a[0], a[:1])
     part_of("questions: two different ones", two)
+
+    def live():
+        """R1226-7/8 (12-25: four releases the owner was never told of): a lead says "it is live" while a sub-session
+        of its own runs, then again beside a question. Before: nothing in MAIN's inbox, then only the question."""
+        n = len(chat())
+        start(("voice lead", "Reply with exactly: LEAD-UP"))
+        wait(lambda: card("voice lead").get("status") == "done", 20)
+        settled()
+        lead = tree(HOME_PORT)["voice lead"]["id"]
+        # (posted here, not by the fake lead: it waits for the turn it starts, so it would never be idle beside it)
+        kid = req(HOME_PORT, "POST", "/session", {"title": "voice kid", "agent": "build", "parentID": lead})["id"]
+        req(HOME_PORT, "POST", f"/session/{kid}/message?async=1", {"parts": [{"type": "text", "text": "sleep 40 then Reply with exactly: KID-DONE"}], "meta": {"from": {"session": lead}, "origin": lead, "key": uuid.uuid4().hex}}, 30)
+        up = wait(lambda: tree(HOME_PORT)["voice kid"]["busy"], 10)
+        filed = lambda: [e for e in req(HOME_PORT, "GET", f"/session/{main_id}/inbox") if e["from"] == lead]
+        before = len(filed())
+        reply = lambda t: say(tool([["session_send", {"id": "voice lead", "message": "Reply b64: " + base64.b64encode(t.encode()).decode()}]]))
+        runs = card("voice lead").get("runs") or 0
+        reply("The listen fix is built, not live yet.")
+        wait(lambda: (card("voice lead").get("runs") or 0) > runs, 15)
+        check("a lead's progress while its sub-session runs is not filed with MAIN", bool(up) and card("voice lead").get("status") == "working" and len(filed()) == before, (up, card("voice lead"), filed()[before:]))
+        reply("The listen fix went live at 18:18. LISTEN-LIVE")
+        got = wait(lambda: filed()[before:], 15)
+        check("\"it is live\" reaches MAIN while the sub-session still runs", bool(got) and got[0]["status"] == "working" and tree(HOME_PORT)["voice kid"]["busy"], (got, card("voice lead")))
+        check("…and MAIN tells the owner", bool(wait(lambda: any("LISTEN-LIVE" in t for t in chat()[n:]), 15)), [t[:200] for t in chat()[n:]])
+        q = "May the voice lead install the new voice on the lab root?"
+        reply(f"The mute key is live since 19:35. MUTE-LIVE\n\nQUESTION: {q} I suggest yes.")
+        wait(lambda: any("MUTE-LIVE" in t for t in chat()[n:]), 20)
+        a, b = asks(q, n), [t for t in chat()[n:] if "MUTE-LIVE" in t]
+        check("a result beside a question: the question alone, then the result", len(a) == 1 and "MUTE-LIVE" not in a[0] and len(b) == 1 and q not in b[0], [t[:200] for t in chat()[n:]])
+        say(tool([["session_close", {"id": "voice lead", "reason": "e2e", "cancel": True}]]))
+    part_of("questions: a live result", live)
     req(MOCK_PORT, "GET", "/digest?on=0")
 
 
