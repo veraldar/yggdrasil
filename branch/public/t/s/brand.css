@@ -950,9 +950,10 @@ html[data-ui='soft'] :is([data-testid='session-head'], .oz-listhead) :is(.oz-hl,
 @media (max-width: 349px) {
   html[data-ui='soft'] .oz-head2 .oz-hl > .oz-k.sm, html[data-ui='soft'] .oz-head2 .oz-hk > .oz-k.sm { width: 28px; }
   html[data-ui='soft'] [data-testid='session-head'] { --oz-head-face: 28px; }
-  /* edge: the face stands in MAIN's header outside hands-free (owner 12-26): smaller, and the name's caps closer, so OMARCHY stays whole */
-  html[data-ui='edge'] [data-testid='session-head'] { --oz-head-face: 28px; }
-  html[data-ui='edge'] [data-testid='session-head'] > .oz-slug { letter-spacing: .08em; }
+  /* edge: the face stands in MAIN's header outside hands-free (owner 12-26): smaller, closer to its neighbours, and the name's caps
+     closer, so OMARCHY stays whole — the same caps on the list: the name does not change its width from one to the other */
+  html[data-ui='edge'] [data-testid='session-head'] { --oz-head-face: 28px; --oz-head-face-gap: 1px; }
+  html[data-ui='edge'] .oz-head.oz-head2 :is(.oz-slug, [data-testid='home-title'], a.truncate) { letter-spacing: .08em; }
 }
 /* ⋮ (rev 2.9, addendum 17 B1–B6): the session bar — icon keys only, the header row's next sibling, in the flow (never absolute / fixed),
    closed by default. plain: square line keys, right-aligned, a rule under it. soft: round keys on a tinted pill tray, centred. edge: a

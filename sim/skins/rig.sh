@@ -165,8 +165,9 @@ for p in json.load(open(os.path.join(packs, 'index.json'))):
         r = f'FAILED {e} {getattr(e, "read", lambda: b"")()[:300]}'
     print('install', p['name'], r)
     if p['name'] == 'badhash':
-        with open(os.path.join(lib, p['sha'], 'stage', 'presence.html'), 'a') as f:
-            f.write('<!-- altered after install -->')
+        for stage in ('presence.html', 'home.html'):  # the header's figure is the `home` stage, the dock's the `presence` one
+            with open(os.path.join(lib, p['sha'], 'stage', stage), 'a') as f:
+                f.write('<!-- altered after install -->')
 PY
 app() { # unit port dir
   run "$1" "$T/$1.log" --working-directory="$3/branch" \

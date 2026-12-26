@@ -201,21 +201,22 @@ async function watchChat(p, act, ms = 1500) {
   await p.evaluate(() => {
     window.__chat = [];
     const t = document.querySelector('main .overscroll-contain');
-    // read right after the frame's paint (a message posted from its rAF): inside the rAF the page's own resize observer, which keeps
-    // the chat at its end before anything is painted, has not run yet
-    const mc = new MessageChannel();
-    mc.port1.onmessage = () => {
+    // what is painted, not what a task sees in between: a frame's sample is taken in its rAF, and taken again after the resize
+    // observers of that frame when the chat's box changed (this observer is younger than the app's own, which keeps the chat at its end)
+    const read = () => {
       const r = t.getBoundingClientRect();
       const kids = [...t.children].filter((c) => c.getAttribute('aria-hidden') !== 'true');
       const l = kids[kids.length - 1]?.getBoundingClientRect();
-      window.__chat.push([Math.round(r.top), Math.round(l ? r.bottom - l.bottom : 0), Math.round(t.scrollHeight - t.clientHeight - t.scrollTop), Math.round(document.querySelector('[data-testid="sessions-key-header"]').getBoundingClientRect().x)]);
+      return [Math.round(r.top), Math.round(l ? r.bottom - l.bottom : 0), Math.round(t.scrollHeight - t.clientHeight - t.scrollTop), Math.round(document.querySelector('[data-testid="sessions-key-header"]').getBoundingClientRect().x)];
     };
-    const tick = () => { mc.port2.postMessage(0); window.__chatRaf = requestAnimationFrame(tick); };
+    window.__chatRo = new ResizeObserver(() => { if (window.__chat.length) window.__chat[window.__chat.length - 1] = read(); });
+    window.__chatRo.observe(t);
+    const tick = () => { window.__chat.push(read()); window.__chatRaf = requestAnimationFrame(tick); };
     tick();
   });
   const r = await act();
   await p.waitForTimeout(ms);
-  const f = await p.evaluate(() => (cancelAnimationFrame(window.__chatRaf), window.__chat));
+  const f = await p.evaluate(() => (cancelAnimationFrame(window.__chatRaf), window.__chatRo.disconnect(), window.__chat));
   const span = (i) => Math.max(...f.map((x) => x[i])) - Math.min(...f.map((x) => x[i]));
   return { r, frames: f.length, top: span(0), end: span(1), scroll: span(2), key: span(3) };
 }
