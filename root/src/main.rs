@@ -796,6 +796,18 @@ pub(crate) fn root_models(st: &AppState) -> Vec<String> {
     out
 }
 
+/// `root_models` as the pickers and other roots read it: each model once — a provider's model that is
+/// the root's own upstream again (`Registry::twins`) is left out. Saved names are still checked
+/// against `root_models`.
+pub(crate) fn root_models_listed(st: &AppState) -> Vec<String> {
+    let twins: Vec<String> = providers()
+        .map(|ps| ps.current())
+        .iter()
+        .flat_map(|reg| reg.providers.iter().flat_map(|p| reg.twins(p).into_iter().map(move |m| format!("{}/{m}", p.id))))
+        .collect();
+    root_models(st).into_iter().filter(|m| !twins.contains(m)).collect()
+}
+
 /// `root` or the harness's name — the session's `engine` field.
 fn engine_word(kind: Option<harness::Kind>) -> &'static str {
     kind.map_or("root", harness::Kind::name)
@@ -3600,7 +3612,7 @@ pub(crate) fn engine_row(st: &AppState, name: &str) -> Value {
     };
     // what the default really starts: claude's aliases (and nothing set) resolve to the policy's id
     let runs = if name == "claude" { Some(policy_model(harness::Kind::Claude, model.clone().unwrap_or_default())) } else { model.clone() };
-    json!({ "name": name, "label": label, "word": word, "model": model, "runs": runs, "models": models_for(st, name),
+    json!({ "name": name, "label": label, "word": word, "model": model, "runs": runs, "models": models_listed(st, name),
         "labels": st.harness_labels.lock().unwrap().get(name).cloned().unwrap_or_default(), "more": more })
 }
 
@@ -3712,9 +3724,9 @@ pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<Strin
                 } })],
             });
             // the models this agent can pick from: the upstream's for a root agent, else its harness's
-            d["models"] = json!(models_for(&st, d["harness"].as_str().unwrap_or("root")));
+            d["models"] = json!(models_listed(&st, d["harness"].as_str().unwrap_or("root")));
             // every harness's list, so the editor's picker follows a harness change before saving
-            d["models_by_harness"] = json!(["root", "claude", "opencode", "codex", "antigravity"].iter().map(|h| (h.to_string(), json!(models_for(&st, h)))).collect::<serde_json::Map<_, _>>());
+            d["models_by_harness"] = json!(["root", "claude", "opencode", "codex", "antigravity"].iter().map(|h| (h.to_string(), json!(models_listed(&st, h)))).collect::<serde_json::Map<_, _>>());
             d["model_labels"] = json!(st.harness_labels.lock().unwrap().clone());
             // what the chain resolves to on this root for a session on the role's own engine
             // (an automatic chain's one entry; a root model this root lacks → its best one)
@@ -3891,6 +3903,11 @@ fn models_for(st: &AppState, harness: &str) -> Vec<String> {
     }
     // Claude Code takes `--effort`: each model also offered as `<model>-think-<level>`
     list.iter().cloned().chain(list.iter().flat_map(|b| harness::CLAUDE_EFFORTS.iter().map(move |l| format!("{b}-think-{l}")))).collect()
+}
+
+/// `models_for` as a picker shows it (the root's: each model once).
+fn models_listed(st: &AppState, harness: &str) -> Vec<String> {
+    if harness == "root" { root_models_listed(st) } else { models_for(st, harness) }
 }
 
 /// Reads each harness's own model list once at startup: `opencode models` (its providers'
@@ -5791,6 +5808,8 @@ pub(crate) async fn get_provider(State(st): State<AppState>) -> Response {
     for row in desc["providers"].as_array_mut().into_iter().flatten() {
         let id = row["id"].as_str().unwrap_or_default().to_string();
         row["health"] = health.get(&id).cloned().unwrap_or(json!({ "status": "unknown" }));
+        // the models that are the root's own upstream again: a picker leaves them out
+        row["twins"] = json!(reg.provider(&id).map(|p| reg.twins(p)).unwrap_or_default());
         let (reach, disc) = results.get(&id).cloned().unwrap_or((None, None));
         row["reachable"] = json!({ "ok": reach.is_some(), "ms": reach });
         match disc {

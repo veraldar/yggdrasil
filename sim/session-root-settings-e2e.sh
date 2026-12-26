@@ -60,6 +60,13 @@ python3 -m http.server --bind 127.0.0.1 --directory "$STATE/door" "$DOORP" >"$ST
 pids+=($!)
 cat >"$STATE/rt_lab01/providers.json" <<JSON
 {"provider": {"omlx": {"name": "Mac oMLX", "dialect": "anthropic", "models": {"qwen4-35b": {}},
+  "options": {"baseURL": "http://127.0.0.1:$MOCK", "apiKey": "mock"}},
+ "again": {"name": "Mac again", "dialect": "anthropic", "models": {"glm-5.3-flash": {}},
+  "options": {"baseURL": "http://127.0.0.1:$MOCK", "apiKey": "mock"}}}, "fallback": []}
+JSON
+# "again" is the upstream a second time (same address, key and model), on lab and on home
+cat >"$STATE/home/providers.json" <<JSON
+{"provider": {"again": {"name": "Mac again", "dialect": "anthropic", "models": {"glm-5.3-flash": {}, "glm-5.3": {}},
   "options": {"baseURL": "http://127.0.0.1:$MOCK", "apiKey": "mock"}}}, "fallback": []}
 JSON
 brain home "$HOMEP" "loki=http://127.0.0.1:$LOKIP,rt_lab01=http://127.0.0.1:$LABP" "$STATE/stub:$BARE" glm-5.3-flash glm-5.3-flash,glm-5.3 \

@@ -115,3 +115,46 @@ test("lab's settings page: MAIN's block loads lab's MAIN though its id is not it
   ]);
   await expect(main).not.toContainText("couldn't load this session");
 });
+
+test('home: a provider that repeats the upstream is one group, and a session saved on it shows its chip (12-26)', async ({
+  page,
+}) => {
+  const brain = process.env.PW_HOME_BRAIN || '';
+  const made = await (
+    await page.request.post(`${brain}/session`, { data: { title: 'twin probe', agent: 'build' } })
+  ).json();
+  await page.request.post(`${brain}/api/session/${made.id}/engine`, { data: { engine: 'root' } });
+  // the prefixed name is still taken, as roles and sessions have it saved
+  const set = await page.request.post(`${brain}/api/session/${made.id}/model`, {
+    data: { model: { id: 'glm-5.3-flash', providerID: 'again' } },
+  });
+  expect(set.status()).toBe(204);
+  await open(page, 'twin-probe');
+  const groups = page.getByTestId('runs-on-providers').locator('.oz-pgrp');
+  await expect(groups.first()).toBeVisible({ timeout: 20_000 });
+  await shot(page, 'home-twin');
+  await expect(groups.locator('.oz-pl > span:first-child')).toHaveText(['Mac again']);
+  await expect(groups.locator('.oz-chips button', { hasText: /^glm-5\.3-flash/ })).toHaveCount(1);
+  await expect(groups.locator('.oz-chips button', { hasText: /^glm-5\.3-flash/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+});
+
+test('home: the role editor lists the repeated model once, picked for a role saved on it (12-26)', async ({
+  page,
+}) => {
+  const brain = process.env.PW_HOME_BRAIN || '';
+  const put = await page.request.put(`${brain}/agent/build`, {
+    data: { harness: 'root', model: 'again/glm-5.3-flash' },
+  });
+  expect(put.ok(), 'the prefixed name is still taken').toBeTruthy();
+  await open(page, 'main'); // the cookie
+  await page.goto('/roots/home/roles/build');
+  await page.getByTestId('model-pick').click({ timeout: 20_000 });
+  const rows = page.getByTestId('block-model').getByTestId('picker-list').locator('button');
+  const flash = rows.filter({ hasText: /glm-5\.3-flash(?!-think)/ });
+  await expect(flash).toHaveCount(1);
+  await expect(flash).toHaveAttribute('aria-pressed', 'true');
+  await shot(page, 'home-role');
+});
