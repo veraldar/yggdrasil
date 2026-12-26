@@ -24,7 +24,7 @@ const line = (lang: Lang, name: string) =>
   lang === 'fr' ? `Voici la voix de ${name}.` : `This is how ${name} sounds.`;
 
 const ROW = { display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, padding: '3px 0' } as const;
-const LABEL = { width: '7.4em', whiteSpace: 'nowrap', flex: 'none', fontSize: 11.5, color: 'var(--oz-dim)' } as const;
+const LABEL = { minWidth: '5em', whiteSpace: 'nowrap', flex: 'none', fontSize: 11.5, color: 'var(--oz-dim)' } as const;
 
 export function VoiceBlock({
   rootId,
@@ -162,7 +162,7 @@ export function VoiceBlock({
                       <span className={gone ? '' : 'truncate'} data-testid={`voice-now-${l}`}>
                         {shown}
                       </span>
-                      <span aria-hidden="true">&nbsp;›</span>
+                      <span aria-hidden="true">›</span>
                     </button>
                   ) : (
                     <span className="truncate text-[12px]" data-testid={`voice-now-${l}`}>

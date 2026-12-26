@@ -26,8 +26,9 @@ const got = await page.evaluate(
     const r = new window.__lk.Room();
     await r.connect(lk, token);
     window.__vt.voiceRoom(r);
-    for (const t0 = Date.now(); ![...r.remoteParticipants.values()].some((p) => p.isAgent || p.identity.startsWith('agent-')); await new Promise((x) => setTimeout(x, 100)))
-      if (Date.now() - t0 > 30_000) return { error: 'no agent joined in 30 s' };
+    // ready = it says it serves the room; before that its calls are not there yet and the phone rightly takes https
+    for (const t0 = Date.now(); ![...r.remoteParticipants.values()].some((p) => p.attributes?.['bifrost.serving'] === '1'); await new Promise((x) => setTimeout(x, 100)))
+      if (Date.now() - t0 > 30_000) return { error: 'no agent serves the room after 30 s' };
     const res = await window.__vt.ttsStream({ text: 'The build on this computer is green.', lang: 'en', frames: true, root: 'lab' }, new AbortController().signal);
     const bytes = (await res.arrayBuffer()).byteLength;
     await r.disconnect();
