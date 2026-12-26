@@ -123,7 +123,7 @@ async function wordAt(phrase, from = 0) {
   if (i < 0) return null;
   const p = t.pieces.find((x) => i >= x.charStart && i < x.charEnd);
   const w = t.words.find((x) => x.charEnd > i);
-  return w ? { sec: (w.start ?? w.sample ?? 0) / t.rate, i, piece: p } : null;
+  return w ? { sec: w.start, i, piece: p } : null;
 }
 const phrasesOf = (s) => {
   const plan = s.reply.split('<feel>')[1];
