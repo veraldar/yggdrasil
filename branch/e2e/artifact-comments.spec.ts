@@ -1,0 +1,203 @@
+/** Comments on an artifact page: a box under each point, kept over a reload, "send back" posts the
+ *  owner's words to the session. Run against a twin (playwright.artifact-comments.config.ts). */
+import { rmSync, writeFileSync } from 'fs';
+import path from 'path';
+import { type Page, expect, test } from '@playwright/test';
+
+const ART = process.env.AC_ARTIFACTS || '';
+const RUN = Date.now().toString(36);
+const NAME = `ac-${RUN}.html`;
+
+// its script and handler would mark the page if anything of its own ran
+const PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="ygg-comments" content="main"><title>Fixture</title>
+<style>:root{--p:#fff;--l:#ccc;--ink:#111;--m:#555}html{height:100%}body{min-height:100vh;margin:0 auto;max-width:640px;padding:18px 14px 50px;background:#eee;color:#111;font:16px/1.45 system-ui}
+details{border:1px solid #ccc;border-radius:12px;margin:8px 0;padding:8px}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}}</style></head>
+<body><h1>Fixture</h1>
+<details data-comment="1" open><summary><b>Your yes is a tap</b></summary><p>first</p></details>
+<details data-comment="2"><summary><b>Second</b></summary><p style="height:600px">tall</p></details>
+<details data-comment="3" data-comment-to="nobody-lead-${RUN}"><summary><b>Third, a session that is gone</b></summary><p>third</p></details>
+<script>parent.document.title='PWNED'</script><img src="x" onerror="parent.document.title='PWNED'">
+<p id="end">the end of the page</p></body></html>`;
+
+test.beforeAll(() => {
+  expect(ART, 'AC_ARTIFACTS = the twin artifacts dir').not.toBe('');
+  writeFileSync(path.join(ART, NAME), PAGE);
+});
+test.afterAll(() => rmSync(path.join(ART, NAME), { force: true }));
+
+const box = (page: Page, id: string) =>
+  page.frameLocator('[data-testid=comments-page]').locator(`textarea[data-point="${id}"]`);
+const send = (page: Page) => page.getByTestId('comments-send');
+const said = (page: Page) => page.getByTestId('comments-said');
+
+/** the owner's messages in the twin's MAIN that hold `mark` */
+async function inMain(page: Page, mark: string): Promise<string[]> {
+  const r = await page.request.get('/api/session/main/messages');
+  expect(r.ok()).toBeTruthy();
+  const d = await r.json();
+  const list: Array<{ role: string; text: string }> = Array.isArray(d) ? d : d.messages;
+  return list.filter((m) => m.role === 'user' && m.text.includes(mark)).map((m) => m.text);
+}
+const arrives = async (page: Page, mark: string, n: number) =>
+  expect.poll(async () => (await inMain(page, mark)).length, { timeout: 30_000 }).toBe(n);
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('bifrost-door', 'done'));
+});
+
+test('the artifact link opens with a box under each point; the words survive a reload', async ({
+  page,
+}) => {
+  await page.goto('/artifacts');
+  await page.goto(`/api/artifact/${NAME}`);
+  await expect(page).toHaveURL(new RegExp(`/artifacts/comments\\?name=${NAME}$`));
+  for (const id of ['1', '2', '3']) await expect(box(page, id)).toBeVisible();
+  await expect(send(page)).toBeDisabled();
+  await box(page, '1').fill(`keep me ${RUN}`);
+  await box(page, '2').fill('a second line\nand a third\nand a fourth');
+  await expect(send(page)).toHaveText(/send back 2 comments to MAIN/);
+  await page.reload();
+  await expect(box(page, '1')).toHaveValue(`keep me ${RUN}`);
+  await expect(box(page, '2')).toHaveValue('a second line\nand a third\nand a fourth');
+  await expect(box(page, '3')).toHaveValue('');
+  // nothing was sent by opening, typing or reloading
+  expect(await inMain(page, RUN)).toHaveLength(0);
+  // back goes where the link was tapped, not round the redirect
+  await page.goBack();
+  await expect(page).toHaveURL(/\/artifacts$/);
+  // the page's own code never ran
+  await page.goto(`/api/artifact/${NAME}`);
+  await expect(box(page, '1')).toBeVisible();
+  await page.waitForTimeout(600);
+  expect(await page.title()).not.toBe('PWNED');
+});
+
+test('at 360 px: nothing wider than the screen, one scroll, the key at the end', async ({
+  page,
+}) => {
+  await page.goto(`/api/artifact/${NAME}`);
+  await expect(box(page, '1')).toBeVisible();
+  const fits = () =>
+    page.evaluate(() => {
+      const f = document.querySelector('iframe')!;
+      const d = f.contentDocument!;
+      return {
+        wide: document.documentElement.scrollWidth,
+        frame: f.getBoundingClientRect().height,
+        page: d.documentElement.getBoundingClientRect().height,
+        boxes: [...d.querySelectorAll('textarea')].map((t) => t.getBoundingClientRect().right),
+        keyTop: document.querySelector('[data-testid=comments-send]')!.getBoundingClientRect().top,
+        frameEnd: f.getBoundingClientRect().bottom,
+      };
+    });
+  const at = await fits();
+  expect(at.wide).toBeLessThanOrEqual(360);
+  for (const right of at.boxes) expect(right).toBeLessThanOrEqual(360);
+  expect(Math.abs(at.frame - at.page)).toBeLessThan(2);
+  // and it stays so: the fixture is sized by the screen (min-height:100vh), which must not feed back
+  await page.waitForTimeout(1500);
+  expect((await fits()).frame).toBe(at.frame);
+  expect(at.keyTop).toBeGreaterThanOrEqual(at.frameEnd);
+  // a point opened makes the page taller, and the frame with it (no scroll inside the frame)
+  await page
+    .frameLocator('[data-testid=comments-page]')
+    .locator('[data-comment="2"] summary')
+    .click();
+  await expect.poll(async () => (await fits()).frame).toBeGreaterThan(at.frame + 500);
+  const open = await fits();
+  expect(Math.abs(open.frame - open.page)).toBeLessThan(2);
+  // and a long comment grows its box
+  const h = () => box(page, '1').evaluate((t) => t.getBoundingClientRect().height);
+  const short = await h();
+  await box(page, '1').fill('word '.repeat(60));
+  await expect.poll(h).toBeGreaterThan(short * 2);
+});
+
+test('send back: the words reach MAIN once, a change goes alone, no page title goes', async ({
+  page,
+}) => {
+  await page.goto(`/api/artifact/${NAME}`);
+  await box(page, '1').fill(`no ${RUN}-a`);
+  await box(page, '2').fill(`later ${RUN}-b`);
+  await send(page).click();
+  await expect(said(page)).toHaveText(/sent to MAIN/);
+  await arrives(page, `${RUN}-a`, 1);
+  const [msg] = await inMain(page, `${RUN}-a`);
+  expect(msg).toBe(
+    `Comments on /api/artifact/${NAME}\n\nPoint 1: no ${RUN}-a\n\nPoint 2: later ${RUN}-b`
+  );
+  expect(msg).not.toContain('tap');
+  await expect(send(page)).toBeDisabled();
+  await expect(
+    page.frameLocator('[data-testid=comments-page]').locator('.ygg-c small').first()
+  ).toHaveText('sent ✓');
+  // sent words are still there after a reload, and are not offered again
+  await page.reload();
+  await expect(box(page, '1')).toHaveValue(`no ${RUN}-a`);
+  await expect(send(page)).toBeDisabled();
+  await box(page, '2').fill(`now ${RUN}-c`);
+  await expect(send(page)).toHaveText(/send back 1 comment to MAIN/);
+  await send(page).click();
+  await arrives(page, `${RUN}-c`, 1);
+  expect((await inMain(page, `${RUN}-c`))[0]).toBe(
+    `Comments on /api/artifact/${NAME}\n\nPoint 2 (changed): now ${RUN}-c`
+  );
+});
+
+test.describe('a bad line', () => {
+  // the app's service worker would carry the request past page.route
+  test.use({ serviceWorkers: 'block' });
+  test('a send that fails keeps the words; a lost answer does not send twice', async ({ page }) => {
+    await page.goto(`/api/artifact/${NAME}`);
+    await box(page, '1').fill(`${RUN}-d`);
+    const POST = '**/api/session/main/messages';
+    await page.route(POST, (r) => (r.request().method() === 'POST' ? r.abort() : r.continue()));
+    await send(page).click();
+    await expect(said(page)).toHaveText(/not sent to MAIN: no connection/);
+    await expect(box(page, '1')).toHaveValue(`${RUN}-d`);
+    await expect(send(page)).toBeEnabled();
+    expect(await inMain(page, `${RUN}-d`)).toHaveLength(0);
+    // the app gets it, the phone never hears: the second tap is the same message
+    await page.unroute(POST);
+    await page.route(POST, async (r) => {
+      if (r.request().method() !== 'POST') return r.continue();
+      await r.fetch();
+      await r.abort();
+    });
+    await send(page).click();
+    await expect(said(page)).toHaveText(/not sent/);
+    await arrives(page, `${RUN}-d`, 1);
+    await page.unroute(POST);
+    await send(page).click();
+    await expect(said(page)).toHaveText(/sent to MAIN/);
+    await page.waitForTimeout(3000);
+    expect(await inMain(page, `${RUN}-d`)).toHaveLength(1);
+  });
+});
+
+test('a point whose session is gone goes to MAIN, and says who it was for', async ({ page }) => {
+  await page.goto(`/api/artifact/${NAME}`);
+  await box(page, '3').fill(`${RUN}-e`);
+  await expect(send(page)).toHaveText(new RegExp(`to nobody lead ${RUN}`));
+  await send(page).click();
+  await expect(said(page)).toHaveText(/sent to MAIN/);
+  await arrives(page, `${RUN}-e`, 1);
+  expect((await inMain(page, `${RUN}-e`))[0]).toContain(
+    `(meant for the session nobody-lead-${RUN}, which is gone)`
+  );
+});
+
+test('the plan page: twelve boxes, its own look kept', async ({ page }) => {
+  await page.goto('/api/artifact/brain-plan-2026-12-25.html');
+  const f = page.frameLocator('[data-testid=comments-page]');
+  await expect(f.locator('textarea')).toHaveCount(12);
+  await expect(send(page)).toBeVisible();
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.reload();
+    await expect(f.locator('textarea')).toHaveCount(12);
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: `test-results/plan-${scheme}.png`, fullPage: true });
+  }
+});
