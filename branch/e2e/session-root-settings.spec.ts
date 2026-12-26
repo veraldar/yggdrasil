@@ -80,3 +80,21 @@ test("a home session keeps home's engines and models (the fix reads another root
     'Antigravity',
   ]);
 });
+
+test("lab's MAIN: its second provider's model has one name and can be picked (12-26 omarchy-lab)", async ({
+  page,
+}) => {
+  await open(page, 'main-lab');
+  const block = page.locator('section.oz-blk:has(> h2:text-is("model"))');
+  const pick = block.locator('.oz-pick');
+  await expect(pick).toContainText('yggdrasil/glm-5.3-flash', { timeout: 20_000 });
+  await pick.click();
+  const row = block.locator('.oz-mlist button', { hasText: 'qwen4-35b' });
+  await shot(page, 'lab-list');
+  // home has no such model: the pick is lab's to judge, not home's
+  await row.click();
+  await expect(pick).toContainText('qwen4-35b');
+  await shot(page, 'lab-picked');
+  expect((await pick.innerText()).match(/\S*qwen4-35b/)?.[0]).toBe('omlx/qwen4-35b');
+  await expect(page.locator('body')).not.toContainText('unknown model');
+});

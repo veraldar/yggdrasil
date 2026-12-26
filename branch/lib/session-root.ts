@@ -45,6 +45,15 @@ const strs = (v: unknown): string[] =>
 /** the env provider's id on every root: a root model with no `provider/` prefix is its */
 export const ROOT_PROVIDER = 'yggdrasil';
 
+/** One name for a model, as the brain writes it: `provider/model`. A root lists its other
+ *  providers' models already routed (`omlx/qwen4-35b`), and a session on one keeps that routed id
+ *  beside its provider — a second prefix made "yggdrasil/omlx/qwen4-35b" (12-26, omarchy-lab). */
+export function modelName(providerID: string, modelID: string): string {
+  const routed =
+    modelID.startsWith(`${providerID}/`) || (providerID === ROOT_PROVIDER && modelID.includes('/'));
+  return routed ? modelID : `${providerID}/${modelID}`;
+}
+
 export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
   const agents: AgentRow[] = (Array.isArray(s.roles) ? s.roles : [])
     .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object')

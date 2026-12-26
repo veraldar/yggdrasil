@@ -88,17 +88,17 @@ type BrainSession = {
   agent_was?: unknown;
 };
 
+/** the computer a session lives on; null = this home root */
+function rootOf(s: BrainSession): string | null {
+  return s.card?.root || s.remote?.root || null;
+}
+
 async function summary(s: BrainSession) {
   const raw = s.model ? s.model.id || s.model.modelID : null;
   const model = raw && s.model ? await modelRef(s.model.providerID, raw) : null;
   // the computer this session lives on (null = this home root); a session there has no model of
   // its own here: what THAT root says runs it, never home's default (12-08 loki read home's glm)
-  const root =
-    typeof s.card?.root === 'string' && s.card.root
-      ? s.card.root
-      : typeof s.remote?.root === 'string' && s.remote.root
-        ? s.remote.root
-        : null;
+  const root = rootOf(s);
   const d = model ? null : root ? remoteDefault(s) : await brainDefault();
   return {
     id: s.id,
@@ -194,10 +194,13 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
         const level = m.variant && m.variant !== 'default' ? m.variant : null;
         const target = level ? `${m.modelID}-think-${level}` : m.modelID;
         // the target must exist — never switch a session onto a dead modelID
-        const r = await fetch(`${OC}/config/providers`, { cache: 'no-store' });
-        const d = r.ok ? await r.json() : { providers: [] };
+        // (a session on another root: that root's brain checks its own models — home's lists say
+        // nothing about them, and refused omarchy-lab's omlx model, 12-26)
+        const remote = !!rootOf((await ocFetch(`/session/${sid}`)) as BrainSession);
+        const r = remote ? null : await fetch(`${OC}/config/providers`, { cache: 'no-store' });
+        const d = r?.ok ? await r.json() : { providers: [] };
         const p = (d.providers || []).find((x: { id: string }) => x.id === m.providerID);
-        let known = !!p?.models?.[target];
+        let known = remote || !!p?.models?.[target];
         if (!known) {
           // also check /provider (registry + discovered models from any root provider)
           const pr = await fetch(`${OC}/provider`, { cache: 'no-store' }).catch(() => null);
