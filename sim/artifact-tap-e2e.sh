@@ -105,7 +105,8 @@ pids+=($!)
 BIFROST_OBS_DIR="$STATE/obs" "$BIN" bridge -c "$STATE/bridge.toml" >"$STATE/bridge.log" 2>&1 &
 pids+=($!)
 
-# the app as hub-app runs it (app-public.env): devices mode, behind the trunk, trusting its hop
+# the app as hub-app runs it (app-public.env): devices mode, behind the trunk, trusting its hop, and with
+# the rig brain's own door secret (its HOME is $STATE), never the owner's
 (
   cd "$APP_DIR"
   exec env -i PATH="$PATH" HOME="$HOME" NODE_ENV=production \
@@ -113,6 +114,7 @@ pids+=($!)
     BIFROST_ADMIN_TOKEN="$ADMIN" BIFROST_PUBLIC_URL="https://$LAN:$AP" \
     BIFROST_BRIDGE_URL="http://127.0.0.1:$BR" BIFROST_MAIN_TITLE="[MAIN]" \
     OPENCODE_URL="http://127.0.0.1:$YGG" ARTIFACTS_DIR="$ART" ARTIFACTS_MAIN_DIR= \
+    YGG_DOOR_TOKEN_FILE="$STATE/.config/yggdrasil/door-token" \
     BIFROST_OBS_DIR="$STATE/obs" PORT="$APP" HOST=127.0.0.1 \
     node server.mjs
 ) >"$STATE/app.log" 2>&1 &
