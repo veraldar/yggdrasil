@@ -307,3 +307,84 @@ test('the CREATE landed but its answer was lost (11-29 09:01): a new create, the
   assert.equal(made.length, 2, 'the create was sent again (the first upload is left to expire)');
   assert.ok(puts.every((u) => u.includes('/up_2')), 'the pieces went to the upload whose answer came');
 });
+
+// ---- owner 12-26: "I have a 60mb file ... takes forever and I don't see how far it's at" ----
+
+/** a brain that takes every piece, over a line that carries `bps` bytes a second (mocked time) */
+function slowLine(size, bps) {
+  const pieces = [];
+  let have = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    const json = (b) => new Response(JSON.stringify(b), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (init.method === 'POST') return json({ upload: 'up_line', piece: 1 << 20 });
+    const n = init.body.size;
+    assert.equal(Number(new URL(String(url), 'http://x').searchParams.get('offset')), have);
+    await new Promise((ok) => setTimeout(ok, (n * 1000) / bps));
+    have += n;
+    pieces.push(n);
+    return json(have === size ? { have, file: { ...REF('f'.repeat(64)), size } } : { have });
+  };
+  return pieces;
+}
+async function fine(p) {
+  let res;
+  p.then((v) => (res = v));
+  for (let i = 0; i < 40_000 && res === undefined; i++) {
+    await new Promise((ok) => setImmediate(ok));
+    mock.timers.tick(50);
+  }
+  return res;
+}
+
+test('the upload says how far it is after every piece, and a piece takes about a second on any line', async () => {
+  const { uploadFile } = await import('./file-upload.ts');
+  for (const [size, bps, most] of [
+    [20_000_000, 10_000_000, 1 << 20], // a fast line: the biggest pieces the brain takes
+    [4_000_000, 200_000, 1 << 18], // a slow one: no piece holds the line for 5 s
+  ]) {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    try {
+      const pieces = slowLine(size, bps);
+      const seen = [];
+      const res = await fine(
+        uploadFile(new Blob([new Uint8Array(size)]), 'big.bin', 'application/octet-stream', { onProgress: (n) => seen.push(n) })
+      );
+      assert.equal(res.ref?.size, size);
+      assert.equal(seen.length, pieces.length - 1, 'every piece but the last (that one is the REF)');
+      assert.ok(seen.every((n, i) => n > (seen[i - 1] || 0)), 'only forward');
+      assert.ok(Math.max(...pieces) <= most, `${bps} B/s: pieces up to ${Math.max(...pieces)}`);
+      if (bps > 1 << 20) assert.equal(Math.max(...pieces), 1 << 20);
+    } finally {
+      mock.timers.reset();
+    }
+  }
+});
+
+test('a removed file stops going up', async () => {
+  const { uploadFile } = await import('./file-upload.ts');
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const pieces = slowLine(20_000_000, 1_000_000);
+    const stop = new AbortController();
+    const res = await fine(
+      uploadFile(new Blob([new Uint8Array(20_000_000)]), 'big.bin', '', {
+        signal: stop.signal,
+        onProgress: () => pieces.length === 3 && stop.abort(),
+      })
+    );
+    assert.ok('error' in res);
+    assert.equal(pieces.length, 3);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('the words on the chip', async () => {
+  const { fmtProgress } = await import('./file-ref.ts');
+  const MiB = 1024 * 1024;
+  assert.equal(fmtProgress(0, 57 * MiB), '0 / 57 MB · 0%');
+  assert.equal(fmtProgress(12.4 * MiB, 57 * MiB), '12 / 57 MB · 21%');
+  assert.equal(fmtProgress(1.5 * MiB, 3 * MiB), '1.5 / 3.0 MB · 50%');
+  assert.equal(fmtProgress(100 * 1024, 400 * 1024), '100 / 400 KB · 25%');
+  assert.equal(fmtProgress(57 * MiB, 57 * MiB), '57 / 57 MB · 99%', 'done is the brain’s word');
+});

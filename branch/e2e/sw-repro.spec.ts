@@ -1,6 +1,12 @@
 import { createHash } from 'crypto';
+import { readFileSync } from 'fs';
 import path from 'path';
 import { type APIRequestContext, type Page, expect, test } from '@playwright/test';
+
+/** the worker this build ships (its version is bumped with every change of public/sw.js) */
+const SW_NOW = /SW_VERSION = '([^']+)'/.exec(
+  readFileSync(path.join(__dirname, '../public/sw.js'), 'utf8')
+)![1];
 
 /** The owner's 11-29 10:01 failure, END TO END and honest (forensics-1001): a REAL browser, the
  *  app's REAL service worker, the real app server, a stand-in brain that receives every byte —
@@ -334,7 +340,7 @@ test("a phone that cached yesterday's worker gets the new one on its next wake (
   page.on('load', () => loads++);
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   try {
-    await expect.poll(() => swVersion(page), { timeout: 20_000 }).toBe('2026-12-04.1');
+    await expect.poll(() => swVersion(page), { timeout: 20_000 }).toBe(SW_NOW);
   } finally {
     if (process.env.SWFIX_DEBUG) {
       console.log(JSON.stringify((await flapLog()).filter((l) => /sw\.js|build/.test(l.req))));
@@ -352,6 +358,8 @@ test("a phone that cached yesterday's worker gets the new one on its next wake (
       );
     }
   }
+  // the new worker may answer a moment before the reloaded page's load event
+  await expect.poll(() => loads).toBeGreaterThan(0);
   expect(loads, 'one reload, no more').toBe(1);
   await expect(page.getByRole('textbox', { name: 'message' })).toBeVisible();
   // and it carries a body through the lying carrier now
@@ -607,7 +615,7 @@ test("(d) a phone that loaded YESTERDAY's build (the deployed 2311 release) pick
   // the old bundle's own check reloads it onto the new bundle; the new bundle then steps aside
   // for the new worker (lib/sw-swap.ts): no tap, a reload or two
   await expect.poll(() => pageBuild(page), { timeout: 40_000 }).toBe(newBuild);
-  await expect.poll(() => swVersion(page), { timeout: 40_000 }).toBe('2026-12-04.1');
+  await expect.poll(() => swVersion(page), { timeout: 40_000 }).toBe(SW_NOW);
   expect(loads).toBeLessThanOrEqual(2);
   await expect(page.getByRole('textbox', { name: 'message' })).toBeVisible();
   // and the new worker carries a body through the lying carrier (yesterday's could not)

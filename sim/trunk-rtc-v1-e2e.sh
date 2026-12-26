@@ -36,6 +36,10 @@
 #       and lab each a door with ITS OWN LiveKit; phone A (door home) and phone B (door lab) talk at
 #       the same time — both LiveKits reached through the trunk's ONE ICE-TCP port by dynamic ufrag
 #       registration (§5.7)
+#   sim/trunk-rtc-v1-e2e.sh --scenario upload     a big file from the phone's composer over the pinned
+#       channel (branch/e2e/trunk-upload-v1.spec.ts): its speed, its progress on the chip, the app
+#       usable meanwhile, no byte of it readable at the VPS. PW_UPLOAD_MB (60), PW_UPLOAD_MIN_KBS (1000),
+#       PHONE_UP_KBIT (the phone's uplink; unset = no limit)
 #   APP_DIR=<a built app>  BIFROST_NET_BIN  ROOT_NET_BIN (the root build, lab in s16)  YGG_BIN
 #
 # Needs: trunk/target/release/trunk (+ trunk/target/root/release/trunk for s16),
@@ -48,12 +52,12 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SCENARIO=${TRUNK_RTC_SCENARIO:-rtc}
 while [ $# -gt 0 ]; do
   case "$1" in
-    --scenario) SCENARIO=${2:?--scenario rtc|s16|two-voice}; shift 2 ;;
+    --scenario) SCENARIO=${2:?--scenario rtc|s16|two-voice|upload}; shift 2 ;;
     --scenario=*) SCENARIO=${1#*=}; shift ;;
-    *) echo "usage: $0 [--scenario rtc|s16|two-voice]"; exit 2 ;;
+    *) echo "usage: $0 [--scenario rtc|s16|two-voice|upload]"; exit 2 ;;
   esac
 done
-case "$SCENARIO" in rtc | s16 | two-voice) ;; *) echo "unknown scenario $SCENARIO (rtc|s16|two-voice)"; exit 2 ;; esac
+case "$SCENARIO" in rtc | s16 | two-voice | upload) ;; *) echo "unknown scenario $SCENARIO (rtc|s16|two-voice|upload)"; exit 2 ;; esac
 if [ -z "${TRUNK_RTC_V1_NS:-}" ]; then
   exec unshare --user --map-root-user --net --mount --pid --fork --mount-proc \
     env TRUNK_RTC_V1_NS=1 TRUNK_RTC_SCENARIO="$SCENARIO" "$0"
@@ -121,7 +125,7 @@ machine() { # name ip
 }
 on() { local n=$1; shift; nsenter --net=/proc/${NS[$n]}/ns/net -- "$@"; }
 LAB=0
-[ "$SCENARIO" = rtc ] || LAB=1
+case "$SCENARIO" in s16 | two-voice) LAB=1 ;; esac
 machine vps $VPS
 machine home $HOMEIP
 machine phone $PHONE
@@ -132,7 +136,13 @@ delay() { # machine rtt-ms
   local d=$(($2 / 2))
   tc qdisc add dev "v-$1" root netem delay "${d}ms" && on "$1" tc qdisc add dev eth0 root netem delay "${d}ms"
 }
+# PHONE_UP_KBIT: the phone's uplink (a mobile line); a short queue, or the queue itself is the distance
+uplink() {
+  [ -n "${PHONE_UP_KBIT:-}" ] || return 0
+  on phone tc qdisc replace dev eth0 root netem delay "$((PHONE_RTT_MS / 2))ms" rate "${PHONE_UP_KBIT}kbit" limit 100
+}
 { delay phone "$PHONE_RTT_MS" && delay home "$HOME_RTT_MS" && { [ "$LAB" = 0 ] || delay lab "$HOME_RTT_MS"; }; } || echo "netem unavailable: no added delay"
+uplink
 only443() {
   printf '%s\n' 'table inet trunk {' \
     "  chain out { type filter hook output priority 0; policy drop; oif \"lo\" accept; ip daddr $VPS tcp dport 443 counter accept; meta l4proto udp counter drop; counter drop; }" \
@@ -423,6 +433,9 @@ elif [ "$SCENARIO" = two-voice ]; then
   on home env "${COMMON[@]}" PW_LAB="http://127.0.0.1:18991" PW_LAB_ID="$LAB_ID" \
     PW_HOME_LK="$H/livekit.log" PW_LAB_LK="$L/livekit.log" PW_HOME_BRIDGE="$H/bridge.log" PW_LAB_BRIDGE="$L/bridge.log" \
     node "$ROOT/sim/reach/two-voice-v1.mjs" 2>&1 | tee "$STATE/e2e.log"
+  rc=${PIPESTATUS[0]}
+elif [ "$SCENARIO" = upload ]; then
+  on home env "${COMMON[@]}" npx playwright test e2e/trunk-upload-v1.spec.ts --reporter=list 2>&1 | tee "$STATE/e2e.log"
   rc=${PIPESTATUS[0]}
 else
   on home env "${COMMON[@]}" PW_LK_API="http://127.0.0.1:$LKP" PW_LK_KEY="$LK_KEY" PW_LK_SECRET="$LK_SECRET" \

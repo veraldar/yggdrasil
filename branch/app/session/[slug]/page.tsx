@@ -81,8 +81,11 @@ import {
   type FileChip,
   type FileRef,
   fileUrl,
+  fmtProgress,
+  fmtSize,
   isImageMime,
   refViews,
+  uploadPercent,
   urlHash,
 } from '@/lib/file-ref';
 import { uploadFile } from '@/lib/file-upload';
@@ -286,6 +289,10 @@ type Attach = {
   blob?: Blob;
   /** the upload gave up: the chip stays, a tap sends it again (owner 11-29: never vanish) */
   failed?: boolean;
+  /** bytes the brain has so far, while it uploads */
+  have?: number;
+  /** ends the upload: the chip was removed */
+  stop?: AbortController;
 };
 
 const ATTACH_ONLY = '(📎 attachment)';
@@ -4685,8 +4692,12 @@ export default function SessionView({
     const mark = (patch: Partial<Attach>) => {
       putChips(attachmentsRef.current.map((x) => (x.key === key ? { ...x, ...patch } : x)));
     };
-    mark({ failed: false });
-    void uploadFile(blob, name, mime).then((res) => {
+    const stop = new AbortController();
+    mark({ failed: false, have: 0, stop });
+    void uploadFile(blob, name, mime, {
+      signal: stop.signal,
+      onProgress: (have) => mark({ have }),
+    }).then((res) => {
       if (!attachmentsRef.current.some((x) => x.key === key)) return; // removed meanwhile
       if ('error' in res) {
         setErrorDetail({ text: input.trim(), lostFile: `${name} (${mime})` });
@@ -4709,6 +4720,7 @@ export default function SessionView({
 
   function dropAttachment(key: number) {
     const gone = attachmentsRef.current.find((a) => a.key === key);
+    gone?.stop?.abort();
     if (gone?.preview) URL.revokeObjectURL(gone.preview);
     if (gone && isImageMime(gone.mime)) {
       // its [image N] marker goes from the draft, the ones after it move down
@@ -5640,7 +5652,7 @@ export default function SessionView({
               key={a.key}
               data-testid="attachment"
               data-state={a.ref ? 'ready' : a.failed ? 'failed' : 'sending'}
-              className={`oz-box flex items-center gap-1.5 px-2 py-1 text-xs ${a.ref || a.failed ? '' : 'oz-breathe'}`}
+              className="oz-box relative flex items-center gap-1.5 overflow-hidden px-2 py-1 text-xs"
               style={a.failed ? { borderColor: 'var(--oz-danger)' } : undefined}
             >
               {a.preview && (
@@ -5648,6 +5660,32 @@ export default function SessionView({
                 <img src={a.preview} alt="" className="h-6 w-6 object-cover" />
               )}
               <span className="max-w-28 truncate text-[var(--oz-dim)]">{a.name}</span>
+              {a.ref ? (
+                <span
+                  data-testid="upload-done"
+                  className="flex items-center gap-1 whitespace-nowrap text-[var(--oz-success)]"
+                >
+                  <LineIcon name="check" size={10} /> {fmtSize(a.ref.size)}
+                </span>
+              ) : (
+                !a.failed &&
+                a.blob && (
+                  <span
+                    role="progressbar"
+                    aria-label={`uploading ${a.name}`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={uploadPercent(a.have || 0, a.blob.size)}
+                    className="whitespace-nowrap tabular-nums"
+                  >
+                    {fmtProgress(a.have || 0, a.blob.size)}
+                    <i
+                      className="oz-breathe absolute bottom-0 left-0 h-0.5 bg-[var(--oz-active)] transition-[width] duration-300"
+                      style={{ width: `${uploadPercent(a.have || 0, a.blob.size)}%` }}
+                    />
+                  </span>
+                )
+              )}
               {a.failed && (
                 <button
                   aria-label={`retry ${a.name}`}

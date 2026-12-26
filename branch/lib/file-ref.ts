@@ -89,3 +89,17 @@ export function fmtSize(n: number): string {
   const mb = n / (1024 * 1024);
   return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
+
+/** how far an upload is: "12 / 57 MB · 21%", "340 / 820 KB · 41%" — both in the whole's unit,
+ *  100% only when the brain has said it has the file */
+export function fmtProgress(have: number, size: number): string {
+  const whole = fmtSize(size);
+  const unit = whole.split(' ')[1];
+  const n = have / (unit === 'MB' ? 1024 * 1024 : unit === 'KB' ? 1024 : 1);
+  const done = unit === 'MB' && size < 10 * 1024 * 1024 ? n.toFixed(1) : String(Math.floor(n));
+  return `${done} / ${whole} · ${uploadPercent(have, size)}%`;
+}
+
+export function uploadPercent(have: number, size: number): number {
+  return size > 0 ? Math.max(0, Math.min(99, Math.floor((have / size) * 100))) : 0;
+}

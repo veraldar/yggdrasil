@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-12-25.1';
+const SW_VERSION = '2026-12-26.1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -233,15 +233,30 @@ async function viaPinned(e) {
   // session). The app runs an id once and answers the copy with the first result (lib/idem.ts).
   const idem = hasBody && !e.request.headers.has('x-bifrost-idem') ? newIdem() : '';
   if (idem) headers.push(['x-bifrost-idem', idem]);
+  // A PIECE OF A FILE takes as long as the line needs: a busy channel is not a silent one (owner
+  // 12-26, 60 MB: every piece took over 4 s, so each went a second time over the trunk's TLS — twice
+  // the bytes on the phone's uplink, and the file readable at the trunk). The carrier page beats
+  // while the piece moves (lib/pinned.ts pulse); 4 s without a beat is a silent channel, as before.
+  const piece = e.request.method === 'PUT' && u.pathname.startsWith('/api/file/upload/');
   const ch = new MessageChannel();
   const answer = new Promise((done) => {
-    ch.port1.onmessage = (m) => done(m.data);
-    setTimeout(() => done({ state: 'no-answer' }), 4_000);
+    let hush;
+    const listen = () => {
+      clearTimeout(hush);
+      hush = setTimeout(() => done({ state: 'no-answer' }), CARRIER_MS);
+    };
+    ch.port1.onmessage = (m) => {
+      if (m.data && m.data.beat) return listen();
+      clearTimeout(hush);
+      done(m.data);
+    };
+    listen();
   });
   const t0 = Date.now();
-  c.postMessage({ bifrostTunnel: { method: e.request.method, url: u.pathname + u.search, headers, body } }, [
-    ch.port2,
-  ]);
+  c.postMessage(
+    { bifrostTunnel: { method: e.request.method, url: u.pathname + u.search, headers, body, ...(piece && { piece }) } },
+    [ch.port2]
+  );
   const a = await answer;
   const doc = e.request.mode === 'navigate' && e.request.destination === 'document';
   if (a && typeof a.status === 'number') {
