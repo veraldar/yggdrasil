@@ -1,7 +1,7 @@
 'use client';
 
 /** The first block of a root's settings page (and of /settings, for home): the skins installed on the home computer, each theme as a card
- *  (the shape of today's world cards), the looks as chips, and "none". Choosing calls `PUT /api/roots/<root>/skin` (the hub brain → that root); the root's
+ *  (the shape of today's world cards), the worn skin's looks as chips (the "head" row: only a skin with two or more), and "none". Choosing calls `PUT /api/roots/<root>/skin` (the hub brain → that root); the root's
  *  brain keeps the choice and reports it in its snapshot (`skin`, `skin_rev`) — nothing is kept on this
  *  device. On the home root's page a skin can also be installed: a registry line (pasted, or picked from
  *  the registry the BRAIN fetched) → `POST /api/skins/install`. An older brain says so in one line. */
@@ -21,7 +21,7 @@ import {
 } from '@/lib/skin/choice';
 import type { UiSet } from '@/lib/skin/contract/snapshot';
 import { manifestOf } from '@/lib/skin/manifest';
-import { themeOf } from '@/lib/skin/pack';
+import { lookOf, themeOf } from '@/lib/skin/pack';
 import { type RegistryLine, noPicks, pickName, picksOf } from '@/lib/skin/registry';
 import { usePackSchemes } from '@/lib/skin/schemes';
 import { chosenWorld } from '@/lib/worlds';
@@ -184,18 +184,26 @@ type Installed = {
 function PackRow({
   s,
   worn,
+  look,
   sel,
   disabled,
   onPick,
+  onLook,
 }: {
   s: Installed;
   worn: boolean;
+  /** the look stored for the worn skin on this root ('' = none: its first) */
+  look: string;
   /** the stored theme for this skin on this root: an id, or null = as the phone (the pack's rule (a) decides what wears) */
   sel: string | null;
   disabled: boolean;
   onPick: (theme: string | null) => void;
+  /** a chip of the head row: wear this skin with that look (its theme stays) */
+  onLook: (look: string) => void;
 }) {
   const themes = s.themes ?? [];
+  const looks = s.looks ?? [];
+  const on = lookOf({ looks }, look); // what the stage is drawn with: the stored look, else the pack's first
   const ui = useSkinUi(s.sha256, s.ui);
   const reserve = !listedUi(s.ui);
   const schemes = usePackSchemes(s.sha256, themes, true);
@@ -284,6 +292,28 @@ function PackRow({
               />
             ))}
           </CardRow>
+        )}
+        {worn && looks.length > 1 && (
+          <div
+            data-testid="skin-looks"
+            style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 4 }}
+          >
+            <small style={{ opacity: 0.7 }}>head</small>
+            {looks.map((l) => (
+              <button
+                key={l}
+                type="button"
+                className={l === on ? 'oz-k sm on' : 'oz-k sm'}
+                data-testid="skin-look"
+                data-look={l}
+                aria-pressed={l === on}
+                disabled={disabled}
+                onClick={() => l !== on && onLook(l)}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
         )}
       </div>
     </li>
@@ -381,13 +411,13 @@ export function SkinPicker({
         );
   }, [isHome, loadSkins, loadCurrent]);
 
-  /** one tap on a card of a pack skin: wear that skin in that theme (null = as the phone) on this root; only that skin's entry changes */
-  const choose = async (s: Installed, theme: string | null) => {
+  /** one tap on a card of a pack skin: wear that skin in that theme (null = as the phone) on this root; only that skin's entry changes.
+   *  A chip of the head row changes the look alone: no `theme` is sent, and the root keeps the one the skin had */
+  const wear = async (s: Installed, look: string, theme?: string | null) => {
     if (busy || !reachable) return;
     setBusy(true);
     setErr('');
     setRootOld(false);
-    const look = current?.sha256 === s.sha256 ? (current?.look ?? '') : ((s.looks ?? [])[0] ?? '');
     try {
       const r = await fetch(`/api/roots/${encodeURIComponent(rootId)}/skin`, {
         method: 'PUT',
@@ -402,14 +432,23 @@ export function SkinPicker({
         else if (why === 'update') setErr(`${rootName} needs an update before it can wear this skin`);
         else setErr(d?.error || `${rootName} did not save it (${r.status})`);
       } else {
-        setCurrent({ id: s.id, sha256: s.sha256, look, theme: theme ?? '' });
-        setKept((k) => withSkinTheme(k, s.id, theme));
+        setCurrent((c) => ({
+          id: s.id,
+          sha256: s.sha256,
+          look,
+          theme: theme === undefined ? (c?.theme ?? '') : (theme ?? ''),
+        }));
+        if (theme !== undefined) setKept((k) => withSkinTheme(k, s.id, theme));
         skinChanged();
       }
     } finally {
       setBusy(false);
     }
   };
+
+  /** a theme card: the look stays the worn one; another skin comes up in its first */
+  const choose = (s: Installed, theme: string | null) =>
+    wear(s, current?.sha256 === s.sha256 ? (current?.look ?? '') : ((s.looks ?? [])[0] ?? ''), theme);
 
   /** yggdrasil's own themes are the root's worlds: `{id:'yggdrasil', theme}` (the brain keeps it as the root's theme) */
   const chooseWorld = async (w: string) => {
@@ -535,9 +574,11 @@ export function SkinPicker({
           key={s.sha256}
           s={s}
           worn={isWorn}
+          look={isWorn ? (current?.look ?? '') : ''}
           sel={isWorn && current ? current.theme || null : (kept[s.id] ?? null)}
           disabled={off}
           onPick={(t) => void choose(s, t)}
+          onLook={(l) => void wear(s, l)}
         />
       ),
     };

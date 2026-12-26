@@ -206,7 +206,8 @@ import { stripMarkers } from '@/lib/tree-first';
 import { buildSpeechRequest, SPEECH_MAX_CHARS } from '@/lib/speech-request';
 import { type Cue } from '@/lib/feel-plan';
 import { moodQueue } from '@/lib/skin/mood-queue';
-import { estimateItems, mouthAt, mouthLevels } from '@/lib/skin/mood-sources';
+import type { MouthShape } from '@/lib/skin/contract/snapshot';
+import { SHUT, estimateItems, mouthAt, mouthLevels, mouthShaper } from '@/lib/skin/mood-sources';
 import { FrameDecoder, FRAMING } from '@/lib/tts-frames';
 import { SpeechMarks, VoiceMap, type Span } from '@/lib/speech-marks';
 function set(patch: Partial<SpeechState>) {
@@ -295,7 +296,7 @@ let curSlug = '';
 let curRoot = ''; // the root that speaks ('' = home): read once per reply, so a page that moves on changes no voice
 let curSample = ''; // "hear it": this voice, this line
 
-type Piece = { url: string; startSample: number; samples: number; levels?: Float32Array };
+type Piece = { url: string; startSample: number; samples: number; levels?: Float32Array; shapeAt?: (t: number) => MouthShape };
 let pieces: Piece[] = []; // every piece, in order — kept for seeks
 let curIdx = -1; // piece loaded in the active element
 let userPaused = false;
@@ -382,6 +383,15 @@ export function mouthLevel(): number {
   return state.phase === 'playing' ? mouthNow : 0;
 }
 
+/** the reply's mouth SHAPE right now (contract 1.1 `levels.shape`, lib/skin/mood-sources.ts), worked out only when a skin asks.
+ *  null while no reply is heard: the message then carries no shape. */
+export function mouthShape(): MouthShape | null {
+  if (state.phase !== 'playing') return null;
+  const pc = els && curIdx >= 0 ? pieces[curIdx] : null;
+  if (dry || !pc?.shapeAt) return SHUT; // between two sentences: the lips are together
+  return pc.shapeAt(els![activeEl].currentTime);
+}
+
 function skinLoop(): void {
   skinRaf = 0;
   if (state.phase === 'idle') return;
@@ -424,7 +434,7 @@ function startSkin(): void {
 function placeMoods(): void {
   if (!cues.length || !marks || (!framed && !streamDone)) return;
   moodQueue.replaceUnfired(
-    marks.cueSamples(cues).map((m) => ({ at_media_seconds: m.sample / SAMPLE_RATE, emo: m.cue.emo, stance: m.cue.stance }))
+    marks.cueSamples(cues).map((m) => ({ at_media_seconds: m.sample / SAMPLE_RATE, emo: m.cue.emo, stance: m.cue.stance, face: m.cue.face }))
   );
 }
 
@@ -797,7 +807,8 @@ function wavBlob(f32: Float32Array, len: number): Blob {
 
 function enqueuePiece(startSample: number, len: number): void {
   const url = URL.createObjectURL(wavBlob(pendingFloat!, len));
-  pieces.push({ url, startSample, samples: len, levels: mouthLevels(pendingFloat!.subarray(0, len), SAMPLE_RATE) });
+  const pcm = pendingFloat!.subarray(0, len);
+  pieces.push({ url, startSample, samples: len, levels: mouthLevels(pcm, SAMPLE_RATE), shapeAt: mouthShaper(pcm, SAMPLE_RATE) });
   const idx = pieces.length - 1;
   // start playback if the player is waiting for this piece — but prebuffer
   // TWO pieces (20s of audio) first: the stream synths 3× faster than

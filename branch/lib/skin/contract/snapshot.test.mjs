@@ -202,3 +202,23 @@ test('UI sets: plain | soft | edge, unknown or absent means plain (§2 ui)', () 
   for (const u of ['plain', 'soft', 'edge']) assert.equal(S.uiSetOf(u), u);
   for (const u of [undefined, null, '', 'cozy', 'EDGE', 7]) assert.equal(S.uiSetOf(u), 'plain');
 });
+
+test('1.1 mood.face: one lowercase word rides the snap and the mood message; absent or bad, the messages are 1.0\'s', () => {
+  const snapOf = (mood) => S.buildSnapshot(sig({ mood }), {}, 0, 0, { look: 'x' });
+  const sad = snapOf({ emo: 'calm', stance: null, face: 'sad' });
+  assert.deepEqual(S.liveMessage(sad).mood, { emo: 'calm', stance: null, face: 'sad' });
+  assert.equal(S.liveMood(sad.mood).face, 'sad');
+  assert.deepEqual(S.liveMood(sad.mood).weights, { calm: 1 }); // the seven stay what they were
+  assert.notEqual(S.snapKey(sad), S.snapKey(snapOf({ emo: 'calm', stance: null, face: 'tired' }))); // a new word is a change
+  for (const face of [undefined, null, '', 'Sad', 'very sad', 'x'.repeat(25), 7]) {
+    const s = snapOf({ emo: 'calm', stance: null, face });
+    assert.deepEqual(S.liveMessage(s).mood, { emo: 'calm', stance: null }, String(face));
+    assert.ok(!('face' in S.liveMood(s.mood)), String(face));
+  }
+});
+
+test('1.1 levels.shape: there only when the host has one', () => {
+  const shape = { open: 0.9, wide: 0.2, round: 0, closed: 0 };
+  assert.deepEqual(S.liveLevels(0.5, 0, shape), { ygg: 'skin/1', kind: 'levels', mouth: 0.5, mic: 0, shape });
+  for (const none of [undefined, null]) assert.deepEqual(S.liveLevels(0.5, 0, none), { ygg: 'skin/1', kind: 'levels', mouth: 0.5, mic: 0 });
+});

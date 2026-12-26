@@ -60,7 +60,7 @@ import {
   mainLayerVisibility,
 } from '@/lib/skin/stage-cost';
 import { type StageGate, type StageState, stageGate } from '@/lib/skin/stage-gate';
-import { getCaption, mouthLevel, subscribeCaption } from '@/lib/speech';
+import { getCaption, mouthLevel, mouthShape, subscribeCaption } from '@/lib/speech';
 import { type Worn, useUiSet, useWornSkin } from './skin-provider';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
@@ -172,20 +172,22 @@ function useArtifactCount(poll: boolean): number {
   return n;
 }
 
-/** the feeling on the audio clock: the `ygg:mood` event (lib/skin/mood-queue.ts domSink) */
+/** the feeling on the audio clock: the `ygg:mood` event (lib/skin/mood-queue.ts domSink). `face` = the model's own word */
 function useMood() {
-  const [m, setM] = useState<{ emo: string | null; stance: string | null }>({
+  const [m, setM] = useState<{ emo: string | null; stance: string | null; face: string | null }>({
     emo: null,
     stance: null,
+    face: null,
   });
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent).detail || {};
       const emo = typeof d.emo === 'string' ? d.emo : null;
       const stance = typeof d.stance === 'string' && d.stance !== 'sincere' ? d.stance : null;
-      setM((p) => (p.emo === emo && p.stance === stance ? p : { emo, stance }));
+      const face = typeof d.face === 'string' ? d.face : null;
+      setM((p) => (p.emo === emo && p.stance === stance && p.face === face ? p : { emo, stance, face }));
     };
-    const end = () => setM({ emo: null, stance: null });
+    const end = () => setM({ emo: null, stance: null, face: null });
     window.addEventListener('ygg:mood', on);
     window.addEventListener('ygg:mood-end', end);
     return () => {
@@ -508,7 +510,7 @@ function SkinFrame({
   // the snapshot: drawn → attributes (+ text) on its <html>; live → one message per change, never text
   const key = snap ? snapKey(snap) : '';
   const textKey = snap ? JSON.stringify(snap.text ?? {}) : '';
-  const moodKey = snap ? `${snap.mood.emo}|${snap.mood.stance}` : '';
+  const moodKey = snap ? `${snap.mood.emo}|${snap.mood.stance}|${snap.mood.face ?? ''}` : '';
   useEffect(() => {
     if (st !== 'ready' || !snapRef.current) return;
     const f = frame.current;
@@ -566,6 +568,7 @@ function SkinFrame({
     if (st !== 'ready') return;
     let lv = -1;
     let lm = -1;
+    let ls = ''; // the last mouth shape sent
     let cap = '';
     let quietSent = false;
     const writeDrawn = levelWriter();
@@ -614,12 +617,16 @@ function SkinFrame({
         }
         const v = Math.round(mouthLevel() * 100) / 100;
         const m = Math.round(micLevel() * 100) / 100;
-        // a live stage hears the levels at every tick (>= every 40 ms) while one is non-zero (spec §4.2), one quiet message after
-        if (v === lv && m === lm && !(v || m)) return;
+        // a live stage hears the levels at every tick (>= every 40 ms) while one is non-zero (spec §4.2), one quiet message after.
+        // The voice's mouth shape rides along while a reply is heard (contract 1.1)
+        const shape = mouthShape();
+        const s = shape ? `${shape.open}|${shape.wide}|${shape.round}|${shape.closed}` : '';
+        if (v === lv && m === lm && s === ls && !(v || m)) return;
         lv = v;
         lm = m;
-        quietSent = v === 0 && m === 0;
-        f.contentWindow?.postMessage(liveLevels(v, m), '*');
+        ls = s;
+        quietSent = v === 0 && m === 0 && !shape;
+        f.contentWindow?.postMessage(liveLevels(v, m, shape), '*');
       } catch {
         /* a skin never breaks the page */
       }

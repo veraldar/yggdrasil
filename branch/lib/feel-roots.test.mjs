@@ -14,6 +14,8 @@ registerHooks({
 });
 const { parseFeelBlock, placeCues, placePlan, sharePoints, chatText } = await import('./feel-plan.ts');
 const { buildSpeechRequest } = await import('./speech-request.ts');
+/** what a plan line means (emotion, stance, quote): its `face` word has its own tests (lib/skin/face-shape.test.mjs) */
+const meaning = (lines) => lines.map(({ face: _, ...l }) => l);
 
 // the stored replies of the integrator's check (12-09 06:47, one voice turn per root's MAIN), verbatim
 const ROOTS = {
@@ -53,7 +55,7 @@ test('the five roots: what the card follows (12-09)', () => {
 test('an arrow stands wherever ":" does: →, ->, =>, ⇒', () => {
   for (const sep of [':', ' :', ' →', '→', ' ->', ' =>', ' ⇒']) {
     const { lines, dropped } = parseFeelBlock(`calm\n"the test failed"${sep} frustrated sarcastic`);
-    assert.deepEqual(lines[1], { quote: 'the test failed', emo: 'frustrated', stance: 'sarcastic' }, sep);
+    assert.deepEqual(meaning(lines)[1], { quote: 'the test failed', emo: 'frustrated', stance: 'sarcastic' }, sep);
     assert.deepEqual(dropped, [], sep);
   }
 });
@@ -109,9 +111,9 @@ test('what was read before keeps its meaning', () => {
   // one block, one feeling: from the first word
   assert.deepEqual(placePlan(t, ['curious']).cues.map((c) => [c.charStart, c.emo]), [[0, 'curious']]);
   // a quote line with a comma between emotion and stance, no arrow: one cue, as before
-  assert.deepEqual(parseFeelBlock('"x": proud, sincere').lines, [{ quote: 'x', emo: 'proud', stance: 'sincere' }]);
+  assert.deepEqual(meaning(parseFeelBlock('"x": proud, sincere').lines), [{ quote: 'x', emo: 'proud', stance: 'sincere' }]);
   // a hyphen inside words is no arrow
-  assert.deepEqual(parseFeelBlock('"well-known": calm').lines, [{ quote: 'well-known', emo: 'calm', stance: 'sincere' }]);
+  assert.deepEqual(meaning(parseFeelBlock('"well-known": calm').lines), [{ quote: 'well-known', emo: 'calm', stance: 'sincere' }]);
 });
 
 test('sharePoints: sentences first, then clauses past each share, never backwards', () => {

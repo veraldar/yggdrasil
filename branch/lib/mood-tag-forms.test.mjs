@@ -185,6 +185,13 @@ test('the synonym table (spec rev 6): the words models write map onto the seven 
   for (const w of ['worried', 'anxious', 'nervous', 'tense', 'exasperated']) want.frustrated.push(w);
   for (const w of ['relieved', 'serene', 'tender', 'reflective', 'wistful', 'nostalgic', 'melancholy', 'melancholic', 'sad', 'somber', 'sombre', 'solemn', 'sorrowful']) want.calm.push(w);
 
+  // 12-26: the faces a skin draws beyond the seven (Vanta's second head), each read as one of the seven
+  want.calm.push('tired', 'exhausted', 'bored', 'shy');
+  want.curious.push('skeptical', 'suspicious');
+  want.proud.push('smug', 'pride');
+  want.determined.push('sly', 'greed');
+  want.frustrated.push('furious', 'jealous', 'envy');
+
   for (const [emo, words] of Object.entries(want)) for (const w of words) assert.equal(emoOf(w), emo, w);
   assert.equal(Object.keys(EMO_SYNONYMS).length, Object.values(want).flat().length);
   for (const e of EMOS) assert.equal(emoOf(e.toUpperCase()), e);

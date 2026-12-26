@@ -58,7 +58,11 @@ export type VoiceSig = {
   speech: 'idle' | 'loading' | 'playing' | 'paused';
 };
 
-export type MoodSig = { emo: string | null; stance: string | null };
+/** `face` (1.1, optional): the feeling word as the model wrote it ("sad", "smug") — finer than the seven */
+export type MoodSig = { emo: string | null; stance: string | null; face?: string | null };
+/** the shape of the assistant voice's mouth right now (1.1): jaw open, lips spread, lips rounded, lips closed; each 0..1, on its own
+ *  (they need not add up to 1) */
+export type MouthShape = { open: number; wide: number; round: number; closed: number };
 
 /** the memory the rule needs between signals */
 export type Stamps = { error?: boolean; doneAt?: number; inAt?: number; outAt?: number };
@@ -79,7 +83,7 @@ export type Snapshot = {
   needs: boolean; // the needs-you overlay is ON (not a state)
   kbd: boolean; // the on-screen keyboard is open
   voice: VoiceSig & { speaking: boolean; listening: boolean };
-  mood: { emo: Emo | null; stance: Stance | null };
+  mood: { emo: Emo | null; stance: Stance | null; face?: string }; // face absent = only the seven
   counts: { subs: number; needs: number }; // counts.needs = cards waiting, whatever the overlay does
   caps: Caps;
   text?: { caption?: string; asks?: string[]; title?: string }; // drawn skins only
@@ -97,11 +101,11 @@ export type LiveSnap = {
   needs: boolean;
   kbd: boolean;
   voice: { speaking: boolean; listening: boolean; link: VoiceSig['link'] };
-  mood: { emo: Emo | null; stance: Stance | null };
+  mood: Snapshot['mood'];
   counts: { subs: number; needs: number };
 };
-export type LiveMood = { ygg: 'skin/1'; kind: 'mood'; emo: Emo | null; stance: Stance | null; weights: Partial<Record<Emo, number>> };
-export type LiveLevels = { ygg: 'skin/1'; kind: 'levels'; mouth: number; mic: number }; // 0..1
+export type LiveMood = { ygg: 'skin/1'; kind: 'mood'; emo: Emo | null; stance: Stance | null; weights: Partial<Record<Emo, number>>; face?: string };
+export type LiveLevels = { ygg: 'skin/1'; kind: 'levels'; mouth: number; mic: number; shape?: MouthShape }; // 0..1
 export type StageReady = { ygg: 'skin/1'; kind: 'ready' };
 export type StagePerf = { ygg: 'skin/1'; kind: 'perf'; fps: number };
 
@@ -175,9 +179,15 @@ export const ALL_CAPS: Caps = { delegating: true, error: true, fileIn: true, fil
 const EMOS = new Set<string>(['calm', 'curious', 'focused', 'determined', 'frustrated', 'proud', 'happy']);
 const STANCES: Record<string, Stance> = { sarcastic: 'sarcastic', sarc: 'sarcastic', deadpan: 'deadpan', dead: 'deadpan' };
 
-/** what the app's mood source says → the contract's words (anything else, "sincere" included, is null) */
+/** a feeling word (1.1 `mood.face`): one lowercase word. The host passes any such word on; a stage ignores the ones it does not know */
+export const FACE_WORD = /^[a-z]{1,24}$/;
+
+/** what the app's mood source says → the contract's words (anything else, "sincere" included, is null; a `face` that is not one
+ *  lowercase word is left out) */
 export function normMood(m: MoodSig): Snapshot['mood'] {
-  return { emo: m.emo && EMOS.has(m.emo) ? (m.emo as Emo) : null, stance: m.stance ? (STANCES[m.stance] ?? null) : null };
+  const out: Snapshot['mood'] = { emo: m.emo && EMOS.has(m.emo) ? (m.emo as Emo) : null, stance: m.stance ? (STANCES[m.stance] ?? null) : null };
+  if (typeof m.face === 'string' && FACE_WORD.test(m.face)) out.face = m.face;
+  return out;
 }
 
 export function buildSnapshot(
@@ -219,14 +229,14 @@ export function liveMessage(s: Snapshot): LiveSnap {
     needs: s.needs,
     kbd: s.kbd,
     voice: { speaking: s.voice.speaking, listening: s.voice.listening, link: s.voice.link },
-    mood: { emo: s.mood.emo, stance: s.mood.stance },
+    mood: { emo: s.mood.emo, stance: s.mood.stance, ...(s.mood.face ? { face: s.mood.face } : {}) },
     counts: { subs: s.counts.subs, needs: s.counts.needs },
   };
 }
 
 export const liveHello = (slot: LiveHello['slot'], w: number, h: number, motion: Motion): LiveHello => ({ ygg: 'skin/1', kind: 'hello', slot, w, h, motion });
-export const liveLevels = (mouth: number, mic: number): LiveLevels => ({ ygg: 'skin/1', kind: 'levels', mouth, mic });
-export const liveMood = (m: Snapshot['mood'], weights: LiveMood['weights'] = m.emo ? { [m.emo]: 1 } : {}): LiveMood => ({ ygg: 'skin/1', kind: 'mood', emo: m.emo, stance: m.stance, weights });
+export const liveLevels = (mouth: number, mic: number, shape?: MouthShape | null): LiveLevels => ({ ygg: 'skin/1', kind: 'levels', mouth, mic, ...(shape ? { shape } : {}) });
+export const liveMood = (m: Snapshot['mood'], weights: LiveMood['weights'] = m.emo ? { [m.emo]: 1 } : {}): LiveMood => ({ ygg: 'skin/1', kind: 'mood', emo: m.emo, stance: m.stance, weights, ...(m.face ? { face: m.face } : {}) });
 
 /** what a drawn stage's <html> carries (contract §4.1): data-* attributes and the counts as variables.
  *  `data-needs` / `data-kbd` are `1` or absent; `data-emo` / `data-stance` only while speaking, else absent. */

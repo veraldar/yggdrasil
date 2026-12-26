@@ -12,6 +12,8 @@ registerHooks({
 });
 const { parseFeelBlock, placeCues, findQuote, stripFeel, chatText, feelBlocks } = await import('./feel-plan.ts');
 const { buildSpeechRequest } = await import('./speech-request.ts');
+/** what a plan line means (emotion, stance, quote): its `face` word has its own tests (lib/skin/face-shape.test.mjs) */
+const meaning = (lines) => lines.map(({ face: _, ...l }) => l);
 
 // the spec's example, as MAIN writes it
 const WORDS =
@@ -68,7 +70,7 @@ test('plan lines: the first emotion and stance count, any other word is dropped 
   const { lines, dropped } = parseFeelBlock(
     'Calm\n“just great”: Frustrated Sarcastic\n"x": grumpy\n"y": proud wry\nhello world\n"z": deadpan\n"w": happy deadpan\n"v": chatty, sincere'
   );
-  assert.deepEqual(lines, [
+  assert.deepEqual(meaning(lines), [
     { quote: null, emo: 'calm', stance: 'sincere' },
     { quote: 'just great', emo: 'frustrated', stance: 'sarcastic' },
     { quote: 'y', emo: 'proud', stance: 'sincere' },

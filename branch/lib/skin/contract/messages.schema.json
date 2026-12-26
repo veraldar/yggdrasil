@@ -130,6 +130,9 @@
               "type": "null"
             }
           ]
+        },
+        "face": {
+          "$ref": "#/$defs/face"
         }
       }
     },
@@ -242,6 +245,43 @@
         "proud",
         "happy"
       ]
+    },
+    "face": {
+      "type": "string",
+      "pattern": "^[a-z]{1,24}$",
+      "description": "optional (1.1): the feeling word as the model wrote it; a stage ignores a word it does not know"
+    },
+    "mouthShape": {
+      "type": "object",
+      "description": "optional (1.1): the shape of the assistant voice's mouth right now, each 0..1 on its own",
+      "required": [
+        "open",
+        "wide",
+        "round",
+        "closed"
+      ],
+      "properties": {
+        "open": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "wide": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "round": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "closed": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
     },
     "levels": {
       "type": "object",
@@ -357,6 +397,9 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1
+        },
+        "shape": {
+          "$ref": "#/$defs/mouthShape"
         }
       }
     },
@@ -439,6 +482,9 @@
               "type": "null"
             }
           ]
+        },
+        "face": {
+          "$ref": "#/$defs/face"
         },
         "weights": {
           "type": "object",
