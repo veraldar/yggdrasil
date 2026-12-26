@@ -51,7 +51,7 @@ test("loki's MAIN: runs on loki's root alone, on qwen3.8-27b-uncensored — noth
   await expect(models).toHaveText(['qwen3.8-27b-uncensored']);
   await expect(models.first()).toHaveAttribute('aria-pressed', 'true');
   await expect(block.getByTestId('engine-note')).toHaveText(
-    "the coordinator's default: root · qwen3.8-27b-uncensored"
+    'locked: MAIN always runs on the root'
   );
   // the model block: loki's model, as the default
   const pick = page.locator('section.oz-blk:has(> h2:text-is("model")) .oz-pick');
