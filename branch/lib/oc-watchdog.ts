@@ -30,11 +30,13 @@ import { STALL_MS, stallLimitMs } from './oc-stall-limit';
 export { STALL_MS };
 const SCAN_MS = 30_000;
 const DIR = path.join(process.cwd(), '.diag');
-// Watchdog-graph start (≈ proxy boot). Runs known only through opencode's
-// own busy map (agent/voice initiated — the proxy tracker never sees them)
-// have no start timestamp, so their quiet clock measures from here: one full
-// stall window of grace after boot before any verdict on an unknown run.
-const bootedAt = Date.now();
+// Epoch ms the current event stream connected. Silence counts only from here:
+// before it nobody listened, so "no event seen" says nothing about a run. NOT
+// the module's load (≈ proxy boot): the watchdog arms on the first page
+// request, and one that came 28 min after a boot cut every working session
+// that was quiet for its first 30 s (12-25/26: 8 cuts in 6 sessions). A
+// reconnect starts it anew — what the runs sent while it was down is lost.
+let listeningSince = 0;
 // sid → epoch ms of the last stall abort. opencode's /session/status busy
 // flag is STICKY after a hung run (verified 10-01: ses_f269378… still busy
 // since 09-29, zero events for 2 days) — without this guard every 30s scan
@@ -152,7 +154,7 @@ async function stallScan() {
     const isTracked = tracked.includes(sid);
     const runStart = liveSince(sid) || 0;
     const lastEv = lastEvent.get(sid) || 0;
-    const quietFor = now - Math.max(lastEv, runStart || bootedAt);
+    const quietFor = now - Math.max(lastEv, runStart, listeningSince);
     // sticky-busy guard FIRST: a session already stall-aborted stays silent
     // (no log, no abort) until fresh stream evidence arrives — a new run
     // that hangs again re-arms it
@@ -163,7 +165,7 @@ async function stallScan() {
     if (isTracked || quietFor > STALL_MS / 2) {
       void diag(
         `scan ${sid}${isTracked ? '' : ' (opencode-busy, untracked)'} live ` +
-          `${Math.round((now - (runStart || bootedAt)) / 1000)}s, quiet ` +
+          `${Math.round((now - (runStart || listeningSince)) / 1000)}s, quiet ` +
           `${Math.round(quietFor / 1000)}s (stall limit ${STALL_MS / 1000}s)`
       );
     }
@@ -210,6 +212,7 @@ function connect() {
         return;
       }
       connected = true;
+      listeningSince = Date.now();
       downSince = 0;
       warnedDown = false;
       void diag('event stream connected — stall watchdog active');
