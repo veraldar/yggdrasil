@@ -91,6 +91,7 @@ const { TAP_DELAY, FADE_MS, tapInit, armTap, readTap, tapAnswer, tapFade, armRec
 // E2E_GPU=1 (default off): groups i and r — the ones that wear the real live pack — run in a browser of their own that draws WebGL on the
 // machine's GPU. Headless Chromium draws it on the CPU otherwise, and a busy machine then takes her under the host's 15 fps rule. Every
 // other group keeps the plain browser (their pixel compares must not change).
+// E2E_CDP=<url> with it: that browser is a Chrome started elsewhere (its debugging port and the rig's ports tunnelled), on a machine with a GPU.
 const GPU = process.env.E2E_GPU === '1';
 const GPU_ARGS = ['--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'];
 const LIVE_GROUPS = 'ir';
@@ -5243,7 +5244,7 @@ async function groupZ(b) {
     try {
       let bg = b;
       if (isLive) {
-        if (GPU) bg = live ??= await chromium.launch({ args: [...ARGS, ...GPU_ARGS] });
+        if (GPU) bg = live ??= process.env.E2E_CDP ? await chromium.connectOverCDP(process.env.E2E_CDP) : await chromium.launch({ args: [...ARGS, ...GPU_ARGS] });
         const gl = await webglOf(bg);
         console.log(`  webgl (${GPU ? 'E2E_GPU=1' : 'cpu'}): ${gl}`);
         if (GPU && /swiftshader|llvmpipe|softpipe|software|no webgl/i.test(gl)) {

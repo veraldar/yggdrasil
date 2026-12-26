@@ -1,7 +1,7 @@
 // Owner 12-26: "there is no footer to go from session list to main. Also if not in hand free mochi/vanta should be minimized".
 // The two defects on a rig (sim/skins/rig.sh, SLOT), with the REAL Mochi and Vanta (real-packs.json), her WebGL on the GPU.
 //   node footer-mini.cjs <outdir>     env: PW · SLOT · RIG · APP (point it at the branch point's app, :4304 + 100·SLOT, to see it red)
-//     PARTS=list,main,narrow,drop  SKINS=blob,vanta
+//     PARTS=list,main,narrow,drop,cost  SKINS=blob,vanta   (cost: only when named; BASE_APP=<the branch point's app>)
 //   list    the MAIN bar on home's list and on another root's: there, in the set's look, opens MAIN, hold = talk, nothing under it
 //   main    outside hands-free: only the 36 px figure in the header; on → full, off → small, the same frame, one fetch; recede only in it
 //   narrow  320 px: five keys, long names, edit mode; no overflow, no key moved by the figure
@@ -382,6 +382,37 @@ async function narrow(b, n) {
 }
 
 // ── a stage the host drops ──
+/** what a main stage costs to draw, on MAIN outside hands-free and in it: her own fps messages, and the processor time of the
+ *  browser's processes per second (this build against BASE_APP, one page at a time in the same browser, two rounds) */
+async function cost(b, n) {
+  const cdp = await b.newBrowserCDPSession();
+  const cpu = async () => (await cdp.send('SystemInfo.getProcessInfo')).processInfo.reduce((m, x) => m.set(x.id, { type: x.type, t: x.cpuTime }), new Map());
+  const out = {};
+  for (let round = 0; round < 2; round++) for (const [arm, app] of [['base', process.env.BASE_APP], ['new', APP]]) {
+    if (!app) continue;
+    const c = await phone(b);
+    await c.addInitScript(() => { if (window === top) { window.__fps = []; addEventListener('message', (e) => { const d = e.data; if (d?.ygg === 'skin/1' && d.kind === 'perf' && typeof d.fps === 'number') window.__fps.push(d.fps); }); } });
+    const p = await c.newPage();
+    await p.goto(`${app}/session/main`, { waitUntil: 'domcontentloaded' });
+    const up = await p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }).then(() => true, () => false);
+    await p.waitForTimeout(3000);
+    for (const mode of ['small', 'free']) {
+      if (mode === 'free') { await goFree(p); await p.waitForTimeout(1500); }
+      await p.evaluate(() => { window.__fps.length = 0; });
+      const t0 = Date.now(), a = await cpu();
+      await p.waitForTimeout(8000);
+      const z = await cpu(), dt = (Date.now() - t0) / 1000;
+      const ms = (re) => Math.round([...z].reduce((m, [id, x]) => (re.test(x.type) ? m + x.t - (a.get(id)?.t ?? 0) : m), 0) * 1000 / dt);
+      const fps = await p.evaluate(() => window.__fps);
+      (out[`${arm} ${mode}`] ??= []).push({ up, fps: { n: fps.length, min: Math.min(...fps), med: [...fps].sort((x, y) => x - y)[fps.length >> 1] }, gpu: ms(/gpu/i), renderer: ms(/renderer/i), off: await p.evaluate(() => /stage off/.test(localStorage.getItem('oz-diag') || '')) });
+    }
+    await c.close();
+  }
+  for (const [k, v] of Object.entries(out)) console.log(`  cost ${n} · ${k}: ${JSON.stringify(v)}`);
+  const sum = (k) => out[k]?.reduce((m, x) => m + x.gpu + x.renderer, 0) / 2;
+  check(`[${n} · cost] this build: she draws in both modes and the fps rule never takes her down`, ['new small', 'new free'].every((k) => out[k].every((x) => x.up && !x.off && x.fps.min >= 15)));
+  if (process.env.BASE_APP) check(`[${n} · cost] outside hands-free she costs no more than the full page did`, sum('new small') <= sum('base small') * 1.05, `ms of processor per second: new ${sum('new small')} / base ${sum('base small')}; hands-free: new ${sum('new free')} / base ${sum('base free')}`);
+}
 async function drop(b) {
   const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'index.json'), 'utf8')).map((p) => [p.name, p]));
   await Promise.all(['slowmain', 'edgedead'].map(async () => {})); // (one after the other: a root wears one skin at a time)
@@ -408,9 +439,11 @@ async function drop(b) {
 (async () => {
   const real = await realPacks();
   const args = ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'];
-  const b = await chromium.launch({ args });
+  // E2E_CDP=<url>: a Chrome started elsewhere with a GPU, its debugging port and the rig's ports tunnelled (a machine without one)
+  const b = process.env.E2E_CDP ? await chromium.connectOverCDP(process.env.E2E_CDP) : await chromium.launch({ args });
   const gl = await (async () => { const p = await b.newPage(); const r = await p.evaluate(() => { const g = document.createElement('canvas').getContext('webgl'); const x = g?.getExtension('WEBGL_debug_renderer_info'); return g ? String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER)) : 'none'; }); await p.close(); return r; })();
   console.log(`app ${APP} · webgl ${gl}`);
+  if (process.env.E2E_CDP && !/metal/i.test(gl)) { console.error(`not drawn on the GPU (${gl}): stopping`); process.exit(3); }
   // enough rows on both lists that they scroll
   const made = [];
   for (let i = 1; i <= 14; i++) made.push((await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: `row number ${i}`, agent: 'build' }) })).id);
@@ -427,6 +460,7 @@ async function drop(b) {
       await part(`list ${n}`, () => list(b, n, s));
       await part(`main ${n}`, () => mainPage(b, n, s));
       await part(`narrow ${n}`, () => narrow(b, n));
+      if (n === 'vanta') await part(`cost ${n}`, () => cost(b, n));
     }
     await part('drop', () => drop(b));
   } finally {

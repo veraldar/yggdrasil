@@ -73,14 +73,14 @@ export const HOME_SIZE = 54; // MAIN's figure in the home roots bar (ruling 1)
 const FACE_SIZE = 'var(--oz-head-face, 36px)';
 /** A `main` stage in the header circle (a pack without a `home` stage): the same frame, kept a portrait — so the stage keeps the
  *  composition it has on the whole page, head and shoulders in the upper half (contract §5) — and only its face shows. In
- *  percent of the circle, so the crop is the same at every phone width and figure size; the frame is then about 84 × 112 px,
+ *  percent of the circle, so the crop is the same at every phone width and figure size; the frame is then about 67 × 90 px,
  *  a few percent of the page's pixels to draw. */
 const FACE_CROP: React.CSSProperties = {
   position: 'absolute',
-  width: '232%',
-  height: '312%',
-  left: '-67%',
-  top: '-44%',
+  width: '186%',
+  height: '250%',
+  left: '-44%',
+  top: '-28%',
 };
 const FPS_MIN = 15; // under this for 10 s and the stage is dropped (spec §4.5)
 const FPS_WINDOW_MS = 10_000;
