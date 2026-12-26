@@ -176,7 +176,7 @@ class Link {
   /** streams still waiting for their first byte from the box → when they went out */
   private waiting = new Map<number, number>();
   /** the last time the channel showed life: a byte in, or our send queue draining */
-  private moved = Date.now();
+  moved = Date.now();
   /** the last byte that came IN: the only proof the box is there (our queue drains into a dead
    *  radio too, which can hold the stall watch back for 10 s and more: rig 12-25) */
   heard = Date.now();
@@ -636,6 +636,8 @@ export type TunnelRequest = {
   body: ArrayBuffer | null;
   /** the worker waits for this answer as long as the channel lives, and wants proof that it does */
   beats?: boolean;
+  /** a piece of a file going up: the worker waits for it while it moves */
+  piece?: boolean;
 };
 
 const SKIP = new Set([
@@ -1060,12 +1062,15 @@ export class TunnelWebSocket extends EventTarget {
  *  its other road (public/sw.js CARRIER_MS). Ends with the link, the first sound, or PULSE_MAX_MS. */
 const BEAT_MS = 1_000;
 const PULSE_MAX_MS = 120_000;
-function pulse(l: Link, port: MessagePort): () => void {
+/** `sending`: a piece of a file — our own queue draining is life too: on a slow line nothing comes
+ *  back until the piece is through, and a probe would wait behind it */
+function pulse(l: Link, port: MessagePort, sending = false): () => void {
   const t0 = Date.now();
   let asking = false;
   const t = setInterval(() => {
     if (link !== l || Date.now() - t0 > PULSE_MAX_MS) return clearInterval(t);
-    if (Date.now() - l.heard < BEAT_MS) return port.postMessage({ beat: true });
+    const alive = sending ? Math.max(l.heard, l.moved) : l.heard;
+    if (Date.now() - alive < BEAT_MS) return port.postMessage({ beat: true });
     if (asking) return;
     asking = true;
     tunnelFetch({ method: 'GET', url: PROBE_PATH, headers: [], body: null })
@@ -1096,9 +1101,10 @@ async function carry(e: MessageEvent) {
     port.postMessage({ state });
     return;
   }
-  if (req.beats) still = pulse(link, port);
+  if (req.beats || req.piece) still = pulse(link, port, !!req.piece);
   try {
     const res = await tunnelFetch(req, ac.signal);
+    if (req.piece) still();
     const headers: Array<[string, string]> = [];
     res.headers.forEach((v, k) => headers.push([k, v]));
     const body = res.body;

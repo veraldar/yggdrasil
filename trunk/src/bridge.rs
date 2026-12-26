@@ -132,13 +132,16 @@ const FRAME_SAMPLES: usize = 960; // 20ms @ 48k
 /// how often every live peer is re-checked against the registry
 const RECHECK: Duration = Duration::from_millis(500);
 /// DTLS-QUEUE-FIX: at most this many received datagrams go into one peer before it is polled.
-/// str0m queues every incoming DTLS record in dimpl's receive queue (30 records, not
-/// configurable through str0m) and only `Rtc::poll_output` drains it into SCTP. The loop used
-/// to hand a peer everything its sockets held (a UDP drain, a TCP read of many RFC 4571 frames)
-/// before polling it: past 30 the rest was refused ("Receive queue full") and SCTP had to
-/// resend it. Draining every few datagrams keeps the queue near empty; a datagram carries one
-/// record (sometimes two or three), so 8 stays far below 30.
-const FEED_BATCH: usize = 8;
+/// Two things hang on it, and both want it small:
+///  - str0m queues every incoming DTLS record in dimpl's receive queue (30 records, not
+///    configurable through str0m) and only `Rtc::poll_output` drains it into SCTP: past 30 the rest
+///    is refused ("Receive queue full") and SCTP has to resend it (11-24);
+///  - SCTP answers what it was fed since the last poll with ONE SACK, and a browser sends at most 4
+///    packets per SACK it gets (dcSCTP's max_burst). At 8 a burst of 4 packets got one SACK, which
+///    let out the next 4: an upload stood at 4 packets a round trip, ~120-240 KB/s on any line
+///    (owner 12-26: 45 of 59 MB in 3 min 45 s). At 1 the receiver SACKs every second packet
+///    (RFC 9260 §6.2) and the sender's window opens.
+const FEED_BATCH: usize = 1;
 /// an access token may lapse this long before the peer is severed (renewal
 /// rides `auth.refresh` over the channel a minute before expiry)
 const EXPIRY_GRACE_MS: u64 = 30_000;
@@ -3057,6 +3060,8 @@ mod dtls_load {
         drop_loopback_mapped: bool,
         /// the XOR-MAPPED-ADDRESS of every binding success the bridge sent over ICE-TCP
         mapped: Vec<SocketAddr>,
+        /// datagrams this phone put on the wire, and got from the bridge
+        datagrams: (u64, u64),
     }
 
     /// The XOR-MAPPED-ADDRESS of a STUN binding success (RFC 8489 §14.2), if `f` is one.
@@ -3124,6 +3129,7 @@ mod dtls_load {
                 closed: false,
                 drop_loopback_mapped: false,
                 mapped: vec![],
+                datagrams: (0, 0),
             }
         }
 
@@ -3159,6 +3165,7 @@ mod dtls_load {
                     }
                 }
             }
+            self.datagrams.1 += inputs.len() as u64;
             // a well-behaved receiver (a browser's DTLS is not dimpl): the phone, too, polls
             // between small batches, so every refusal this test counts is the bridge's
             let mut rest = inputs.as_slice();
@@ -3185,19 +3192,22 @@ mod dtls_load {
             let _ = self.rtc.handle_input(Input::Timeout(now));
             loop {
                 match self.rtc.poll_output() {
-                    Ok(Output::Transmit(t)) => match &mut self.wire {
-                        Wire::Udp(sock) => {
-                            let _ = sock.send_to(&t.contents, t.destination);
+                    Ok(Output::Transmit(t)) => {
+                        self.datagrams.0 += 1;
+                        match &mut self.wire {
+                            Wire::Udp(sock) => {
+                                let _ = sock.send_to(&t.contents, t.destination);
+                            }
+                            Wire::Tcp { sock, .. } => {
+                                let mut f = (t.contents.len() as u16).to_be_bytes().to_vec();
+                                f.extend_from_slice(&t.contents);
+                                // loopback: a short blocking write is fine for a test
+                                sock.set_nonblocking(false).unwrap();
+                                let _ = sock.write_all(&f);
+                                sock.set_nonblocking(true).unwrap();
+                            }
                         }
-                        Wire::Tcp { sock, .. } => {
-                            let mut f = (t.contents.len() as u16).to_be_bytes().to_vec();
-                            f.extend_from_slice(&t.contents);
-                            // loopback: a short blocking write is fine for a test
-                            sock.set_nonblocking(false).unwrap();
-                            let _ = sock.write_all(&f);
-                            sock.set_nonblocking(true).unwrap();
-                        }
-                    },
+                    }
                     Ok(Output::Event(Event::ChannelOpen(cid, _))) if cid == self.tun => self.open = true,
                     Ok(Output::Event(Event::ChannelData(cd))) if cd.id == self.tun => {
                         if let Some((kind, id, body)) = unmux(&cd.data) {
@@ -3357,6 +3367,42 @@ mod dtls_load {
         let _one = serial();
         let (_, refused) = run(false, false);
         assert_eq!(refused, 0, "the bridge's DTLS engine refused {refused} records under load");
+    }
+
+    /// Owner 12-26: a 60 MB file "takes forever". A browser sends at most 4 packets per SACK, so its
+    /// upload is as fast as the bridge acknowledges: one SACK for every second packet, not one for
+    /// whatever a turn of the loop had read (FEED_BATCH).
+    #[test]
+    fn an_upload_is_acknowledged_every_second_packet() {
+        let _one = serial();
+        for tcp in [true, false] {
+            let (h, tok, dir, advertised) = rig(tcp);
+            let wire = tcp.then(|| (h.ice_listen.expect("the bridge's ICE-TCP listener"), advertised));
+            let mut phone = Phone::connect(h.http, &tok, wire);
+            let t0 = Instant::now();
+            while !phone.open {
+                assert!(t0.elapsed() < Duration::from_secs(15), "the tun channel never opened");
+                phone.pump();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let head = format!("POST /upload HTTP/1.1\r\nHost: box\r\nContent-Length: {TOTAL}\r\n\r\n");
+            while !phone.send(&mux(OPEN, 1, head.as_bytes()).1) {
+                phone.pump();
+            }
+            phone.datagrams = (0, 0);
+            let (chunk, mut sent) = (vec![0x5a_u8; 16 * 1024], 0);
+            while !phone.closed {
+                assert!(t0.elapsed() < Duration::from_secs(60), "not finished: {sent} B up");
+                phone.pump();
+                while sent < TOTAL && phone.send(&mux(DATA, 1, &chunk).1) {
+                    sent += chunk.len();
+                }
+            }
+            let (up, down) = phone.datagrams;
+            eprintln!("acknowledged over {}: {up} datagrams up, {down} down", if tcp { "ICE-TCP" } else { "UDP" });
+            assert!(down * 5 >= up * 2, "{up} datagrams of an upload got only {down} back: the sender's window cannot open");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// The queue alone: streams take turns, each stream's frames keep their order, a cut stream says
