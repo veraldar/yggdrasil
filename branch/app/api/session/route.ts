@@ -19,6 +19,7 @@ import { chatText } from '@/lib/feel-plan';
 import { cleanRefs } from '@/lib/file-ref';
 import { FixError, KEY_RE, createBriefed, sweepOrphans } from '@/lib/fixit';
 import { idem } from '@/lib/idem';
+import { doorHeaders } from '@/lib/oc';
 import { bustCache, getCache, setCache, sharedBuild } from '@/lib/oc-cache';
 import { isRunLive } from '@/lib/oc-live';
 import { STALL_MS, ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
@@ -34,11 +35,13 @@ export const dynamic = 'force-dynamic';
 
 const OC = process.env.OPENCODE_URL || 'http://127.0.0.1:4096';
 
-/** the brain, for lib/fixit (it reads statuses itself) */
+/** the brain, for lib/fixit (it reads statuses itself). With the door's word: a "fix this" brief
+ *  carries the owner's send key, and the brain keeps that key only on a call that comes through the
+ *  door (12-26: without it the brief was "a local script", and the next app deploy was refused) */
 const oc = (path: string, init?: RequestInit) =>
   fetch(`${OC}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...doorHeaders(), ...(init?.headers || {}) },
     signal: init?.signal ?? AbortSignal.timeout(20_000),
   });
 
