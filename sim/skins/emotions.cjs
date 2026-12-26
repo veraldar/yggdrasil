@@ -2,6 +2,7 @@
 // emotion-scenes.json while a page wears the REAL Mochi or Vanta, and the figure on the screen is watched — the feeling it is told,
 // when, what it paints, how it looks while work runs — in text mode (the reply is played with its listen key) and in hands-free B
 // (the turn comes in as speech, the page speaks the answer by itself). Everything on sim/skins/rig.sh; never a live door, never a live voice.
+// CDP=<http://…> drives a browser that is already running (mac-gpu.sh: one on a machine with a GPU, through a tunnel).
 //   node emotions.cjs <outdir>    env: PW · SLOT · RIG · APP · SKINS=blob,vanta · MODES=text,free · SCENES=<ids> · ROUNDS=1 · GPU=0 (software)
 // Numbers in <outdir>/numbers.json and at the end: fps (the stage's own `perf` and the page's frames), first byte per route, turn → first
 // words, turn → voice, unanswered turns, how far each feeling is from its word, processor time.
@@ -118,7 +119,7 @@ async function wordAt(phrase, from = 0) {
   if (i < 0) return null;
   const p = t.pieces.find((x) => i >= x.charStart && i < x.charEnd);
   const w = t.words.find((x) => x.charEnd > i);
-  return w ? { sec: (w.start ?? w.sample ?? 0) / t.rate, i, piece: p } : null;
+  return w ? { sec: w.start, i, piece: p } : null;
 }
 const phrasesOf = (s) => {
   const plan = s.reply.split('<feel>')[1];
@@ -274,7 +275,7 @@ async function run(b, n, skin, mode, round, nums) {
   for (const n of SKINS) {
     const { version, ...choice } = real[n];
     // the GPU flags only for the skin that draws WebGL: they now and then paint Mochi's body (an SVG filter) beside his face on a machine without one
-    const b = await chromium.launch({ args: n === 'vanta' && GPU ? [...args, '--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'] : args });
+    const b = process.env.CDP ? await chromium.connectOverCDP(process.env.CDP) : await chromium.launch({ args: n === 'vanta' && GPU ? [...args, '--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'] : args });
     const q = await b.newPage();
     const gl = await q.evaluate(() => { const g = document.createElement('canvas').getContext('webgl'); const x = g?.getExtension('WEBGL_debug_renderer_info'); return g ? String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER)) : 'none'; });
     await q.close();
