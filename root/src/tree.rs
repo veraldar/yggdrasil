@@ -745,6 +745,11 @@ pub(crate) fn settles_question(door_messages: &[Value], message: &str, since: u6
         QuoteHit::Plain => plain_is_about(door_messages, at, &span, since, question, title, target),
         QuoteHit::Item { owner_at, n } => item_is_about(door_messages, owner_at, n, question, title, target),
     })
+    // R1226-16: a yes or a no first, to the one question MAIN had just put. Read here alone: for the go guard a
+    // message of his that ends on a question ("Yes, I guess so. But what is new?") still approves nothing
+    || quote_hit_spans(door_messages, message, since, false)
+        .into_iter()
+        .any(|(at, hit, span)| hit == QuoteHit::Plain && says_yes_or_no_first(&message_text(&door_messages[at]), &span) && just_put(door_messages, at, question))
 }
 
 /// Words that answer a question put to him and say nothing else: yes / no / go / a number / an option.
@@ -800,6 +805,40 @@ fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, qu
     let bare = |w: &str| BARE_ANSWER.contains(&w) || w.chars().all(|c| c.is_ascii_digit()) || theirs.contains(w);
     let Some(head) = quoted.split_whitespace().next() else { return false };
     bare(head) && (quoted.split_whitespace().all(bare) || !sig(&quoted).is_disjoint(&mine))
+}
+
+/// Words around a yes or a no that change nothing in it ("Yes, I guess so.").
+const ANSWER_FILLER: &[&str] = &["i", "guess", "think", "suppose", "so", "of", "course", "absolutely", "definitely", "sounds", "looks", "lets", "for", "me", "thank", "you"];
+
+/// Is the first sentence of his message a yes or a no and nothing else, and does the quote open with it? What he
+/// says after it does not take it back ("Yes, I guess so. But what is new …?"). Only a yes stands alone: speech
+/// opens on "Okay." and "No." without answering ("Okay. So what is new?", "No. I'm speaking.").
+fn says_yes_or_no_first(text: &str, span: &str) -> bool {
+    let first = |t: &str| {
+        let t = strip_links(t);
+        let end = t.find(['.', '!', '?', '\n']).unwrap_or(t.len());
+        (!t[end..].starts_with('?')).then(|| plain_words(&t[..end]))
+    };
+    let (Some(his), Some(quoted)) = (first(text), first(span)) else { return false };
+    let w: Vec<&str> = his.split_whitespace().collect();
+    let yes = matches!(w.first(), Some(&("yes" | "yeah" | "yep" | "yup")));
+    let more = w.len() > 1 && matches!(w[0], "ya" | "ok" | "okay" | "sure" | "fine" | "no" | "nope" | "nah");
+    his == quoted && (yes || more) && w.iter().all(|x| BARE_ANSWER.contains(x) || ANSWER_FILLER.contains(x))
+}
+
+/// Was the last thing MAIN told him before his message at `at` this `question`, and no other? R1226-16 (12-25 #9116
+/// → #9117: the button question on its own, his "Yes, I guess so. But what is new …" 84 s later; the two share no
+/// word of four letters, and three relays of his yes were refused).
+fn just_put(door_messages: &[Value], at: usize, question: &str) -> bool {
+    let wrote_at = door_messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0);
+    door_messages[..at]
+        .iter()
+        .rev()
+        .take_while(|m| !crate::asks::is_owner_turn(m))
+        .filter(|m| m["info"]["role"] == "assistant" && m["info"]["meta"]["internal"] != true)
+        .map(|m| (m, message_text(m)))
+        .find(|(_, t)| !t.trim().is_empty() && !crate::is_quiet(t))
+        .is_some_and(|(m, t)| m["info"]["time"]["completed"].as_u64().is_some_and(|done| done <= wrote_at) && crate::door_asks::puts_only(&t, question))
 }
 
 /// The numbered lines of a message ("2. …", "3) …", "**4.** …", "5: …") as (number, its words, lower-cased);
@@ -872,19 +911,125 @@ const ANSWER_WORDS: &[&str] = &["answer", "answered", "answers", "replied", "rep
 /// owner's own words: Mochi as the default" matched no phrase, and an old line of his "mochi seems good" was
 /// sent as the answer to a lead's open question). The refusal still needs the STATE — the target's question
 /// open, no quote of his that settles it — so a send that merely mentions the owner is left alone.
-fn claims_owner_basis(message: &str) -> bool {
+///
+/// R1226-15 (12-25 #9058 "…so the owner settles it with a yes or a pick", #9120 "what the owner sees while he is
+/// muted (does the reply still show?)": five relays of his words refused): the answer word stands NEAR the owner,
+/// words in brackets are read apart, "until the owner answers" waits, and "settles" counts only of his words
+/// ("the owner's own words settle it"), not of what he is still to do. Returns the words that say it.
+fn claims_owner_basis(message: &str) -> Option<String> {
     let m: String = message.to_lowercase().replace('’', "'").chars().filter(|c| !matches!(c, '"' | '“' | '”' | '«' | '»')).collect();
-    if ANSWER_CLAIMS.iter().any(|w| m.contains(w)) {
-        return true;
+    // whole words: "owner answer" is not in "until the owner answers it"
+    let whole = |w: &str| m.match_indices(w).any(|(i, _)| !m[i + w.len()..].starts_with(|c: char| c.is_alphanumeric()));
+    if let Some(w) = ANSWER_CLAIMS.iter().find(|w| whole(w)) {
+        return Some(w.to_string());
     }
-    const DECIDED: &[&str] = &["settled", "settles", "settle", "chose", "chosen", "picked", "agreed", "decision", "go-ahead"];
-    const NEGATES: &[&str] = &["no", "not", "never", "without", "yet", "unanswered", "awaiting", "waiting", "pending", "hasnt", "havent", "isnt", "didnt", "wont"];
-    // one clause at a time: "stays with the owner — no answer yet" says nobody spoke
-    m.split(['.', '!', '?', '\n', ';', '—', '–']).any(|clause| {
-        let words: Vec<String> = clause.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '\'')).map(|x| x.replace('\'', "")).filter(|x| !x.is_empty()).collect();
-        OWNER_WORDS.iter().any(|w| clause.contains(w))
-            && !words.iter().any(|x| NEGATES.contains(&x.as_str()))
-            && words.iter().any(|x| ANSWER_WORDS.contains(&x.as_str()) || DECIDED.contains(&x.as_str()))
+    const DECIDED: &[&str] = &["settled", "chose", "chosen", "picked", "agreed", "decision", "go-ahead", "answering"];
+    // right before "the owner": he has not spoken
+    const WAITS: &[&str] = &["until", "once", "if", "whether", "unless"];
+    // of his words, "settles" is an answer: "the owner's own words settle it", "gave an order that settles it"
+    const HIS: &[&str] = &["words", "word", "order", "message", "reply", "answer", "line"];
+    // how far the answer word stands from the owner: "settled from the owner", "the owner, on his phone just now, approved"
+    const BEFORE: usize = 3;
+    const AFTER: usize = 6;
+    said_clauses(&m).into_iter().find(|clause| {
+        let words = claim_words(clause);
+        let owner = |k: usize| words[k].contains("owner") || (k > 0 && words[k - 1] == "the" && words[k] == "user") || words[k] == "users";
+        let says = |x: &String| ANSWER_WORDS.contains(&x.as_str()) || DECIDED.contains(&x.as_str());
+        // "answer to your question, from the owner's own words: …": at any distance (not an answer to HIS question)
+        let to_question = words.iter().enumerate().any(|(i, x)| {
+            matches!(x.as_str(), "answer" | "answers" | "answered" | "answering" | "decision" | "resolved" | "settled")
+                && (i + 1..(i + 6).min(words.len())).find(|&j| words[j].starts_with("question")).is_some_and(|j| !(i..(j + 3).min(words.len())).any(|k| owner(k) || words[k] == "their" || words[k] == "his"))
+        });
+        !words.iter().any(|x| NOT_SAID.contains(&x.as_str()))
+            && (0..words.len()).filter(|&k| owner(k)).any(|k| {
+                let rest = &words[k + 1..];
+                let settles = rest.iter().position(|x| matches!(x.as_str(), "settle" | "settles"));
+                let just_before = &words[k.saturating_sub(2)..k];
+                // "an answer for the owner" goes to him; "the owner will answer" is still to come
+                let gets = just_before.iter().any(|x| x == "to" || x == "for");
+                let later = rest.first().is_some_and(|x| matches!(x.as_str(), "will" | "can" | "should" | "would" | "must" | "may"));
+                !later
+                    && !just_before.iter().any(|x| WAITS.contains(&x.as_str()))
+                    && (to_question || (!gets && words[k.saturating_sub(BEFORE)..k].iter().any(says)) || rest.iter().take(AFTER).any(says) || settles.is_some_and(|s| rest[..s].iter().any(|x| HIS.contains(&x.as_str()))))
+            })
+    })
+}
+
+/// Words that say nobody answered ("no answer yet", "is not settled").
+const NOT_SAID: &[&str] = &["no", "not", "never", "without", "yet", "unanswered", "awaiting", "waiting", "pending", "hasnt", "havent", "isnt", "arent", "didnt", "wont"];
+
+/// The clauses of a message, trimmed, the words in brackets as clauses of their own: "stays with the owner — no
+/// answer yet" says nobody spoke, and "goes to the owner (plain answers carried it)" is two things. What stands
+/// around a bracket is read as one clause ("the owner (on his phone) confirmed") and as two ("owner verdict on your
+/// page (<link>): not good").
+fn said_clauses(m: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in m.lines() {
+        let (mut open, mut parts, mut inside, mut deep) = (String::new(), String::new(), String::new(), 0usize);
+        for c in line.chars() {
+            match c {
+                '(' | '[' => {
+                    deep += 1;
+                    parts.push('\n');
+                }
+                // ("1)" opens nothing)
+                ')' | ']' if deep > 0 => {
+                    deep -= 1;
+                    inside.push('\n');
+                }
+                c if deep > 0 => inside.push(c),
+                c => {
+                    open.push(c);
+                    parts.push(c);
+                }
+            }
+        }
+        for t in [if parts == open { String::new() } else { parts }, open, inside] {
+            out.extend(t.split(['.', '!', '?', '\n', ';', '—', '–']).map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty()));
+        }
+    }
+    out
+}
+
+/// R1226-17 (12-25 #9066: "The naming question is settled. The owner's words …: \"would apps fit better ?\"" went to
+/// a lead whose name question was open; `claims_owner_basis` wants the owner in the same clause): the clause of
+/// `message`, in the sender's own words, that calls `question` settled. "The <name> question is settled / answered /
+/// decided", "that settles your question", or "the name is settled". What it names must be this question: another
+/// question of the session's work may well be settled.
+fn calls_it_settled(message: &str, question: &str) -> Option<String> {
+    const SETTLED: &[&str] = &["settled", "answered", "decided", "resolved", "closed"];
+    // (not "answers": "this answers your question" is MAIN's own answer, and says so)
+    const SETTLES: &[&str] = &["settles", "decides", "resolves", "closes"];
+    const BE: &[&str] = &["is", "are", "was", "were", "has", "have", "been", "now", "thats", "its"];
+    const OPEN: &[&str] = &["until", "once", "if", "whether", "unless", "when", "before", "after", "will", "would", "can", "could", "should", "must", "to", "still"];
+    // words before "question" that name none
+    const PLAIN: &[&str] = &["the", "a", "your", "their", "his", "our", "this", "that", "both", "all", "of", "so", "and", "open", "one", "two", "first", "now", "needs", "lines", "own", "owners", "users", "user"];
+    let root = |w: &str| stem(w).trim_end_matches('e').to_string();
+    let of_it: HashSet<String> = claim_words(question).iter().filter(|w| w.chars().count() >= 4 && !TIE_STOP.contains(&w.as_str())).map(|w| root(w)).collect();
+    let names_it = |w: &[String]| w.iter().any(|x| of_it.contains(&root(x)));
+    let mine: String = message.lines().map(|l| crate::go_guard::own_words(l) + "\n").collect();
+    // a question asks ("Is the naming question settled?"): it says nothing is
+    let asks = |c: &str| mine.split_whitespace().collect::<Vec<_>>().join(" ").contains(&format!("{c}?"));
+    said_clauses(&mine).into_iter().find(|clause| {
+        let w: Vec<String> = claim_words(clause);
+        if w.iter().any(|x| NOT_SAID.contains(&x.as_str()) || OPEN.contains(&x.as_str())) || asks(clause) {
+            return false;
+        }
+        let named = |w: &[String]| w.iter().filter(|x| !PLAIN.contains(&x.as_str())).cloned().collect::<Vec<_>>();
+        let q = w.iter().position(|x| x == "question" || x == "questions");
+        let done = w.iter().position(|x| SETTLED.contains(&x.as_str()));
+        let settles = w.iter().position(|x| SETTLES.contains(&x.as_str()));
+        let this_one = |names: Vec<String>| names.is_empty() || names_it(&names);
+        match (q, done, settles) {
+            (Some(q), Some(d), _) if q < d => w[q..d].iter().any(|x| BE.contains(&x.as_str())) && this_one(named(&w[..q])),
+            (Some(q), _, Some(s)) if s < q => this_one(named(&w[s + 1..q])),
+            // "the name is settled": two words of its own at most, one of them the question's
+            (None, Some(d), _) if d > 0 && BE.contains(&w[d - 1].as_str()) => {
+                let names: Vec<String> = named(&w[..d]).into_iter().filter(|x| !BE.contains(&x.as_str())).collect();
+                names.len() <= 2 && names_it(&names)
+            }
+            _ => false,
+        }
     })
 }
 
@@ -895,9 +1040,10 @@ fn claims_owner_basis(message: &str) -> bool {
 /// (there is nothing to have answered with — R1224-10: a faithful quote of an older message of his is), and when the target's question stays the owner's (`would_keep`: the message quotes no answer of his
 /// that settles it). A send with no such claim is never touched here.
 fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> Option<String> {
-    if !claims_owner_basis(message) {
-        return None;
-    }
+    let question = st.sessions.lock().unwrap().get(target).and_then(|t| t.info["card"]["needs"].as_str().map(String::from)).unwrap_or_default();
+    let basis = claims_owner_basis(message);
+    let Some(said) = basis.clone().or_else(|| calls_it_settled(message, &question).filter(|_| !question.is_empty())) else { return None };
+    let said = clip(&said, 90);
     let none_since = {
         let sessions = st.sessions.lock().unwrap();
         let door = sessions.get(caller)?;
@@ -909,8 +1055,9 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
         // route's "thor work session should be only on thor root", 35 h old, bounced 10 times)
         !door.messages.iter().any(|x| crate::asks::is_owner_turn(x) && x["info"]["time"]["created"].as_u64().unwrap_or(0) > since) && !owner_wrote(&door.messages, message, 0)
     };
-    if none_since {
-        return Some(format!("{OWNER_ANSWER_REFUSED} — the brain received no message from the owner in the last {} hours and your message quotes none of his words, so there is no answer of his to pass on. Quote his own words (any message of his) with their time, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
+    // (a question called settled is refused on the question's state alone, below: it credits nobody)
+    if none_since && basis.is_some() {
+        return Some(format!("{OWNER_ANSWER_REFUSED} (your words: “{said}”) — the brain received no message from the owner in the last {} hours and your message quotes none of his words, so there is no answer of his to pass on. Quote his own words (any message of his) with their time, or put the question to the owner.", OWNER_QUOTE_MS / 3_600_000));
     }
     // R1224-12: a question already put to him is not put again (12-23 #8685: a 6-day-old storyboard question went
     // into his live voice test), and a new order of his goes as his message, not as an answer
@@ -935,7 +1082,7 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
         }
     };
     Some(format!(
-        "{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open: {why}. {next} A new order of his goes as his own message, never as an answer: each message of his in its own quote, under its own time; when he answers by number, give the item of your list he named, marked as your words, beside his quote."
+        "{OWNER_ANSWER_REFUSED} (your words: “{said}”) — that session's QUESTION for the user is still open: {why}. {next} A new order of his goes as his own message, never as an answer: each message of his in its own quote, under its own time; when he answers by number, give the item of your list he named, marked as your words, beside his quote."
     ))
 }
 
@@ -1932,6 +2079,27 @@ fn ends_in_tag_question(t: &str) -> bool {
     (tag_word || (AUX.contains(&w[n - 2].as_str()) && PRON.contains(&w[n - 1].as_str()))) && !opens_as_question && !wh_before
 }
 
+/// Does every sentence of his message open as a question: "would", "should", "is" …, and then a "?" at its end or
+/// its subject ("should we keep it")? "would prefer apps", "is fine", "did that already" leave their subject out: they
+/// state. So does a line that opens on words he quotes, or holds his own yes ("Did you mean the opposite - yes stop").
+fn only_asks(t: &str) -> bool {
+    const OPENS: &[&str] = &["would", "should", "could", "is", "are", "was", "were", "does", "did", "wouldnt", "shouldnt", "couldnt", "isnt", "arent", "doesnt", "didnt"];
+    const PERSON: &[&str] = &["i", "we", "you", "he", "she", "they", "there"];
+    const THING: &[&str] = &["it", "this", "that", "these", "those", "the", "a", "an", "my", "your", "our", "their"];
+    let subject = |verb: &str, x: &str| PERSON.contains(&x) || (THING.contains(&x) && matches!(verb, "would" | "should" | "could")) || (x == "it" && matches!(verb, "is" | "does" | "was"));
+    let t = strip_links(t);
+    if t.starts_with(['"', '“', '«']) {
+        return false;
+    }
+    let sentences: Vec<&str> = t.split_inclusive(['.', '!', '?', '\n']).filter(|s| !plain_words(s).is_empty()).collect();
+    !sentences.is_empty()
+        && sentences.iter().all(|s| {
+            let w = plain_words(s);
+            let w: Vec<&str> = w.split_whitespace().collect();
+            OPENS.contains(&w[0]) && !w.contains(&"yes") && (s.ends_with('?') || w.get(1).is_some_and(|x| subject(w[0], x)))
+        })
+}
+
 /// `t` without links (`https://…`) and message ids (`msg_…`): the app's, not his words.
 pub(crate) fn strip_links(t: &str) -> String {
     t.split_whitespace().filter(|w| !w.contains("://") && !w.starts_with("www.") && !w.trim_start_matches(['(', '[']).starts_with("msg_")).collect::<Vec<_>>().join(" ")
@@ -1948,7 +2116,13 @@ fn cited_msg_ids(t: &str) -> Vec<&str> {
 /// Does this owner message ANSWER something (R1221-6)? A statement does; a question of his (`is_owner_question`)
 /// does not — except a statement ending in a tag question ("…working is it?"), and one that REPLIES to a message
 /// in this record (it cites that message's `msg_` id: it answers the options that message put to him).
+///
+/// R1226-18 (12-25 #9063, a reply to MAIN's name question: "would apps fit better ?"): a message that only asks
+/// answers nothing, whichever message it replies to and with or without its "?" (`only_asks`).
 pub(crate) fn owner_answers(door_messages: &[Value], t: &str) -> bool {
+    if only_asks(t) {
+        return false;
+    }
     if !is_owner_question(t) || ends_in_tag_question(t) {
         return true;
     }
@@ -5904,6 +6078,9 @@ mod memory_1225_tree_tests;
 #[cfg(test)]
 #[path = "word_guards_1225_tests.rs"]
 mod word_guards_1225_tests;
+#[cfg(test)]
+#[path = "guards_1226_tests.rs"]
+mod guards_1226_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

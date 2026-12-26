@@ -289,6 +289,12 @@ pub fn asks_it(text: &str, question: &str) -> bool {
     questions(text).iter().any(|s| said_words(s).intersection(&q).count() >= need)
 }
 
+/// Does MAIN's message `text` put `question` to the owner, and no other question? (R1226-16: a bare yes to it is
+/// a yes to that one.) A `question` that holds two is never put as one.
+pub fn puts_only(text: &str, question: &str) -> bool {
+    questions(text).len() == 1 && questions(question).len() == 1 && asks_it(text, question)
+}
+
 /// Report `o` was carried by a wake (or an owner turn) of MAIN's that ended, and no visible reply since asks its
 /// question: the owner was not given it. No record of a turn that carried it = not known, so false.
 pub fn carried_unsaid(messages: &[Value], o: &Value) -> bool {

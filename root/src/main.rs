@@ -16469,6 +16469,27 @@ mod claim_guard_tests {
         let _ = std::fs::remove_dir_all(&m.dir);
     }
 
+    /// R1226-19 (12-25 16:51 #9118): every send of the turn was refused, and the reply said "that's on the way".
+    /// BASE: two calls, the reply stored as written.
+    #[tokio::test]
+    async fn on_the_way_after_a_refused_send_is_retried() {
+        let m = scripted().await;
+        let main = m.session("[MAIN]", "coordinator", None);
+        let kid = m.session("Voice full-duplex lead", "build", Some(&main));
+        let at = now_ms() - 60_000;
+        with_session(&m.st, &kid, |s| s.info["card"] = json!({ "status": "blocked", "needs": "May I add a button on the hands-free screen?", "needs_at": at, "updated": at }));
+        m.set(vec![
+            calls("session_send", json!({ "id": kid, "message": "The owner approved the button: ship it." })),
+            says("The switch button goes on the hands-free screen, and nothing changes until you tap it , that's on the way with Voice full-duplex lead."),
+            says("Your yes has not reached the voice lead: the send was refused."),
+        ]);
+        let reply = m.turn(&main, "what is new in the new?").await;
+        assert_eq!(m.n(), 3, "one retry");
+        assert!(m.last_user(2).contains("no session_send or session_start went through"), "{}", m.last_user(2));
+        assert!(message_text(&reply).contains("has not reached the voice lead") && !message_text(&reply).contains("on the way"), "{}", message_text(&reply));
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+
     /// #4617 (12-06): the retry makes the call — the send goes through, and nothing is marked.
     #[tokio::test]
     async fn a_retry_that_makes_the_call_clears_the_claim() {

@@ -253,7 +253,7 @@ fn possessive_grant(m: &str) -> Option<String> {
 }
 
 /// `m` with every quoted span (in "…", “…”, «…», or a `> ` line) blanked: only the sender's own words are left.
-fn own_words(m: &str) -> String {
+pub(crate) fn own_words(m: &str) -> String {
     let mut out = String::with_capacity(m.len());
     let mut open: Option<char> = None;
     for line in m.split_inclusive('\n') {
