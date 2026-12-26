@@ -23,8 +23,8 @@ const LANGS: [Lang, string][] = [
 const line = (lang: Lang, name: string) =>
   lang === 'fr' ? `Voici la voix de ${name}.` : `This is how ${name} sounds.`;
 
-const ROW = { display: 'flex', alignItems: 'center', gap: 8, minHeight: 34 } as const;
-const LABEL = { width: '7em', flex: 'none', fontSize: 11.5, color: 'var(--oz-dim)' } as const;
+const ROW = { display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, padding: '3px 0' } as const;
+const LABEL = { width: '7.4em', whiteSpace: 'nowrap', flex: 'none', fontSize: 11.5, color: 'var(--oz-dim)' } as const;
 
 export function VoiceBlock({
   rootId,
@@ -146,13 +146,20 @@ export function VoiceBlock({
                     <button
                       type="button"
                       className="oz-k bar"
-                      style={{ width: '100%', justifyContent: 'flex-start', padding: '0 10px' }}
+                      style={{
+                        width: '100%',
+                        fontSize: 11.5,
+                        letterSpacing: 'normal',
+                        justifyContent: 'flex-start',
+                        // what a voice that is gone says is longer than the key: it takes a second line
+                        ...(gone ? { height: 'auto', padding: '6px 8px', textAlign: 'left', whiteSpace: 'normal' } : { padding: '0 8px' }),
+                      }}
                       disabled={fixed || same}
                       aria-expanded={open === l}
                       data-testid={`voice-pick-${l}`}
                       onClick={() => setOpen(open === l ? null : l)}
                     >
-                      <span className="truncate" data-testid={`voice-now-${l}`}>
+                      <span className={gone ? '' : 'truncate'} data-testid={`voice-now-${l}`}>
                         {shown}
                       </span>
                       <span aria-hidden="true">&nbsp;›</span>

@@ -106,13 +106,14 @@ fn saved(root: &str, voice: &Value, rev: u64) -> Response {
     Json(json!({ "root": root, "voice": voice, "voice_rev": rev })).into_response()
 }
 
-/// `PUT /root/voice {voice: {en?, fr?} | null}` — THIS root's own voice. Over a peer link only the home root changes it;
-/// nobody over a peer link changes home's.
+/// `PUT /root/voice {voice: {en?, fr?} | null}` — THIS root's own voice. Over a peer link only the home root changes it, and
+/// nobody changes home's. A root that joined without being told which root is home (v1: its calls come through its door as
+/// `local`) takes the change, as it does for its theme and its skin.
 pub async fn put_self(State(st): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let p = &st.config.peers;
     if peers::from_peer(&headers) {
         let from = headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty());
-        if p.home.is_none() || from.is_some_and(|f| !p.is_home(f)) {
+        if p.is_home_root() || (p.home.is_some() && from.is_some_and(|f| !p.is_home(f))) {
             eprintln!("root {}: voice change from {from:?} refused — only home changes it", p.me);
             return err(StatusCode::FORBIDDEN, "only the home root may change this root's settings");
         }

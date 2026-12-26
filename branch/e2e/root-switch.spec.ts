@@ -130,6 +130,8 @@ async function phone(page: Page, heard: Record<string, number> = {}) {
   await page.addInitScript(
     ({ heard }) => {
       // init scripts run on every DOCUMENT: a reload would bump this — a client-side jump does not
+      // Chromium's fake mic beeps all the time: to the quiet gate that is him talking on (it would wait its 15 s cap)
+      (window as unknown as { __ozQuietIgnoreMic?: boolean }).__ozQuietIgnoreMic = true;
       const w = window as unknown as { __docs?: number };
       w.__docs = Number(sessionStorage.getItem('rs-docs') || 0) + 1;
       sessionStorage.setItem('rs-docs', String(w.__docs));

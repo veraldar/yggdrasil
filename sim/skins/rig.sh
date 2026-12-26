@@ -112,10 +112,13 @@ run ${PFX}brain "$T/brain.log" --working-directory="$T/work" \
   -E YGG_SKIN_ALLOW_DIR=1 -E YGG_ARTIFACTS_DIR="$T/artifacts" \
   -E YGG_PEERS=lab=http://127.0.0.1:$P_LAB,moss=http://127.0.0.1:$P_MOSS -E YGG_PEER_TOKEN=rig-peer-token -E YGG_SKIN_GIT_BASE="$T/git" \
   "$T/bin/yggdrasil"
+# RIG_JOINED=1: lab and moss are joined roots as the installer sets them up (they run their own MAIN and know that skin0 is home); without it
+# they are what they always were here, brains that name no home — such a brain takes nobody's word for its voice (sim/voice-per-root)
+JOINED=(); [ -n "${RIG_JOINED:-}" ] && JOINED=(-E YGG_ROOT_MAIN=1 -E YGG_HOME_ROOT=skin0)
 # a second computer, `lab` (:4311), a peer of the home brain: another ROOT in the tree, with its own MAIN and its own skin choice
 mkdir -p "$T/lab/data" "$T/lab/work"; echo '{"agent":{}}' > "$T/lab/agents.json"
 echo "rig-lab-door-token-$(date +%s)" > "$T/lab/door-token"; chmod 600 "$T/lab/door-token"
-run ${PFX}lab "$T/lab.log" --working-directory="$T/lab/work" \
+run ${PFX}lab "$T/lab.log" "${JOINED[@]}" --working-directory="$T/lab/work" \
   -E PATH="$HERE/fake-harness:$PATH" -E HOME="$T/lab/work" \
   -E YGG_UPSTREAM_BASE_URL=http://127.0.0.1:$P_MOCK -E YGG_UPSTREAM_STYLE=anthropic -E YGG_UPSTREAM_API_KEY=mock -E YGG_UPSTREAM_MODEL=mock \
   -E E2E_BRAIN_API=http://127.0.0.1:$P_LAB -E YGG_LISTEN=127.0.0.1:$P_LAB -E YGG_DATA_DIR="$T/lab/data" -E YGG_PROFILES="$T/lab/agents.json" \
@@ -127,7 +130,7 @@ curl -sf -m 20 -X POST http://127.0.0.1:$P_LAB/session -H 'content-type: applica
 # a third computer, `moss` (:4312): the root list has three roots (group y's populated root list); it carries no skin
 mkdir -p "$T/moss/data" "$T/moss/work"; echo '{"agent":{}}' > "$T/moss/agents.json"
 echo "rig-moss-door-token-$(date +%s)" > "$T/moss/door-token"; chmod 600 "$T/moss/door-token"
-run ${PFX}moss "$T/moss.log" --working-directory="$T/moss/work" \
+run ${PFX}moss "$T/moss.log" "${JOINED[@]}" --working-directory="$T/moss/work" \
   -E PATH="$HERE/fake-harness:$PATH" -E HOME="$T/moss/work" \
   -E YGG_UPSTREAM_BASE_URL=http://127.0.0.1:$P_MOCK -E YGG_UPSTREAM_STYLE=anthropic -E YGG_UPSTREAM_API_KEY=mock -E YGG_UPSTREAM_MODEL=mock \
   -E E2E_BRAIN_API=http://127.0.0.1:$P_MOSS -E YGG_LISTEN=127.0.0.1:$P_MOSS -E YGG_DATA_DIR="$T/moss/data" -E YGG_PROFILES="$T/moss/agents.json" \

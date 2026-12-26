@@ -149,3 +149,21 @@ async fn an_older_root_and_a_root_that_is_off_keep_nothing() {
     assert_eq!(req("PUT", &format!("{hurl}/root/gone/voice"), &[], Some(json!({ "voice": { "en": "bf_emma" } }))).await.0, 502);
     assert_eq!(on_disk(&home), Value::Null);
 }
+
+/// A root the installer joined (v1) runs its own MAIN and is not told which root is home: home's calls reach it through
+/// its own door as `local`. (12-26: it took itself for home and refused every save.)
+#[tokio::test]
+async fn a_joined_root_that_does_not_know_its_home_takes_homes_word() {
+    let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
+    let home = state("voice-v1-home", peers_of("home", &format!("lab={lurl}"), Some(TOKEN)));
+    let mut lp = peers_of("lab", &format!("home={hurl}"), Some(TOKEN));
+    lp.own_main = true;
+    let lab = state("voice-v1-lab", lp);
+    serve(hl, home.clone()).await;
+    serve(ll, lab.clone()).await;
+    let r = req("PUT", &format!("{hurl}/root/lab/voice"), &[], Some(json!({ "voice": { "en": "bf_emma" } }))).await;
+    assert_eq!((r.0, &r.1["voice"]), (200, &json!({ "en": "bf_emma" })), "{:?}", r.1);
+    let door = [("x-ygg-via", "wg"), ("x-ygg-from", "local"), ("x-ygg-peer", TOKEN)];
+    assert_eq!(req("PUT", &format!("{lurl}/root/voice"), &door, Some(json!({ "voice": null }))).await.0, 200);
+    assert_eq!(on_disk(&lab)["voice"], json!({}));
+}
