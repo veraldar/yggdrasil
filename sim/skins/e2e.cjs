@@ -861,7 +861,7 @@ async function groupE(b) {
   await page.waitForFunction(() => !!document.querySelector('[data-testid="skin-theme"][data-skin="blob"][data-theme-id="as-the-phone"]'), null, { timeout: 10000 }).catch(() => {}); // the theme files tell light from dark
   const mThemes = await chips('blob', 'theme');
   check('e', 'real Mochi: the cards are the manifest\'s own themes, "as the phone" first (a light and a dark theme)', mThemes.join() === ['as-the-phone', ...real.blob.m.themes].join(), `${mThemes}`);
-  // the split card's words stand on the night half: each line reads on that ground (12-26: the day's dark words were on it, 1.0 to 2.9 : 1)
+  // the split card's words stand on the night half: each line reads on that ground (12-26: the day's dark words were on it, 1.0 to 2.2 : 1)
   const phoneWords = await page.evaluate(() => {
     const card = document.querySelector('[data-testid="skin-theme"][data-skin="blob"][data-theme-id="as-the-phone"]');
     if (!card) return null;
@@ -1966,10 +1966,11 @@ async function groupR(b) {
       check('r', 'Vanta (real): one tap — the app answers within one frame (tap → data-recede off, in the page; the frame is this renderer\'s own longest, software GL)', aR.ok, aR.text, { tap: tapR });
       check('r', 'Vanta (real): the UI is back within 250 ms + one frame (first visible frame → header ≥ 0.99, in the page; the frame is this renderer\'s own longest, software GL)', fR.ok, fR.text, { tap: tapR });
       await p2.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
+      // her stage drawn by the CPU starves the page: 11 to more than 20 s here on two builds alike (12-26, 9 runs); the time is in the line. On a GPU: 20 s
       const tN = Date.now();
       await p2.getByTestId('sessions-key-header').click();
       const tC = Date.now() - tN;
-      const onList = await p2.waitForURL(new RegExp(`/${ROOT}/?$`), { timeout: 20000, waitUntil: 'commit' }).then(() => true, (e) => String(e.message).slice(0, 200));
+      const onList = await p2.waitForURL(new RegExp(`/${ROOT}/?$`), { timeout: GPU ? 20000 : 60000, waitUntil: 'commit' }).then(() => true, (e) => String(e.message).slice(0, 200));
       const tL = Date.now() - tN;
       await p2.waitForSelector('.oz-r1 .t', { timeout: 20000 }).catch(() => {});
       await p2.waitForTimeout(1500);
