@@ -4527,7 +4527,7 @@ export default function SessionView({
       `switch line (${switchSaid.from}${switchSaid.fallback ? ', fallback' : ''}, ${Date.now() - p.at} ms after the command)`
     );
     if (getSpeech().phase !== 'idle') stopSpeech();
-    startSpeech(switchSaid.text, slug);
+    startSpeech(switchSaid.text, slug, { root: p.rootId }); // the page may not know its root yet
     // after the line a bare "yes"/"no" goes to this MAIN, which asked (C2 then:"send")
     void afterSpeech(getSpeech, subscribeSpeech).then(() => expectYes({ ...YES_SEND }));
     setSwitchKick((k) => k + 1);

@@ -94,6 +94,8 @@ export const proxySlug = (root: string) => slugify(`[MAIN] ${root}`);
 /** the page a switch lands on */
 export type Target = {
   root: string;
+  /** its id, the key its voice is kept under (`root` is the name it wears); '' = home */
+  rootId: string;
   home: boolean;
   /** the page's slug: `main`, or the proxy's `main-<root>` */
   slug: string;
@@ -121,6 +123,7 @@ export function resolveTarget(
   if (cmd.home || (hn && same(cmd.root, hn))) {
     return {
       root: hn || cmd.root,
+      rootId: '',
       home: true,
       slug: MAIN_PAGE,
       id: tree?.home?.main || MAIN_PAGE,
@@ -134,6 +137,7 @@ export function resolveTarget(
   const proxy = r.main_proxy || '';
   return {
     root: r.name,
+    rootId: r.id || r.name,
     home: false,
     slug,
     id: proxy,
@@ -379,6 +383,7 @@ export async function adoptMain(
 
 export type Pending = {
   root: string;
+  rootId: string;
   home: boolean;
   slug: string;
   id: string;
@@ -423,6 +428,7 @@ export function startSwitch(
   ).then((a) => (a?.dead && t.home ? null : a));
   const p: Pending = {
     root: t.root,
+    rootId: t.rootId,
     home: t.home,
     slug: t.slug,
     id: t.id,

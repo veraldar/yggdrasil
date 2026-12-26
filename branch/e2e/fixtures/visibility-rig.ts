@@ -91,6 +91,8 @@ export async function standInBrain(count = 90) {
   const t0 = Date.now() - 3_600_000;
   const state = {
     busy: false,
+    /** GET /root, when a spec needs one (which voice each root speaks in) */
+    root: null as unknown,
     msgs: Array.from({ length: count }, (_, i) => {
       const role = i % 2 ? 'assistant' : 'user';
       return message(i, role, richText(i, role), t0 + i * 30_000, true, role === 'user' ? spoken() : {});
@@ -107,6 +109,7 @@ export async function standInBrain(count = 90) {
       res.writeHead(code, { 'content-type': 'application/json' });
       res.end(JSON.stringify(o));
     };
+    if (req.method === 'GET' && p === '/root' && state.root) return json(200, state.root);
     if (req.method === 'GET' && p === '/session') return json(200, [{ id: SID, title: '[MAIN]', time: { updated: Date.now() } }]);
     if (req.method === 'GET' && p === `/session/${SID}`) return json(200, { id: SID, title: '[MAIN]' });
     if (req.method === 'GET' && p === `/session/${SID}/message`) return json(200, state.msgs);

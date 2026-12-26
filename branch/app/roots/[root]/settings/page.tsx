@@ -21,6 +21,7 @@ import { MainBlock } from '@/components/app/main-block';
 import { useRootIdentity } from '@/components/root-identity';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
+import { VoiceBlock } from '@/components/voice-block';
 import { useSkinScope } from '@/components/skin/skin-provider';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { ROOTS_PATH } from '@/lib/home-path';
@@ -359,6 +360,8 @@ function RootSettings({ rootId }: { rootId: string }) {
           {saveErr}
         </p>
       )}
+
+      <VoiceBlock rootId={rootId} rootName={rootName} isHome={isHome} reachable={reachable} />
 
       {/* v1 model form (§4.1 item 13, §5.6 F7): shown in trunk mode when the root has no model;
           disabled unless the pinned channel is "end to end" so the key never crosses unpinned TLS */}

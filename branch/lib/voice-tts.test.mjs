@@ -34,3 +34,16 @@ test('https: the body arrives whole, voice and speed with it, and nothing is add
 test('the voice room: the RPC carries both', () => {
   assert.deepEqual(JSON.parse(roomPayload('id1', BODY)), { id: 'id1', ...BODY });
 });
+
+test('the root that speaks goes out on both roads; home is left out', async (t) => {
+  const body = { text: 'All green.', lang: 'en', frames: true, root: 'thor-2' };
+  assert.deepEqual(JSON.parse(roomPayload('id1', body)), { id: 'id1', ...body });
+  assert.equal('root' in JSON.parse(roomPayload('id1', { text: 'x', lang: 'en' })), false);
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, o) => {
+    sent.push(JSON.parse(o.body));
+    return new Response('x');
+  });
+  await (await ttsStream(body, new AbortController().signal)).text();
+  assert.deepEqual(sent, [body]);
+});

@@ -101,6 +101,7 @@ test('C1 parse: a switch keeps its fields, anything else is no switch', () => {
 test('resolution: home = MAIN page; a root = its MAIN proxy page, as the roots page opens it', () => {
   assert.deepEqual(S.resolveTarget(cmd('omarchy', { home: true }), TREE), {
     root: 'omarchy',
+    rootId: '',
     home: true,
     slug: 'main',
     id: 'ses_home_main',
@@ -111,12 +112,16 @@ test('resolution: home = MAIN page; a root = its MAIN proxy page, as the roots p
   assert.equal(S.resolveTarget(cmd('omarchy'), TREE).home, true, 'the home name alone is home');
   assert.deepEqual(S.resolveTarget(cmd('thor'), TREE), {
     root: 'thor',
+    rootId: 'thor',
     home: false,
     slug: 'main-thor',
     id: 'ses_proxy_thor',
     href: '/session/main-thor?id=ses_proxy_thor',
     reachable: true,
   });
+  // a root that wears another name than its id: the id is what its voice is kept under
+  const worn = { ...TREE, roots: [{ ...TREE.roots[0], id: 'thor-2' }] };
+  assert.equal(S.resolveTarget(cmd('thor'), worn).rootId, 'thor-2');
   assert.equal(S.resolveTarget(cmd('Thor'), TREE).root, 'thor', 'case-blind');
   assert.equal(
     S.resolveTarget(cmd('omarchy-lab'), TREE).adopt,

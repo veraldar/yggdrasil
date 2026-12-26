@@ -95,6 +95,7 @@ const up = http.createServer(async (req, res) => {
   res.end();
 });
 await new Promise((r) => up.listen(0, '127.0.0.1', r));
+process.env.OPENCODE_URL = 'http://127.0.0.1:9'; // no brain: nobody chose a voice (voice-per-root.test.mjs has one)
 process.env.SPEACHES_URL = `http://127.0.0.1:${up.address().port}`;
 // the route writes its metrics under cwd/.diag: keep them out of the tree
 const scratch = fs.mkdtempSync(path.join(os.homedir(), '.cache', 'tts-route-test-'));

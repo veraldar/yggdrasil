@@ -7,6 +7,10 @@
 //   POST /mode {mode}               framed | raw (an old door: ignores frames) | onepiece (French: one piece)
 //                                   | fixture:<dir> (recorded audio + words.json, framed by its pieces)
 //   GET  /reqs                      every request body received
+//   GET  /audio/voices              the voices it has: {complete, voices: [{id, lang, model, lang_code}]} (404 in the
+//                                   default `voices: null`, as a Mac door from before voice per root)
+//   POST /mode {voices, complete, refuse}   which voice ids it has · is the list whole · ids it answers 500 for
+// Each voice but the usual one sounds different (its own words' lengths and tones).
 //
 // The synthetic voice: each word is a tone burst; its length follows the word (letters), commas and
 // sentence ends leave pauses, each piece has a little silence at both ends — the rhythm of a TTS voice,
@@ -18,6 +22,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const RATE = 24000;
+
+const KOKORO = 'mlx-community/Kokoro-82M-bf16';
+/** a voice's row in GET /audio/voices */
+const voiceRow = (id) =>
+  id === 'elise'
+    ? { id, lang: 'fr', model: 'thaddeusk/Qwen3-TTS-12Hz-1.7B-Elise-v2', lang_code: 'french' }
+    : { id, lang: id[0] === 'f' ? 'fr' : 'en', model: KOKORO, lang_code: id[0] };
+const seedOf = (voice) => (!voice || voice === 'af_heart' ? 7 : [...voice].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 1));
 
 function rng(seed) {
   let s = seed >>> 0 || 1;
@@ -227,16 +239,17 @@ export function readJson(req) {
 
 /** the door's state + its request handler (`route`: which path is the TTS POST, and which field holds the text) */
 export function door({ mode = 'framed', speed = 4 } = {}) {
-  const st = { mode, speed, reqs: [], truth: null };
+  const st = { mode, speed, reqs: [], truth: null, voices: null, complete: true, refuse: [] };
   async function handle(req, res, { textField }) {
     const body = await readJson(req);
     st.reqs.push(body);
+    if (st.refuse.includes(body.voice)) return void res.writeHead(500).end('no such voice');
     const text = String(body[textField] || '');
     const framedAsk = body.frames === true;
     let reply;
     const fixture = /^fixture(raw)?:(.+)$/.exec(st.mode); // fixture:<dir> framed · fixtureraw:<dir> as an old door
     if (fixture) reply = loadFixture(fixture[2]);
-    else reply = makeReply(text, [], st.mode === 'onepiece' ? 'onepiece' : 'framed');
+    else reply = makeReply(text, [], st.mode === 'onepiece' ? 'onepiece' : 'framed', seedOf(body.voice));
     if (fixture && reply.text !== text) {
       res.writeHead(409).end('the fixture speaks another text');
       return;
@@ -249,10 +262,13 @@ export function door({ mode = 'framed', speed = 4 } = {}) {
   async function control(req, res, u) {
     if (u.pathname === '/truth') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(st.truth)), true;
     if (u.pathname === '/reqs') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(st.reqs)), true;
+    if (u.pathname.endsWith('/audio/voices') && st.voices)
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ complete: st.complete, voices: st.voices.map(voiceRow) })), true;
     if (u.pathname === '/mode' && req.method === 'POST') {
       const b = await readJson(req);
       if (b.mode) st.mode = b.mode;
       if (b.speed) st.speed = b.speed;
+      for (const k of ['voices', 'complete', 'refuse']) if (k in b) st[k] = b[k];
       res.writeHead(200).end('ok');
       return true;
     }

@@ -328,6 +328,33 @@ test('(v) a worn look\'s voice and speed reach the speech server on the pinned c
   expect(door.gens.map((g) => [g.voice, g.speed])).toEqual([['am_onyx', 0.95], ['am_onyx', 0.95]]);
 });
 
+test('(w) the root that speaks reaches the route on the pinned copy and on the edge copy: thor in his voice, a root with none in home\'s', async ({ page }) => {
+  // the root joins the page's request where the page of a session on thor puts it (that it does: sim/voice-per-root)
+  const root = (id: string, voice: object) => ({ id, name: id, voice, voice_rev: 1 });
+  brain.state.root = { name: 'omarchy', voice: { en: 'am_michael' }, roots: [root('thor', { en: 'bf_emma' }), root('loki', {})] };
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = (u, o) =>
+      u === '/api/tts/stream' && o?.method === 'POST'
+        ? real(u, { ...o, body: JSON.stringify({ ...JSON.parse(o.body as string), root: (window as unknown as { __root: string }).__root }) })
+        : real(u, o);
+  });
+  await phone(page);
+  await page.evaluate(() => ((window as unknown as { __root: string }).__root = 'loki'));
+  await speak(page, 'Loki has picked no voice.');
+  await expect.poll(() => heard(page), { timeout: 19_000 }).toBeGreaterThan(0);
+  await page.evaluate(() => ((window as unknown as { __root: string }).__root = 'thor'));
+  door.firstByteMs = 8_000;
+  await speak(page, 'Thor says this one himself.');
+  await expect.poll(() => door.gens.length, { timeout: 10_000 }).toBe(2);
+  await page.waitForTimeout(1_000);
+  box.stall();
+  const before = await heard(page);
+  await expect.poll(() => heard(page), { timeout: 19_000 }).toBeGreaterThan(before);
+  expect(via(asks())).toEqual(['pinned', 'pinned', 'edge']);
+  expect(door.gens.map((g) => g.voice)).toEqual(['am_michael', 'bf_emma', 'bf_emma']);
+});
+
 test.describe('hands-free', () => {
   test.skip(!LK, 'needs the private LiveKit (SV_LK_URL/KEY/SECRET — sim/acceptance/tts-twice-e2e.sh)');
   test.use({ hasTouch: true, permissions: ['microphone'] });

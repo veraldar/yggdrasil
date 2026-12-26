@@ -133,13 +133,30 @@ const SEC_PER_CHAR = 0.075;
 
 /** THE VOICE'S OWN PACE (voice cursor): seconds per character measured on this device's finished replies,
  *  per language (localStorage oz-tts-spc), so an estimate made before a reply's length is known (the
- *  caption and the moods of a reply in one piece, an old door) starts from the real voice, not a guess. */
-function voicePace(lang: string): number {
+ *  caption and the moods of a reply in one piece, an old door) starts from the real voice, not a guess.
+ *  A root that speaks in a voice somebody chose has a pace of its own (`en@<root>`): a slow voice there must not
+ *  move home's captions. */
+const paceKey = (lang: string, root: string) => `${lang}@${root}`;
+function voicePace(lang: string, root = ''): number {
   try {
-    const v = Number((JSON.parse(localStorage.getItem('oz-tts-spc') || '{}') as Record<string, unknown>)[lang]);
-    return v >= 0.03 && v <= 0.2 ? v : SEC_PER_CHAR;
+    const all = JSON.parse(localStorage.getItem('oz-tts-spc') || '{}') as Record<string, unknown>;
+    const ok = (v: number) => v >= 0.03 && v <= 0.2;
+    const own = Number(all[paceKey(lang, root)]);
+    const v = ok(own) ? own : Number(all[lang]);
+    return ok(v) ? v : SEC_PER_CHAR;
   } catch {
     return SEC_PER_CHAR;
+  }
+}
+/** this root's reply came in today's voice: a pace learned from a voice it had no longer counts */
+function forgetPace(lang: string, root: string): void {
+  try {
+    const all = JSON.parse(localStorage.getItem('oz-tts-spc') || '{}') as Record<string, number>;
+    if (!(paceKey(lang, root) in all)) return;
+    delete all[paceKey(lang, root)];
+    localStorage.setItem('oz-tts-spc', JSON.stringify(all));
+  } catch {
+    /* private mode */
   }
 }
 function learnPace(lang: string, sec: number, chars: number): void {
@@ -179,7 +196,8 @@ let state: SpeechState = {
 };
 const subs = new Set<() => void>();
 import { wornVoiceBody } from '@/lib/skin/worn';
-import { ttsStream } from '@/lib/voice-tts';
+import { cachedSessionRoot } from '@/lib/worlds';
+import { type TtsBody, ttsStream } from '@/lib/voice-tts';
 import { QUIET_CAP_MS } from '@/lib/quiet-gate';
 import { readConv } from '@/lib/conv';
 import { PieceCuts } from '@/lib/first-piece';
@@ -274,6 +292,8 @@ let gen = 0;
 let failedTimer: ReturnType<typeof setTimeout> | null = null;
 let msgLang: 'fr' | 'en' = 'fr';
 let curSlug = '';
+let curRoot = ''; // the root that speaks ('' = home): read once per reply, so a page that moves on changes no voice
+let curSample = ''; // "hear it": this voice, this line
 
 type Piece = { url: string; startSample: number; samples: number; levels?: Float32Array };
 let pieces: Piece[] = []; // every piece, in order — kept for seeks
@@ -835,6 +855,15 @@ function positionSamples(): number {
   return Math.round(state.positionSec * SAMPLE_RATE);
 }
 
+/** one request to the speech door, whichever road it takes */
+const speechAsk = (text: string, lang: 'fr' | 'en', root: string, sample = ''): TtsBody => ({
+  text,
+  lang,
+  frames: true,
+  ...(sample ? { sample } : wornVoiceBody()),
+  ...(root ? { root } : {}),
+});
+
 async function run(text: string, myGen: number, pre: { res: Promise<Response>; ac: AbortController } | null = null): Promise<void> {
   // any stream failure must land in stopSpeech, never strand 'loading':
   // the route holds the connection up to 10 min, a mid-stream death
@@ -843,21 +872,25 @@ async function run(text: string, myGen: number, pre: { res: Promise<Response>; a
     // over the trunk the reply's sound rides the voice room (lib/voice-tts.ts), else https. The deck
     // always asks for piece marks (the words only: the feeling track stays here); an old door or
     // agent ignores the ask and answers raw PCM, as before.
+    const [lang, root, sample] = [msgLang, curRoot, curSample];
+    const ask = speechAsk(text, lang, root, sample);
     let res: Response;
     if (pre) {
       // asked for ahead (prefetchSpeech): this speech's own abort ends that request too; a failed one is asked again
       const sig = abort!.signal;
       sig.addEventListener('abort', () => pre.ac.abort(), { once: true });
-      res = await pre.res.catch(() => ttsStream({ text, lang: msgLang, frames: true, ...wornVoiceBody() }, sig));
+      res = await pre.res.catch(() => ttsStream(ask, sig));
     } else {
-      res = await ttsStream({ text, lang: msgLang, frames: true, ...wornVoiceBody() }, abort!.signal);
+      res = await ttsStream(ask, abort!.signal);
     }
     if (gen !== myGen) return;
     if (!res.ok) throw new Error(`tts ${res.status}: ${(await res.text()).slice(0, 120)}`);
     SAMPLE_RATE = Number(res.headers.get('X-Sample-Rate')) || 24000;
     const decoder = res.headers.get('X-Tts-Framing') === FRAMING ? new FrameDecoder() : null;
     framed = !!decoder;
-    marks = new SpeechMarks(text, { samplesPerChar: voicePace(msgLang) * SAMPLE_RATE });
+    const chosen = !!res.headers.get('X-Tts-Voice');
+    if (!chosen) forgetPace(lang, root);
+    marks = new SpeechMarks(text, { samplesPerChar: voicePace(lang, root) * SAMPLE_RATE });
     cuts = firstPiece && decoder ? new PieceCuts(text) : null;
     voice = new VoiceMap(SAMPLE_RATE);
     marks.setVoice(voice);
@@ -896,7 +929,7 @@ async function run(text: string, myGen: number, pre: { res: Promise<Response>; a
     streamDone = true;
     voice?.finish();
     marks.setReceived(totalReceived, true);
-    learnPace(msgLang, totalReceived / SAMPLE_RATE, text.length);
+    if (!sample) learnPace(chosen ? paceKey(lang, root) : lang, totalReceived / SAMPLE_RATE, text.length);
     placeMoods(); // the real length is known: re-anchor the tags that have not fired
     diagEvent(
       'tts',
@@ -1021,13 +1054,17 @@ export function releaseSpeech(): void {
   else if (h) setPhase('paused');
 }
 
+/** the root a line on the page `slug` is said by ('' = home) */
+const rootOfPage = (slug: string): string => cachedSessionRoot(slug) ?? '';
+
 /** EARLY-START SPEECH (12-23): the audio of a unit that will be spoken right after the one playing, asked for now —
  *  the next startSpeech of the same words takes the answer instead of asking again, so it starts without
- *  the speech server's first-byte wait. Keyed by language + words; dropped by any stop. */
+ *  the speech server's first-byte wait. Keyed by language + root + words (another root is another voice);
+ *  dropped by any stop. */
 const prefetched = new Map<string, { res: Promise<Response>; ac: AbortController }>();
-function prefetchKey(clean: string, slug: string): { key: string; lang: 'fr' | 'en' } {
+function prefetchKey(clean: string, slug: string, root: string): { key: string; lang: 'fr' | 'en' } {
   const lang = detectLang(clean.slice(0, 600), slug);
-  return { key: `${lang}\n${clean}`, lang };
+  return { key: `${lang}\n${root}\n${clean}`, lang };
 }
 function dropPrefetch(): void {
   for (const p of prefetched.values()) p.ac.abort();
@@ -1036,20 +1073,28 @@ function dropPrefetch(): void {
 export function prefetchSpeech(text: string, slug = '', opts: { shaped?: boolean } = {}): void {
   const clean = opts.shaped ? text.trim() : buildSpeechRequest(stripMarkers(text)).text;
   if (!clean) return;
-  const { key, lang } = prefetchKey(clean, slug);
+  const root = rootOfPage(slug);
+  const { key, lang } = prefetchKey(clean, slug, root);
   if (prefetched.has(key)) return;
   const ac = new AbortController();
-  const res = ttsStream({ text: clean, lang, frames: true, ...wornVoiceBody() }, ac.signal);
+  const res = ttsStream(speechAsk(clean, lang, root), ac.signal);
   res.catch(() => {}); // a failed prefetch is the speech's own failure when (if) it is asked for
   prefetched.set(key, { res, ac });
 }
 
 /** `shaped`: `text` is already what the voice says and `cues` its feeling track (the rest of an early-spoken
- *  reply, lib/early-speech.ts) — it is not shaped again. Returns false when there was nothing to say. */
+ *  reply, lib/early-speech.ts) — it is not shaped again. `root`: who says it, when that is not the page's own root
+ *  (a switch's arrival line; '' = home). `sample`: "hear it", said in that voice and language. Returns false when there was nothing to say. */
 export function startSpeech(
   text: string,
   slug = '',
-  opts: { hold?: boolean; gated?: boolean; shaped?: { cues: Cue[] } } = {}
+  opts: {
+    hold?: boolean;
+    gated?: boolean;
+    shaped?: { cues: Cue[] };
+    root?: string;
+    sample?: { voice: string; lang: 'fr' | 'en' };
+  } = {}
 ): boolean {
   // [mood] tags are never spoken: the voice gets the stripped text (lib/speech-request.ts)
   const req = opts.shaped
@@ -1057,15 +1102,19 @@ export function startSpeech(
     : buildSpeechRequest(stripMarkers(text));
   const clean = req.text;
   if (!clean) return false;
-  const pre = prefetched.get(prefetchKey(clean, slug).key) ?? null;
-  if (pre) prefetched.delete(prefetchKey(clean, slug).key);
+  const root = opts.root ?? rootOfPage(slug);
+  const { key } = prefetchKey(clean, slug, root);
+  const pre = (!opts.sample && prefetched.get(key)) || null;
+  if (pre) prefetched.delete(key);
   dropPrefetch(); // any other ask-ahead is for a speech that is not this one
   stopSpeech();
   curSlug = slug;
+  curRoot = root;
+  curSample = opts.sample?.voice ?? '';
   spokenText = clean; // the echo ledger: what is about to go out loud
   spokenPlayedChars = 0; // nothing has played yet — the whole text is live evidence
   spokenAt = Date.now();
-  msgLang = detectLang(clean.slice(0, 600), slug); // ONE language per message
+  msgLang = opts.sample?.lang ?? detectLang(clean.slice(0, 600), slug); // ONE language per message
   foreignPauses = 0;
   userPaused = false;
   held = !!opts.hold;
@@ -1087,7 +1136,7 @@ export function startSpeech(
   pendingFloat = null;
   pendingLen = 0;
   totalReceived = 0;
-  const totalEstSec = Math.max(3, clean.length * voicePace(msgLang));
+  const totalEstSec = Math.max(3, clean.length * voicePace(msgLang, root));
   set({ phase: 'loading', progress: 0, positionSec: 0, receivedSec: 0, totalEstSec, failed: false, held, ready: false });
   if (tickTimer) clearInterval(tickTimer);
   tickTimer = setInterval(() => tick(), 500); // drives position/progress UI
@@ -1096,7 +1145,7 @@ export function startSpeech(
   if (req.dropped.length) diagEvent('tts', `feel plan: dropped ${req.dropped.join('; ')}`.slice(0, 300));
   if (req.cues.length) {
     cues = req.cues;
-    moodQueue.enqueue(estimateItems(cues, clean.length, { charsPerSec: 1 / voicePace(msgLang) }));
+    moodQueue.enqueue(estimateItems(cues, clean.length, { charsPerSec: 1 / voicePace(msgLang, root) }));
   }
   void run(clean, gen, pre);
   return true;

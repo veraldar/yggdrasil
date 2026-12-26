@@ -62,6 +62,7 @@ export async function speechDoor() {
   const door = { firstByteMs: 300, secs: 2, headFirst: false, fail: false, gens: [] as Gen[], url: '', close: () => {} };
   let running: { g: Gen; res: http.ServerResponse } | null = null;
   const srv = http.createServer(async (req, res) => {
+    if (req.method === 'GET') return void res.writeHead(404).end('{}'); // no list of voices, as on the Mac today
     let b = '';
     for await (const c of req) b += c;
     const { input, voice, speed } = JSON.parse(b);

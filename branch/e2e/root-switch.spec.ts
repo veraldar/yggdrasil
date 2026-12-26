@@ -100,18 +100,22 @@ test.beforeEach(() => {
   home.asked.length = 0;
 });
 
-type Said = { text: string; at: number };
+/** `root`: who says it (left out = home) */
+type Said = { text: string; at: number; root?: string };
 /** every TTS request the deck makes (its text, when), answered with 0.4 s of silence */
 async function recordSpeech(page: Page) {
   const said: Said[] = [];
   await page.route('**/api/tts/stream', async (route) => {
     let text = '?';
+    let root: string | undefined;
     try {
-      text = String(JSON.parse(route.request().postData() || '{}').text || '');
+      const b = JSON.parse(route.request().postData() || '{}');
+      text = String(b.text || '');
+      root = b.root;
     } catch {
       /* recorded as ? */
     }
-    said.push({ text, at: Date.now() });
+    said.push({ text, at: Date.now(), root });
     await route.fulfill({
       status: 200,
       headers: { 'content-type': 'application/octet-stream', 'x-sample-rate': '24000' },
@@ -210,6 +214,7 @@ test('RS-1: switch to thor — the page moves without a reload, hands-free on, t
   await expect.poll(() => spoken(said, 'Want a summary').length, { timeout: 8_000 }).toBe(1);
   const line = spoken(said, 'Want a summary')[0];
   expect(line.text).not.toContain('[calm]');
+  expect(line.root).toBe('thor'); // said by the root you arrive on, in its voice
   // hands-free carried: the strip, the mic published in thor's room; the old room left
   await expect(page.getByTestId('free-phase')).toBeVisible();
   await expect.poll(() => agents['main-thor'].phoneMic(), { timeout: 15_000 }).toBe(true);

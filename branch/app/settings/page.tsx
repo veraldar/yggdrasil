@@ -1,7 +1,7 @@
 'use client';
 
 /** /settings — home's own settings, ONE page for the root (rev 3.1, owner 12-24 14:02), in this order: about · skin (the SkinPicker: one row
- *  per installed skin, its own themes as cards) · account & devices › (behind a v1 trunk) · harnesses › · roles › (Settings v2: both live
+ *  per installed skin, its own themes as cards) · voice · account & devices › (behind a v1 trunk) · harnesses › · roles › (Settings v2: both live
  *  under the home root, /roots/<home>/harnesses and /roots/<home>/roles) · walk-through · voice tests · MAIN (MAIN's own session settings,
  *  the same component as /session/main/settings, which now lands here at #main). The header is the title only: no key of any kind (the
  *  phone's back is the way out). Picking a world applies at once via next-themes — one data-theme attribute on <html>. */
@@ -12,6 +12,7 @@ import { useRouter } from 'next/navigation';
 import { MainBlock } from '@/components/app/main-block';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
+import { VoiceBlock } from '@/components/voice-block';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { VERSION } from '@/lib/version';
 import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from '@/lib/voice-test';
@@ -116,6 +117,9 @@ export default function SettingsPage() {
           onWorld={(w) => setTheme(w)}
         />
       )}
+
+      {/* the voice home speaks in, and every root that picked none */}
+      {homeRoot && <VoiceBlock rootId={homeRoot} rootName={homeRoot} isHome reachable />}
 
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle

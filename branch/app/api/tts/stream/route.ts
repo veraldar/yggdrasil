@@ -21,6 +21,8 @@ import os from 'os';
 import path from 'path';
 import { IDEM_HEADER } from '@/lib/idem';
 import { FrameDecoder, FRAMING } from '@/lib/tts-frames';
+import { voiceOfRoot } from '@/lib/voice-of-root';
+import { BASE, LANG_EN, MODEL_EN, MODEL_FR, VOICE_EN, VOICE_FR, type Voice, voicesOffered } from '@/lib/voices';
 
 export const dynamic = 'force-dynamic';
 
@@ -176,8 +178,6 @@ export async function DELETE(req: Request) {
   return new Response(null, { status: 204 });
 }
 
-const BASE = process.env.SPEACHES_URL || '';
-
 function installCmd(): string {
   const trunk = (process.env.BIFROST_TRUNK_URL || process.env.BIFROST_PUBLIC_URL || '')
     .trim()
@@ -186,13 +186,6 @@ function installCmd(): string {
     ? `curl -fsSL ${trunk}/install/root.sh | bash -s -- --voice`
     : 'bash root.sh --voice';
 }
-const MODEL_FR = process.env.TTS_MODEL_FR || 'mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16';
-const VOICE_FR = process.env.TTS_VOICE_FR || 'serena';
-// English: Kokoro-82M — native English female/male voices (lang codes are
-// single letters: a=American, b=British, f=French — 'auto' is invalid there)
-const MODEL_EN = process.env.TTS_MODEL_EN || 'mlx-community/Kokoro-82M-bf16';
-const VOICE_EN = process.env.TTS_VOICE_EN || 'af_heart';
-const LANG_EN = process.env.TTS_LANG_EN || 'a';
 
 export async function POST(req: Request) {
   if (!BASE) {
@@ -206,7 +199,7 @@ export async function POST(req: Request) {
     );
   }
   try {
-    const { text, lang, seed, sid, frames, voice, speed } = (await req.json()) as {
+    const { text, lang, seed, sid, frames, voice, speed, root, sample } = (await req.json()) as {
       text?: string;
       lang?: 'fr' | 'en';
       seed?: number;
@@ -214,6 +207,10 @@ export async function POST(req: Request) {
       frames?: unknown;
       voice?: unknown;
       speed?: unknown;
+      /** the root that speaks; left out = home (lib/voice-of-root.ts) */
+      root?: unknown;
+      /** "hear it" on a settings page: this voice, for this line only */
+      sample?: unknown;
     };
     const input = (text || '').slice(0, 4000);
     // piece marks (lib/tts-frames.ts): only when the phone asks
@@ -247,16 +244,52 @@ export async function POST(req: Request) {
           input,
           ...framing,
         };
+    // a voice somebody chose brings its own model and language code; the skin look's voice and speed give way
+    const said = (v: Voice) => ({
+      model: v.model,
+      voice: v.id,
+      lang_code: v.lang_code,
+      temperature: 0.2,
+      top_k: 20,
+      repetition_penalty: 1.3,
+      streaming_interval: 4.0,
+      seed: french && typeof seed === 'number' ? seed : undefined,
+      input,
+      ...framing,
+    });
+    const l = french ? 'fr' : 'en';
+    let choice: Promise<Voice | null>;
+    if (sample !== undefined) {
+      const v = (await voicesOffered()).find((x) => x.id === sample && x.lang === l);
+      if (!v) return NextResponse.json({ error: 'not a voice on offer' }, { status: 400 });
+      choice = Promise.resolve(v);
+    } else choice = voiceOfRoot(root, l).catch(() => null); // asked now, read once it is our turn: the queue keeps its order
     return withTtsGenerationLock(req, async (queuedMs, release, stop) => {
+      let chosen = await choice;
       // stop: given up (DELETE) or taken over by a later copy — cancel the upstream generation
       // NOW, or it holds the lock for the full synthesis while the next queued reply waits behind
       // a corpse. req.signal: the phone's hang-up, where the server hears it
-      const up = await fetch(`${BASE}/audio/speech_stream`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.any([req.signal, stop, AbortSignal.timeout(600_000)]),
-      });
+      const signal = AbortSignal.any([req.signal, stop, AbortSignal.timeout(600_000)]);
+      const ask = (b: unknown) =>
+        fetch(`${BASE}/audio/speech_stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(b),
+          signal,
+        });
+      const first = chosen
+        ? await ask(said(chosen)).catch((e) => {
+            if (signal.aborted) throw e;
+            return null;
+          })
+        : null;
+      if (chosen && !first?.ok) {
+        // the server will not say it in the chosen voice: the words matter more than the voice
+        console.warn(`[tts] ${chosen.id} refused (${first?.status ?? 'no answer'}): today's voice says it`);
+        await first?.body?.cancel().catch(() => {});
+        chosen = null;
+      }
+      const up = chosen && first ? first : await ask(body);
       if (!up.ok || !up.body) {
         release(); // upstream failed before a body existed — free the lock immediately
         const detail = await up.text().catch(() => '');
@@ -274,6 +307,7 @@ export async function POST(req: Request) {
       // thing on both sides (an old door: no header, raw PCM, as before)
       const framed = up.headers.get('X-Tts-Framing') === FRAMING;
       if (framed) headers['X-Tts-Framing'] = FRAMING;
+      if (chosen) headers['X-Tts-Voice'] = chosen.id; // absent: today's voice
       let frameCount = framed ? new FrameDecoder() : null; // metrics: PCM payload bytes only
       let pieces = 0;
       const spk = up.headers.get('X-Spk-Emb');
@@ -305,6 +339,7 @@ export async function POST(req: Request) {
           sid: sid || '-',
           lang: lang || 'auto',
           ...(framed ? { framed: 1, pieces } : {}),
+          ...(chosen ? { root: typeof root === 'string' ? root.slice(0, 64) : '-', voice: chosen.id } : {}),
           chars: input.length,
           bytes,
           audioSec,

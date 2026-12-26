@@ -48,6 +48,7 @@ FRAMED = (
 class Route(BaseHTTPRequestHandler):
     seen: list = []
     framed = True
+    voice = ""
 
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -59,6 +60,8 @@ class Route(BaseHTTPRequestHandler):
         self.send_header("x-sample-rate", "24000")
         if framed:
             self.send_header("x-tts-framing", "v1")
+        if Route.voice:
+            self.send_header("x-tts-voice", Route.voice)
         self.send_header("content-length", str(len(out)))
         self.end_headers()
         for k in range(0, len(out), 777):  # odd-sized writes: the relay must not care
@@ -199,6 +202,16 @@ async def scenarios():
         check("T6 a voice that is not a string is dropped (and its speed with it)", req == {"text": TEXT, "lang": "en"}, req)
         a, got, req = await ask(local, {"id": "t7", "text": TEXT, "lang": "en", "voice": "af_heart", "speed": True})
         check("T7 a boolean is no speed", req == {"text": TEXT, "lang": "en", "voice": "af_heart"}, req)
+
+        # the root that speaks (voice per root): passed on, and the voice the route chose comes back
+        Route.voice = "bf_emma"
+        a, got, req = await ask(local, {"id": "t8", "text": TEXT, "lang": "en", "root": "thor-2"})
+        check("T8 the root reaches the route", req == {"text": TEXT, "lang": "en", "root": "thor-2"}, req)
+        check("T8 the answer names the chosen voice", a.get("voice") == "bf_emma", a)
+        Route.voice = ""
+        a, got, req = await ask(local, {"id": "t9", "text": TEXT, "lang": "en", "root": 7})
+        check("T9 a root that is not a string is dropped", req == {"text": TEXT, "lang": "en"}, req)
+        check("T9 today's voice: no voice named", "voice" not in a, a)
     finally:
         srv.shutdown()
 

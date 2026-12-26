@@ -1126,14 +1126,20 @@ def tts_request(req: dict, text: str, lang: str) -> dict:
         body["voice"] = req["voice"]
         if isinstance(req.get("speed"), (int, float)) and not isinstance(req.get("speed"), bool):
             body["speed"] = req["speed"]
+    # the root that speaks: the route looks its voice up (left out = home)
+    if isinstance(req.get("root"), str) and req["root"]:
+        body["root"] = req["root"]
     return body
 
 
 def tts_answer(headers) -> dict:
-    """The RPC answer: the stream's rate, and `framing: "v1"` only when the route framed it."""
+    """The RPC answer: the stream's rate, `framing: "v1"` only when the route framed it, and `voice` only
+    when a voice somebody chose says it."""
     out = {"status": 200, "rate": int(headers.get("x-sample-rate") or 24000)}
     if (headers.get("x-tts-framing") or "") == "v1":
         out["framing"] = "v1"
+    if headers.get("x-tts-voice"):
+        out["voice"] = headers.get("x-tts-voice")
     return out
 
 

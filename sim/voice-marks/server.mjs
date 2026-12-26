@@ -19,6 +19,7 @@ const PORT = Number(process.argv[2] || 27740);
 const d = door({ mode: 'framed' });
 
 const STUBS = {
+  react: 'export const useSyncExternalStore = (_s, get) => get(); export const useState = (v) => [v, () => {}]; export const useEffect = () => {}; export const useLayoutEffect = () => {};',
   'livekit-client': 'export const RoomEvent = {Disconnected:"disconnected"};',
   diag: 'export function diagEvent(k,m){ (window.__diag ||= []).push(k+": "+m); }',
   'trunk-ice': 'export function trunkActive(){ return false; }',
@@ -26,6 +27,7 @@ const STUBS = {
 };
 const importMap = {
   imports: {
+    react: '/stub/react.js',
     'livekit-client': '/stub/livekit-client.js',
     '@/lib/diag': '/stub/diag.js',
     '@/lib/trunk-ice': '/stub/trunk-ice.js',
@@ -75,6 +77,11 @@ http
       if (u.pathname.startsWith('/stub/')) {
         const k = u.pathname.slice(6).replace(/\.js$/, '');
         return res.writeHead(200, { 'content-type': 'text/javascript' }).end(STUBS[k] || '');
+      }
+      if (u.pathname.startsWith('/lib/') && u.pathname.endsWith('.json')) {
+        const f = path.join(branch, u.pathname);
+        if (!f.startsWith(path.join(branch, 'lib'))) return res.writeHead(403).end();
+        return res.writeHead(200, { 'content-type': 'text/javascript' }).end(`export default ${fs.readFileSync(f, 'utf8')}`);
       }
       if (u.pathname.startsWith('/lib/')) {
         const f = path.join(branch, 'lib', u.pathname.slice(5).replace(/\.js$/, '') + '.ts');

@@ -64,6 +64,10 @@ export type TtsBody = {
   frames?: boolean;
   voice?: string;
   speed?: number;
+  /** the root that speaks (the route looks its voice up); left out = home */
+  root?: string;
+  /** "hear it" (settings): this voice, for this line only. Never in the room: an agent drops what it does not know */
+  sample?: string;
 };
 
 /** the RPC payload, within LiveKit's cap (UTF-8 bytes); null = too big for the room, https takes it */
@@ -74,6 +78,7 @@ export function roomPayload(id: string, body: TtsBody): string | null {
     lang: body.lang || '',
     ...(body.frames ? { frames: true } : {}),
     ...(body.voice ? { voice: body.voice, ...(body.speed ? { speed: body.speed } : {}) } : {}),
+    ...(body.root ? { root: body.root } : {}),
   });
   return new TextEncoder().encode(p).length <= MAX_RPC ? p : null;
 }
@@ -81,7 +86,7 @@ export function roomPayload(id: string, body: TtsBody): string | null {
 async function overRoom(body: TtsBody, signal: AbortSignal): Promise<Response | null> {
   const r = room;
   const agent = r && r.state === 'connected' ? agentOf(r) : null;
-  if (!r || !agent || !trunkActive()) return null;
+  if (!r || !agent || !trunkActive() || body.sample) return null;
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const payload = roomPayload(id, body);
   if (!payload) return null;
@@ -91,6 +96,7 @@ async function overRoom(body: TtsBody, signal: AbortSignal): Promise<Response | 
   waiting.set(id, (reader) => open(reader));
   let rate = 0;
   let framing = '';
+  let voice = '';
   try {
     const answer = JSON.parse(
       await r.localParticipant.performRpc({
@@ -99,9 +105,10 @@ async function overRoom(body: TtsBody, signal: AbortSignal): Promise<Response | 
         payload,
         responseTimeout: SYNTH_MS,
       })
-    ) as { status?: number; rate?: number; framing?: string };
+    ) as { status?: number; rate?: number; framing?: string; voice?: string };
     if (answer.status !== 200) throw new Error(`agent tts ${answer.status}`);
     rate = Number(answer.rate) || 24000;
+    voice = typeof answer.voice === 'string' ? answer.voice : ''; // a chosen voice says it (never from an older agent)
     framing = typeof answer.framing === 'string' ? answer.framing : ''; // 'v1' only when the stream is framed
   } catch {
     waiting.delete(id);
@@ -134,6 +141,7 @@ async function overRoom(body: TtsBody, signal: AbortSignal): Promise<Response | 
       'X-Sample-Rate': String(got.rate),
       'X-Bifrost-Tts': 'room',
       ...(framing ? { 'X-Tts-Framing': framing } : {}),
+      ...(voice ? { 'X-Tts-Voice': voice } : {}),
     },
   });
 }
