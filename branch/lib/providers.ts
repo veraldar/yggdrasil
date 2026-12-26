@@ -81,6 +81,8 @@ export type ProviderInfo = {
   healthHeadline: string | null;
   /** the install provider: set by the unit's environment, not editable by PUT /provider */
   env?: boolean;
+  /** its models that are the install provider's again (same address and key) */
+  twins?: string[];
 };
 
 export type ProvidersState = {
@@ -289,6 +291,9 @@ export function normalizeProvidersResponse(raw: unknown): ProvidersState {
       healthStatus,
       healthHeadline,
       env: p.env === true,
+      twins: Array.isArray(p.twins)
+        ? p.twins.filter((m): m is string => typeof m === 'string')
+        : [],
     });
   }
 

@@ -5,7 +5,14 @@
 // coordinator's default: root Â· glm-5.3-flash".
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { modelName, remoteDefault, remoteRoster } from './session-root.ts';
+import {
+  asListed,
+  listKey,
+  modelName,
+  pickerProviders,
+  remoteDefault,
+  remoteRoster,
+} from './session-root.ts';
 
 // loki's GET /root/loki/settings once its brain offers only what its host can run (the Pi has no
 // claude, agy, opencode or codex), its oMLX provider parked
@@ -202,4 +209,32 @@ test("a root's model group wears its name, not its id (12-26 sigyn read rt_mNHYâ
   assert.equal(r.rootProviders[0].name, 'sigyn');
   // an older root's answer has no label: the id, as before
   assert.equal(remoteRoster('loki', LOKI).rootProviders[0].name, 'loki');
+});
+
+test('a picker shows each model once (12-26: qwen4 as itself and as omlx/qwen4)', () => {
+  const p = (id, name, models, more = {}) => ({ id, name, models, ...more });
+  const env = p('yggdrasil', 'upstream', ['qwen4'], { env: true, twins: [] });
+  const draw = (all) => pickerProviders(all).map((x) => [x.name, x.models]);
+  // the provider repeats the upstream: one group, by the provider's name
+  assert.deepEqual(draw([env, p('omlx', 'Mac oMLX', ['qwen4'], { twins: ['qwen4'] })]), [
+    ['Mac oMLX', ['qwen4']],
+  ]);
+  // it has one model more: that one stays in its own group
+  assert.deepEqual(draw([env, p('omlx', 'Mac oMLX', ['qwen4', 'x'], { twins: ['qwen4'] })]), [
+    ['upstream', ['qwen4']],
+    ['Mac oMLX', ['x']],
+  ]);
+  // another key or address (no twins), or an older brain that says nothing: untouched
+  const other = p('omlx', 'Mac oMLX', ['qwen4']);
+  assert.deepEqual(draw([env, other]), [
+    ['upstream', ['qwen4']],
+    ['Mac oMLX', ['qwen4']],
+  ]);
+});
+
+test('a saved omlx/qwen4 is the listed qwen4', () => {
+  assert.equal(asListed(listKey('omlx', 'omlx/qwen4'), ['qwen4']), 'qwen4');
+  assert.equal(asListed(listKey('yggdrasil', 'qwen4'), ['qwen4', 'omlx/qwen4']), 'qwen4');
+  assert.equal(asListed('omlx/qwen4', ['qwen4', 'omlx/qwen4']), 'omlx/qwen4');
+  assert.equal(asListed('omlx/gone', ['qwen4']), null);
 });
