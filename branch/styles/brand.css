@@ -272,8 +272,9 @@
   /* the tree film — an artifact page in a sandboxed frame, over the door;
      until its own first paint, the frame waits under the same rail */
   .oz-film { position: fixed; inset: 0; z-index: 70; background: var(--oz-bg); }
-  .oz-film iframe { display: block; width: 100%; height: 100%; border: 0; opacity: 0; }
-  .oz-film[data-up] iframe { opacity: 1; }
+  /* only the film's own frame: the root list wears .oz-film too, and the figure on its tiles is a frame as well */
+  .oz-film > iframe { display: block; width: 100%; height: 100%; border: 0; opacity: 0; }
+  .oz-film[data-up] > iframe { opacity: 1; }
   .oz-film .wait {
     position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px;
     font-size: 11px; color: var(--oz-dim); animation: oz-fadein .3s ease-out .15s both;

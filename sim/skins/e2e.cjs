@@ -1264,6 +1264,8 @@ async function groupJ(b) {
         bg: document.documentElement.style.getPropertyValue('--oz-bg'),
       };
     });
+  // `seen`: how far the figure is really painted — the opacity of its frame and of all it stands in (a stage says "ready" behind an
+  // opacity of 0 too: the owner's sigyn tile, 12-26 16:30)
   const tilesOf = (p) =>
     p.evaluate(() =>
       Array.from(document.querySelectorAll('[data-testid="root-row"]')).map((r) => ({
@@ -1271,6 +1273,11 @@ async function groupJ(b) {
         ui: r.dataset.tileUi || 'plain',
         faces: r.querySelectorAll('[data-testid="skin-home"]').length,
         frames: r.querySelectorAll('iframe, img, canvas').length,
+        seen: (() => {
+          let o = 1;
+          for (let e = r.querySelector('[data-testid="skin-home"] iframe'); e; e = e.parentElement) o *= getComputedStyle(e).visibility === 'visible' ? Number(getComputedStyle(e).opacity) : 0;
+          return o;
+        })(),
         bg: getComputedStyle(r).backgroundColor,
         h: Math.round(r.getBoundingClientRect().height),
         w: Math.round(r.getBoundingClientRect().width),
@@ -1317,8 +1324,10 @@ async function groupJ(b) {
     for (const t of tiles.filter((x) => x.ui === 'soft')) {
       await p.waitForSelector(`[data-testid="root-row"][data-root="${t.root}"] [data-testid="skin-home"][data-state="ready"]`, { timeout: 30000 }).catch(() => {});
     }
+    await p.waitForTimeout(600); // the figure fades in
     const tiles2 = await tilesOf(p);
     for (const t of tiles2.filter((x) => x.ui === 'soft')) {
+      chk(`soft tile ${t.root}: its face is painted, not only loaded`, t.faces === 1 && t.seen === 1, `opacity ${t.seen}`);
       chk(`soft tile ${t.root}: exactly one face (its home stage), ${set === 'soft' ? '72' : '52'} px in a ${set === 'soft' ? 'two-column grid' : 'one-column list'}`, t.faces === 1 && t.frames === 1, JSON.stringify(t));
     }
     if (set === 'soft') {
@@ -1857,6 +1866,18 @@ async function groupR(b) {
     const row = (await p1.locator('[data-testid="root-row"]').first().innerText()).replace(/\n/g, ' | ');
     const t1 = await p1.evaluate(() => ({ soft: document.querySelectorAll('[data-testid="root-row"][data-tile-ui="soft"]').length, faces: document.querySelectorAll('[data-testid="root-row"] [data-testid="skin-home"]').length, bar: document.querySelectorAll('.oz-roots [data-testid="skin-home"]').length }));
     check('r', 'Mochi (real 1.3.0, ui soft): the home root\'s tile is a soft tile with her home-slot face (one), no skin word, and the page wears her theme', t1.soft >= 1 && t1.faces === 1 && t1.bar === 0 && !row.includes('skin blob') && (await htmlVar(p1, '--oz-bg')) !== '', JSON.stringify(t1) + ' ' + row);
+    // her picture on the tile: the blue of her body is there (the live defect: the stage was "ready" and nothing was painted)
+    const face = p1.locator('[data-testid="root-row"][data-tile-ui="soft"] [data-testid="skin-home"]').first();
+    const blue = await p1.evaluate(async (b64) => {
+      const im = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+      const x = new OffscreenCanvas(im.width, im.height).getContext('2d');
+      x.drawImage(im, 0, 0);
+      const d = x.getImageData(0, 0, im.width, im.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 2] > 200 && d[i + 2] - d[i] > 60) n++;
+      return n / (d.length / 4);
+    }, (await face.screenshot()).toString('base64')).catch((e) => String(e).slice(0, 200));
+    check('r', 'Mochi is painted on the root tile: her blue fills a good part of the face', typeof blue === 'number' && blue > 0.15, `${typeof blue === 'number' ? Math.round(blue * 100) + ' %' : blue}`);
     await p1.locator('[data-testid="root-row"]').first().click();
     await urlIs(p1, /^\/session\/main/);
     await p1.waitForSelector('textarea', { timeout: 30000 });
