@@ -147,6 +147,7 @@ mod stale_state_clock_tests;
 #[path = "door_gate_tests.rs"]
 mod door_gate_tests;
 mod loopguard;
+mod news;
 mod peers;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode

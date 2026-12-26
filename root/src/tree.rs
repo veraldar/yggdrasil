@@ -3239,10 +3239,13 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     // the door never woke); only in-progress turns may be routine — and not one that hands over
     // a file (RF, eval 12-05: a lead's rev-4 wireframe link stayed `working` while its voice child
     // ran, so it never reached MAIN and the owner got no link)
+    // — nor one that says a result is live (R1226-7: four releases of 12-25 were reported while a sub-session
+    // ran, and none reached MAIN)
+    let news = if automation || f.outcome != "ok" { None } else { crate::news::news_in(&f.reply) };
     if !needs.is_empty() {
         relevance = "needs_you".into();
     } else if status == "working" {
-        relevance = if links.is_empty() { "routine" } else { "worth_knowing" }.into();
+        relevance = if links.is_empty() && news.is_none() { "routine" } else { "worth_knowing" }.into();
     } else if relevance == "routine" {
         relevance = "worth_knowing".into();
     }
@@ -3280,6 +3283,9 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     }
     if !links.is_empty() {
         ev["links"] = json!(links);
+    }
+    if let Some(n) = news {
+        ev["news"] = json!(n);
     }
     // the question whole (`needs` is its first 300 characters: the board line, and what tells two apart)
     if question.is_some() {
@@ -3595,7 +3601,7 @@ pub(crate) fn drop_invented_needs(s: &mut Session) -> bool {
 
 /// A report from another root (a joined root may run an older brain): the same two rules as
 /// `digest` — `needs` only when that session asked (a `QUESTION:` line, or blocked; RH), and a
-/// `working` report that hands over a file is no noise (RF). Its links open on that root.
+/// `working` report that hands over a file (RF) or says a result is live (R1226-7) is no noise. Its links open on that root.
 fn settle_peer_event(ev: &mut Value, remote: Option<(String, String)>) {
     let body = ev["body"].as_str().unwrap_or_default().to_string();
     if ev["status"] != "blocked" && crate::asks::question_in(&body).is_none() && ev["needs"].as_str().is_some_and(|n| !n.is_empty()) {
@@ -3603,6 +3609,14 @@ fn settle_peer_event(ev: &mut Value, remote: Option<(String, String)>) {
         if ev["relevance"] == "needs_you" {
             ev["relevance"] = json!("worth_knowing");
         }
+    }
+    if ev["news"].is_null() && ev["from"] != "external" && !matches!(ev["status"].as_str(), Some("failed" | "aborted")) {
+        if let Some(n) = crate::news::news_in(&body) {
+            ev["news"] = json!(n);
+        }
+    }
+    if ev["news"].is_string() && ev["status"] == "working" && ev["relevance"] == "routine" {
+        ev["relevance"] = json!("worth_knowing");
     }
     let mut links = crate::files::artifact_links(&body);
     if links.is_empty() {
@@ -4127,6 +4141,14 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
                 e["links_told"] = json!(true);
             }
         }
+        // the same sentence again ("The mute key is live since 19:35" opens the lead's next status too)
+        if let Some(n) = e["news"].as_str().map(plain_words) {
+            if s.inbox.iter().any(|o| {
+                o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at && o["news"].as_str().is_some_and(|on| plain_words(on) == n)
+            }) {
+                e["news_told"] = json!(true);
+            }
+        }
         // a session's own message to MAIN that MAIN answered (not quiet), owner silent since, is
         // news already told: its report of the same thing is no new result (eval 12-09 SF)
         // eval 12-18: a done report that carries a ROUTE, or says more than the note did, is the
@@ -4281,10 +4303,16 @@ fn outgrows_note(messages: &[Value], e: &Value) -> bool {
 /// or one MAIN answered without the owner that the door was not yet told about (RY). A stalled or
 /// blocked card with no question of its own offers (quiet) (RL, eval 12-06: MAIN's (quiet) was
 /// refused five times for a lead that only waited on its own timer and on the owner). A watcher's
-/// routine "✓" line is no result to force (RT).
+/// routine "✓" line is no result to force (RT). A result that is live is one whatever its session still does
+/// (`new_news`).
 fn makes_door_answer(e: &Value) -> bool {
     let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
-    result || is_new_ask(e) || new_trunk_alert(e)
+    result || new_news(e) || is_new_ask(e) || new_trunk_alert(e)
+}
+
+/// The report says something is live (`news::news_in`), and the door was not told so before.
+fn new_news(e: &Value) -> bool {
+    e["news"].is_string() && e["news_told"] != true && e["told_before"] != true
 }
 
 /// A question for the user that the user was not given yet: a new one, or one MAIN answered without them.
@@ -4301,9 +4329,11 @@ fn ask_with_user(e: &Value) -> bool {
 }
 
 /// Does a report whose question goes out as `line` bring other news too: a result, a link the line does not
-/// give, a route? (A blocked session's progress notes are none: the card has them.)
+/// give, a route, something that is live (R1226-8: the skins release of 12-25 17:16)? (A blocked session's
+/// progress notes are none: the card has them.)
 pub(crate) fn more_than_its_question(e: &Value, line: &str) -> bool {
     (matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true)
+        || new_news(e)
         || (new_link(e) && e["links"].as_array().is_some_and(|l| l.iter().filter_map(Value::as_str).any(|l| !line.contains(l))))
         || crate::ledger::has_route(e["body"].as_str().unwrap_or_default())
 }
@@ -4821,7 +4851,7 @@ fn wake_lines(events: &[Value]) -> String {
         // 1000th character and MAIN routed only what it saw ("cut: 1000/2855 chars")
         // eval 12-09 SB: the lead's own words ride a stalled wake and a wake with links too — the
         // card digest is a model's reading and once invented "returns to the 3D milestone plan"
-        if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled")) || e["links"].as_array().is_some_and(|l| !l.is_empty()) {
+        if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled")) || e["links"].as_array().is_some_and(|l| !l.is_empty()) || e["news"].is_string() {
             let full = one_line(e["body"].as_str().unwrap_or_default(), usize::MAX);
             // eval 12-18: a ROUTE block is shown whole whatever the usual cut is; only the prose after it is cut
             let head = WAKE_REPORT_CHARS.max(crate::ledger::route_head_chars(e["body"].as_str().unwrap_or_default()));
@@ -4943,12 +4973,16 @@ fn lead_wake_text(events: &[Value]) -> String {
 pub(crate) fn inbox_line(e: &Value) -> String {
     // RF: the files it handed over ride the line too — the owner's turn may take the report first
     let links: Vec<&str> = e["links"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    // the headline is a model's: the news rides in the session's own words
+    let headline = e["headline"].as_str().unwrap_or_default();
+    let news = e["news"].as_str().filter(|n| new_news(e) && !plain_words(headline).contains(&plain_words(n)));
     format!(
-        "\"{}\" ({}, {}): {}{}{}{}",
+        "\"{}\" ({}, {}): {}{}{}{}{}",
         e["title"].as_str().unwrap_or("?"),
         e["status"].as_str().unwrap_or("?"),
         e["relevance"].as_str().unwrap_or("?"),
-        e["headline"].as_str().unwrap_or_default(),
+        headline,
+        news.map(|n| format!(" — result: {n}")).unwrap_or_default(),
         e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| if ask_with_user(e) { format!(" — asked, already put to the user: {n}") } else { format!(" — asks: {n}") }).unwrap_or_default(),
         if links.is_empty() { String::new() } else { format!(" — links: {}", links.join(" ")) },
         e["ran_on"].as_str().map(|r| format!(" — ran on {r}")).unwrap_or_default()
@@ -5430,6 +5464,10 @@ mod put_reword_tests;
 #[cfg(test)]
 #[path = "lead_question_1225_tests.rs"]
 mod lead_question_1225_tests;
+
+#[cfg(test)]
+#[path = "report_news_1226_tests.rs"]
+mod report_news_1226_tests;
 
 #[cfg(test)]
 #[path = "claims_1224_tests.rs"]
