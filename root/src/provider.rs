@@ -543,6 +543,8 @@ pub enum Kind {
     Request,
     /// The reply stream broke after it started (partial kept; no silent retry elsewhere).
     Stream,
+    /// The model's computer had no free memory for this call (R1226-12): over in seconds.
+    Memory,
 }
 
 impl Kind {
@@ -557,6 +559,7 @@ impl Kind {
             Kind::Unavailable => "unavailable",
             Kind::Request => "request",
             Kind::Stream => "stream",
+            Kind::Memory => "memory",
         }
     }
     /// Could another provider answer this call?
@@ -580,7 +583,9 @@ impl Kind {
             Kind::Auth => Some(10 * 60_000),
             Kind::RateLimit | Kind::Overloaded | Kind::Server => Some(30_000),
             Kind::Network | Kind::Unavailable => Some(15_000),
-            Kind::Request | Kind::Stream => None,
+            // no pause for memory: it is free again in seconds, and with one provider a pause would refuse the
+            // owner's next turn without asking
+            Kind::Request | Kind::Stream | Kind::Memory => None,
         }
     }
 }
@@ -741,6 +746,16 @@ pub fn is_key_balance(status: u16, body: &str) -> bool {
     BALANCE_WORDS.iter().any(|w| lower.contains(w))
 }
 
+/// R1226-12: the model server has no memory for this call right now — oMLX's prefill guard (a 400), its abort of
+/// running replies, and a model it is unloading (a 409). The request itself is fine.
+pub fn is_memory_refusal(body: &str) -> bool {
+    let low = body.to_ascii_lowercase();
+    ["prefill_memory_exceeded", "prefill_memory_aborted", "prefill memory guard", "process memory limit exceeded", "unload is pending"].iter().any(|k| low.contains(k))
+}
+
+/// What the owner reads (and hears) when it still had none after the last try.
+pub const MEMORY_FULL: &str = "the computer that runs my model has no free memory right now; send that again in a minute";
+
 /// Plain-English reply error when an upstream refuses the key for lack of balance or plan (break #14).
 pub fn key_balance_message(provider: &str) -> String {
     format!("{provider}{KEY_REFUSED_MARK}: its account has no balance or plan; recharge, or give this computer another key in its settings")
@@ -797,7 +812,9 @@ impl UpstreamError {
         let message = clean_message(&raw_msg);
         let lower = raw_msg.to_ascii_lowercase();
         let code_is = |set: &[&str]| code.as_deref().is_some_and(|c| set.contains(&c));
-        let kind = if status == 401 || status == 403 || etype == "authentication_error" || etype == "permission_error" {
+        let kind = if is_memory_refusal(body) {
+            Kind::Memory
+        } else if status == 401 || status == 403 || etype == "authentication_error" || etype == "permission_error" {
             Kind::Auth
         } else if status == 402 || is_key_balance(status, body) || code_is(QUOTA_CODES) || QUOTA_WORDS.iter().any(|w| lower.contains(w)) {
             Kind::Quota
@@ -867,6 +884,7 @@ impl UpstreamError {
             Kind::Unavailable => "provider has no such model",
             Kind::Request => "provider rejected the request",
             Kind::Stream => "provider dropped the reply",
+            Kind::Memory => "the model's computer has no free memory",
         };
         match self.resets_at {
             Some(t) => format!("{what}, resets {} ({})", local_time(t), until(t, now)),
@@ -1992,6 +2010,27 @@ mod tests {
         assert_eq!(k(502, "bad gateway"), Kind::Server);
         assert_eq!(k(400, r#"{"error":{"message":"messages: roles must alternate"}}"#), Kind::Request);
         assert!(!Kind::Request.degrades() && !Kind::Stream.degrades() && Kind::Quota.degrades());
+    }
+
+    /// R1226-12: a memory refusal is no bad request (another provider could answer) and never pauses the provider:
+    /// with one provider a pause would refuse the owner's next turn without asking.
+    #[test]
+    fn a_memory_refusal_can_move_on_and_pauses_nothing() {
+        let (h, r) = (reqwest::header::HeaderMap::new(), route(0));
+        for (status, body) in [
+            (400, r#"{"error":{"message":"oMLX prefill memory guard rejected this prompt","type":"invalid_request_error","code":"prefill_memory_exceeded"}}"#),
+            (400, r#"{"error":{"message":"Request aborted mid-prefill","code":"prefill_memory_aborted"}}"#),
+            (409, r#"{"error":{"message":"Cannot start work while unload is pending"}}"#),
+        ] {
+            let e = UpstreamError::from_response(&r, status, &h, body, 0);
+            assert_eq!(e.kind, Kind::Memory, "{body}");
+            assert!(e.kind.degrades());
+            let health = Health::default();
+            health.fail(&e, 0);
+            assert!(health.cooling(&r.provider, 1).is_none(), "{body}");
+        }
+        // the owner's sentence is read as neither a plan stop nor a too-long context
+        assert!(!is_memory_refusal(MEMORY_FULL) && !crate::harness::is_quota_error(MEMORY_FULL) && !crate::loopguard::is_context_error(MEMORY_FULL));
     }
 
     #[test]
