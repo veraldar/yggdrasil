@@ -65,6 +65,8 @@ let stage = readFileSync(path.join(P, 'stage/presence.html'), 'utf8');
 stage = stage.replace('</style>', '[data-look="beta"]{--eye:#fff} [data-look="beta"] .body{fill:#444}\n.t{position:absolute;left:8px;right:8px;font:600 10px/1.2 ui-monospace,monospace;color:#fff;white-space:pre-line;overflow:hidden}\n</style>')
   .replace('</body>', '<div class="t" style="top:4px" data-ygg-text="title"></div><div class="t" style="top:18px" data-ygg-text="asks"></div><div class="t" style="bottom:4px" data-ygg-text="caption"></div></body>');
 w(P, 'stage/presence.html', stage);
+// …and on its home stage, the one MAIN's header shows outside hands-free (owner 12-26)
+w(P, 'stage/home.html', readFileSync(path.join(P, 'stage/home.html'), 'utf8').replace('</body>', '<div data-levels hidden></div><div hidden data-ygg-text="title"></div><div hidden data-ygg-text="asks"></div><div hidden data-ygg-text="caption"></div></body>'));
 seal('duo', duo);
 
 // 3. a plain skin: themes and words, no stage (the app draws everything; the skin changes only the look of it)
@@ -130,20 +132,20 @@ const runaway =
   'if(l==="api")location.href="/api/roots?way=api&data=secret"},1500)}' +
   'addEventListener("message",function(e){var d=e.data;if(!d||d.ygg!=="skin/1")return;if(d.kind==="hello")parent.postMessage({ygg:"skin/1",kind:"ready"},"*");' +
   'if(d.kind==="snap"&&!gone){gone=1;parent.postMessage({ygg:"skin/1",kind:"evil"},"*");go(d.look)}})</script></body></html>';
-seal('runaway', mini('runaway', 'runaway', 'live', ['presence'], runaway, { looks: ['location', 'link', 'meta', 'api'] }));
+seal('runaway', mini('runaway', 'runaway', 'live', ['presence', 'home'], runaway, { looks: ['location', 'link', 'meta', 'api'] }));
 
 // 7. a stage that loads and never says ready (live), and a drawn stage that does not mark itself drawn
-seal('neverready', mini('neverready', 'neverready', 'live', ['presence'], '<!doctype html><html><body><canvas></canvas><script>/* draws nothing, says nothing */</script></body></html>'));
+seal('neverready', mini('neverready', 'neverready', 'live', ['presence', 'home'], '<!doctype html><html><body><canvas></canvas><script>/* draws nothing, says nothing */</script></body></html>'));
 // C8 (addendum 22): a live stage that says ready exactly ONCE, 800 ms after the hello; the e2e stalls the page across that moment
-seal('oncelate', mini('oncelate', 'oncelate', 'live', ['presence'], '<!doctype html><html><body style="margin:0;background:#232"><canvas></canvas><script>var said=0;addEventListener("message",function(e){if(said||!e.data||e.data.ygg!=="skin/1"||e.data.kind!=="hello")return;said=1;setTimeout(function(){parent.postMessage({ygg:"skin/1",kind:"ready"},"*")},800)})</script></body></html>'));
-seal('nokind', mini('nokind', 'nokind', 'drawn', ['presence'], '<!doctype html><html><body style="background:red">no data-kind</body></html>'));
+seal('oncelate', mini('oncelate', 'oncelate', 'live', ['presence', 'home'], '<!doctype html><html><body style="margin:0;background:#232"><canvas></canvas><script>var said=0;addEventListener("message",function(e){if(said||!e.data||e.data.ygg!=="skin/1"||e.data.kind!=="hello")return;said=1;setTimeout(function(){parent.postMessage({ygg:"skin/1",kind:"ready"},"*")},800)})</script></body></html>'));
+seal('nokind', mini('nokind', 'nokind', 'drawn', ['presence', 'home'], '<!doctype html><html><body style="background:red">no data-kind</body></html>'));
 
 // 8. one to install through the look page (a registry line)
 const extra = mini('extra', 'extra', 'drawn', ['presence'], readFileSync(path.join(SK, 'template/pack/stage/presence.html'), 'utf8'));
 seal('extra', extra, { registry: true });
 
 // 9. a pack whose stored bytes are altered after it was installed (the rig does it): the app's own check must refuse it
-seal('badhash', mini('badhash', 'badhash', 'drawn', ['presence'], readFileSync(path.join(SK, 'template/pack/stage/presence.html'), 'utf8')));
+seal('badhash', mini('badhash', 'badhash', 'drawn', ['presence', 'home'], readFileSync(path.join(SK, 'template/pack/stage/presence.html'), 'utf8')));
 
 // 10. the three UI sets (addendum 14, P). softface: a drawn skin that names `soft` (the template's presence + home stages, a light
 //     theme); softbad: the same set, a live home stage that never says ready (the figure fails, the tile keeps set + colours); edgebar: a live

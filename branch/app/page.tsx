@@ -1021,14 +1021,12 @@ export default function SessionsPage() {
 
       {/* the tree's roots, the ground of the page: MAIN — tap to open it,
           hold to talk to it from here */}
-      {ui === 'plain' && (
-        <MainBar
-          main={mainRow}
-          branchWorking={branchWorking}
-          onSettled={load}
-          onWorking={setRootsWorking}
-        />
-      )}
+      <MainBar
+        main={mainRow}
+        branchWorking={branchWorking}
+        onSettled={load}
+        onWorking={setRootsWorking}
+      />
 
       {/* undo toast — the bar is the mercy window; tap undo to restore the row */}
       {toast && (

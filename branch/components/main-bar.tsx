@@ -30,6 +30,7 @@ import { StopSquare } from '@/components/line-icon';
 import { RootsBarFigure } from '@/components/skin/skin-stage';
 import { VoiceOffNote } from '@/components/voice-off-note';
 import { YggRoots } from '@/components/ygg';
+import { useUiSet } from '@/components/skin/skin-provider';
 import { takeListFromMain } from '@/lib/skin/nav';
 import { useWord } from '@/lib/skin/worn';
 import { diagEvent } from '@/lib/diag';
@@ -114,6 +115,7 @@ export function MainBar({
   testId?: string;
 }) {
   const router = useRouter();
+  const ui = useUiSet(); // the set dresses the bar (styles/brand.css); the tree's roots are plain's drawing
   const wordHeard = useWord('heard', 'heard'); // the held mic's cue (a skin may re-word it)
   const rootRef = useRef<HTMLDivElement>(null);
   const barsRef = useRef<HTMLSpanElement>(null);
@@ -527,7 +529,7 @@ export function MainBar({
         }}
         onContextMenu={(e) => e.preventDefault()}
       >
-        <YggRoots />
+        {ui === 'plain' && <YggRoots />}
         <span className="lbl">
           <span className="nm" data-testid="roots-name">
             {glyph}

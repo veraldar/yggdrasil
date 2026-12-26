@@ -1,5 +1,5 @@
 /** The snapshot the page publishes while a skin is worn (components/skin/skin-stage.tsx SkinFeed), read by
- *  the stage slots — the presence above MAIN's chat and the hands-free dock — so one snapshot feeds
+ *  the stage slots — the header's figure, the hands-free dock, the full page — so one snapshot feeds
  *  whichever frame is on screen. */
 import { useSyncExternalStore } from 'react';
 import type { Snapshot } from './snapshot';
@@ -26,20 +26,54 @@ export const useSnapshot = (): Snapshot | null =>
   );
 
 /** which slots show a ready stage right now (the hands-free dock hides its mic bars only behind a ready one) */
-export type Slot = 'presence' | 'dock' | 'home' | 'main';
-const ready: Record<Slot, boolean> = { presence: false, dock: false, home: false, main: false };
+export type Slot = 'dock' | 'home' | 'main';
+const ready: Record<Slot, boolean> = { dock: false, home: false, main: false };
 const readySubs = new Set<() => void>();
 export function setSlotReady(slot: Slot, v: boolean): void {
   if (ready[slot] === v) return;
   ready[slot] = v;
   readySubs.forEach((f) => f());
 }
+const subscribeReady = (f: () => void) => {
+  readySubs.add(f);
+  return () => void readySubs.delete(f);
+};
 export const useSlotReady = (slot: Slot): boolean =>
   useSyncExternalStore(
-    (f) => {
-      readySubs.add(f);
-      return () => void readySubs.delete(f);
-    },
+    subscribeReady,
     () => ready[slot],
     () => false
+  );
+
+/** which slots gave up on their stage (too slow, broken): the place it had closes again */
+const off: Record<Slot, boolean> = { dock: false, home: false, main: false };
+export function setSlotOff(slot: Slot, v: boolean): void {
+  if (off[slot] === v) return;
+  off[slot] = v;
+  readySubs.forEach((f) => f());
+}
+export const useSlotOff = (slot: Slot): boolean =>
+  useSyncExternalStore(
+    subscribeReady,
+    () => off[slot],
+    () => false
+  );
+
+/** the empty circle in MAIN's header where a `main` stage shows its face outside hands-free (HeadFace → SkinMainLayer) */
+let spot: HTMLElement | null = null;
+const spotSubs = new Set<() => void>();
+export function setFaceSpot(el: HTMLElement | null): void {
+  if (el === spot) return;
+  spot = el;
+  spotSubs.forEach((f) => f());
+}
+const subscribeSpot = (f: () => void) => {
+  spotSubs.add(f);
+  return () => void spotSubs.delete(f);
+};
+export const useFaceSpot = (): HTMLElement | null =>
+  useSyncExternalStore(
+    subscribeSpot,
+    () => spot,
+    () => null
   );

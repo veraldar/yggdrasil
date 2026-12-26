@@ -96,11 +96,11 @@ import { openRunEvents } from '@/lib/run-events-client';
 import { useSkinScope, useWornSkin } from '@/components/skin/skin-provider';
 import {
   DOCK_H,
+  HeadFace,
+  SkinDock,
   SkinFeed,
-  SkinFigure,
   SessionsKey,
   SkinMainLayer,
-  SkinStage,
 } from '@/components/skin/skin-stage';
 import { useSlotReady, useSnapshot } from '@/lib/skin/feed';
 import { useRecede } from '@/lib/skin/recede';
@@ -483,7 +483,10 @@ export default function SessionView({
   const dockOn = !!worn && skinMain && dockReady;
   const mainReady = useSlotReady('main');
   const skinSnap = useSnapshot();
-  const mainOn = !!worn && skinMain && mainReady;
+  const [mode, setMode] = useState<Mode>('text');
+  const mainUp = !!worn && skinMain && mainReady;
+  // the full page is hands-free's alone; outside it the skin is a small figure in the header (owner 12-26)
+  const mainOn = mainUp && mode === 'free';
   const wordPlaceholder = useWord('message_placeholder', 'message…');
   const wordWorking = useWord('working', 'working…');
   const wordCancel = useWord('cancel', 'cancel');
@@ -589,7 +592,6 @@ export default function SessionView({
   // a tap on a message copied its locator — the one line of feedback (the halo
   // is the message's own; the toast names what the clipboard holds)
   const { copy: locatorCopy, show: showLocator } = useLocatorToast();
-  const [mode, setMode] = useState<Mode>('text');
   const [busy, setBusy] = useState(false);
   const [busySecs, setBusySecs] = useState(0);
   // the brain runs a turn here that this page did not send (an inbox report woke the
@@ -5150,13 +5152,13 @@ export default function SessionView({
       data-skin-main={mainOn ? '1' : undefined}
       data-recede={receded ? '1' : undefined}
     >
-      {/* skins (spec §5 `main`): the full page behind the UI, only on MAIN's page and only while it is ready */}
       {/* cold entry: MAIN walks back to the roots, a session to its list (ADDENDUM-16 c) */}
       <ColdSeed
         parent={isMainSlug(slug) || skinMain ? ROOTS_PATH : listHref}
         ready={skinMain || (!!me?.card?.root && !!homeRoot)}
       />
-      {worn && skinMain && <SkinMainLayer worn={worn} covered={ctxOpen} />}
+      {/* skins (spec §5 `main`): in hands-free the full page behind the UI, else her face in the header */}
+      {worn && skinMain && <SkinMainLayer worn={worn} free={mode === 'free'} covered={ctxOpen} />}
       {/* header — the slug is the way into session settings (name / model /
           think / agent); the working dot is green and breathes */}
       {newHead ? (
@@ -5190,18 +5192,7 @@ export default function SessionView({
           }
           mid={
             <>
-              {worn && skinMain && skinSnap?.kbd && (
-                <SkinFigure
-                  worn={worn}
-                  snap={skinSnap}
-                  size={36}
-                  style={{
-                    marginInline: 4,
-                    width: 'var(--oz-head-face, 36px)',
-                    height: 'var(--oz-head-face, 36px)',
-                  }}
-                />
-              )}
+              {worn && skinMain && <HeadFace worn={worn} snap={skinSnap} free={mode === 'free'} />}
               {voiceTest && (
                 <button
                   type="button"
@@ -5232,10 +5223,8 @@ export default function SessionView({
               </span>
             )}
           </Link>
-          {/* skins: with the keyboard open the presence folds into a small round figure in the header (home slot) */}
-          {worn && skinMain && skinSnap?.kbd && (
-            <SkinFigure worn={worn} snap={skinSnap} size={36} style={{ marginInline: 4 }} />
-          )}
+          {/* skins: outside hands-free the skin is this small round figure */}
+          {worn && skinMain && <HeadFace worn={worn} snap={skinSnap} free={mode === 'free'} />}
           {voiceTest && (
             <button
               type="button"
@@ -5447,8 +5436,8 @@ export default function SessionView({
         </div>
       )}
 
-      {/* skins (spec §5): MAIN's presence above the chat — in hands-free it moves into the dock. No skin
-          chosen for this root (or ?skin=off): none of this mounts and the page is as it was. */}
+      {/* skins (spec §5): what the stages are told — the header's figure, in hands-free the dock or the full page. No
+          skin chosen for this root (or ?skin=off): none of this mounts and the page is as it was. */}
       {worn && skinMain && (
         <SkinFeed
           worn={worn}
@@ -5470,9 +5459,6 @@ export default function SessionView({
           }}
         />
       )}
-      {worn && skinMain && mode !== 'free' && !skinSnap?.kbd && (
-        <SkinStage worn={worn} slot="presence" />
-      )}
 
       {/* transcript */}
       <div
@@ -5486,12 +5472,13 @@ export default function SessionView({
         data-skin-fade=""
         className={[
           'min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2',
-          mainOn && 'oz-skin-bottom flex flex-col [&>*]:shrink-0',
+          mainUp && 'oz-skin-bottom flex flex-col [&>*]:shrink-0',
         ]
           .filter(Boolean)
           .join(' ')}
       >
-        {mainOn && <div className="mt-auto" aria-hidden="true" />}
+        {/* anchored to the bottom in both of the stage's places: hands-free on / off moves no message */}
+        {mainUp && <div className="mt-auto" aria-hidden="true" />}
         {loadingOlder && (
           <div className="pt-1 text-center text-[10px] text-[var(--oz-dim)]">{wordOlder}</div>
         )}
@@ -5989,7 +5976,7 @@ export default function SessionView({
           >
             {/* skins (spec §5): MAIN's stage sits in the dock's centre, behind the mic bars, which stay
                 mounted (they feed the mic level) and are only hidden behind a stage that is ready */}
-            {worn && skinMain && <SkinStage worn={worn} slot="dock" />}
+            {worn && skinMain && <SkinDock worn={worn} />}
             {voiceState !== 'ready' ? (
               <span className="oz-breathe" aria-label={stripWord}>
                 ○ ○ ○

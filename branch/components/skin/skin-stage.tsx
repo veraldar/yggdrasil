@@ -1,10 +1,11 @@
 'use client';
 
-/** The skin slots (spec §4, §5): `presence` above MAIN's chat, `dock` (the same file in the hands-free strip), `home`
- *  (the small round figure of the roots bar and MAIN's header) and `main` (all of MAIN's page, behind the app's UI).
+/** The skin slots (spec §4, §5): `dock` (the presence file in the hands-free strip), `home` (the small round figure of the
+ *  roots bar and MAIN's header) and `main` (all of MAIN's page, behind the app's UI). Owner 12-26: outside hands-free the
+ *  skin is only the small round figure in MAIN's header — never a block above the chat, never behind it.
  *
  *  <SkinFeed> (one per page, renders nothing) turns the page's signals into the ygg-skin/1 snapshot
- *  (lib/skin/snapshot.ts = the contract's code) and publishes it; <SkinStage> / <SkinMainLayer> show the worn pack's
+ *  (lib/skin/snapshot.ts = the contract's code) and publishes it; <HeadFace> / <SkinDock> / <SkinMainLayer> show the worn pack's
  *  stage in a frame the app does not trust and keep it fed:
  *    drawn → <iframe sandbox="allow-same-origin">, no script (CSP from app/api/skin/[sha]/[...path]); the app
  *            writes the §4.1 attributes on its <html>, --v/--m every frame, and §4.4 text.
@@ -13,7 +14,7 @@
  *            text. It says {kind:'ready'} when it draws and {kind:'perf', fps} once a second.
  *  Not loaded in 15 s, not drawn 3 s after load, under 15 fps for 10 s (a `main` stage that sends no perf for 10 s
  *  too), or any error → that place shows today's UI (the theme stays). pointer-events:none: taps stay the app's. */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { SessionsIcon } from '@/components/app/header-parts';
 import { diagEvent } from '@/lib/diag';
 import { type RootCaps } from '@/lib/skin/choice';
@@ -22,7 +23,11 @@ import { errorSignal } from '@/lib/skin/error-signal';
 import {
   type Slot,
   publishSnapshot,
+  setFaceSpot,
+  setSlotOff,
   setSlotReady,
+  useFaceSpot,
+  useSlotOff,
   useSlotReady,
   useSnapshot,
 } from '@/lib/skin/feed';
@@ -62,9 +67,21 @@ import { type Worn, useUiSet, useWornSkin } from './skin-provider';
  *  15 s (a live stage is ~13 MB on the first visit, then cached) — spec §4.5 */
 const READY_MS = 3000;
 const FETCH_MS = 15000;
-export const STAGE_H = 172; // the presence, at 360 px width (spec §5)
 export const DOCK_H = 130; // the hands-free dock: the presence stage at 130 px (addendum 1, ruling 3)
 export const HOME_SIZE = 54; // MAIN's figure in the home roots bar (ruling 1)
+/** MAIN's figure in its header; a set may ask for a smaller one (styles/brand.css) */
+const FACE_SIZE = 'var(--oz-head-face, 36px)';
+/** A `main` stage in the header circle (a pack without a `home` stage): the same frame, kept a portrait — so the stage keeps the
+ *  composition it has on the whole page, head and shoulders in the upper half (contract §5) — and only its face shows. In
+ *  percent of the circle, so the crop is the same at every phone width and figure size; the frame is then about 84 × 112 px,
+ *  a few percent of the page's pixels to draw. */
+const FACE_CROP: React.CSSProperties = {
+  position: 'absolute',
+  width: '232%',
+  height: '312%',
+  left: '-67%',
+  top: '-44%',
+};
 const FPS_MIN = 15; // under this for 10 s and the stage is dropped (spec §4.5)
 const FPS_WINDOW_MS = 10_000;
 
@@ -329,6 +346,7 @@ function SkinFrame({
   snap,
   box,
   size,
+  crop,
   covered = false,
 }: {
   worn: Worn;
@@ -336,6 +354,8 @@ function SkinFrame({
   snap: Snapshot | null;
   box: React.CSSProperties;
   size?: number;
+  /** the frame's own place in the box when the box shows only a part of it (the header circle); a change of it never reloads the frame */
+  crop?: React.CSSProperties;
   /** something covers this stage (a sheet): it is hidden (contract §5, `main`) and its frame rate is not judged */
   covered?: boolean;
 }) {
@@ -386,7 +406,7 @@ function SkinFrame({
   };
 
   const hello = () => {
-    const w = wrap.current?.getBoundingClientRect();
+    const w = frame.current?.getBoundingClientRect();
     frame.current?.contentWindow?.postMessage(
       liveHello(
         slot,
@@ -447,7 +467,11 @@ function SkinFrame({
 
   useEffect(() => {
     setSlotReady(slot, st === 'ready');
-    return () => setSlotReady(slot, false);
+    setSlotOff(slot, st === 'failed');
+    return () => {
+      setSlotReady(slot, false);
+      setSlotOff(slot, false);
+    };
   }, [slot, st]);
 
   const onLoad = () => {
@@ -509,7 +533,7 @@ function SkinFrame({
   useEffect(() => {
     if (st !== 'ready' || kind !== 'live') return;
     hello();
-  }, [motion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [motion, crop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The host's level loop: drawn → CSS variables; live → a small message. It exists only while something can move (the mouth, the
   // mic, a caption line) on a visible, uncovered stage — a main-thread frame every 16 ms makes Blink restyle every element with a
@@ -612,9 +636,7 @@ function SkinFrame({
     <div
       ref={wrap}
       className="oz-skin-stage"
-      data-testid={
-        slot === 'dock' ? 'skin-dock' : slot === 'presence' ? 'skin-stage' : `skin-${slot}`
-      }
+      data-testid={`skin-${slot}`}
       data-skin={worn.id}
       data-look={worn.look}
       data-slot={slot}
@@ -644,6 +666,7 @@ function SkinFrame({
           display: 'block',
           pointerEvents: 'none',
           background: 'transparent',
+          ...crop,
         }}
       />
     </div>
@@ -681,55 +704,132 @@ export function SkinFigure({
   );
 }
 
-/** the presence above MAIN's chat (172 px) or, in the hands-free strip, the same file at the dock's height */
-export function SkinStage({ worn, slot }: { worn: Worn; slot: 'presence' | 'dock' }) {
+/** MAIN's figure in its header, outside hands-free (owner 12-26) and while the keyboard is open: the pack's `home` stage — or,
+ *  for a pack that has only `main`, the place where <SkinMainLayer> shows the face of that one frame. Nothing when the pack has
+ *  neither, or when its stage was dropped: the header is then as without a skin. */
+export function HeadFace({
+  worn,
+  snap,
+  free,
+}: {
+  worn: Worn;
+  snap: Snapshot | null;
+  free: boolean;
+}) {
+  const off = useSlotOff('main');
+  if (free && !snap?.kbd) return null;
+  if (hasSlot(worn.manifest, 'home'))
+    return (
+      <SkinFigure
+        worn={worn}
+        snap={snap}
+        size={36}
+        style={{ marginInline: 4, width: FACE_SIZE, height: FACE_SIZE }}
+      />
+    );
+  if (free || off || !hasSlot(worn.manifest, 'main')) return null;
+  return (
+    <span
+      ref={setFaceSpot}
+      aria-hidden="true"
+      data-testid="skin-face-spot"
+      style={{ flex: 'none', marginInline: 4, width: FACE_SIZE, height: FACE_SIZE }}
+    />
+  );
+}
+
+/** the presence stage in the hands-free strip, at the dock's height */
+export function SkinDock({ worn }: { worn: Worn }) {
   const snap = useSnapshot();
   if (!hasSlot(worn.manifest, 'presence')) return null;
   return (
     <SkinFrame
       worn={worn}
-      slot={slot}
+      slot="dock"
       snap={snap}
-      box={
-        slot === 'dock'
-          ? { position: 'absolute', inset: 0, height: '100%', borderRadius: 18, overflow: 'hidden' }
-          : {
-              height: STAGE_H,
-              margin: '4px 0 6px',
-              borderRadius: 18,
-              overflow: 'hidden',
-              flex: 'none',
-            }
-      }
+      box={{
+        position: 'absolute',
+        inset: 0,
+        height: '100%',
+        borderRadius: 18,
+        overflow: 'hidden',
+      }}
     />
   );
 }
 
-/** the full page behind MAIN's session page (spec §5 `main`): a fixed frame, full width and 100lvh high — the keyboard
- *  never resizes it (`kbd` is in the snapshot, only the scrim deepens) — under the app's UI, with a readable scrim
- *  below the subject. Taps pass through. The caller gives the page `data-skin-main`. */
-export function SkinMainLayer({ worn, covered = false }: { worn: Worn; covered?: boolean }) {
+/** The `main` stage (spec §5), on MAIN's page. ONE frame for as long as the page wears the skin — a frame that moves in the
+ *  document, or is made again, loads its pack again (~13 MB) — so hands-free on / off only changes where this one lies:
+ *  `free` → the full page behind the UI: fixed, full width, 100lvh high (the keyboard never resizes it: `kbd` is in the
+ *    snapshot, only the scrim deepens), a readable scrim below the subject. The caller gives the page `data-skin-main`.
+ *  else → her face in the header's circle, over the spot <HeadFace> keeps free. No scrim, nothing behind the chat.
+ *  A pack that also has a `home` stage shows that one in the header; its main frame is made at the first hands-free and is
+ *  hidden outside it. Taps pass through in both. */
+export function SkinMainLayer({
+  worn,
+  free,
+  covered = false,
+}: {
+  worn: Worn;
+  free: boolean;
+  covered?: boolean;
+}) {
   const snap = useSnapshot();
+  const ready = useSlotReady('main');
+  const spot = useFaceSpot();
+  const home = hasSlot(worn.manifest, 'home');
+  const mini = !free && !home;
+  // Where the spot is, as custom properties on the page's box (this frame's containing block): written before the paint, with no
+  // render in between. The title takes whatever room the keys leave, so a header whose keys change resizes the title.
+  useLayoutEffect(() => {
+    const page = spot?.closest('main');
+    if (!mini || !spot || !page) return;
+    const place = () => {
+      const a = page.getBoundingClientRect();
+      const b = spot.getBoundingClientRect();
+      page.style.setProperty('--oz-face-x', `${b.x - a.x}px`);
+      page.style.setProperty('--oz-face-y', `${b.y - a.y}px`);
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(page);
+    for (const el of [spot.parentElement, ...(spot.parentElement?.children ?? [])])
+      if (el) ro.observe(el);
+    return () => {
+      ro.disconnect();
+      page.style.removeProperty('--oz-face-x');
+      page.style.removeProperty('--oz-face-y');
+    };
+  }, [spot, mini]);
   if (!hasSlot(worn.manifest, 'main')) return null;
+  if (home && !free && !ready) return null;
+  const hidden = covered || (mini ? !spot : !free);
   return (
     <>
       <SkinFrame
         worn={worn}
         slot="main"
         snap={snap}
-        covered={covered}
+        covered={hidden}
+        crop={mini ? FACE_CROP : undefined}
         box={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          width: '100%',
-          height: '100lvh',
-          zIndex: -1,
+          ...(mini
+            ? {
+                position: 'absolute',
+                left: 'var(--oz-face-x, 0px)',
+                top: 'var(--oz-face-y, 0px)',
+                width: FACE_SIZE,
+                height: FACE_SIZE,
+                borderRadius: '50%',
+                overflow: 'hidden',
+                zIndex: 0,
+              }
+            : { position: 'fixed', top: 0, left: 0, width: '100%', height: '100lvh', zIndex: -1 }),
           // a sheet covers the page: a hidden frame stops rendering (contract §5, `main`)
-          visibility: mainLayerVisibility(covered),
+          visibility: mainLayerVisibility(hidden),
         }}
       />
-      <MainScrim kbd={!!snap?.kbd} />
+      {free && <MainScrim kbd={!!snap?.kbd} />}
     </>
   );
 }
@@ -796,7 +896,7 @@ export function RootsBarFigure({
   free: boolean;
 }) {
   const worn = useWornSkin();
-  // the bar is the plain list's (sets have no bar: the list's back pill is gone, rev 2.8), so MAIN's face is the bar's alone
+  // the bar is on the list in every set (owner 12-26: "there is no footer to go from session list to main")
   if (!worn || !hasSlot(worn.manifest, 'home')) return null;
   return <BarFigure worn={worn} busy={busy} speaking={speaking} free={free} />;
 }
@@ -806,16 +906,13 @@ function BarFigure({
   busy,
   speaking,
   free,
-  size,
-  inline = false,
 }: {
   worn: Worn;
   busy: boolean;
   speaking: boolean;
   free: boolean;
-  size?: number;
-  inline?: boolean;
 }) {
+  const soft = useUiSet() === 'soft';
   const snap = useSkinSnapshot(
     {
       busy,
@@ -838,8 +935,8 @@ function BarFigure({
     <SkinFigure
       worn={worn}
       snap={snap}
-      size={size}
-      style={inline ? undefined : { position: 'absolute', right: 12, top: 14, zIndex: 3 }}
+      size={soft ? 46 : HOME_SIZE}
+      style={{ position: 'absolute', right: soft ? 7 : 12, top: soft ? 7 : 14, zIndex: 3 }}
     />
   );
 }

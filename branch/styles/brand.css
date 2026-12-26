@@ -914,8 +914,12 @@
 [data-skin-main][data-recede] [data-skin-fade] { opacity: 0; pointer-events: none; }
 [data-skin-main][data-recede] [data-testid='skin-main-scrim'] { opacity: 0; }
 [data-skin-main] .oz-dock { background: var(--oz-surface); }
+/* hands-free on: the one frame leaves the header's circle for the full page; it fades in, so its redraw at the new size is not seen */
+[data-skin-main] > [data-slot='main'] { animation: oz-main-in .25s ease; }
+@keyframes oz-main-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   [data-skin-main] [data-skin-fade] { transition: none; }
+  [data-skin-main] > [data-slot='main'] { animation: none; }
 }
 
 /* the header (addendum 15, wireframes rev 2.7): [roots] [back] title … [artifacts] [sessions] [⋮] on MAIN, the session list and a
@@ -946,6 +950,9 @@ html[data-ui='soft'] :is([data-testid='session-head'], .oz-listhead) :is(.oz-hl,
 @media (max-width: 349px) {
   html[data-ui='soft'] .oz-head2 .oz-hl > .oz-k.sm, html[data-ui='soft'] .oz-head2 .oz-hk > .oz-k.sm { width: 28px; }
   html[data-ui='soft'] [data-testid='session-head'] { --oz-head-face: 28px; }
+  /* edge: the face stands in MAIN's header outside hands-free (owner 12-26): smaller, and the name's caps closer, so OMARCHY stays whole */
+  html[data-ui='edge'] [data-testid='session-head'] { --oz-head-face: 28px; }
+  html[data-ui='edge'] [data-testid='session-head'] > .oz-slug { letter-spacing: .08em; }
 }
 /* ⋮ (rev 2.9, addendum 17 B1–B6): the session bar — icon keys only, the header row's next sibling, in the flow (never absolute / fixed),
    closed by default. plain: square line keys, right-aligned, a rule under it. soft: round keys on a tinted pill tray, centred. edge: a
@@ -1094,8 +1101,53 @@ html[data-ui='edge'] .oz-chips button[aria-pressed='true'] { background: color-m
   --oz-cut-12: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
   --oz-cut-8: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
 }
-/* the MAIN bar of the plain list is the list header's back pill in a set: its room goes */
-html:is([data-ui='soft'], [data-ui='edge']) { --oz-roots-h: 0px; }
+/* ── the MAIN bar at the foot of a list (owner 12-26: "there is no footer to go from session list to main") ──
+   The same bar as plain's (components/main-bar.tsx; another root's: app/roots/[root]) in the set's look, without the tree's roots: the
+   name over the one line, the figure (soft, when the skin has a `home` stage) and the ■ at the right end. `--oz-roots-h` = the room it
+   takes at the bottom of the page. */
+html[data-ui='soft'] { --oz-roots-h: 72px; }
+html[data-ui='edge'] { --oz-roots-h: 60px; }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots { --st: var(--oz-border); --end: 14px; }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots:is(.heard, [data-s='heard']) { --st: var(--oz-active); }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots:is([data-s='working'], [data-s='speaking']):not(.heard) { --st: var(--oz-success); }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots[data-s='replied']:not(.heard) { --st: var(--oz-info); }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots:is(.drop, [data-s='drop']) { --st: var(--oz-danger); }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .lbl {
+  left: 20px; right: var(--end); top: 0; height: 60px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; align-items: center; gap: 1px 8px;
+}
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .nm { height: 20px; padding: 0; border: 0; background: none; box-shadow: none; }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .bars { height: 20px; padding: 0; background: none; }
+html:is([data-ui='soft'], [data-ui='edge']) .oz-roots .ln { grid-column: 1 / -1; max-width: none; height: 18px; line-height: 18px; padding: 0; background: none; }
+/* the pinned channel's word stands over the bar, at the left: soft's round + has the right */
+html:is([data-ui='soft'], [data-ui='edge']) body:has(.oz-roots) .oz-pin { left: max(12px, calc(50% - 14rem + 12px)); right: auto; bottom: calc(var(--oz-roots-h) + 5px + env(safe-area-inset-bottom)); }
+
+/* soft: a round light card that floats over the list's end */
+html[data-ui='soft'] .oz-roots {
+  left: 12px; right: 12px; bottom: calc(6px + env(safe-area-inset-bottom)); height: 60px; max-width: calc(28rem - 24px);
+  border: 1px solid color-mix(in srgb, var(--st) 55%, var(--oz-border)); border-radius: 30px; box-shadow: 0 4px 16px rgba(42, 34, 69, .16); font-family: var(--oz-round);
+}
+html[data-ui='soft'] .oz-roots-hit { border-radius: 30px; }
+html[data-ui='soft'] .oz-roots .nm { font-size: 15px; font-weight: 800; letter-spacing: 0; }
+html[data-ui='soft'] .oz-roots .ln { font-size: 13px; }
+html[data-ui='soft'] .oz-roots:has(> .oz-skin-stage) { --end: 62px; }
+html[data-ui='soft'] .oz-roots:has(> .oz-roots-stop) { --end: 58px; }
+html[data-ui='soft'] .oz-roots:has(> .oz-skin-stage):has(> .oz-roots-stop) { --end: 108px; }
+html[data-ui='soft'] .oz-roots-stop { top: 9px; right: 9px; border-radius: 50%; }
+html[data-ui='soft'] .oz-roots:has(> .oz-skin-stage) .oz-roots-stop { right: 60px; }
+
+/* edge: a dark bar on the ground, the 16 px cut in its top right corner with its hairline, the 3 px state edge at the left */
+html[data-ui='edge'] .oz-roots { border: 0; background: var(--oz-border); background: color-mix(in srgb, var(--st) 60%, var(--oz-bg)); clip-path: var(--oz-cut-16); font-family: 'Commit Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+html[data-ui='edge'] .oz-roots-hit { top: 1px; clip-path: var(--oz-cut-16); background: var(--oz-surface); }
+html[data-ui='edge'] .oz-roots-hit::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--st); }
+html[data-ui='edge'] .oz-roots .lbl { left: 16px; height: 58px; }
+html[data-ui='edge'] .oz-roots .nm { font-size: 12px; letter-spacing: .2em; text-transform: uppercase; }
+html[data-ui='edge'] .oz-roots .ln { font-size: 11px; }
+html[data-ui='edge'] .oz-roots:has(> .oz-skin-stage) { --end: 76px; }
+html[data-ui='edge'] .oz-roots:has(> .oz-roots-stop) { --end: 64px; }
+html[data-ui='edge'] .oz-roots:has(> .oz-skin-stage):has(> .oz-roots-stop) { --end: 122px; }
+html[data-ui='edge'] .oz-roots > .oz-skin-stage { top: 3px !important; }
+html[data-ui='edge'] .oz-roots-stop { top: 10px; right: 18px; clip-path: var(--oz-cut-8); }
+html[data-ui='edge'] .oz-roots:has(> .oz-skin-stage) .oz-roots-stop { right: 74px; }
 
 /* ── the root list ── */
 .oz-roots-sub { margin: 0 4px 10px; font-size: 12px; color: var(--oz-dim); }
@@ -1203,7 +1255,7 @@ html[data-ui='edge'] .oz-r1 time { letter-spacing: .1em; }
 
 /* new session: soft = a round + key, edge = a dashed bar */
 html[data-ui='soft'] .oz-newkey {
-  position: fixed; right: 18px; bottom: calc(20px + env(safe-area-inset-bottom)); z-index: 5; width: 56px; height: 56px; min-width: 56px; padding: 0;
+  position: fixed; right: 18px; bottom: calc(var(--oz-roots-h) + 10px + env(safe-area-inset-bottom)); z-index: 5; width: 56px; height: 56px; min-width: 56px; padding: 0;
   border-radius: 50%; background: var(--oz-text); color: var(--oz-bg); border: 0; box-shadow: 0 6px 16px rgba(42, 34, 69, .28);
   font-size: 0; flex: none; justify-content: center;
 }

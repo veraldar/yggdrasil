@@ -853,7 +853,7 @@ function RootHome({ rootId }: { rootId: string }) {
       </main>
 
       {/* Bottom MAIN bar: home keeps full MainBar (hold-to-talk); remote opens that computer's MAIN */}
-      {ui !== 'plain' ? null : isHome ? (
+      {isHome ? (
         <MainBar
           main={homeMainRow}
           branchWorking={displaySessions.some(isWorking)}
@@ -874,7 +874,7 @@ function RootHome({ rootId }: { rootId: string }) {
             onClick={() => openRemoteMain()}
             style={!reachable ? { cursor: 'default' } : undefined}
           >
-            <YggRoots />
+            {ui === 'plain' && <YggRoots />}
             <span className="lbl">
               <span className={`nm ${reachable ? '' : 'oz-gone'}`}>
                 <span
