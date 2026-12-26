@@ -160,7 +160,7 @@ async function run(b, n, skin, mode, round, nums) {
     const tag = `[${who} · ${s.id}]`;
     // his words carry their number, so the brain never takes the same words for a repeat
     const say = s.say;
-    fs.writeFileSync(path.join(RIG, 'mock-script.json'), JSON.stringify({ turns: ALL.map(({ say, reply, nap, pace, tools, fail }) => ({ say, reply, nap, pace, tools, fail })) }));
+    fs.writeFileSync(path.join(RIG, 'mock-script.json'), JSON.stringify({ turns: [{ say: '[inbox] Rep', reply: '(quiet)' }, ...ALL.map(({ say, reply, nap, pace, tools, fail }) => ({ say, reply, nap, pace, tools, fail }))] }));
     await lastTold(p, () => !['speaking', 'working'].includes(document.querySelector('.oz-skin-stage')?.dataset.pose));
     await drain(p);
     const a0 = await cpu();
@@ -250,7 +250,8 @@ async function run(b, n, skin, mode, round, nums) {
     // after the voice: no feeling is left on the face
     const end = d.told.at(-1);
     check(`${tag} after the last word the face is let go`, end && end.pose !== 'speaking' && end.emo === null, JSON.stringify(end));
-    if (s.tools || s.nap) check(`${tag} it works before it speaks`, d.told.some((x) => x.pose === 'working'), JSON.stringify(d.told.map((x) => x.pose).filter((x, i, a) => a[i - 1] !== x)));
+    // in hands-free the page did not send the turn: it learns of the work by its read every 2.5 s, so only a longer piece of work must show
+    if (s.tools || (s.nap || 0) >= (mode === 'text' ? 1 : 4)) check(`${tag} it works before it speaks`, d.told.some((x) => x.pose === 'working'), JSON.stringify(d.told.map((x) => x.pose).filter((x, i, a) => a[i - 1] !== x)));
     if (s.sub) check(`${tag} a sub-session goes on: the figure delegates`, d.told.some((x) => x.subs > 0) && d.told.some((x) => x.pose === 'delegating' || x.state === 'delegating'), JSON.stringify(d.told.map((x) => [x.pose, x.state, x.subs])));
     if (n === 'vanta' && !nums.keep) check(`${tag} never dropped for its frame rate`, await p.evaluate(() => !!document.querySelector('[data-testid="skin-main"][data-state="ready"]')));
   }
