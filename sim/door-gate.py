@@ -15,6 +15,8 @@ Checks, each with arms that can differ:
   g1 the packed app's server code carries `x-ygg-door` (static, no process)
   g2 an owner send through the packed app (`POST /api/session/<id>/messages {text,key}`) is stored with the
      key and no `meta.from` — owner-marked — and the brain's counter (`GET /root` → door) stays 0
+     g2g/g2h the same for "fix this" (`POST /api/session {name,key,brief}`), which has a brain caller of its own
+     (12-26: it sent no header, the brief was stored as a script and the next app deploy rolled back)
   g3 the same key sent straight to the brain with no door header is stored as "a local script" without the
      key, and the counter counts it (the brain tells a script from the owner)
   g4 the app without the secret: its send is stored as a script and counted — the gate sees a stale app
@@ -168,6 +170,15 @@ def main():
         check("g2e …and stored owner-marked: the send key kept, no sender", meta is not None and meta.get("key") == key and "from" not in meta and not meta.get("test"), meta)
         check("g2f …and the brain counted no owner claim without the header", claims(brain_p) == 0, claims(brain_p))
 
+        # g2 — "fix this" through the packed app: the session is born with its brief
+        tagf, fkey = "gate-fix-" + uuid.uuid4().hex[:8], uuid.uuid4().hex
+        code, out = call(app_p, "POST", "/api/session", {"name": "fix gate 10:00:00", "key": fkey, "brief": {"text": f"reply with exactly: {tagf}"}})
+        meta = wait(lambda: stored(brain_p, (out or {}).get("id"), tagf), 10) if code == 200 else None
+        check("g2g a \"fix this\" through the packed app is stored owner-marked: the send key kept, no sender",
+              bool(meta) and meta.get("key") == fkey and "from" not in meta, (code, out, meta))
+        check("g2h …and the brain counted no owner claim without the header", claims(brain_p) == 0, claims(brain_p))
+        base = claims(brain_p) or 0
+
         # g3 — the arms differ: the same key, no door word
         tag3 = "gate-bare-" + uuid.uuid4().hex[:8]
         code, _ = call(brain_p, "POST", f"/session/{sid}/message?async=1&origin=none", {"parts": [{"type": "text", "text": f"reply with exactly: {tag3}"}], "meta": {"key": uuid.uuid4().hex}})
@@ -175,7 +186,7 @@ def main():
         meta = stored(brain_p, sid, tag3)
         check("g3a the same key with no door header is stored as a local script, key dropped",
               meta is not None and (meta.get("from") or {}).get("title") == "a local script" and "key" not in meta, meta)
-        check("g3b …and the brain counts it (a stale door would show here)", claims(brain_p) == 1, claims(brain_p))
+        check("g3b …and the brain counts it (a stale door would show here)", claims(brain_p) == base + 1, claims(brain_p))
 
         # g4 — the negative control: an app without the secret
         tag4 = "gate-stale-" + uuid.uuid4().hex[:8]
@@ -183,7 +194,7 @@ def main():
         meta = stored(brain_p, sid, tag4)
         check("g4a an app that does not send the secret: its owner send lands as a script (the gate can fail)",
               meta is not None and (meta.get("from") or {}).get("title") == "a local script" and "key" not in meta, meta)
-        check("g4b …and is counted", claims(brain_p) == 2, claims(brain_p))
+        check("g4b …and is counted", claims(brain_p) == base + 2, claims(brain_p))
         print(f"door-gate: {time.time() - t0:.1f} s", flush=True)
         return 1 if FAILS else 0
     finally:

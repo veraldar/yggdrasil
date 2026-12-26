@@ -15,7 +15,7 @@ import { type Brain, privateLiveKit, serveApp, standInAgent, standInBrain, touch
  *        key that lands under the finger when the bars swap
  *   MU-9 the "new" conversation: an early reply starts and plays whole while his words are kept, unsent
  *   MU-10 …and muting while a reply is lowered under his voice brings it back to full volume
- *   MU-8 with a skin worn the bar is the same: its picture fills the middle, "mic off" stays readable on top
+ *   MU-8 with a skin worn the bar is the same: its picture stands above it, in place of the messages; "mic off" is readable in the bar
  */
 const LK = privateLiveKit();
 test.skip(!LK, 'needs the private LiveKit (SV_LK_* — sim/acceptance/duplex-e2e.sh)');
@@ -334,7 +334,7 @@ test('MU-7: label, state, size, 360 px with the chip; no tap reaches the key tha
   await expect.poll(() => pickers, { message: 'a tap of its own does' }).toBe(1);
 });
 
-test('MU-8: a worn skin draws inside the bars only — same order, same key, and "mic off" stands on top of its picture', async ({ page }) => {
+test('MU-8: a worn skin stands in place of the messages — same bar, same order, no A/B chip, and "mic off" is readable in it', async ({ page }) => {
   await rig(page);
   const sha = 'a'.repeat(64);
   await page.route('**/api/roots', async (route) => {
@@ -351,7 +351,10 @@ test('MU-8: a worn skin draws inside the bars only — same order, same key, and
   await expect(page.getByTestId('skin-dock')).toHaveAttribute('data-state', 'ready', { timeout: 10_000 });
   const box = async (id: string) => (await page.getByTestId(id).boundingBox())!;
   const [x, s, m] = [await box('free-exit'), await box('free-strip'), await box('free-mute')];
-  expect(x.x + x.width <= s.x && s.x + s.width <= m.x, 'red square | the skin\'s stage | microphone').toBe(true);
+  expect(x.x + x.width <= s.x && s.x + s.width <= m.x, 'red square | the bars | microphone').toBe(true);
+  const fig = await box('skin-dock');
+  expect(fig.y + fig.height <= s.y && fig.height > 250, 'the picture stands above the bar').toBe(true);
+  await expect(page.getByTestId('conv-chip')).toHaveCount(0);
   await mute(page);
   await page.waitForTimeout(500);
   const off = strip(page).getByText('mic off', { exact: true });

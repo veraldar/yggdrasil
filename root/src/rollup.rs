@@ -147,6 +147,24 @@ pub fn prune(convo: &mut Vec<Value>, limit: usize) -> usize {
     n
 }
 
+/// 12-26 (loki's MAIN): a door's last two owner turns stay word for word, whatever their size. One was a run of 1303
+/// tool calls from 12-17: ~190k estimated tokens, under the roll-up limit, so every later prompt carried it. Each
+/// finished run (what stands between two user messages) is pruned to `keep` by itself; the newest turn's own run is
+/// not touched. A pure function of the stored history: the bytes change once, when the next user message comes.
+pub fn prune_past_runs(convo: &mut Vec<Value>, keep: usize) -> usize {
+    let users: Vec<usize> = (0..convo.len()).filter(|&i| convo[i]["role"] == "user").collect();
+    let mut n = 0;
+    for w in users.windows(2).rev() {
+        let (a, b) = (w[0] + 1, w[1]);
+        if est_tokens(&convo[a..b]) > keep {
+            let mut past = convo[a..b].to_vec();
+            n += prune(&mut past, keep);
+            convo.splice(a..b, past);
+        }
+    }
+    n
+}
+
 /// Calls of the latest step kept verbatim when that step alone is over the limit.
 const LATEST_KEEP: usize = 24;
 
