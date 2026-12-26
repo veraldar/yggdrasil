@@ -3,9 +3,11 @@
  *  so a module-level variable would give /api/session and the watchdog's
  *  graph disconnected caches — busts from the run-event stream would never
  *  reach the list route (same shape as run-events' globalThis registry). */
+type Build = { gen: number; run: Promise<unknown>; next?: Promise<unknown> };
 const g = globalThis as unknown as {
   __ozListCache?: { at: number; data: unknown } | null;
   __ozListGen?: number;
+  __ozListBuild?: Build | null;
 };
 const CACHE_MS = 60_000;
 
@@ -29,4 +31,26 @@ export function setCache(data: unknown, gen: number) {
 export function bustCache() {
   g.__ozListCache = null;
   g.__ozListGen = cacheGen() + 1;
+}
+
+/** One build of the list at a time (12-26: 20 were in flight at once, each reading every
+ *  transcript, and the brain answered nothing else). A poll that comes while one runs takes its
+ *  answer; if the list went stale since that build began, it takes the next one's, which starts
+ *  when this one ends and is shared by everyone who waits for it. */
+export function sharedBuild<T>(build: (gen: number) => Promise<T>): Promise<T> {
+  const now = g.__ozListBuild;
+  if (now && now.gen === cacheGen()) return now.run as Promise<T>;
+  if (now) {
+    now.next ??= now.run.then(
+      () => sharedBuild(build),
+      () => sharedBuild(build)
+    );
+    return now.next as Promise<T>;
+  }
+  const mine: Build = { gen: cacheGen(), run: Promise.resolve() };
+  mine.run = build(mine.gen).finally(() => {
+    if (g.__ozListBuild === mine) g.__ozListBuild = null;
+  });
+  g.__ozListBuild = mine;
+  return mine.run as Promise<T>;
 }

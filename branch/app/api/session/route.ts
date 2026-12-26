@@ -18,16 +18,17 @@ import type { Runs } from '@/lib/card';
 import { chatText } from '@/lib/feel-plan';
 import { cleanRefs } from '@/lib/file-ref';
 import { FixError, KEY_RE, createBriefed, sweepOrphans } from '@/lib/fixit';
-import { bustCache, cacheGen, getCache, setCache } from '@/lib/oc-cache';
+import { idem } from '@/lib/idem';
+import { bustCache, getCache, setCache, sharedBuild } from '@/lib/oc-cache';
 import { isRunLive } from '@/lib/oc-live';
 import { STALL_MS, ensureWatchdog, lastEventAt } from '@/lib/oc-watchdog';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
 import { LIST_MAX, pickListed, plainPreview, subtreeAt } from '@/lib/session-list-pick';
+import { isOwners, isSwitchLine, readRow, textOf } from '@/lib/session-row-read';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
-import { idem } from '@/lib/idem';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,22 +42,17 @@ const oc = (path: string, init?: RequestInit) =>
     signal: init?.signal ?? AbortSignal.timeout(20_000),
   });
 
-async function ocFetch(path: string, init?: RequestInit) {
+async function ocFetchH(path: string, init?: RequestInit) {
   const r = await fetch(`${OC}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
   });
   if (!r.ok) throw new Error(`brain ${r.status} on ${path}`); // OC is the root brain (see lib/oc.ts)
-  return r.json();
+  return { data: await r.json(), headers: r.headers };
 }
 
-function textOf(parts: Array<{ type?: string; text?: string }> | undefined) {
-  return (parts || [])
-    .filter((p) => p.type === 'text')
-    .map((p) => p.text || '')
-    .join(' ')
-    .trim();
-}
+/** a list build slower than this says so in app.log (12-26: 36 s builds, and no line about them) */
+const SLOW_BUILD_MS = 1_000;
 
 /** a brain session info, as far as this list reads it */
 type BrainSession = {
@@ -71,6 +67,7 @@ type BrainSession = {
   archived?: unknown;
   harness?: unknown;
   runs?: unknown;
+  remote?: unknown;
 };
 
 /** root-coord tree fields off a brain session info — absent on opencode */
@@ -136,121 +133,115 @@ export async function GET() {
         bustCache();
       }
     });
-    const cached = getCache();
-    if (cached) return NextResponse.json(cached);
-    const gen = cacheGen();
-    const sessions = (await ocFetch('/session')) as BrainSession[];
-    // at most LIST_MAX rows, picked by retention tier — a lead is the last one the limit drops
-    // (lib/session-list-pick); MAIN and other roots' MAINs always ride along
-    const listed = pickListed(sessions, LIST_MAX, isRunLive);
-    // each row's topic time over the whole list, the sub-sessions left out included
-    const famAt = subtreeAt(sessions);
-    // enrich with last-message preview (LAN-local, fast; cached 60s)
-    const enriched = await Promise.all(
-      listed.map(async (s) => {
-        try {
-          // NOTE: /messages (plural) is the SPA catch-all HTML page, not an
-          // API — r.json() throws and every session silently enriched empty
-          const all = (await ocFetch(`/session/${s.id}/message`)) as Array<{
-            role?: string;
-            info?: {
-              role?: string;
-              time?: { created?: number; completed?: number };
-              meta?: { auto?: boolean; internal?: boolean; origin?: string; switch_line?: boolean };
-            };
-            parts?: Array<{ type?: string; text?: string }>;
-          }>;
-          // the line said at a voice switch (C3) is no reply: never unread, never "replied", never
-          // the run's state (the brain appends it while a run may still go)
-          const msgs = all.filter((m) => m.info?.meta?.switch_line !== true);
-          const last = [...msgs].reverse().find((m) => textOf(m.parts));
-          // the owner's own newest message orders the list (owner 11-17): a reply, a report or
-          // another session's message never moves a session up (the brain's owner_at)
-          const mine = [...msgs]
-            .reverse()
-            .find(
-              (m) =>
-                m.info?.role === 'user' &&
-                !m.info?.meta?.auto &&
-                !m.info?.meta?.internal &&
-                !m.info?.meta?.origin &&
-                !(m.parts || []).some((p) => p.type === 'compaction')
-            );
-          const userAt = mine?.info?.time?.created || s.time?.user || s.time?.created || 0;
-          const lastRole = last?.info?.role || '';
-          const lastText = chatText(textOf(last?.parts)); // the words only: no feel plan (lib/feel-plan.ts)
-          // mid-run detection on the RAW last message (may be a tool-only
-          // step with no text): user msg last, or assistant step still
-          // streaming (no completed time) — a run is in flight even when a
-          // text reply already landed mid-run (restart wiped the live map)
-          const lastRaw = msgs[msgs.length - 1];
-          const rawRole = lastRaw?.info?.role || lastRaw?.role || '';
-          const rawCreated = lastRaw?.info?.time?.created || 0;
-          const midRun =
-            rawRole === 'user' || (rawRole === 'assistant' && !lastRaw?.info?.time?.completed);
-          // herdr triad (§1.1/§1.2): the brain's declaration first, then the
-          // proxy's in-flight record, the detector only for a brain that
-          // declares nothing (lib/run-state). UI chips ride the next build.
-          const rs = runState(
-            s.state,
-            isRunLive(s.id),
-            midRun && rawCreated > Date.now() - PENDING_TTL_MS,
-            lastEventAt(s.id),
-            STALL_MS
-          );
-          return {
-            id: s.id,
-            title: s.title || s.id,
-            // sub-sessions (created by an agent task inside another session)
-            // carry the parent link — the home list nests them under it
-            parentId: s.parentID || null,
-            // root-coord: the brain's card (status/headline/needs) for the
-            // sessions it manages, and closed ones (hidden behind a toggle)
-            ...treeFields(s),
-            updated: s.time?.updated || 0,
-            userAt,
-            // the newest owner-side time anywhere in its sub-tree (lib/session-list-pick subtreeAt)
-            topicAt: Math.max(userAt, famAt.get(s.id) || 0),
-            preview: lastText.slice(0, 80),
-            lastRole,
-            // full-text question check — the client only sees an 80-char
-            // preview, which usually cuts off before the actual questions
-            lastHasQ: lastText.includes('?'),
-            // when the last visible message landed — the client compares it
-            // against its local read marks to badge unread replies
-            lastAt: last?.info?.time?.created || 0,
-            // how much transcript this session holds — surfaced on the
-            // delete-undo toast so a fat session announces itself while
-            // it can still be restored
-            msgs: all.length,
-            // awaiting an answer: a run is live right now (definitive, tracked
-            // in-flight by the proxy — survives restarts via disk), or the
-            // transcript itself shows a run in flight AND it's fresh —
-            // aborted/failed prompts stay that way forever and must not pin
-            // the session as thinking. A brain-declared run counts too (voice
-            // runs never pass the proxy)
-            pending:
-              rs.state === 'working' ||
-              isRunLive(s.id) ||
-              (midRun && rawCreated > Date.now() - PENDING_TTL_MS),
-            state: rs.state,
-            stateReason: rs.reason,
-            stateSource: rs.source,
-          };
-        } catch {
-          // its transcript failed: the brain's own info, its last headline as the preview
-          return { ...plainRow(s, plainPreview(s.card)), topicAt: famAt.get(s.id) || 0 };
-        }
-      })
-    );
-    enriched.sort((a, b) => (b.userAt || 0) - (a.userAt || 0));
-    // never pin an empty list: a transient opencode scope/failure window must
-    // not get cached as "no sessions" — the next poll retries instead
-    if (enriched.length) setCache(enriched, gen);
-    return NextResponse.json(enriched);
+    // one build at a time, shared by every poll that comes while it runs (lib/oc-cache.ts)
+    return NextResponse.json(getCache() ?? (await sharedBuild(buildList)));
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
+}
+
+async function buildList(gen: number) {
+  const t0 = Date.now();
+  const sessions = (await ocFetchH('/session')).data as BrainSession[];
+  const listMs = Date.now() - t0;
+  // at most LIST_MAX rows, picked by retention tier — a lead is the last one the limit drops
+  // (lib/session-list-pick); MAIN and other roots' MAINs always ride along
+  const listed = pickListed(sessions, LIST_MAX, isRunLive);
+  // each row's topic time over the whole list, the sub-sessions left out included
+  const famAt = subtreeAt(sessions);
+  // enrich with last-message preview (LAN-local, fast; cached 60s)
+  const enriched = await Promise.all(
+    listed.map(async (s) => {
+      try {
+        // NOTE: /messages (plural) is the SPA catch-all HTML page, not an
+        // API — r.json() throws and every session silently enriched empty
+        const { all, total } = await readRow(ocFetchH, s.id, !!s.remote);
+        // the line said at a voice switch (C3) is no reply: never unread, never "replied", never
+        // the run's state (the brain appends it while a run may still go)
+        const msgs = all.filter((m) => !isSwitchLine(m));
+        const last = [...msgs].reverse().find((m) => textOf(m.parts));
+        // the owner's own newest message orders the list (owner 11-17): a reply, a report or
+        // another session's message never moves a session up (the brain's owner_at)
+        const mine = [...msgs].reverse().find(isOwners);
+        const userAt = mine?.info?.time?.created || s.time?.user || s.time?.created || 0;
+        const lastRole = last?.info?.role || '';
+        const lastText = chatText(textOf(last?.parts)); // the words only: no feel plan (lib/feel-plan.ts)
+        // mid-run detection on the RAW last message (may be a tool-only
+        // step with no text): user msg last, or assistant step still
+        // streaming (no completed time) — a run is in flight even when a
+        // text reply already landed mid-run (restart wiped the live map)
+        const lastRaw = msgs[msgs.length - 1];
+        const rawRole = lastRaw?.info?.role || lastRaw?.role || '';
+        const rawCreated = lastRaw?.info?.time?.created || 0;
+        const midRun =
+          rawRole === 'user' || (rawRole === 'assistant' && !lastRaw?.info?.time?.completed);
+        // herdr triad (§1.1/§1.2): the brain's declaration first, then the
+        // proxy's in-flight record, the detector only for a brain that
+        // declares nothing (lib/run-state). UI chips ride the next build.
+        const rs = runState(
+          s.state,
+          isRunLive(s.id),
+          midRun && rawCreated > Date.now() - PENDING_TTL_MS,
+          lastEventAt(s.id),
+          STALL_MS
+        );
+        return {
+          id: s.id,
+          title: s.title || s.id,
+          // sub-sessions (created by an agent task inside another session)
+          // carry the parent link — the home list nests them under it
+          parentId: s.parentID || null,
+          // root-coord: the brain's card (status/headline/needs) for the
+          // sessions it manages, and closed ones (hidden behind a toggle)
+          ...treeFields(s),
+          updated: s.time?.updated || 0,
+          userAt,
+          // the newest owner-side time anywhere in its sub-tree (lib/session-list-pick subtreeAt)
+          topicAt: Math.max(userAt, famAt.get(s.id) || 0),
+          preview: lastText.slice(0, 80),
+          lastRole,
+          // full-text question check — the client only sees an 80-char
+          // preview, which usually cuts off before the actual questions
+          lastHasQ: lastText.includes('?'),
+          // when the last visible message landed — the client compares it
+          // against its local read marks to badge unread replies
+          lastAt: last?.info?.time?.created || 0,
+          // how much transcript this session holds — surfaced on the
+          // delete-undo toast so a fat session announces itself while
+          // it can still be restored
+          msgs: total,
+          // awaiting an answer: a run is live right now (definitive, tracked
+          // in-flight by the proxy — survives restarts via disk), or the
+          // transcript itself shows a run in flight AND it's fresh —
+          // aborted/failed prompts stay that way forever and must not pin
+          // the session as thinking. A brain-declared run counts too (voice
+          // runs never pass the proxy)
+          pending:
+            rs.state === 'working' ||
+            isRunLive(s.id) ||
+            (midRun && rawCreated > Date.now() - PENDING_TTL_MS),
+          state: rs.state,
+          stateReason: rs.reason,
+          stateSource: rs.source,
+        };
+      } catch {
+        // its transcript failed: the brain's own info, its last headline as the preview
+        return { ...plainRow(s, plainPreview(s.card)), topicAt: famAt.get(s.id) || 0 };
+      }
+    })
+  );
+  enriched.sort((a, b) => (b.userAt || 0) - (a.userAt || 0));
+  // never pin an empty list: a transient opencode scope/failure window must
+  // not get cached as "no sessions" — the next poll retries instead
+  if (enriched.length) setCache(enriched, gen);
+  const ms = Date.now() - t0;
+  if (ms >= SLOW_BUILD_MS) {
+    console.log(
+      `[slow] ${new Date().toISOString()} session list built in ${ms}ms: ` +
+        `the brain's list ${listMs}ms, ${listed.length} transcripts ${ms - listMs}ms`
+    );
+  }
+  return enriched;
 }
 
 async function post(req: Request) {

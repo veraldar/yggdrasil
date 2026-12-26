@@ -171,6 +171,7 @@ mod roots;
 mod run_lines;
 mod skin_builtin;
 mod skins;
+mod slow;
 #[cfg(test)]
 #[path = "skins_tests.rs"]
 mod skins_tests;
@@ -1389,18 +1390,64 @@ fn session_path(dir: &std::path::Path, id: &str) -> PathBuf {
     dir.join("session").join(format!("{id}.json"))
 }
 
-/// Writes the session atomically (tmp + rename). Called with the sessions lock held,
-/// so writes for one session never interleave.
-fn persist(dir: &std::path::Path, id: &str, session: &Session) {
-    let path = session_path(dir, id);
-    let tmp = path.with_extension("json.tmp");
-    let res = serde_json::to_vec_pretty(session)
-        .map_err(std::io::Error::other)
-        .and_then(|bytes| std::fs::write(&tmp, bytes))
-        .and_then(|_| std::fs::rename(&tmp, &path));
-    if let Err(e) = res {
-        eprintln!("persist {id}: {e}");
+/// A session as it stood under the sessions lock, on its way to its file. Taken with the lock held,
+/// stored without it where that matters (`with_session`): MAIN's file is 42 MB, and on a busy disk
+/// its write kept every other request waiting for 1.6 s (12-26, the phone's root list).
+struct Write {
+    path: PathBuf,
+    /// taken in the order of the changes: an older one never lands on a newer one
+    seq: u64,
+    bytes: serde_json::Result<Vec<u8>>,
+}
+
+static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The newest write of `path` that is on disk; its lock is held while the file is written, so writes of
+/// one session never interleave.
+fn on_disk(path: &std::path::Path) -> Arc<Mutex<u64>> {
+    static FILES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<u64>>>>> = std::sync::LazyLock::new(Mutex::default);
+    FILES.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_default().clone()
+}
+
+impl Write {
+    /// Call it with the sessions lock held.
+    fn take(dir: &std::path::Path, id: &str, session: &Session) -> Self {
+        let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Write { path: session_path(dir, id), seq, bytes: serde_json::to_vec_pretty(session) }
     }
+
+    /// Writes the file atomically (tmp + rename). On return this change, or a newer one, is on disk.
+    fn store(self) {
+        let slot = on_disk(&self.path);
+        let mut newest = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if *newest > self.seq {
+            return; // a newer change is there already, or the session was deleted
+        }
+        let t = std::time::Instant::now();
+        let tmp = self.path.with_extension("json.tmp");
+        let res = self.bytes.map_err(std::io::Error::other).and_then(|b| std::fs::write(&tmp, &b).map(|_| b.len())).and_then(|n| std::fs::rename(&tmp, &self.path).map(|_| n));
+        match res {
+            Ok(n) => {
+                *newest = self.seq;
+                slow::disk(t.elapsed(), || format!("{} {} MB", self.path.display(), n / 1_000_000));
+            }
+            Err(e) => eprintln!("persist {}: {e}", self.path.display()),
+        }
+    }
+}
+
+/// Writes the session's file while the caller holds the sessions lock.
+fn persist(dir: &std::path::Path, id: &str, session: &Session) {
+    Write::take(dir, id, session).store();
+}
+
+/// The file of a deleted session goes, and a write of it still on its way does not bring it back.
+fn unpersist(dir: &std::path::Path, id: &str) {
+    let path = session_path(dir, id);
+    let slot = on_disk(&path);
+    let mut newest = slot.lock().unwrap_or_else(|e| e.into_inner());
+    *newest = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::fs::remove_file(path);
 }
 
 /// The 24 sessions started on the old engine-agents `claude` / `agy` (home root, 11-22), and the
@@ -1524,14 +1571,19 @@ fn load_sessions(dir: &std::path::Path) -> HashMap<String, Session> {
     out
 }
 
-/// Mutates one session under the lock, bumps `time.updated`, persists.
+/// Mutates one session under the lock, bumps `time.updated`, persists (the file is written after the
+/// lock is let go, and before this returns).
 /// Returns `None` if the session is gone (deleted mid-run).
 fn with_session<R>(st: &AppState, id: &str, f: impl FnOnce(&mut Session) -> R) -> Option<R> {
     let mut sessions = st.sessions.lock().unwrap();
+    let t = std::time::Instant::now();
     let s = sessions.get_mut(id)?;
     let r = f(s);
     s.info["time"]["updated"] = json!(now_ms());
-    persist(&st.data_dir, id, s);
+    let write = Write::take(&st.data_dir, id, s);
+    slow::held(t.elapsed(), || format!("write {id}, {} messages", s.messages.len()));
+    drop(sessions);
+    write.store();
     Some(r)
 }
 
@@ -2240,7 +2292,7 @@ fn model_tier(st: &AppState, model: &str) -> &'static str {
 /// Forgets a session (record + file) — a proxy whose peer refused the create.
 fn drop_session(st: &AppState, id: &str) {
     st.sessions.lock().unwrap().remove(id);
-    let _ = std::fs::remove_file(session_path(&st.data_dir, id));
+    unpersist(&st.data_dir, id);
 }
 
 /// `GET /session/:id/inbox` — the reports filed with this session (newest last).
@@ -3064,7 +3116,7 @@ async fn delete_session(State(st): State<AppState>, Path(id): Path<String>) -> R
             });
         }
     }
-    let _ = std::fs::remove_file(session_path(&st.data_dir, &id));
+    unpersist(&st.data_dir, &id);
     publish(&st, "session.deleted", json!({ "info": s.info }));
     Json(true).into_response()
 }
@@ -3088,8 +3140,8 @@ fn is_internal(m: &Value) -> bool {
     m["info"]["meta"]["internal"] == true
 }
 
-fn transcript(messages: &[Value], with_internal: bool) -> Vec<Value> {
-    messages.iter().filter(|m| with_internal || !is_internal(m)).cloned().collect()
+fn transcript(messages: &[Value], with_internal: bool) -> Vec<&Value> {
+    messages.iter().filter(|m| with_internal || !is_internal(m)).collect()
 }
 
 /// How many messages of the transcript stand before the answer's first one (`?from=`): a reader that
@@ -3098,9 +3150,15 @@ fn transcript(messages: &[Value], with_internal: bool) -> Vec<Value> {
 const AT_HEADER: &str = "x-transcript-at";
 
 /// `?from=<message id>`: that message and the ones after it, of what the caller may see. A message
-/// that is not there: the whole transcript.
-fn tail_from<'a>(messages: &'a [Value], from: Option<&String>, with_internal: bool) -> (usize, &'a [Value]) {
-    let at = from.and_then(|f| messages.iter().position(|m| m["info"]["id"] == f.as_str())).unwrap_or(0);
+/// that is not there: the whole transcript. `?last=<n>`: the newest n the caller may see (the app's
+/// session list wants a preview of each, not 57 MB of transcripts: 12-26 slow root list).
+fn tail_from<'a>(messages: &'a [Value], q: &HashMap<String, String>, with_internal: bool) -> (usize, &'a [Value]) {
+    let at = match (q.get("from"), q.get("last").and_then(|n| n.parse::<usize>().ok()).filter(|n| *n > 0)) {
+        (Some(f), _) => messages.iter().position(|m| m["info"]["id"] == f.as_str()),
+        (None, Some(n)) => messages.iter().enumerate().rev().filter(|(_, m)| with_internal || !is_internal(m)).nth(n - 1).map(|(i, _)| i),
+        (None, None) => None,
+    }
+    .unwrap_or(0);
     (messages[..at].iter().filter(|m| with_internal || !is_internal(m)).count(), &messages[at..])
 }
 
@@ -3119,7 +3177,7 @@ async fn list_messages(
         // deadline: a stalled line answers 504 at once, never a 10–20 s hang that ends in a 500
         return match transcript_pull::read(&st, &root, &rid, with_internal).await {
             Ok(read) => {
-                let (at, tail) = tail_from(&read.msgs, q.get("from"), with_internal);
+                let (at, tail) = tail_from(&read.msgs, &q, with_internal);
                 let mut v = Value::Array(tail.to_vec());
                 point_links(&mut v, &root, &rid);
                 let mut resp = Json(v).into_response();
@@ -3136,12 +3194,21 @@ async fn list_messages(
             }
         };
     }
-    match st.sessions.lock().unwrap().get(&id) {
-        Some(s) => {
-            // `?from=`: a root following a turn, the app's poll of a session it has a copy of
-            let (at, tail) = tail_from(&s.messages, q.get("from"), with_internal);
-            ([(AT_HEADER, at.to_string())], Json(Value::Array(transcript(tail, with_internal)))).into_response()
+    // written straight from the store: a copy first doubled how long every other request waits for
+    // the sessions (MAIN: 28 MB)
+    let read = st.sessions.lock().unwrap().get(&id).map(|s| {
+        let t = std::time::Instant::now();
+        let (at, tail) = tail_from(&s.messages, &q, with_internal);
+        let seen = transcript(tail, with_internal);
+        let body = serde_json::to_vec(&seen);
+        slow::held(t.elapsed(), || format!("read {id}, {} messages", seen.len()));
+        (at, body)
+    });
+    match read {
+        Some((at, Ok(body))) => {
+            ([(AT_HEADER, at.to_string()), ("content-type", "application/json".into())], body).into_response()
         }
+        Some((_, Err(e))) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
         None => not_found(&id),
     }
 }
@@ -9686,6 +9753,8 @@ async fn main() {
         .route("/root/peers/{name}/model", post(roots::post_share))
         // L8: a call from another root carries the peer token, whatever route it names
         .layer(axum::middleware::from_fn_with_state(state.clone(), peers::gate))
+        // outermost: what took long, one line each in brain.log (slow.rs)
+        .layer(axum::middleware::from_fn(slow::log))
         .with_state(state.clone());
     files::sweep(&state);
     tree::recover(&state, interrupted);
@@ -13142,6 +13211,8 @@ mod fallback_tests {
     /// to: the model this turn really runs on (an unserved pin shows the default that serves it).
     #[test]
     fn the_newest_turn_says_what_serves_the_session() {
+        // a sibling hides `agy` from PATH for a while: the chain then reads "no fallback"
+        let _g = harness::TEST_PATH_LOCK.blocking_lock();
         let (adir, mut ps) = agents("selfline", r#"{"agent":{"junior":{"harness":"root","fallback":["agy/gemini-4-neon-high"]}}}"#);
         ps.force_chain("junior", &["agy/gemini-4-neon-high"]);
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["qwen4-35b-uncensored".into()]);
@@ -16612,6 +16683,87 @@ mod transcript_poll_tests {
         let off = r.headers().get(transcript_pull::OFFLINE_HEADER).and_then(|h| h.to_str().ok()).and_then(|h| h.parse().ok());
         let b = axum::body::to_bytes(r.into_body(), 50_000_000).await.unwrap();
         (code, serde_json::from_slice(&b).unwrap_or(Value::Null), t0.elapsed(), off)
+    }
+
+    /// 12-26: a session's file is written after the sessions lock is let go.
+    #[test]
+    fn a_late_write_never_lands_on_a_newer_one_nor_brings_a_deleted_session_back() {
+        let dir = std::env::temp_dir().join(format!("ygg-late-write-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("session")).unwrap();
+        let s = |n: u64| Session { info: json!({ "id": "s", "n": n }), messages: vec![], todo: vec![], inbox: vec![] };
+        let on = || std::fs::read(session_path(&dir, "s")).ok().map(|b| serde_json::from_slice::<Value>(&b).unwrap()["info"]["n"].clone());
+        let (first, second, third) = (Write::take(&dir, "s", &s(1)), Write::take(&dir, "s", &s(2)), Write::take(&dir, "s", &s(3)));
+        second.store();
+        assert_eq!(on(), Some(json!(2)));
+        first.store();
+        assert_eq!(on(), Some(json!(2)), "the older change came late");
+        unpersist(&dir, "s");
+        third.store();
+        assert_eq!(on(), None, "deleted while its write was on its way");
+        persist(&dir, "s", &s(4));
+        assert_eq!(on(), Some(json!(4)), "a session made again under that id is kept");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The disk is slow (the file's lock is held, as a write in progress holds it): others go on.
+    #[test]
+    fn nobody_waits_for_the_sessions_while_a_session_is_written_to_disk() {
+        let (st, dir) = fallback_tests::fb_app("http://127.0.0.1:1".into(), profiles::Profiles::load(None), vec!["glm-5.3-flash".into()]);
+        st.sessions.lock().unwrap().insert("s".into(), Session { info: json!({ "id": "s" }), messages: vec![], todo: vec![], inbox: vec![] });
+        let slot = on_disk(&session_path(&st.data_dir, "s"));
+        let writing = slot.lock().unwrap();
+        let st2 = st.clone();
+        let w = std::thread::spawn(move || with_session(&st2, "s", |s| s.info["title"] = json!("new")));
+        let t0 = std::time::Instant::now();
+        let seen = loop {
+            if st.sessions.try_lock().is_ok_and(|g| g["s"].info["title"] == "new") {
+                break true;
+            }
+            if t0.elapsed() > Duration::from_secs(5) {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!w.is_finished(), "the change is not said to be kept before it is on disk");
+        drop(writing);
+        w.join().unwrap();
+        assert!(seen, "the sessions stayed locked while the file was written");
+        assert!(std::fs::read_to_string(session_path(&st.data_dir, "s")).unwrap().contains("new"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 12-26: the app's session list wants the newest messages of each session, not 57 MB of them.
+    #[tokio::test]
+    async fn last_n_is_the_newest_n_the_caller_may_see_and_says_how_many_stand_before() {
+        let pr = peer(50).await;
+        let (st, dir) = home(&pr);
+        let mut msgs: Vec<Value> = (0..50).map(|i| msg(&format!("msg_{i:04}"), "user", "x")).collect();
+        for i in [3, 47, 49] {
+            msgs[i]["info"]["meta"] = json!({ "internal": true });
+        }
+        st.sessions.lock().unwrap().insert("own".into(), Session { info: json!({ "id": "own" }), messages: msgs, todo: vec![], inbox: vec![] });
+        let read = |id: &'static str, q: &'static str| {
+            let st = st.clone();
+            async move {
+                let q: HashMap<String, String> = q.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect();
+                let r = list_messages(State(st), Path(id.into()), Query(q)).await;
+                assert_eq!(r.headers()["content-type"], "application/json");
+                let at: usize = r.headers()[AT_HEADER].to_str().unwrap().parse().unwrap();
+                let v: Vec<Value> = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 50_000_000).await.unwrap()).unwrap();
+                (at, v.iter().map(|m| m["info"]["id"].as_str().unwrap()[4..].parse::<usize>().unwrap()).collect::<Vec<_>>())
+            }
+        };
+        assert_eq!(read("own", "last=3").await, (44, vec![45, 46, 48]), "hidden turns are neither sent nor counted");
+        assert_eq!(read("own", "last=3&internal=1").await, (47, vec![47, 48, 49]));
+        let (at, all) = read("own", "").await;
+        assert_eq!((at, all.len()), (0, 47), "without it, the whole transcript");
+        for q in ["last=500", "last=0", "last=x"] {
+            assert_eq!(read("own", q).await, (0, all.clone()), "{q}: the whole transcript");
+        }
+        assert_eq!(read("own", "from=msg_0048&last=30").await, (46, vec![48]), "a cursor goes first");
+        assert_eq!(read("p", "last=2").await, (48, vec![48, 49]), "another root's session too");
+        pr.srv.abort();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

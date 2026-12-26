@@ -245,7 +245,55 @@ function logArtifact(req, res) {
   res.on('close', () => say(res.writableFinished ? '' : ' aborted'));
 }
 
+// One line per request that took longer than BIFROST_SLOW_MS (default 1000), so a slow morning is read
+// off app.log alone (12-26: the root list hung on "…" and nothing here said for how long):
+//   [slow] <when> GET /api/roots 200 1694B 4123ms (first byte 4120ms) inflight=9 door=trunk +3 more
+// Never a firehose: one line per route every 10 s, the others counted in the next line's "+N more". A
+// stream (run-events) is open on purpose, and an artifact file has its own line above.
+const SLOW_MS = Number(process.env.BIFROST_SLOW_MS) || 1000;
+const SLOW_EVERY_MS = 10_000;
+const slowSaid = new Map(); // route → { at, kept }
+let inflight = 0;
+function logSlow(req, res) {
+  const t0 = Date.now();
+  let first = 0;
+  let bytes = 0;
+  const wrap = (name) => {
+    const was = res[name];
+    res[name] = function (chunk, ...rest) {
+      first ||= Date.now() - t0;
+      if (chunk && typeof chunk !== 'function') bytes += Buffer.byteLength(chunk);
+      return was.call(this, chunk, ...rest);
+    };
+  };
+  wrap('write');
+  wrap('end');
+  inflight += 1;
+  res.once('close', () => {
+    const others = inflight;
+    inflight -= 1;
+    const ms = Date.now() - t0;
+    const path = (req.url || '').split('?')[0]; // never the query: it can carry a code
+    if (ms < SLOW_MS || path.startsWith('/api/artifact/')) return;
+    if (String(res.getHeader('content-type') || '').startsWith('text/event-stream')) return;
+    const route = `${req.method} ${path.replace(/\/ses_[^/]+/g, '/:id')}`;
+    const said = slowSaid.get(route);
+    if (said && Date.now() - said.at < SLOW_EVERY_MS) {
+      said.kept += 1;
+      return;
+    }
+    if (slowSaid.size > 500) slowSaid.clear();
+    slowSaid.set(route, { at: Date.now(), kept: 0 });
+    console.log(
+      `[slow] ${new Date().toISOString()} ${req.method} ${path} ${res.statusCode} ${bytes}B ${ms}ms ` +
+        `(first byte ${first}ms)${res.writableFinished ? '' : ' aborted'} inflight=${others} door=${DOOR}` +
+        (said?.kept ? ` +${said.kept} more` : '')
+    );
+  });
+}
+
 const server = createServer((req, res) => {
+  logSlow(req, res);
   const forwarded = trustProxy
     ? String(req.headers['x-forwarded-for'] || '')
         .split(',')[0]

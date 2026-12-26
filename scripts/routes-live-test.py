@@ -62,6 +62,9 @@ with tempfile.TemporaryDirectory() as t:
     check("a branch nobody merged (R1225-4) and a fix with one half running (R1226-8) are not live", live(), ["R1226-6", "R1226-7", "R1226-9"])
     deploy("hub-brain")
     check("both halves run: live", live(), ["R1226-6", "R1226-7", "R1226-8", "R1226-9"])
+    commit("root/src/a.rs", "what the owner said stays (R1227-2..4), R1227-9/11, R1227-20..R1227-21. R1227-30.")
+    deploy("hub-brain hub-app hub-app-tailnet")
+    check("a range and a list name each of their items", [r for r in live() if r.startswith("R1227")], ["R1227-11", "R1227-2", "R1227-20", "R1227-21", "R1227-3", "R1227-30", "R1227-4", "R1227-9"])
 
 print("routes-live-test: " + ("FAILED: " + ", ".join(FAILS) if FAILS else "all pass"))
 sys.exit(1 if FAILS else 0)
