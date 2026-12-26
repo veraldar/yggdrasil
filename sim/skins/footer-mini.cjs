@@ -506,7 +506,9 @@ async function drop(b) {
 
 (async () => {
   const real = await realPacks();
-  const args = ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu'];
+  const args = ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
+  // only a live pack needs WebGL; on a machine without a GPU these flags now and then paint Mochi's body (an SVG filter) beside his face, on every build
+  if (SKINS.includes('vanta')) args.push('--use-gl=angle', '--use-angle=gl-egl', '--ignore-gpu-blocklist', '--enable-gpu');
   // E2E_CDP=<url>: a Chrome started elsewhere with a GPU, its debugging port and the rig's ports tunnelled (a machine without one)
   const b = process.env.E2E_CDP ? await chromium.connectOverCDP(process.env.E2E_CDP) : await chromium.launch({ args });
   const gl = await (async () => { const p = await b.newPage(); const r = await p.evaluate(() => { const g = document.createElement('canvas').getContext('webgl'); const x = g?.getExtension('WEBGL_debug_renderer_info'); return g ? String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER)) : 'none'; }); await p.close(); return r; })();
