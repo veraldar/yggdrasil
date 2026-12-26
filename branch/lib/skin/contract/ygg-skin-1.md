@@ -186,7 +186,8 @@ The host writes nothing else into a drawn document except §4.4 text. Selectors 
 ### 4.2 Live: messages
 Host → stage (`frame.contentWindow.postMessage(msg, '*')`):
 ```js
-{ ygg: 'skin/1', kind: 'hello', slot, w, h, motion }   // after load (and again if `motion` changes); the stage answers 'ready'
+{ ygg: 'skin/1', kind: 'hello', slot, w, h, motion, look? }  // after load (and again if `motion` changes); the stage answers 'ready'
+                                                       //   look (1.1): the worn look, so a stage with several draws the right one first
                                                        //   slot: 'presence'|'dock'|'home'|'main'; w,h: the frame's CSS px; motion: 'reduce'|'full'
 { ygg: 'skin/1', kind: 'snap', look, state, since, pose, needs, kbd,   // on every change
   voice: { speaking, listening, link }, mood: { emo, stance, face? }, counts: { subs, needs } }
@@ -194,7 +195,8 @@ Host → stage (`frame.contentWindow.postMessage(msg, '*')`):
                                                        //   stance: 'sarcastic' | 'deadpan' | null (the app's "sincere" is null)
 { ygg: 'skin/1', kind: 'levels', mouth, mic, shape? }  // at least every 40 ms while either is non-zero, one zero after
 ```
-**The two optional fields (1.1).** A host that does not send them is a 1.0 host; a stage that does not read them is a 1.0 stage. Both
+**The optional fields (1.1).** `mood.face`, `levels.shape` and `hello.look` (a stage that does not read the last takes the look
+from `snap`). A host that does not send them is a 1.0 host; a stage that does not read them is a 1.0 stage. Both
 sides keep working: a stage MUST draw correctly without them.
 - `mood.face` — the field `face` of the `mood` message and of the `snap`'s `mood` object: the feeling word as the model wrote it for the
   words being said, one lowercase word (`^[a-z]{1,24}$`). `emo` stays one of the seven (it drives the colours); `face` is finer, for a

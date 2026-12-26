@@ -163,6 +163,8 @@ test('the live message carries no text and every field of contract §4.2; drawn 
   assert.equal(d.attrs['data-motion'], 'reduce');
   assert.ok(!('data-emo' in d.attrs)); // only while speaking
   assert.deepEqual(S.liveHello('presence', 360, 172, 'full'), { ygg: 'skin/1', kind: 'hello', slot: 'presence', w: 360, h: 172, motion: 'full' });
+  // 1.1: the worn look comes with the hello, so a stage draws the right one first
+  assert.deepEqual(S.liveHello('main', 360, 640, 'full', 'silver'), { ygg: 'skin/1', kind: 'hello', slot: 'main', w: 360, h: 640, motion: 'full', look: 'silver' });
   assert.deepEqual(S.liveMood({ emo: 'calm', stance: null }), { ygg: 'skin/1', kind: 'mood', emo: 'calm', stance: null, weights: { calm: 1 } });
 });
 

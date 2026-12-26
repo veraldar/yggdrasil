@@ -118,6 +118,7 @@ test('a spoken "sad" sentence reaches the stage as mood.face = sad, with the mou
   expect(runs(snaps.map((m) => [m.mood!.face, m.mood!.emo])), 'the snap says the same').toEqual(FACES);
   expect(all.filter((m) => m.kind === 'mood' && !m.emo && 'face' in m), 'no feeling, no face').toEqual([]);
   expect(all.find((m) => m.kind === 'snap')!.look).toBe('silver');
+  expect(all.find((m) => m.kind === 'hello')!.look, 'the hello names the worn look: the stage draws it first').toBe('silver');
 
   const shapes = all.filter((m) => m.kind === 'levels' && m.shape).map((m) => m.shape!);
   expect(shapes.length, 'levels carry a shape while the voice plays').toBeGreaterThan(20);

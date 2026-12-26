@@ -441,6 +441,9 @@
             "reduce",
             "full"
           ]
+        },
+        "look": {
+          "type": "string"
         }
       }
     },

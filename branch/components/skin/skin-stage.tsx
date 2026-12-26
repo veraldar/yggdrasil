@@ -443,7 +443,8 @@ function SkinFrame({
         slot,
         Math.round(w?.width || size || 0),
         Math.round(w?.height || size || 0),
-        motionRef.current
+        motionRef.current,
+        worn.look
       ),
       '*'
     );

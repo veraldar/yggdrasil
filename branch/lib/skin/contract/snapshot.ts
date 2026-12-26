@@ -90,7 +90,7 @@ export type Snapshot = {
 };
 
 // ---- messages to and from a live (script) stage — contract §4.2 --------------------------------------------------
-export type LiveHello = { ygg: 'skin/1'; kind: 'hello'; slot: Slot | 'dock'; w: number; h: number; motion: Motion };
+export type LiveHello = { ygg: 'skin/1'; kind: 'hello'; slot: Slot | 'dock'; w: number; h: number; motion: Motion; look?: string };
 export type LiveSnap = {
   ygg: 'skin/1';
   kind: 'snap';
@@ -234,7 +234,7 @@ export function liveMessage(s: Snapshot): LiveSnap {
   };
 }
 
-export const liveHello = (slot: LiveHello['slot'], w: number, h: number, motion: Motion): LiveHello => ({ ygg: 'skin/1', kind: 'hello', slot, w, h, motion });
+export const liveHello = (slot: LiveHello['slot'], w: number, h: number, motion: Motion, look = ''): LiveHello => ({ ygg: 'skin/1', kind: 'hello', slot, w, h, motion, ...(look ? { look } : {}) });
 export const liveLevels = (mouth: number, mic: number, shape?: MouthShape | null): LiveLevels => ({ ygg: 'skin/1', kind: 'levels', mouth, mic, ...(shape ? { shape } : {}) });
 export const liveMood = (m: Snapshot['mood'], weights: LiveMood['weights'] = m.emo ? { [m.emo]: 1 } : {}): LiveMood => ({ ygg: 'skin/1', kind: 'mood', emo: m.emo, stance: m.stance, weights, ...(m.face ? { face: m.face } : {}) });
 
