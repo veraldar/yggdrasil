@@ -620,6 +620,10 @@ export default function SessionView({
   // wedge guards abort, its arrival path pauses the hands-free mic). Owner 11-30: "I don't
   // see if you are working" during a 5-minute inbox-woken turn that showed nothing.
   const [brainBusy, setBrainBusy] = useState(false);
+  // the owner's turn that failed while this page was open (X-Run-Failed): a spoken one raises no error of its own here
+  const [failedRun, setFailedRun] = useState('');
+  const failedBefore = useRef<string | null>(null); // the failure the page opened on is an old one
+  const failedSeen = useRef(''); // the last poll's
   const [brainSecs, setBrainSecs] = useState(0);
   const brainBusyRef = useRef(false);
   const brainSinceRef = useRef(0);
@@ -1156,6 +1160,9 @@ export default function SessionView({
       setBusy(false);
       brainBusyRef.current = false;
       setBrainBusy(false);
+      failedBefore.current = null;
+      failedSeen.current = '';
+      setFailedRun('');
       setError('');
       setPeerOfflineMs(null);
       runStateRef.current = '';
@@ -1487,6 +1494,15 @@ export default function SessionView({
             diagEvent('busy', `${slug} brain run ${brainNow ? 'seen' : 'over'} (page busy=${busyRef.current ? 'yes' : 'no'})`);
             setBrainBusy(brainNow);
           }
+          const failed = r.headers.get('X-Run-Failed') || '';
+          failedBefore.current ??= failed;
+          setFailedRun(failed === failedBefore.current ? '' : failed);
+          // its message is not in the list (it has no words), so nothing below would see this run end: "working" would stay
+          if (failed && failed !== failedSeen.current && failed !== failedBefore.current && busyRef.current) {
+            diagEvent('busy', `clear ${slug}: the run failed`);
+            setBusy(false);
+          }
+          failedSeen.current = failed;
           const liveSinceMs = Number(r.headers.get('X-Run-Live-Since') || 0);
           runEndedRef.current = Number(r.headers.get('X-Run-Ended') || 0);
           runLastEventRef.current = Number(r.headers.get('X-Run-Last-Event') || 0);
@@ -1554,6 +1570,7 @@ export default function SessionView({
           if (
             modeRef.current === 'free' &&
             !busyRef.current &&
+            !failed && // over already, without an answer
             arrived &&
             lastFresh?.role === 'user'
           ) {
@@ -5517,6 +5534,7 @@ export default function SessionView({
             busy: busy || brainBusy,
             error: !!errorDetail || error.startsWith('no reply'),
             errorKey: String(errKeyNow.n),
+            failedRun,
             filesIn: attachments.length,
             title: 'MAIN',
             voice: {

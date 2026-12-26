@@ -116,6 +116,8 @@ export type PageSignals = Pick<Signals, 'busy' | 'error' | 'filesIn' | 'voice'> 
   title?: string;
   /** which error the page shows (one banner = one key): an error the run started under is not that run's (lib/skin/error-signal.ts) */
   errorKey?: string;
+  /** the owner's turn that failed without a banner (a spoken one): its message id, else '' */
+  failedRun?: string;
 };
 
 /** the caps the snapshot reports: what the root's brain says it sends, plus what the app can still poll for
@@ -269,9 +271,12 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
         : 0;
   const needs = run.treeLive ? run.needs : brainSays ? (start?.needs ?? 0) : tree.needs;
   const errSig = useRef(errorSignal());
+  const failSig = useRef(errorSignal());
+  const failed = page.failedRun ?? '';
+  const spokenFail = failSig.current(page.busy, !!failed, failed);
   const sig: Signals = {
     ...page,
-    error: errSig.current(page.busy, page.error, page.errorKey ?? ''),
+    error: errSig.current(page.busy, page.error, page.errorKey ?? '') || spokenFail,
     filesIn: page.filesIn + run.filesIn,
     subs,
     needs,
@@ -480,12 +485,19 @@ function SkinFrame({
     themed?.observe(document.documentElement, {
       attributeFilter: ['style', 'class', 'data-theme'],
     });
-    // a `main` stage that sends no perf for 10 s is dropped too (spec §4.5)
+    // a `main` stage that sends no perf for 10 s is dropped too (spec §4.5). It draws nothing, and says nothing, while the page is hidden
+    // (another app, the screen off), and a page that stood still itself has not read what the stage said: neither is the stage's silence
+    let lastTick = Date.now();
     const watch =
       kind === 'live' && slot === 'main'
         ? setInterval(() => {
+            const late = Date.now() - lastTick > 3000;
+            lastTick = Date.now();
             if (gate.state !== 'ready') return;
-            if (!lastPerf || coveredRef.current) lastPerf = Date.now(); // a hidden frame is not judged
+            if (!lastPerf || coveredRef.current || document.hidden || late) {
+              lastPerf = Date.now(); // not judged
+              lowSince = null;
+            }
             if (Date.now() - lastPerf >= FPS_WINDOW_MS) gate.fail('no perf for 10 s');
           }, 1000)
         : null;
