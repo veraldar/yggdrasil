@@ -543,6 +543,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             if let Some(no) = owner_answer_claim_refusal(st, caller, &target, msg) {
                 return Some(err(no));
             }
+            if let Some(no) = rewritten_owner_quote_refusal(st, caller, msg) {
+                return Some(err(no));
+            }
             if let Some(no) = invented_owner_quote_refusal(st, caller, msg) {
                 return Some(err(no));
             }
@@ -732,9 +735,14 @@ fn would_keep(st: &AppState, caller: &str, target: &str, message: &str) -> bool 
 /// R1224-8 (12-23 #8687: his whole voice turn "No, I'm speaking" — the cut tail of an 11 s turn — went to the
 /// voice lead as the answer to its storyboard question, and closed it): a quote of a PLAIN message of his settles
 /// a question only when that message is about it (`plain_is_about`), like an item.
+///
+/// R1225-9 (12-24 10:06 #8719: the quote "maybe ask lead on duplex improved storyboard duplex how should that be
+/// defined" closed the voice lead's early-start and face-storyboard questions — "lead" from the session's title and
+/// "storyboard" from the question made two words): a plain quote is judged on the words QUOTED, the words the
+/// session gets, against the question alone.
 pub(crate) fn settles_question(door_messages: &[Value], message: &str, since: u64, question: &str, title: &str, target: &str) -> bool {
-    quote_hits(door_messages, message, since, true).into_iter().any(|(at, hit)| match hit {
-        QuoteHit::Plain => plain_is_about(door_messages, at, question, title, target),
+    quote_hit_spans(door_messages, message, since, true).into_iter().any(|(at, hit, span)| match hit {
+        QuoteHit::Plain => plain_is_about(door_messages, at, &span, since, question, title, target),
         QuoteHit::Item { owner_at, n } => item_is_about(door_messages, owner_at, n, question, title, target),
     })
 }
@@ -746,27 +754,33 @@ const BARE_ANSWER: &[&str] = &[
     "agreed", "approved", "proceed", "right", "correct", "good", "great", "thanks", "thx",
 ];
 
-/// Is the owner message at `at` about `question` (of session `target`, titled `title`)? (a) it shares two
-/// significant words with the question or the title, or names the session's id or whole title; (b) it replies
-/// to a message of MAIN's (cites its `msg_` id: he pointed at what he answers); (c) it is a numbered answer
+/// Is the owner message at `at`, as quoted (`span`), about `question` (of session `target`)? (a) the quote shares two
+/// significant words with the question, or names the session's id — not its title (R1225-9); (b) his message replies
+/// to the message of MAIN's that put this question to him (cites its `msg_` id — R1225-8: a message written after
+/// the question was asked, `since`, that shares a significant word with it); (c) it is a numbered answer
 /// and an item of the list it answers was about this question (`item_is_about`); (d) it opens as an answer —
 /// yes / no / go / a number, or a word picked from the question itself ("mochi" to "Mochi or Vanta?") — and is
 /// nothing more, or names one significant word of the question after it. "No, I'm speaking" is none of these.
-fn plain_is_about(door_messages: &[Value], at: usize, question: &str, title: &str, target: &str) -> bool {
+fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, question: &str, title: &str, target: &str) -> bool {
     let Some(m) = door_messages.get(at) else { return false };
     let text = message_text(m);
     let o = plain_words(&text);
-    if o.contains(target) || (title.chars().count() >= 5 && o.contains(&title.to_lowercase())) {
+    // R1225-10: the link and the msg_ id the app puts in front of his words are not his answer's head
+    let quoted = plain_words(&strip_links(span));
+    if quoted.contains(target) {
         return true;
     }
     let sig = |t: &str| -> HashSet<String> {
         plain_words(t).split_whitespace().filter(|w| w.chars().count() >= 4 && !TIE_STOP.contains(w)).map(String::from).collect()
     };
-    let mine: HashSet<String> = sig(question).union(&sig(title)).cloned().collect();
-    if sig(&text).intersection(&mine).count() >= 2 {
+    let mine: HashSet<String> = sig(question);
+    if sig(&quoted).intersection(&mine).count() >= 2 {
         return true;
     }
-    if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)))) {
+    // R1225-8 (12-24 13:48 #8782: his reply about leads cited MAIN's 13:13 leads list, and a relay of it settled both
+    // of the duplex lead's questions, put at 13:38): the id must be of the message that put THIS question to him
+    let puts_it = |x: &Value| x["info"]["time"]["created"].as_u64().unwrap_or(0) >= since && !sig(&message_text(x)).is_disjoint(&sig(question));
+    if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)) && puts_it(x))) {
         return true;
     }
     if let Some(items) = numbered_items(&o) {
@@ -774,12 +788,18 @@ fn plain_is_about(door_messages: &[Value], at: usize, question: &str, title: &st
             return true;
         }
     }
+    // R1225-10 (12-24 13:51 #8784 "…can try 2, I guess 1. is possible…" to MAIN's 13:38 list, 1 early-start speech, 2
+    // three sounds): an item named by its number, in any order, anywhere in the quote
+    let named: HashSet<usize> = quoted.split_whitespace().filter_map(|w| w.parse::<usize>().ok()).filter(|n| (1..=20).contains(n)).collect();
+    if named.into_iter().any(|n| item_is_about(door_messages, at, n, question, title, target)) {
+        return true;
+    }
     // (d) an answer's head ("yes", "no", "ok", "not yet", "blue" to "Which colour?"), and nothing else, or a word
     // of the question after it ("ok re-pin it, keep the old file"; "not yet, first show me mochi …")
-    let theirs: HashSet<String> = plain_words(&format!("{question} {title}")).split_whitespace().map(String::from).collect();
+    let theirs: HashSet<String> = plain_words(question).split_whitespace().map(String::from).collect();
     let bare = |w: &str| BARE_ANSWER.contains(&w) || w.chars().all(|c| c.is_ascii_digit()) || theirs.contains(w);
-    let Some(head) = o.split_whitespace().next() else { return false };
-    bare(head) && (o.split_whitespace().all(bare) || !sig(&text).is_disjoint(&mine))
+    let Some(head) = quoted.split_whitespace().next() else { return false };
+    bare(head) && (quoted.split_whitespace().all(bare) || !sig(&quoted).is_disjoint(&mine))
 }
 
 /// The numbered lines of a message ("2. …", "3) …", "**4.** …", "5: …") as (number, its words, lower-cased);
@@ -811,7 +831,8 @@ const TIE_STOP: &[&str] = &[
 
 /// Was item `n` of the numbered list MAIN put to the owner (the nearest message of MAIN's before his
 /// answer at `owner_at` that has an item `n`) about `question` / the session `title` / `target`?
-/// Two significant words in common (or the session's id, or its whole title) tie it.
+/// Two significant words in common with the question (or the session's id, or its whole title) tie it — R1225-10:
+/// not the title's words, which MAIN's items about a lead all carry ("The lead suggests yes", "lowers its voice").
 fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &str, title: &str, target: &str) -> bool {
     let item = door_messages[..owner_at.min(door_messages.len())]
         .iter()
@@ -829,8 +850,7 @@ fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &
     let sig = |t: &str| -> HashSet<String> {
         plain_words(t).split_whitespace().filter(|w| w.chars().count() >= 4 && !TIE_STOP.contains(w)).map(String::from).collect()
     };
-    let mine: HashSet<String> = sig(question).union(&sig(title)).cloned().collect();
-    sig(&item).intersection(&mine).count() >= 2
+    sig(&item).intersection(&sig(question)).count() >= 2
 }
 
 /// Phrases that say the owner ANSWERED (a subset of `credits_owner`'s: not "per the owner", which names a rule).
@@ -899,7 +919,117 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
         Some(at) => format!("It was already put to the user at {} — don't ask again; send their own words, in quotes, once they answer.", crate::usage::short_time(at)),
         None => "Put the question to the user; send their own words, in quotes, once they answer.".to_string(),
     };
-    would_keep(st, caller, target, message).then(|| format!("{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open and your message quotes no answer of his that settles it (a numbered item settles it only when it was that question's item; quote his whole message, or the item your list gave this session). {next} A new order of his goes as his message (the owner's message of <time>, as written: “…”), never as an answer."))
+    if !would_keep(st, caller, target, message) {
+        return None;
+    }
+    // R1225-11 (12-24 13:51 #8785: "quote his whole message" when he WAS quoted whole, and a one-header template MAIN
+    // filled with his 13:48 message under "13:51"): the reason this send settles nothing, and the way that works
+    let why = {
+        let sessions = st.sessions.lock().unwrap();
+        match (sessions.get(caller), sessions.get(target)) {
+            (Some(door), Some(t)) => {
+                let card = &t.info["card"];
+                unsettled_reason(&door.messages, message, card["needs_at"].as_u64().or(card["updated"].as_u64()).unwrap_or(0), card["needs"].as_str().unwrap_or_default())
+            }
+            _ => String::new(),
+        }
+    };
+    Some(format!(
+        "{OWNER_ANSWER_REFUSED} — that session's QUESTION for the user is still open: {why}. {next} A new order of his goes as his own message, never as an answer: each message of his in its own quote, under its own time; when he answers by number, give the item of your list he named, marked as your words, beside his quote."
+    ))
+}
+
+/// Why the quotes of `message` settle no question asked at `since` (R1225-11): no words of his since then, his
+/// words only ask, or what they say is about something else — naming his message by its time.
+fn unsettled_reason(door_messages: &[Value], message: &str, since: u64, question: &str) -> String {
+    let at_time = |at: usize| door_messages.get(at).and_then(|m| m["info"]["time"]["created"].as_u64()).map(crate::usage::short_time).unwrap_or_default();
+    let said = |at: usize| clip(&strip_links(&message_text(&door_messages[at])), 70);
+    let answers = quote_hit_spans(door_messages, message, since, true);
+    if let Some((at, hit, _)) = answers.first() {
+        return match hit {
+            QuoteHit::Item { n, .. } => format!("your quote is item {n} of his message of {} (“{}”), and that item of your list was not this question", at_time(*at), said(*at)),
+            QuoteHit::Plain => format!("your quote is his message of {} (“{}”), and it is not about that question (“{}”)", at_time(*at), said(*at), clip(question, 90)),
+        };
+    }
+    if let Some((at, _, _)) = quote_hit_spans(door_messages, message, since, false).first() {
+        return format!("your quote is his message of {} (“{}”), and it asks a question: it answers none", at_time(*at), said(*at));
+    }
+    if owner_wrote(door_messages, message, 0) {
+        return format!("the words you quote are his from before the question was put ({}), so they cannot answer it", crate::usage::short_time(since));
+    }
+    format!("your message quotes no message of his written after the question was put ({})", crate::usage::short_time(since))
+}
+
+/// The head of the refusal for a yes / go said, in the sender's words, to a session whose question stays the owner's.
+pub(crate) const OWN_YES_REFUSED: &str = "not sent: that session's QUESTION for the user stays open after this message, and the message says yes / go in your own words:";
+
+/// R1225-12 (12-24 15:55 #8841 "Your yes is in — …"): a coordinator's send to a session whose question for the owner
+/// stays open (`would_keep`: no quote of his answer settles it) is refused when its own words — quotes left out —
+/// say yes or go (`go_guard::own_yes`). R1224-11 made a relay of his new words to such a session pass (the child
+/// is told the question is open), so no wording about the owner is needed here: the state decides.
+fn own_yes_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> Option<String> {
+    let said = crate::go_guard::own_yes(message)?;
+    if !would_keep(st, caller, target, message) {
+        return None;
+    }
+    let q = st.sessions.lock().unwrap().get(target).and_then(|t| t.info["card"]["needs"].as_str().map(|q| clip(q, 120))).unwrap_or_default();
+    Some(format!(
+        "{OWN_YES_REFUSED} \u{201c}{said}\u{201d}. Its question (\u{201c}{q}\u{201d}) is the user's: only their own answer, quoted, settles it. Send the work without a yes or go of yours, or put the question to the user."
+    ))
+}
+
+/// The head of the refusal for a quote put under the time of another message of his.
+pub(crate) const MISDATED_OWNER_QUOTE: &str = "not sent: the message puts one message of the owner's under the time of another:";
+
+/// R1225-11 (12-24 13:51 #8785, the 2nd send: "The owner's message of 13:51 CET, word for word, as written:" then his
+/// 13:48 message about leads and his 13:51 answer, twice — the voice lead got the leads rule as part of an answer):
+/// quotes of two different messages of his under ONE stated time ("13:51"), one of them not of that time, are refused.
+/// A quote takes the last `HH:MM` written before it; a single quote is never checked here.
+fn misdated_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    // the stated times, by position
+    let b = message.as_bytes();
+    let stamps: Vec<(usize, String)> = (0..b.len())
+        .filter(|&i| b[i] == b':' && i >= 1 && b[i - 1].is_ascii_digit() && b.get(i + 1).is_some_and(u8::is_ascii_digit) && b.get(i + 2).is_some_and(u8::is_ascii_digit))
+        .filter(|&i| !b.get(i + 3).is_some_and(|c| c.is_ascii_digit()))
+        .map(|i| {
+            let h0 = if i >= 2 && b[i - 2].is_ascii_digit() { i - 2 } else { i - 1 };
+            (h0, format!("{:0>2}:{}", &message[h0..i], &message[i + 1..i + 3]))
+        })
+        .filter(|(h0, _)| !(*h0 >= 1 && b[*h0 - 1].is_ascii_digit()))
+        .collect();
+    if stamps.is_empty() {
+        return None;
+    }
+    // each quote, by position, and the message of his it is
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
+        let mut from = 0;
+        while let Some(i) = message[from..].find(open) {
+            let start = from + i + open.len_utf8();
+            let Some(j) = message[start..].find(close) else { break };
+            let span = &message[start..start + j];
+            from = start + j + close.len_utf8();
+            let Some((_, stamp)) = stamps.iter().rev().find(|(p, _)| *p < start) else { continue };
+            let Some((at, _, _)) = quote_hit_spans(&door.messages, &format!("\"{}\"", span.replace('"', "")), 0, false).into_iter().next() else { continue };
+            match groups.iter_mut().find(|(s, _)| s == stamp) {
+                Some((_, ats)) if !ats.contains(&at) => ats.push(at),
+                Some(_) => {}
+                None => groups.push((stamp.clone(), vec![at])),
+            }
+        }
+    }
+    let hhmm = |at: usize| door.messages[at]["info"]["time"]["created"].as_u64().map(|t| crate::provider::local_time(t).get(11..16).unwrap_or_default().to_string()).unwrap_or_default();
+    let (stamp, at) = groups.iter().filter(|(_, ats)| ats.len() >= 2).find_map(|(stamp, ats)| ats.iter().find(|&&at| hhmm(at) != *stamp).map(|&at| (stamp.clone(), at)))?;
+    Some(format!(
+        "{MISDATED_OWNER_QUOTE} his message of {} (“{}”) is quoted under {stamp}, the time of another message of his. Quote each message of his under its own time — or only the one that answers.",
+        crate::usage::short_time(door.messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0)),
+        clip(&strip_links(&message_text(&door.messages[at])), 70)
+    ))
 }
 
 /// Words that name the owner (a quote after them is put on him) …
@@ -1048,6 +1178,163 @@ pub(crate) fn remember_misquote_refusal(st: &AppState, caller: &str, input: &Val
         "{MISQUOTED_IN_FACT} \u{201c}{}\u{201d} — no message of his holds those words.{near} Keep his words exactly as he wrote them, typos too, with the time; or drop the quote marks and say it is your reading, not his.",
         clip(bad, 120),
     ))
+}
+
+/// R1225-14 (12-24 #8741: the owner's "can be change to thor or toot name" went to a lead as "can be changed to
+/// the session's root or main name", under "New order from the owner, word for word:"): the quote check takes
+/// 3+ of his words in a row as his quote, so a rewrite that keeps his opening passes. A quote LABELLED as his
+/// exact words ("word for word", "verbatim", "exactly as he wrote") is aligned word by word with the message of
+/// his it is closest to: a typo fixed or a word's form changed is the same word (`same_word`), a [gloss] and
+/// `…` are marked; a content word of the quote that is in no place of his message is a rewrite, and refused.
+fn rewritten_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> Option<String> {
+    let spans: Vec<String> = owner_attributed_spans(message).into_iter().filter(|sp| labelled_word_for_word(message, sp)).collect();
+    if spans.is_empty() {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    let door = sessions.get(caller)?;
+    if crate::profile_name_of(st, &door.info) != "coordinator" {
+        return None;
+    }
+    rewritten_quote_in(&door.messages, &spans)
+}
+
+/// `rewritten_owner_quote_refusal` on a record: the refusal for the first of `spans` that rewrites him.
+fn rewritten_quote_in(door_messages: &[Value], spans: &[String]) -> Option<String> {
+    let his: Vec<(String, String)> = door_messages
+        .iter()
+        .filter(|m| crate::asks::is_owner_turn(m))
+        // his links stay: "skin-wireframes-states.html" quoted from his link is his
+        .map(|m| (plain_words(&message_text(m)), m["info"]["time"]["created"].as_u64().unwrap_or(0)))
+        .filter(|(t, _)| !t.is_empty())
+        .map(|(t, at)| (t, crate::provider::local_time(at).get(11..16).unwrap_or_default().to_string()))
+        .collect();
+    for sp in spans {
+        let quote = edit_pieces(&strip_links(sp)).join(" ");
+        let q: Vec<&str> = quote.split_whitespace().collect();
+        if q.len() < 3 {
+            continue;
+        }
+        // the message of his it is closest to; under half of its words his, it is no rewrite but no quote (R1220-15)
+        let Some((o, at)) = his.iter().max_by_key(|(o, _)| common_words(&q, &o.split_whitespace().collect::<Vec<_>>())) else { continue };
+        let ow: Vec<&str> = o.split_whitespace().collect();
+        if common_words(&q, &ow) * 2 < q.len() {
+            continue;
+        }
+        let kept = aligned_words(&q, &ow);
+        let added: Vec<&str> = q.iter().enumerate().filter(|(i, w)| !kept[*i] && is_content_word(w)).map(|(_, w)| *w).fold(Vec::new(), |mut v, w| {
+            if !v.contains(&w) {
+                v.push(w);
+            }
+            v
+        });
+        if !added.is_empty() {
+            return Some(format!(
+                "{REWRITTEN_OWNER_QUOTE} \u{201c}{}\u{201d} is labelled as his exact words, but it is not as he wrote it: {} {} not in his message of {at}. Quote him as he wrote it (a typo may be fixed, a [gloss] marked), or say it in your own words without the label.",
+                clip(sp, 120),
+                added.iter().map(|w| format!("\u{201c}{w}\u{201d}")).collect::<Vec<_>>().join(", "),
+                if added.len() == 1 { "is" } else { "are" },
+            ));
+        }
+    }
+    None
+}
+
+pub(crate) const REWRITTEN_OWNER_QUOTE: &str = "not sent: a rewrite of the owner's words is labelled word for word:";
+
+/// Does the text just before the quote `span` (back to the last sentence end; over the `>` lines of a block)
+/// say it is his exact words?
+fn labelled_word_for_word(message: &str, span: &str) -> bool {
+    const LABELS: &[&str] = &["word for word", "word-for-word", "verbatim", "exact words", "exactly as he wrote", "as he wrote it", "as written", "unedited", "unchanged"];
+    // where it opens as a quote (the same words may stand earlier, inside another quote: #1904)
+    let opened = ['"', '“', '«'].iter().filter_map(|o| message.find(&format!("{o}{span}")).map(|i| i + o.len_utf8())).min();
+    let Some(at) = opened.or_else(|| message.find(span)) else { return false };
+    let before = &message[..at];
+    let line_start = before.rfind('\n').map_or(0, |n| n + 1);
+    let ctx = if before[line_start..].trim_start().starts_with('>') {
+        // a `>` block: its label is the line above the block
+        before[..line_start].lines().rev().find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('>')).unwrap_or_default().to_lowercase()
+    } else {
+        let tail: String = before.chars().rev().take(160).collect::<Vec<_>>().into_iter().rev().collect();
+        tail.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '“' | '«' | '(')).rsplit(['.', '!', '?', '\n', '—', ';']).next().unwrap_or_default().to_lowercase()
+    };
+    let after: String = message[at + span.len()..].chars().skip(1).take(24).collect::<String>().to_lowercase();
+    LABELS.iter().any(|l| ctx.contains(l)) || ["(word for word", "(verbatim", "— word for word", ", word for word"].iter().any(|l| after.trim_start().starts_with(l))
+}
+
+/// Which words of `q` the best in-order alignment with `o` keeps (`same_word`). A word he ran together or split
+/// is one word: "pass key" / "passkey", "thebody" / "the body", "thinknit" / "think it".
+fn aligned_words(q: &[&str], o: &[&str]) -> Vec<bool> {
+    let (n, m) = (q.len(), o.len());
+    let join = |a: &str, b: &str| format!("{a}{b}");
+    let q2 = |i: usize, j: usize| i + 1 < n && typo_of(&join(q[i], q[i + 1]), o[j]);
+    let o2 = |i: usize, j: usize| j + 1 < m && typo_of(q[i], &join(o[j], o[j + 1]));
+    let mut t = vec![vec![0usize; m + 2]; n + 2];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let mut best = t[i + 1][j].max(t[i][j + 1]);
+            if same_word(q[i], o[j]) {
+                best = best.max(t[i + 1][j + 1] + 1);
+            }
+            if q2(i, j) {
+                best = best.max(t[i + 2][j + 1] + 2);
+            }
+            if o2(i, j) {
+                best = best.max(t[i + 1][j + 2] + 1);
+            }
+            t[i][j] = best;
+        }
+    }
+    let mut kept = vec![false; n];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if same_word(q[i], o[j]) && t[i][j] == t[i + 1][j + 1] + 1 {
+            kept[i] = true;
+            (i, j) = (i + 1, j + 1);
+        } else if q2(i, j) && t[i][j] == t[i + 2][j + 1] + 2 {
+            (kept[i], kept[i + 1]) = (true, true);
+            (i, j) = (i + 2, j + 1);
+        } else if o2(i, j) && t[i][j] == t[i + 1][j + 2] + 1 {
+            kept[i] = true;
+            (i, j) = (i + 1, j + 2);
+        } else if t[i + 1][j] >= t[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    kept
+}
+
+/// The same word, a typo fixed or its form changed: equal; one the other's stem ("add" / "added", "past" /
+/// "pasted", "mochinand" / "mochi"); or a typo of it (`typo_of`) — not "toot name"'s neighbour "main".
+fn same_word(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    a == b || (short.chars().count() >= 3 && long.starts_with(short)) || typo_of(a, b)
+}
+
+/// Two thirds of the longer word's letters in order in both ("xurentluly" / "currently", "setrigns" / "settings",
+/// "passt" / "pasted"; a 4-letter word needs 3: "toot" / "root", never "main" / "name").
+fn typo_of(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row = vec![0usize; b.len() + 1];
+    for x in &a {
+        let mut diag = 0;
+        for (j, y) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = if x == y { diag + 1 } else { row[j + 1].max(row[j]) };
+            diag = up;
+        }
+    }
+    row[b.len()] * 3 >= a.len().max(b.len()) * 2
+}
+
+/// A word that carries meaning (4+ letters, no filler): a rewrite of his that adds one says what he did not.
+fn is_content_word(w: &str) -> bool {
+    const FILLER: &[&str] = &[
+        "that", "this", "these", "those", "with", "from", "into", "onto", "than", "then", "there", "their", "they", "them", "have", "been", "were", "will", "would", "should", "could", "also", "just", "only", "some", "very", "what", "when", "which", "your", "about", "does", "here",
+    ];
+    w.chars().count() >= 4 && !FILLER.contains(&w) && !w.chars().all(|c| c.is_ascii_digit())
 }
 
 /// R1222-46 (12-22 #8422: on a wake that held only a trunk alert, MAIN's quote "I want a second Mochi speed
@@ -1408,13 +1695,27 @@ fn quote_hit_in(door_messages: &[Value], message: &str, since: u64, answers_only
 
 /// Every owner message a quote in `message` matches: its index in the record, and what it matched.
 fn quote_hits(door_messages: &[Value], message: &str, since: u64, answers_only: bool) -> Vec<(usize, QuoteHit)> {
+    let mut out: Vec<(usize, QuoteHit)> = Vec::new();
+    for (at, h, _) in quote_hit_spans(door_messages, message, since, answers_only) {
+        if !out.contains(&(at, h)) {
+            out.push((at, h));
+        }
+    }
+    out
+}
+
+/// `quote_hits`, with the quoted span that matched (R1225-9: what the session gets is judged, not his whole message).
+fn quote_hit_spans(door_messages: &[Value], message: &str, since: u64, answers_only: bool) -> Vec<(usize, QuoteHit, String)> {
     let owner: Vec<(usize, String)> = door_messages
         .iter()
         .enumerate()
         .filter(|(_, m)| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)
         .map(|(i, m)| (i, message_text(m)))
         .filter(|(_, t)| !answers_only || owner_answers(door_messages, t))
-        .map(|(i, t)| (i, plain_words(&t)))
+        // R1225-14 (#8741): a link or a message id is the app's, not his words — a quote's leading artifact
+        // link ("https ap veraldar org api …") was a 5-word run of ~100 of his messages, and made a rewrite "his"
+        .map(|(i, t)| (i, plain_words(&strip_links(&t))))
+        .filter(|(_, t)| !t.is_empty())
         .collect();
     if owner.is_empty() {
         return Vec::new();
@@ -1435,9 +1736,9 @@ fn quote_hits(door_messages: &[Value], message: &str, since: u64, answers_only: 
     // 12-19 R1219-16 (#7741/#7742: item 6 of a numbered answer, "not good enough", settled a send that
     // never carried "fable"): against a NUMBERED owner message a quote is one whole item of it (or the
     // whole message), never 3 words found somewhere in it
-    let mut hits: Vec<(usize, QuoteHit)> = Vec::new();
+    let mut hits: Vec<(usize, QuoteHit, String)> = Vec::new();
     for sp in &spans {
-        let pieces: Vec<String> = edit_pieces(sp).into_iter().filter(|p| p.chars().count() >= 2).collect();
+        let pieces: Vec<String> = edit_pieces(&strip_links(sp)).into_iter().filter(|p| p.chars().count() >= 2).collect();
         for (at, o) in &owner {
             let hit = match numbered_items(o) {
                 Some(items) => quotes_numbered(&pieces.join(" "), o, &items).map(|n| n.map_or(QuoteHit::Plain, |n| QuoteHit::Item { owner_at: *at, n })),
@@ -1450,8 +1751,8 @@ fn quote_hits(door_messages: &[Value], message: &str, since: u64, answers_only: 
                     .then_some(QuoteHit::Plain),
             };
             if let Some(h) = hit {
-                if !hits.contains(&(*at, h)) {
-                    hits.push((*at, h));
+                if !hits.iter().any(|(a, x, s)| *a == *at && *x == h && s == sp) {
+                    hits.push((*at, h, sp.clone()));
                 }
             }
         }
@@ -1572,7 +1873,8 @@ fn is_owner_question(t: &str) -> bool {
 }
 
 /// A statement that ends in a short tag question ("…antropic working is it?", "…it is good, isn't it?"):
-/// an auxiliary and a pronoun last, after a statement (the message does not open as a question).
+/// an auxiliary and a pronoun last, after a statement (the message does not open as a question). R1225-10 (12-24
+/// #8784 "…need to have agents <-> user (as an agent) simulate it no?"): or one tag word last — no, right, ok, yes.
 fn ends_in_tag_question(t: &str) -> bool {
     const AUX: &[&str] = &[
         "is", "isnt", "are", "arent", "was", "wasnt", "were", "werent", "do", "dont", "does", "doesnt", "did", "didnt", "can", "cant", "will", "wont", "would", "wouldnt", "should", "shouldnt", "has", "hasnt", "have", "havent",
@@ -1587,7 +1889,16 @@ fn ends_in_tag_question(t: &str) -> bool {
     let opens_as_question = w.iter().find(|x| !x.starts_with("http") && !x.starts_with("msg_")).is_some_and(|x| OPENERS.contains(&x.as_str()) || AUX.contains(&x.as_str()));
     // "…, what is it?" asks (a wh-word right before the pair); "…working is it?" tags
     let wh_before = OPENERS.contains(&w[n - 3].as_str());
-    AUX.contains(&w[n - 2].as_str()) && PRON.contains(&w[n - 1].as_str()) && !opens_as_question && !wh_before
+    // "…, ok?" / "…, yes?" ask for a go ("yes can you go ahead and ship it tonight, ok?" stays a question), and so
+    // does a request inside ("can you", "will you" …)
+    let asks_you = w.windows(2).any(|p| matches!(p[0].as_str(), "can" | "could" | "will" | "would" | "do" | "should" | "shall") && matches!(p[1].as_str(), "you" | "we" | "i"));
+    let tag_word = matches!(w[n - 1].as_str(), "no" | "right" | "correct" | "true" | "eh" | "huh") && !asks_you;
+    (tag_word || (AUX.contains(&w[n - 2].as_str()) && PRON.contains(&w[n - 1].as_str()))) && !opens_as_question && !wh_before
+}
+
+/// `t` without links (`https://…`) and message ids (`msg_…`): the app's, not his words.
+pub(crate) fn strip_links(t: &str) -> String {
+    t.split_whitespace().filter(|w| !w.contains("://") && !w.starts_with("www.") && !w.trim_start_matches(['(', '[']).starts_with("msg_")).collect::<Vec<_>>().join(" ")
 }
 
 /// The `msg_…` id (8+ hex digits) an owner message cites — the app puts the id of the message he replies
@@ -2520,12 +2831,24 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     if let Some(no) = owner_answer_claim_refusal(st, caller, &target, message) {
         return err(no);
     }
+    // R1225-14: and a rewrite of his words labelled "word for word"
+    if let Some(no) = rewritten_owner_quote_refusal(st, caller, message) {
+        return err(no);
+    }
     // R1220-15: so are quoted words put on him that he never wrote
     if let Some(no) = invented_owner_quote_refusal(st, caller, message) {
         return err(no);
     }
+    // R1225-11: and a message of his quoted under the time of another
+    if let Some(no) = misdated_owner_quote_refusal(st, caller, message) {
+        return err(no);
+    }
     // R1222-46: and so is an unquoted "the owner asked for …" that no message of his says
     if let Some(no) = unbacked_owner_claim_refusal(st, caller, message).filter(|_| claims) {
+        return err(no);
+    }
+    // R1225-12: and a yes / go in its own words to a session whose question for the owner this send leaves open
+    if let Some(no) = own_yes_refusal(st, caller, &target, message) {
         return err(no);
     }
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();
@@ -5440,6 +5763,9 @@ mod term_open_1225_tests;
 #[cfg(test)]
 #[path = "memory_1225_tree_tests.rs"]
 mod memory_1225_tree_tests;
+#[cfg(test)]
+#[path = "word_guards_1225_tests.rs"]
+mod word_guards_1225_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

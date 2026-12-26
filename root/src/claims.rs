@@ -244,8 +244,68 @@ fn passive_in_words(w: &[String], aside: &[bool], weak: bool) -> Option<usize> {
         if weak && x == "being" && matches!(at(w, i + 1), "written" | "fixed" | "drafted") && (i >= 1 && (be(i - 1) || matches!(at(w, i - 1), "still" | "already" | "currently"))) {
             return Some(i);
         }
+        if third_person_at(w, i, weak) {
+            return Some(i);
+        }
     }
     None
+}
+
+/// Who a third-person hand-off is said of: a session by its role or kind ("the lead", "the duplex lead", "the
+/// integrator", "the fix session").
+const HANDOFF_SUBJECTS: &[&str] = &[
+    "lead", "integrator", "session", "architect", "reviewer", "builder", "fixer", "junior", "agent", "worker", "team", "sub-session", "subsession", "review", "research", "build", "fix", "lead's", "integrator's", "session's",
+    "leads", "sessions", "integrators", "fixers", "builders",
+];
+
+/// Is a hand-off subject among the 3 words before `i` (or the word itself, "lead's")?
+fn subject_before(w: &[String], i: usize) -> bool {
+    w[i.saturating_sub(3)..i].iter().any(|x| HANDOFF_SUBJECTS.contains(&x.as_str()))
+}
+
+/// R1225-6 (12-24 #8717: every send of the turn was refused, and the reply said "The lead is taking it — it will
+/// define the turn-taking conditions …"): a hand-off said in the third person, of a session, at word `i` —
+/// "<the lead> is taking it" — and R1225-7 (12-24 #8783: "It's recorded and on its way to both leads (→ …, → …)"
+/// with no send in the turn): "on its way to <a session> / →", anywhere in a line, not only on one that opens
+/// with →. The hedges (`passive_hedged`) apply.
+///
+/// `weak`: also "is on it", "has the brief", "picked it up", "it's with the <lead>". On MAIN's record (3840
+/// replies) those are mostly true status lines about a session started in an earlier turn ("The fixer is on it"),
+/// so they count only when the turn's own send was refused or the route ledger has work open (the caller).
+fn third_person_at(w: &[String], i: usize, weak: bool) -> bool {
+    let x = at(w, i);
+    let be = |j: usize| matches!(at(w, j), "is" | "are" | "now" | "already") || at(w, j).ends_with("'s");
+    // "the lead is taking it (on|over)", "the lead's taking it"
+    if x == "taking" && at(w, i + 1) == "it" && i >= 1 && be(i - 1) && (subject_before(w, i) || HANDOFF_SUBJECTS.contains(&at(w, i - 1))) {
+        return true;
+    }
+    // "on its way to both leads", "on their way → …" (not "on its way to a release")
+    if x == "on" && matches!(at(w, i + 1), "its" | "their") && at(w, i + 2) == "way" {
+        return at(w, i + 3) == "→" || (at(w, i + 3) == "to" && (i + 4..(i + 8).min(w.len())).any(|j| at(w, j) == "→" || HANDOFF_SUBJECTS.contains(&at(w, j))));
+    }
+    if !weak {
+        return false;
+    }
+    // "the integrator is on it"
+    if x == "on" && at(w, i + 1) == "it" && i >= 1 && matches!(at(w, i - 1), "is" | "are" | "now" | "already") && subject_before(w, i - 1) {
+        return true;
+    }
+    // "the lead has the brief", "the integrator got your instruction"
+    if matches!(x, "has" | "got") && subject_before(w, i) {
+        let mut j = i + 1;
+        if matches!(at(w, j), "the" | "your" | "his" | "its" | "their" | "this" | "that" | "it") {
+            j += 1;
+        }
+        if matches!(at(w, j), "brief" | "order" | "task" | "instruction" | "instructions" | "handoff" | "hand-off") {
+            return true;
+        }
+    }
+    // "the fix session picked it up", "the lead is picking it up", "the lead took it on"
+    if (matches!(x, "picked" | "picking") && at(w, i + 1) == "it" && at(w, i + 2) == "up" || x == "took" && at(w, i + 1) == "it" && matches!(at(w, i + 2), "on" | "over")) && subject_before(w, i) {
+        return true;
+    }
+    // "it's with the skin lead now"
+    x == "with" && i >= 1 && matches!(at(w, i - 1), "it's" | "now" | "is" | "that's") && (i + 1..(i + 4).min(w.len())).any(|j| HANDOFF_SUBJECTS.contains(&at(w, j)))
 }
 
 /// A reply that says work was handed off (sent, started, dispatched, forwarded…). Returns the
@@ -264,6 +324,10 @@ pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
         // the passive claims are read one sentence at a time (R1219-9): a condition earlier in the
         // sentence ("a yes … and it's dispatched") makes it no claim, wherever it stands
         for sent in claim_sentences(line) {
+            // "Is the lead on it?" asks
+            if sent.trim_end().ends_with('?') {
+                continue;
+            }
             let (w, aside) = words_with_asides(sent);
             if let Some(i) = passive_in_words(&w, &aside, weak) {
                 // a long sentence: the stretch around the claim, not its first words
@@ -274,6 +338,54 @@ pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
         }
     }
     None
+}
+
+/// R1225-7 (12-24, eval 12-25): with a send that went through, the turn's reply was never read at all, so "on its
+/// way to both leads (→ A, → B)" passes when only A got it. On a line that says a hand-off, a `→ <title>` that
+/// names one of the coordinator's sessions (`known`, their titles) must name one this turn's sends or starts went
+/// through to (`sent`, their titles as the tool said them). An arrow that names no session ("→ on its way",
+/// "→ P1", "A → B") is MAIN's prose: on its record (1657 replies with a send) every such arrow was. Returns the
+/// line and the session that got nothing.
+///
+/// A send whose output names no title (another root's session: "SENT, NOT DONE YET: id=… on root hub") is `*`:
+/// the targets cannot be told apart, so nothing is checked.
+pub fn unsent_arrow_claim(text: &str, sent: &[String], known: &[String]) -> Option<String> {
+    if sent.iter().any(|t| t == "*") {
+        return None;
+    }
+    let norm = |t: &str| words(t).into_iter().filter(|x| x != "→").collect::<Vec<_>>();
+    let starts = |tw: &[String], t: &[String]| !t.is_empty() && tw.len() >= t.len() && tw[..t.len()] == t[..];
+    let sent: Vec<Vec<String>> = sent.iter().map(|t| norm(t)).collect();
+    for line in text.lines() {
+        if dispatch_claim(line).is_none() {
+            continue;
+        }
+        for (k, _) in line.match_indices('→') {
+            let tw = norm(&line[k + '→'.len_utf8()..]);
+            let Some(named) = known.iter().filter(|t| norm(t).len() >= 2 && starts(&tw, &norm(t))).max_by_key(|t| t.len()) else { continue };
+            if !sent.iter().any(|t| starts(&tw, t) || starts(t, &norm(named))) {
+                return Some(format!("{} [nothing went to “{named}” in this turn]", line.trim().chars().take(160).collect::<String>()));
+            }
+        }
+    }
+    None
+}
+
+/// What the loop says, once, when a reply names a session as handed work (`unsent_arrow_claim`) that no send of
+/// this turn went to — while sends to others went through.
+pub fn unsent_retry_text(claim: &str, sent: &[String], missing: &[String]) -> String {
+    let mut t = format!(
+        "(Checked before it reaches the user: your reply says work went to a session (\"{claim}\"), but no session_send or session_start to it went through in this turn — this turn's went to: {}. \
+         Make that call now, or rewrite the reply to name only the sessions that got it.",
+        sent.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", ")
+    );
+    if !missing.is_empty() {
+        t.push_str(&format!(" Your reply links {}, which does not exist (yet): link a file only once it exists — say it is not published yet.", missing.join(", ")));
+    }
+    t.push(' ');
+    t.push_str(NOT_FROM_USER);
+    t.push(')');
+    t
 }
 
 // ── G2 (eval 12-09 SB): "done / live / works" said about a session that has not reported it ──
@@ -613,6 +725,70 @@ pub(crate) mod tests {
         }
     }
 
+    /// R1225-6 (12-24 #8717): all four sends of the turn were refused, and the reply told the owner "The lead is
+    /// taking it". A hand-off said in the third person is a claim like "I've sent it".
+    pub(crate) const REPLY_8717: &str = "That one line is the owner telling me to hand the duplex lead the improvement: \"maybe ask lead on duplex improved storyboard duplex how should that be defined\". The lead is taking it — it will define the turn-taking conditions (when the agent may speak over you, when silence waits, when a turn closes) and publish the improved storyboard for you to read, and it reports when that turn ends.\n\nThe integrator is still on the release.";
+
+    #[test]
+    fn r1225_6_a_third_person_hand_off_is_a_claim() {
+        // red before the fix: no first person, no arrow verb, no passive — no claim
+        assert!(dispatch_claim(REPLY_8717).is_some_and(|c| c.contains("The lead is taking it")), "{:?}", dispatch_claim(REPLY_8717));
+        assert!(dispatch_claim("The duplex lead is taking it from here.").is_some());
+        // status lines of a session started earlier ("The fixer is on it", MAIN's record #3039, #6438): a claim only
+        // when the turn's own send was refused or the route has work open (`weak`, set by the loop)
+        for t in [
+            "The voice lead is on it — it reports when the storyboard is up.",
+            "The integrator has the brief and reports when it is green.",
+            "It's with the skin lead now.",
+            "The fix session picked it up.",
+        ] {
+            assert!(dispatch_claim_with(t, true).is_some(), "a claim after a refused send: {t}");
+            assert!(dispatch_claim(t).is_none(), "a status line otherwise: {t}");
+        }
+        for t in [
+            "The lead is not taking it yet: the send was refused.",
+            "Once you say yes, the lead is taking it.",
+            "Nobody is on it yet.",
+            "The lead will take it when the release is out.",
+            "Is the lead on it?",
+            "The integrator is still on the release.",
+            "The release has it: 0 failed, 100 % healthy.",
+        ] {
+            assert!(dispatch_claim(t).is_none(), "no claim: {t}");
+        }
+    }
+
+    /// R1225-7 (12-24 #8783, 13:48): "on its way to both leads (→ …, → …)" with no send in the turn.
+    pub(crate) const REPLY_8783: &str = "It's recorded and on its way to both leads that can change the rule (→ Settings storyboard redo opus, → Skin app-map lead) — the voice lead keeps its two questions (early-start speech as default, three sounds) waiting on your word, the skin build keeps running behind the app host.";
+
+    #[test]
+    fn r1225_7_on_its_way_anywhere_in_a_line_is_a_claim() {
+        // red before the fix: "on its way" counted only on a line that opens with →
+        assert!(dispatch_claim(REPLY_8783).is_some(), "#8783");
+        assert!(dispatch_claim("Both answers are on their way to → Voice full-duplex lead.").is_some());
+        for t in [
+            "It will be on its way once you say yes.",
+            "Nothing is on its way yet.",
+            "On its way back from the Mac, the speech door timed out twice.",
+            // MAIN's record #5674: a fix on its way to a release names no session
+            "The busy bit is Omarchy: the root-switch fix is on its way to a release.",
+        ] {
+            assert!(dispatch_claim(t).is_none(), "no claim: {t}");
+        }
+        // with sends in the turn: each → target must be one that went through
+        let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let known = s(&["Skin app-map lead", "Settings storyboard redo opus", "Voice full-duplex lead", "Board header declutter", "Vanta 3D build"]);
+        let sent = s(&["Skin app-map lead"]);
+        assert!(unsent_arrow_claim(REPLY_8783, &sent, &known).is_some_and(|c| c.contains("“Settings storyboard redo opus”")), "one of the two leads got nothing");
+        assert!(unsent_arrow_claim(REPLY_8783, &s(&["Skin app-map lead", "Settings storyboard redo opus"]), &known).is_none(), "both went through");
+        assert!(unsent_arrow_claim("→ Board header declutter: done and verified — `c629941b` pushed.", &sent, &known).is_none(), "a relayed result is no claim");
+        assert!(unsent_arrow_claim("Second overnight lane dispatched → **Vanta 3D build**.", &s(&["Vanta 3D build"]), &known).is_none());
+        // an arrow that names no session is prose (MAIN's record #8849 "→ on its way", #1195 "→ Queued to P1")
+        assert!(unsent_arrow_claim("Sent → **Skin app-map lead**: the tree stays on the base skin. → on its way, still running.", &sent, &known).is_none());
+        // a send to another root names no title (`*`, MAIN's record #6390 "A fresh mint is on its way → hub MAIN"): nothing to check
+        assert!(unsent_arrow_claim("A fresh mint is on its way → Voice full-duplex lead.", &s(&["*"]), &known).is_none());
+    }
+
     /// The replay rig (claims_ab.py) judges live-model replies with a Python mirror of
     /// `dispatch_claim`; this checks the Rust scanner gives the same verdict on every saved reply.
     /// `CLAIM_REPLAY_DIR=<dir of claims_ab json> cargo test --release claims_agree -- --ignored --nocapture`
@@ -740,5 +916,46 @@ pub(crate) mod tests {
         assert!(m.ends_with("(not published yet: vanta-svg.html)") && !m.contains("not sent"), "{m}");
         let r = retry_text(Some("Lane dispatched → Vanta"), &["/api/artifact/x.html".into()]);
         assert!(r.contains("no session_send or session_start went through") && r.contains("/api/artifact/x.html"), "{r}");
+    }
+}
+/// Replay (manual): every reply in a coordinator's record through the hand-off checks — `dispatch_claim` on a
+/// reply with no send that went through, `unsent_arrow_claim` on one with. `REPLAY_SESSION=<session json> cargo
+/// test --release replay_replies -- --ignored --nocapture`. 12-25 on MAIN's record (ses_d22c5891…, 3840 replies):
+/// R1225-6/7 add #8717 and #8783 to the replies without a send, and flag #8813 of those with one.
+#[cfg(test)]
+mod claim_replay {
+    #[test]
+    #[ignore]
+    fn replay_replies_through_the_claim_checks() {
+        let Ok(path) = std::env::var("REPLAY_SESSION") else { return };
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let (mut n, mut ns) = (0, 0);
+        let known: Vec<String> = v["messages"].as_array().unwrap().iter().flat_map(|m| m["parts"].as_array().cloned().unwrap_or_default()).filter_map(|p| p["state"]["output"].as_str().filter(|o| o.starts_with("SENT") || o.starts_with("STARTED") || o.starts_with("QUEUED")).and_then(|o| o.split('"').nth(1)).map(String::from)).filter(|t| t.len() > 3).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        for (i, m) in v["messages"].as_array().unwrap().iter().enumerate() {
+            if m["info"]["role"] != "assistant" || m["info"]["meta"]["internal"] == true {
+                continue;
+            }
+            let parts = m["parts"].as_array().cloned().unwrap_or_default();
+            let text: String = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
+            let titles: Vec<String> = parts
+                .iter()
+                .filter(|p| p["type"] == "tool" && matches!(p["tool"].as_str(), Some("session_send" | "session_start")))
+                .filter_map(|p| p["state"]["output"].as_str())
+                .filter(|o| o.starts_with("SENT") || o.starts_with("STARTED") || o.starts_with("QUEUED"))
+                .map(|o| o.split('"').nth(1).unwrap_or("*").to_string())
+                .collect();
+            if titles.is_empty() {
+                n += 1;
+                if let Some(c) = super::dispatch_claim(&text) {
+                    println!("NOSEND #{i}: {}", c.replace('\n', " "));
+                }
+            } else {
+                ns += 1;
+                if let Some(c) = super::unsent_arrow_claim(&text, &titles, &known) {
+                    println!("SENT #{i} {titles:?}: {}", c.replace('\n', " "));
+                }
+            }
+        }
+        println!("replies without a send {n}, with {ns}");
     }
 }
