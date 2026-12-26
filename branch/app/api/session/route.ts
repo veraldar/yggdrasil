@@ -27,7 +27,7 @@ import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
 import { LIST_MAX, pickListed, plainPreview, subtreeAt } from '@/lib/session-list-pick';
-import { isOwners, isSwitchLine, readRow, textOf } from '@/lib/session-row-read';
+import { isOwners, isSwitchLine, readRowInTime, textOf } from '@/lib/session-row-read';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
 
@@ -158,7 +158,7 @@ async function buildList(gen: number) {
       try {
         // NOTE: /messages (plural) is the SPA catch-all HTML page, not an
         // API — r.json() throws and every session silently enriched empty
-        const { all, total } = await readRow(ocFetchH, s.id, !!s.remote);
+        const { all, total } = await readRowInTime(ocFetchH, s.id, !!s.remote);
         // the line said at a voice switch (C3) is no reply: never unread, never "replied", never
         // the run's state (the brain appends it while a run may still go)
         const msgs = all.filter((m) => !isSwitchLine(m));
