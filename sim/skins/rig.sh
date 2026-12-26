@@ -116,6 +116,16 @@ run ${PFX}brain "$T/brain.log" --working-directory="$T/work" \
 # like sigyn, thor and the others (owner 12-26: such a root refused every skin, and the rig hid it by installing the pack on lab too).
 # RIG_JOINED=1: as v0.9 joined them, they also know that skin0 is home. RIG_JOINED=0: brains that say nothing about themselves.
 case "${RIG_JOINED:-v1}" in 0) JOINED=() ;; 1) JOINED=(-E YGG_ROOT_MAIN=1 -E YGG_HOME_ROOT=skin0) ;; *) JOINED=(-E YGG_ROOT_MAIN=1) ;; esac
+# main_of PORT FILE — that brain's MAIN: a joined root (YGG_ROOT_MAIN=1) makes its own at its start, and a second one would leave
+# the proxy at home pointing at either; a brain that says nothing about itself gets one here
+main_of() {
+  local id=""
+  for _ in $(seq 1 $([ ${#JOINED[@]} -gt 0 ] && echo 40 || echo 1)); do
+    id=$(curl -sf -m 5 "http://127.0.0.1:$1/session" | python3 -c 'import json,sys; print(next((s["id"] for s in json.load(sys.stdin) if s.get("title") == "[MAIN]"), ""))' 2>/dev/null); [ -n "$id" ] && break; sleep 0.25
+  done
+  if [ -n "$id" ]; then curl -sf -m 5 "http://127.0.0.1:$1/session/$id" > "$2"
+  else curl -sf -m 20 -X POST "http://127.0.0.1:$1/session" -H 'content-type: application/json' -d '{"title":"[MAIN]"}' > "$2"; fi
+}
 # a second computer, `lab` (:4311), a peer of the home brain: another ROOT in the tree, with its own MAIN and its own skin choice
 mkdir -p "$T/lab/data" "$T/lab/work"; echo '{"agent":{}}' > "$T/lab/agents.json"
 echo "rig-lab-door-token-$(date +%s)" > "$T/lab/door-token"; chmod 600 "$T/lab/door-token"
@@ -127,7 +137,7 @@ run ${PFX}lab "$T/lab.log" "${JOINED[@]}" --working-directory="$T/lab/work" \
   -E YGG_SKIN_ALLOW_DIR=1 -E YGG_PEERS=skin0=http://127.0.0.1:$BRAIN_PORT -E YGG_PEER_TOKEN=rig-peer-token \
   "$T/bin/yggdrasil"
 for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:$P_LAB/session >/dev/null && break; sleep 0.5; done
-curl -sf -m 20 -X POST http://127.0.0.1:$P_LAB/session -H 'content-type: application/json' -d '{"title":"[MAIN]"}' > "$T/lab/main.json"
+main_of $P_LAB "$T/lab/main.json"
 # a third computer, `moss` (:4312): the root list has three roots (group y's populated root list); it carries no skin
 mkdir -p "$T/moss/data" "$T/moss/work"; echo '{"agent":{}}' > "$T/moss/agents.json"
 echo "rig-moss-door-token-$(date +%s)" > "$T/moss/door-token"; chmod 600 "$T/moss/door-token"
@@ -139,7 +149,7 @@ run ${PFX}moss "$T/moss.log" "${JOINED[@]}" --working-directory="$T/moss/work" \
   -E YGG_SKIN_ALLOW_DIR=1 -E YGG_PEERS=skin0=http://127.0.0.1:$BRAIN_PORT -E YGG_PEER_TOKEN=rig-peer-token \
   "$T/bin/yggdrasil"
 for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:$P_MOSS/session >/dev/null && break; sleep 0.5; done
-curl -sf -m 20 -X POST http://127.0.0.1:$P_MOSS/session -H 'content-type: application/json' -d '{"title":"[MAIN]"}' > "$T/moss/main.json"
+main_of $P_MOSS "$T/moss/main.json"
 for _ in $(seq 1 60); do curl -sf -m 1 http://127.0.0.1:$BRAIN_PORT/session >/dev/null && break; sleep 0.5; done
 run ${PFX}proxy "$T/proxy.log" "$NODE" "$HERE/proxy.mjs" $P_PROXY $P_BRAIN "$T/data" ${OLD_BRAIN:+--old}
 for _ in $(seq 1 40); do curl -sf -m 1 http://127.0.0.1:$P_PROXY/session >/dev/null && break; sleep 0.25; done
