@@ -1103,6 +1103,7 @@ function brainRoot(v: unknown): BrainRoot | null {
 
 /** GET <brain>/root: this root and the brain's word on the others (empty when it does not answer) */
 export async function brainTree(): Promise<{ home: HomeRoot | null; roots: BrainRoot[] }> {
+  const t0 = Date.now();
   try {
     const r = await undiciFetch(`${OC}/root`, { signal: AbortSignal.timeout(4000) });
     if (!r.ok) return { home: null, roots: [] };
@@ -1133,7 +1134,12 @@ export async function brainTree(): Promise<{ home: HomeRoot | null; roots: Brain
         .map(brainRoot)
         .filter((x): x is BrainRoot => !!x),
     };
-  } catch {
+  } catch (e) {
+    // said, not only answered: the page then shows no home and every root offline (12-26)
+    console.warn(
+      `[slow] ${new Date().toISOString()} roots: no answer from the brain's GET /root after ` +
+        `${Date.now() - t0}ms (${(e as Error).name})`
+    );
     return { home: null, roots: [] };
   }
 }
