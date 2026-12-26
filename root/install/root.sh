@@ -1194,7 +1194,7 @@ else mv -f "$DIR/wg.toml.new" "$DIR/wg.toml"; CHANGED=1; fi
 
 # brain.env (600): the model + the tree's lines (A5: YGG_ROOT_NAME is the root id, YGG_PEER_TOKEN its own)
 {
-  echo "# yggdrasil-root brain — written by root.sh. The model lines are kept; the rest is regenerated."
+  echo "# yggdrasil-root brain — written by root.sh. The lines above the blank line are kept (add yours there); the rest is regenerated."
   [ -n "${YGG_UPSTREAM_BASE_URL:-}" ] && printf 'YGG_UPSTREAM_BASE_URL=%s\n' "$YGG_UPSTREAM_BASE_URL"
   [ -n "${YGG_UPSTREAM_STYLE:-}" ] && printf 'YGG_UPSTREAM_STYLE=%s\n' "$YGG_UPSTREAM_STYLE"
   [ -n "${YGG_UPSTREAM_MODEL:-}" ] && printf 'YGG_UPSTREAM_MODEL=%s\n' "$YGG_UPSTREAM_MODEL"
@@ -1224,14 +1224,26 @@ import sys, re
 # the WHOLE old file: a v0.9 join (join.sh) keeps its model lines in paragraph 2, under a comment block
 old, new = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 head, tail = new.split("\n\n", 1)
-have = {l.split("=", 1)[0] for l in head.splitlines() if "=" in l}
+have = {l.split("=", 1)[0] for l in new.splitlines() if "=" in l and not l.startswith("#")}
+# the old file's LAST paragraph is the generated one (root.sh's tail, or join.sh's join lines — its stale
+# YGG_PEERS/YGG_HOME_ROOT go); every line above it is the owner's and is kept: the model lines, and whatever
+# else they added there (12-15 lab: YGG_PROFILES was dropped, so the brain read a freshly seeded
+# data/agents.json instead of the owner's roles; YGG_ROOT_NOTE, YGG_DEFAULT_VARIANT … with it)
+paras = [p for p in re.split(r"\n[ \t\r]*\n", old.replace("\r", "")) if p.strip()]
+owner = set()
+for p in paras[:-1]:
+    owner.update(l for l in p.splitlines() if "=" in l and not l.startswith("#"))
 kept = {}
-for l in old.splitlines():   # the owner's model lines the new head does not set; one line per key (a re-run never doubles them)
+for l in old.splitlines():   # one line per key, the last one wins (a re-run never doubles them)
     l = l.rstrip("\r")
+    if "=" not in l or l.startswith("#"):
+        continue
+    k = l.split("=", 1)[0]
     # (YGG_MODELS / YGG_VISION_MODELS: a v0.9-joined root's model list from its hub — kept across the rebind)
-    if (l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS") or l.startswith("YGG_MODELS=")
-            or l.startswith("YGG_VISION_MODELS=")) and "=" in l and l.split("=", 1)[0] not in have:
-        kept[l.split("=", 1)[0]] = l
+    model = (l.startswith("YGG_UPSTREAM") or l.startswith("YGG_MAX_TOKENS") or l.startswith("YGG_MODELS=")
+             or l.startswith("YGG_VISION_MODELS="))
+    if (model or l in owner) and k not in have:
+        kept[k] = l
 kept = list(kept.values())
 merged = head + ("\n" + "\n".join(kept) if kept else "") + "\n\n" + tail
 open(sys.argv[1], "w").write(merged + "\n" if not merged.endswith("\n") else merged)
