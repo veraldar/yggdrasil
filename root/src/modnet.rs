@@ -90,6 +90,10 @@ impl NetError {
 /// `YGG_MOD_NET_DENY` (comma list), and the trunk's address as the home install keeps it
 /// (`hub/app-public.env`, where hub-units.sh reads it too).
 pub fn house_names() -> Vec<String> {
+    // a test never reads this machine's own install
+    if cfg!(test) {
+        return names_of(&["https://trunk.example.net".into()]);
+    }
     let mut raw: Vec<String> = ["YGG_TRUNK_URL", "BIFROST_TRUNK_URL", "YGG_MOD_NET_DENY"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())

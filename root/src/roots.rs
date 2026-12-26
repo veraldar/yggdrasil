@@ -2539,7 +2539,10 @@ pub(crate) mod tests {
                 let (parts, body) = req.into_parts();
                 let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
                 let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes()).unwrap();
-                let mut r = reqwest::Client::new().request(method, format!("{brain}{}", parts.uri));
+                // a joined node calls home as `…/local/<path>`: the switch takes that segment off
+                let path = parts.uri.to_string();
+                let path = path.strip_prefix("/local").filter(|p| p.starts_with('/')).unwrap_or(&path);
+                let mut r = reqwest::Client::new().request(method, format!("{brain}{path}"));
                 for k in ["x-ygg-peer", "content-type"] {
                     if let Some(v) = parts.headers.get(k).and_then(|v| v.to_str().ok()) {
                         r = r.header(k, v);

@@ -1146,6 +1146,20 @@ fn text(v: &Value, max: usize) -> String {
     v.as_str().unwrap_or_default().chars().take(max).collect()
 }
 
+/// The five words a page is told; the card has more (`blocked`, `stale`) and a session may have none.
+fn app_status(running: bool, card: Option<&str>) -> &'static str {
+    if running {
+        return "working";
+    }
+    match card {
+        Some("working") => "working",
+        Some("done") => "done",
+        Some("failed" | "aborted") => "failed",
+        Some("blocked" | "stale" | "stalled") => "stalled",
+        _ => "idle",
+    }
+}
+
 /// The sessions that live on a root, from its `GET /session` rows and busy map: no proxies of other
 /// roots' sessions, no closed or test ones; newest first, each with how many live sub-sessions it has.
 fn session_rows(infos: &[Value], busy: &Value) -> Vec<Value> {
@@ -1162,7 +1176,7 @@ fn session_rows(infos: &[Value], busy: &Value) -> Vec<Value> {
             let id = i["id"].as_str().unwrap_or_default();
             let card = &i["card"];
             let working = busy[id].is_object();
-            let status = if working { "working".to_string() } else { crate::tree::card_status(i).unwrap_or_else(|| "idle".into()) };
+            let status = app_status(working, crate::tree::card_status(i).as_deref());
             let asks = card["needs"].as_str().is_some_and(|n| !n.trim().is_empty()) || card["status"] == "blocked";
             json!({ "id": id, "title": text(&i["title"], 200), "parentID": i["parentID"], "agent": i["agent"], "status": status,
                 "headline": text(card["headline"].as_str().map_or(&card["summary"], |_| &card["headline"]), 200),
@@ -1202,11 +1216,7 @@ async fn roots_sessions(st: &AppState) -> Value {
         let rows = rows_of(st, &name, ROOT_WAIT.as_millis() as u64).await;
         let online = rows.is_some();
         let sessions = pick(rows.unwrap_or_default(), &["id", "title", "agent", "status", "headline", "busy", "asks", "updated", "subs"]);
-        let mut r = json!({ "root": name, "name": p.label(&name), "online": online, "sessions": sessions });
-        if name == p.me {
-            r["home"] = json!(true);
-        }
-        r
+        json!({ "root": name, "name": p.label(&name), "home": name == p.me, "online": online, "sessions": sessions })
     });
     Value::Array(futures::future::join_all(reads).await)
 }

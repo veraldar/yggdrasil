@@ -160,6 +160,9 @@ mod loopguard;
 mod news;
 mod modnet;
 mod mods;
+#[cfg(test)]
+#[path = "mods_tests.rs"]
+mod mods_tests;
 mod packs;
 mod peers;
 mod profiles;
