@@ -59,7 +59,7 @@ export const useSlotOff = (slot: Slot): boolean =>
     () => false
   );
 
-/** the empty circle in MAIN's header where a `main` stage shows its face outside hands-free (HeadFace → SkinMainLayer) */
+/** the empty circle in MAIN's text where a `main` stage shows its face outside hands-free (TextFigure → SkinMainLayer) */
 let spot: HTMLElement | null = null;
 const spotSubs = new Set<() => void>();
 export function setFaceSpot(el: HTMLElement | null): void {
@@ -70,6 +70,13 @@ export function setFaceSpot(el: HTMLElement | null): void {
 const subscribeSpot = (f: () => void) => {
   spotSubs.add(f);
   return () => void spotSubs.delete(f);
+};
+/** the circle went elsewhere in the text (a new message, the keyboard): the element is the same one, its place is not */
+const moveSubs = new Set<() => void>();
+export const faceMoved = (): void => moveSubs.forEach((f) => f());
+export const onFaceMoved = (f: () => void) => {
+  moveSubs.add(f);
+  return () => void moveSubs.delete(f);
 };
 export const useFaceSpot = (): HTMLElement | null =>
   useSyncExternalStore(

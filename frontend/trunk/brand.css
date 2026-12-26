@@ -638,7 +638,6 @@
   .oz-bars i { width: 4px; background: currentColor; transition: height .14s ease-out; }
   .oz-bars.flat i { height: 2px; }
   .oz-micoff { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-  .oz-micoff.on-stage { position: relative; padding: 0 6px; background: var(--oz-surface); }
   .oz-htime { align-self: center; font-size: 11px; color: var(--oz-dim); font-variant-numeric: tabular-nums; }
 
   /* ── tts deck ── */
@@ -908,18 +907,13 @@
   background: #ffffff; color: #16181a;
 }
 
-/* § skins (ygg-skin/1 §5) — a skin that claims MAIN's full page: the app's own UI sits above it; while a reply is
-   spoken (recede) the header, message list and composer fade away (the caption and the deck stay), 250 ms, a cut under
-   reduced motion. The hands-free dock is an opaque card over the page. */
-[data-skin-main] [data-skin-fade] { transition: opacity .25s ease; }
-[data-skin-main][data-recede] [data-skin-fade] { opacity: 0; pointer-events: none; }
-[data-skin-main][data-recede] [data-testid='skin-main-scrim'] { opacity: 0; }
+/* § skins (ygg-skin/1 §5) — a skin that claims MAIN's full page: the app's own UI sits above it. The hands-free dock is an opaque
+   card over the page. */
 [data-skin-main] .oz-dock { background: var(--oz-surface); }
 /* hands-free on: the one frame leaves the header's circle for the full page; it fades in, so its redraw at the new size is not seen */
 [data-skin-main] > [data-slot='main'] { animation: oz-main-in .25s ease; }
 @keyframes oz-main-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  [data-skin-main] [data-skin-fade] { transition: none; }
   [data-skin-main] > [data-slot='main'] { animation: none; }
 }
 
@@ -1284,6 +1278,17 @@ html[data-ui='edge'] .oz-badge, html[data-ui='edge'] .oz-sessions-badge { z-inde
 html[data-ui='edge'] .oz-head a.truncate, html[data-ui='edge'] .oz-head [data-testid='home-title'] { letter-spacing: .2em; text-transform: uppercase; }
 html[data-ui='edge'] [data-slot='bubble-content'] { border-radius: 0; clip-path: var(--oz-cut-8); }
 
+/* hands-free with a figure (components/skin/free-line.tsx): the one line under it */
+.oz-freeline {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 48px; padding: 4px 4px; border: 0; background: none; color: var(--oz-text); font: inherit; font-size: 14px; line-height: 1.4;
+}
+.oz-freeline.card { --mc: var(--oz-active); width: 100%; cursor: pointer; }
+.oz-freeline .w { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oz-freeline .w b { font-size: 11px; display: inline-block; }
+.oz-freeline .w b.on { color: var(--oz-success); }
+.oz-freeline .s { flex: none; color: var(--oz-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.oz-freeline .oz-caption { margin: 0; width: 100%; font-size: 14px; line-height: 20px; height: 40px; text-align: center; }
 /* after the skins marker (lib/skin/css-scope.test.mjs): the same layer as the rest of the dock */
 @layer components {
   /* the A/B chip on the hands-free dock: `classic | new`, the active word lit; one tap anywhere on it flips it */

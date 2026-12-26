@@ -135,6 +135,7 @@ export function HeadRows({
   barLabel,
   title,
   mid,
+  extra,
 }: {
   kind: HeadKind;
   /** the keys this page has: a missing id does not apply here (skipped, never deleted from storage) */
@@ -149,6 +150,8 @@ export function HeadRows({
   title: ReactNode;
   /** what sits between the title and the right group (the figure, the test-room chip) */
   mid?: ReactNode;
+  /** the page's own control at the end of the ⋮ bar, not one of the keys that can be arranged (hands-free: classic | new) */
+  extra?: ReactNode;
 }) {
   // the device's off switch: unknown until the client has looked, so the server HTML and the first paint carry no edit handler
   const [on, setOn] = useState(false);
@@ -163,7 +166,7 @@ export function HeadRows({
     [keys]
   );
   const s = shown(layout, avail);
-  const more = showsMore(s);
+  const more = showsMore(s) || !!extra;
 
   const [editing, setEditing] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -532,12 +535,11 @@ export function HeadRows({
           className={['oz-bar', edit && shake === 2 && 'oz-hshake'].filter(Boolean).join(' ')}
           aria-label={barLabel}
           data-testid="session-bar"
-          data-skin-fade=""
           {...(edit ? { 'data-hedit': '1', 'data-hzone': '' } : {})}
           {...holdProps}
         >
           {barItems}
-          {edit && plusFor(2)}
+          {edit ? plusFor(2) : extra}
         </nav>
       )}
       {edit && tray != null && (
