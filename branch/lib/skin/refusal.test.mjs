@@ -1,8 +1,17 @@
 // what a root's refusal of a skin means (owner 12-26: sigyn has skins, and the page said its brain was too old for them)
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
-const { refusalKind } = await import('../choice.ts');
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec.startsWith('@/lib/')) return next(new URL(`../${spec.slice(6)}.ts`, import.meta.url).href, ctx);
+    if (spec.startsWith('./') && !spec.includes('.', 2) && ctx.parentURL?.includes('/lib/skin/'))
+      return next(new URL(`${spec}.ts`, import.meta.url).href, ctx);
+    return next(spec, ctx);
+  },
+});
+const { refusalKind } = await import('./choice.ts');
 
 test('no such route: too old for skins', () => {
   assert.equal(refusalKind(404, null), 'old');

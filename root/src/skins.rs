@@ -1402,7 +1402,7 @@ pub async fn put_peer_skin(
         Ok(c) => c,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
-    if let (Some(c), None) = (&choice, &st.config.peers.home) {
+    if let (Some(c), true) = (&choice, st.config.peers.is_home_root()) {
         if let Err((code, e)) = check_installed(&st, c) {
             return err(code, &e);
         }
