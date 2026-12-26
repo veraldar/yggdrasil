@@ -150,6 +150,23 @@ const innerFrame = (page) => until(async () => page.frames().find((f) => new URL
 const appState = (page) => tid(page, 'app-page').getAttribute('data-state');
 const text = async (loc) => (await loc.innerText()).replace(/\s+/g, ' ').trim();
 
+/** how many pixels of an element are not its corner's colour: 0 = nothing was drawn in it */
+const painted = async (page, loc) => {
+  await page.waitForTimeout(500);
+  const png = (await loc.screenshot({ animations: 'disabled' })).toString('base64');
+  return page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
+    c.drawImage(img, 0, 0);
+    const d = c.getImageData(0, 0, img.width, img.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 60) n++;
+    return n;
+  }, png);
+};
+
 // ── a: nothing changes while there is no app ──
 async function groupA() {
   const g = 'a';
@@ -172,7 +189,7 @@ async function groupA() {
     const png = await page.screenshot({ animations: 'disabled', caret: 'hide', mask: [page.locator('.oz-band'), page.locator('[data-testid="settings-about"]')] });
     await ctx.close();
     // what may differ between two looks a few seconds apart: ages, generated ids
-    return { dom: dom.replace(/\b\d+\.\d+\.\d+-[\w.-]+/g, 'VERSION').replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png };
+    return { dom: dom.replace(/reachable \d+ ?ms/g, 'reachable MS').replace(/\b\d+\.\d+\.\d+-[\w.-]+/g, 'VERSION').replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png };
   };
   for (const [name, url] of pages) {
     let before = await look(BASE, url);
@@ -274,6 +291,16 @@ async function groupK() {
   check(g, 'the icon is a mask, nothing of it is inlined or an <img>', (await row.locator('svg, img').count()) === 0 && (await row.locator('.oz-app-ic').evaluate((e) => getComputedStyle(e).maskImage)).includes('/api/mod/'));
   const iconStatus = await page.evaluate(async (sel) => (await fetch(document.querySelector(sel).dataset.src)).status, '[data-testid="htray-mod:leads"] .oz-app-ic');
   check(g, 'the icon file answers', iconStatus === 200, iconStatus);
+  const dots = await painted(page, row.locator('.oz-app-ic'));
+  check(g, 'the icon is painted, not an empty box', dots > 20, `${dots} pixels`);
+  // every file of a pack that is not the page: a sandbox of its own, nothing to run or fetch
+  for (const f of ['icon.svg', 'mod.json']) {
+    const r = await fetch(`${APP}/api/mod/${packs.leads.sha}/${f}`);
+    const csp = r.headers.get('content-security-policy') || '';
+    check(g, `${f} comes with a sandbox CSP`, r.status === 200 && /^sandbox;/.test(csp) && /default-src 'none'/.test(csp) && r.headers.get('x-content-type-options') === 'nosniff', `${r.status} ${csp}`);
+  }
+  const no = await fetch(`${APP}/api/mod/${packs.leads.sha}/PACK.sha256.nope`);
+  check(g, 'a file the pack does not list is not served', no.status === 404, no.status);
   await row.click();
   if (await tid(page, 'htray-close').count()) await tid(page, 'htray-close').click();
   await tid(page, 'hedit-done').click();
@@ -810,13 +837,19 @@ async function groupD() {
       await tid(page, 'ask-always').click();
       await page.waitForTimeout(5000);
     });
+    await offEverything();
     await on(HOME, 'mute');
     await step('D9-no-answer', async () => {
+      await go(page, MAIN());
+      await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('ygg.hdr.')).forEach((k) => localStorage.removeItem(k)));
       await go(page, MAIN());
       await openApp(page, 'mute');
       await tid(page, 'app-dead').waitFor({ timeout: 16000 });
     });
+    for (const n of ['weather', 'leads', 'usage', 'kanban']) await on(HOME, n);
     await step('tray', async () => {
+      await go(page, MAIN());
+      await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('ygg.hdr.')).forEach((k) => localStorage.removeItem(k)));
       await go(page, MAIN());
       await editHeader(page);
       await tid(page, 'hplus-2').click();
