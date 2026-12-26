@@ -140,9 +140,39 @@ def digest_plan(msgs):
     return {"kind": "text", "text": out, "chunk": 64}
 
 
+def scripted_plan(msgs):
+    """MOCK_SCRIPT=<file>: {"turns": [{"say", "reply", "nap"?, "pace"?, "tools"?, "fail"?}]} (sim/skins/emotions.cjs writes it):
+    the newest user turn that holds a line's `say` is answered with that line, so a conversation can be played in plain words.
+    `tools`: [[name, args], …] run one after the other first; `nap`: seconds before the first word; `pace`: seconds per
+    chunk; `fail`: the request is refused. No file, or no such line: None (the mock answers as ever)."""
+    try:
+        with open(os.environ.get("MOCK_SCRIPT") or os.devnull) as f:
+            turns = json.loads(f.read() or "{}").get("turns", [])
+    except (OSError, ValueError):
+        return None
+    ui = next((i for i in range(len(msgs) - 1, -1, -1) if msgs[i]["role"] == "user"), None)
+    if ui is None:
+        return None
+    said = str(msgs[ui]["content"])
+    hit = max((t for t in turns if t["say"] in said), key=lambda t: len(t["say"]), default=None)
+    if hit is None:
+        return None
+    if hit.get("fail"):
+        return {"kind": "refuse", "text": ""}
+    tools = hit.get("tools") or []
+    step = sum(1 for m in msgs[ui + 1:] if m["role"] == "assistant" and m.get("tool_calls"))
+    if step < len(tools):
+        name, args = tools[step]
+        return {"kind": "tools", "text": "", "calls": [(f"call_scene_{ui}_{step}", name, json.dumps(args))]}
+    return {"kind": "text", "text": hit["reply"], "chunk": 8, "nap": hit.get("nap", 0), "pace": hit.get("pace", 0)}
+
+
 def plan(body):
     """Dialect-neutral reply for an OpenAI-shaped body."""
     msgs = body["messages"]
+    s = scripted_plan(msgs)
+    if s:
+        return s
     if DIGEST["on"]:
         d = digest_plan(msgs)
         if d:
@@ -437,6 +467,7 @@ class H(BaseHTTPRequestHandler):
                     return  # dropped mid-reply: no end marker ever comes
                 self.wfile.write(f.encode()); self.wfile.flush()
                 if p.get("slow") and i in paced: time.sleep(0.2)
+                elif p.get("pace") and i in paced: time.sleep(p["pace"])
         except (BrokenPipeError, ConnectionResetError):
             CALLS["disconnects"] += 1
             print("mock: client disconnected mid-stream", file=sys.stderr)
@@ -457,6 +488,8 @@ class H(BaseHTTPRequestHandler):
             return self.json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "; ".join(errs)}})
         CALLS["a_max_tokens"] = body["max_tokens"]
         p = plan(a2o(body))
+        if p["kind"] == "refuse":
+            return self.json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "refused by the scene"}})
         msg = {"id": "msg_mock", "type": "message", "role": "assistant", "model": body.get("model"),
                "stop_sequence": None, "usage": {"input_tokens": len(json.dumps(body)) // 4, "output_tokens": 1}}
         if p["kind"] == "summary":
