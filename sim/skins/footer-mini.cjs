@@ -201,13 +201,16 @@ async function watchChat(p, act, ms = 1500) {
   await p.evaluate(() => {
     window.__chat = [];
     const t = document.querySelector('main .overscroll-contain');
-    const tick = () => {
+    // read right after the frame's paint (a message posted from its rAF): inside the rAF the page's own resize observer, which keeps
+    // the chat at its end before anything is painted, has not run yet
+    const mc = new MessageChannel();
+    mc.port1.onmessage = () => {
       const r = t.getBoundingClientRect();
       const kids = [...t.children].filter((c) => c.getAttribute('aria-hidden') !== 'true');
       const l = kids[kids.length - 1]?.getBoundingClientRect();
       window.__chat.push([Math.round(r.top), Math.round(l ? r.bottom - l.bottom : 0), Math.round(t.scrollHeight - t.clientHeight - t.scrollTop), Math.round(document.querySelector('[data-testid="sessions-key-header"]').getBoundingClientRect().x)]);
-      window.__chatRaf = requestAnimationFrame(tick);
     };
+    const tick = () => { mc.port2.postMessage(0); window.__chatRaf = requestAnimationFrame(tick); };
     tick();
   });
   const r = await act();
@@ -244,6 +247,11 @@ async function mainPage(b, n, skin) {
     await p.screenshot({ path: path.join(OUT, `${n}-360-main-${root}.png`) });
     chk('nothing of the skin above the chat: the chat starts right under the header', s0.gap <= 2 && s0.stages.every((x) => x.vis === 'hidden' || x.b <= s0.head), JSON.stringify(s0));
     chk('the skin is one 36 px circle inside the header; no scrim, no full page behind', up && s0.stages.length === 1 && Math.round(f0.w) === 36 && Math.round(f0.h) === 36 && f0.round === '50%' && f0.clip === 'hidden' && f0.vis === 'visible' && f0.y >= 0 && f0.b <= s0.head && s0.scrim === 0 && s0.dressed === 0, JSON.stringify({ up, ...s0 }));
+    if (!full) {
+      // MAIN's voice link is warm outside hands-free too; the pack's light for it must not lie on a 36 px face
+      const lamp = await p.evaluate((q) => { const d = document.querySelector(q + ' iframe')?.contentDocument; const l = d?.querySelector('.lk'); return l ? { link: d.documentElement.dataset.link, seen: getComputedStyle(l).display !== 'none' && Number(getComputedStyle(l).opacity) > 0 } : null; }, sel);
+      chk('no link light on the small face', lamp && !lamp.seen, JSON.stringify(lamp));
+    }
     if (!url) {
       // a typed turn, then its reply spoken outside hands-free: small, moving, nothing recedes
       await say('sleep 3 reply with exactly: typed turn');
@@ -280,7 +288,7 @@ async function mainPage(b, n, skin) {
       await p.waitForTimeout(500);
     }
     // off again, twice round (the rig has no voice agent: its red note under the header goes first)
-    await p.getByRole('button', { name: /ok, got it/ }).click({ timeout: 1500 }).catch(() => {});
+    await p.getByRole('button', { name: /ok, got it/ }).click({ timeout: 15000 }).catch(() => {});
     await p.waitForTimeout(300);
     const w2 = await watchChat(p, () => endFree(p));
     await p.waitForTimeout(800);

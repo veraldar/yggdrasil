@@ -717,12 +717,18 @@ export function HeadFace({
   free: boolean;
 }) {
   const off = useSlotOff('main');
+  // the voice link's light is for the dock: MAIN keeps its link warm outside hands-free too, and at this size a drawn stage
+  // puts the light on its own face (Mochi: over an eye). As the bar's figure: the pose alone tells what goes on.
+  const calm = useMemo(
+    () => (snap ? { ...snap, voice: { ...snap.voice, link: 'off' as const } } : snap),
+    [snap]
+  );
   if (free && !snap?.kbd) return null;
   if (hasSlot(worn.manifest, 'home'))
     return (
       <SkinFigure
         worn={worn}
-        snap={snap}
+        snap={calm}
         size={36}
         style={{ marginInline: 4, width: FACE_SIZE, height: FACE_SIZE }}
       />

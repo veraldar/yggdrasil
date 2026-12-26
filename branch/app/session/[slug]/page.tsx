@@ -1085,6 +1085,18 @@ export default function SessionView({
       sc.getBoundingClientRect().top
     );
   };
+  // a worn skin's dock is taller than the composer: the switch to hands-free takes that height off the transcript, and its end
+  // would stay under the dock until the next poll. Whoever sits at the end stays there, before the frame is painted.
+  const skinned = !!worn && skinMain;
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!skinned || !sc) return;
+    const ro = new ResizeObserver(() => {
+      if (stickRef.current) sc.scrollTop = sc.scrollHeight;
+    });
+    ro.observe(sc);
+    return () => ro.disconnect();
+  }, [skinned]);
   const jumpToNewest = () => {
     const sc = scrollRef.current;
     stickRef.current = true;
