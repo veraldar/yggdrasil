@@ -323,7 +323,7 @@ fi
 world_up() {
   local t0; t0=$(now)
   say "the world: ${ALL[*]} (state $STATE)"
-  for i in ow-server:12 ow-home:12 ow-phone:1; do
+  for i in ow-server:12 ow-home:omarchy ow-phone:1; do
     docker image inspect "$i" >/dev/null 2>&1 || { echo "image $i missing: bash sim/onboarding-walk/images/build.sh"; exit 2; }
   done
   for i in node:24-bookworm ghcr.io/letsencrypt/pebble:latest; do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
@@ -354,8 +354,8 @@ world_up() {
   done
   mkdir -p "$STATE/files/voice-models"; cp -rl "$VM/." "$STATE/files/voice-models/" 2>/dev/null || cp -r "$VM/." "$STATE/files/voice-models/"
   # …and its python packages ("PyPI" + get-pip.py): the computer has no way out, a person's has
-  WALK_REPO=$ROOT "$HERE/voice-wheels.sh" "$BASE/voice-wheels" >/dev/null || echo "!! no voice wheelhouse: the voice step will be red"
-  mkdir -p "$STATE/files/voice-wheels"; cp -rl "$BASE/voice-wheels/." "$STATE/files/voice-wheels/" 2>/dev/null || cp -r "$BASE/voice-wheels/." "$STATE/files/voice-wheels/"
+  WALK_REPO=$ROOT "$HERE/voice-wheels.sh" "$BASE/voice-wheels-py314" >/dev/null || echo "!! no voice wheelhouse: the voice step will be red"
+  mkdir -p "$STATE/files/voice-wheels"; cp -rl "$BASE/voice-wheels-py314/." "$STATE/files/voice-wheels/" 2>/dev/null || cp -r "$BASE/voice-wheels-py314/." "$STATE/files/voice-wheels/"
   chmod -R a+rX "$STATE/files"
   docker run -d --name ow-files --hostname files --network "$NET" --ip "$IP_FILES" --network-alias files.walk.test \
     --network-alias model.walk.test --network-alias api.z.ai -v "$STATE/files:/files:ro" -v "$HERE:/walk:ro" node:24-bookworm \
@@ -377,7 +377,9 @@ JSON
   docker network connect --ip "$LIP_VPS" "$LAN" ow-vps
   docker run -d --name ow-box --hostname trunk-box --network "$LAN" --ip "$LIP_BOX" \
     --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock ow-server:12 >/dev/null
-  docker run -d --name ow-home --hostname "$HOST_NAME" --network "$NET" --ip "$IP_HOME" -v "$STATE/screen:/screen" ow-home:12 >/dev/null
+  docker run -d --name ow-home --hostname "$HOST_NAME" --network "$NET" --ip "$IP_HOME" -v "$STATE/screen:/screen" ow-home:omarchy >/dev/null
+  # Omarchy ships uv, and root.sh then installs the voice agent with it: uv reads no PIP_*, so its "PyPI" is set here
+  docker exec -u root ow-home sh -c "mkdir -p /etc/uv; printf '[pip]\nno-index = true\nfind-links = [\"$FILES/voice-wheels\"]\n' >/etc/uv/uv.toml"
   docker run -d --name ow-phone --hostname phone --network "$NET" --ip "$IP_PHONE" --cap-add NET_ADMIN \
     --user "$(id -u):$(id -g)" -e HOME=/walk/state/home -e WALK_STATE=/walk/state -e WALK_ORIGIN="$ORIGIN" \
     -e WALK_ROOT_NAME="$HOST_NAME" -e NODE_PATH=/nm -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
