@@ -522,8 +522,8 @@ function onPieceEnded(el: HTMLAudioElement): void {
   if (nextIdx < pieces.length) {
     activeEl = 1 - activeEl;
     const el2 = els![activeEl];
-    // short wavs: the next one can have come after the twin was last filled (it would say an old piece again)
-    if (bySentence() && el2.getAttribute('src') !== pieces[nextIdx].url) el2.src = pieces[nextIdx].url;
+    // the next wav can have come after the twin was last filled (a slow voice): it would say an old piece again
+    if (el2.getAttribute('src') !== pieces[nextIdx].url) el2.src = pieces[nextIdx].url;
     el2.playbackRate = state.rate;
     if (!userPaused) {
       void el2.play().catch((e) => console.warn('tts swap play failed:', String(e)));

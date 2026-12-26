@@ -1482,6 +1482,16 @@ test('DX-29b classic: as today — nothing sounds until the stream is done, one 
   expect(await heard(page)).toEqual(whole([2, 2]));
 });
 
+test('DX-29b2 classic: the third 10 s wav arrives while the second plays (a slow voice) — it is played, not the first one again', async ({ page }) => {
+  await firstRig(page, 'classic', { at: [300, 600, 16_000], secs: [10, 10, 10] });
+  await ends(page, 2);
+  await sent(page, 2);
+  await expect.poll(async () => (await door(page)).ended.filter((e) => e.runs.length).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(3);
+  await page.waitForTimeout(1_000);
+  expect(await heard(page)).toEqual(whole([10, 10, 10]));
+  expect(await played(page)).toBe(3);
+});
+
 test('DX-29c new, a door that says no lengths (today’s Mac): a sentence plays when the next one’s mark says it is in', async ({ page }) => {
   await firstRig(page, 'new', { old: true, at: [600, 1_600, 6_600], secs: [2, 2, 2] });
   await ends(page, 3);
