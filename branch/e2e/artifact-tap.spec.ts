@@ -116,6 +116,8 @@ test.beforeAll(() => {
     '<!doctype html><meta charset="utf-8"><h1 id="page-proof">the page itself</h1>'
   );
   writeFileSync(path.join(ARTS, NOTE), '# a note\n\nthe note itself\n');
+  // the brain rewrites a reply that links a file that is not there
+  writeFileSync(path.join(ARTS, 'at-tap-paper.pdf'), '%PDF-1.4\n%%EOF\n');
   writeFileSync(path.join(ARTS, BIG), bigPage());
   // a one-second film: VP9 in mp4 (the store serves .mp4; Chromium here plays no H.264)
   execFileSync('ffmpeg', [
@@ -164,8 +166,16 @@ async function seedChat(reply = `here it is [${NAME}](/api/artifact/${NAME})`): 
   }
   const msg = await fetch(`${OC}/session/${mainId}/message`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ parts: [{ type: 'text', text: `reply verbatim: ${reply}` }] }),
+    // the owner's turn, as the app sends it (the door's secret + the mark): a bare post is stored as
+    // a hidden probe, and the chat these tests read would be empty
+    headers: {
+      'content-type': 'application/json',
+      'x-ygg-door': readFileSync(path.join(STATE, '.config/yggdrasil/door-token'), 'utf8').trim(),
+    },
+    body: JSON.stringify({
+      parts: [{ type: 'text', text: `reply verbatim: ${reply}` }],
+      meta: { person: 'owner' },
+    }),
   });
   expect(msg.ok, `seed message → ${msg.status}`).toBe(true);
   return '/session/main';
@@ -484,6 +494,100 @@ test('a big html page opened in place from the gallery paints whole over the pin
         { message: "the phone's diag log has the worker's line for this open", timeout: 30_000 }
       )
       .not.toBe('');
+  } finally {
+    lan();
+    await browser.close();
+  }
+});
+
+/**
+ * COMMENTS ON A PLAN PAGE (owner 12-26: "need to be able to add comments in it for each point and a btn
+ * send back"): the chat's link, tapped on a paired phone through the door with the pinned channel up,
+ * lands on the app's view with a box under each point; the words survive a reload and reach MAIN.
+ */
+const PLAN = 'at-tap-plan.html';
+
+test('a plan page tapped in the chat takes comments and sends them to MAIN over the pinned channel', async ({
+  playwright,
+}) => {
+  writeFileSync(
+    path.join(ARTS, PLAN),
+    '<!doctype html><html><head><meta charset="utf-8"><meta name="ygg-comments" content="main"></head>' +
+      '<body><details data-comment="1" open><summary>one</summary><p>first point</p></details>' +
+      '<details data-comment="2"><summary>two</summary><p>second point</p></details></body></html>'
+  );
+  const browser = await playwright.chromium.launch({ args: ['--ignore-certificate-errors'] });
+  const lan = wan(60);
+  try {
+    const desk = await browser.newContext();
+    const minted = await (await desk.request.post(`${BASE}/api/pair/code`)).json();
+    await desk.close();
+    const phone = await browser.newContext(PHONE);
+    const page = await phone.newPage();
+    await page.goto(String(minted.url));
+    await page.waitForURL((u) => u.pathname !== '/pair', { timeout: 30_000 });
+    const chat = await seedChat(`the plan [${PLAN}](/api/artifact/${PLAN})`);
+    await page.goto(`${DOOR}${chat}`);
+    await expect(page.getByTestId('pin-state')).toHaveAttribute('data-state', 'pinned', {
+      timeout: 45_000,
+    });
+    await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker?.controller)).toBe(true);
+
+    const t0 = Date.now();
+    await page.getByRole('link', { name: PLAN, exact: true }).tap();
+    await expect(page).toHaveURL(new RegExp(`/artifacts/comments\\?name=${PLAN}$`), {
+      timeout: 15_000,
+    });
+    const box = (n: number) =>
+      page.frameLocator('[data-testid=comments-page]').locator(`textarea[data-point="${n}"]`);
+    await expect(box(2)).toBeVisible({ timeout: 30_000 });
+    console.log(`[comments] boxes ${Date.now() - t0} ms after the tap`);
+
+    const words = `over the pinned channel ${Date.now().toString(36)}`;
+    await box(1).fill(words);
+    await page.reload();
+    await expect(box(1)).toHaveValue(words, { timeout: 30_000 });
+    await expect(page.getByTestId('pin-state')).toHaveAttribute('data-state', 'pinned', {
+      timeout: 45_000,
+    });
+
+    const posted = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().endsWith('/api/session/main/messages')
+    );
+    await page.getByTestId('comments-send').tap();
+    const res = await posted;
+    expect(res.status()).toBe(200);
+    expect(res.fromServiceWorker(), 'the send rides the worker (the pinned channel)').toBe(true);
+    await expect(page.getByTestId('comments-said')).toHaveText(/sent to MAIN/);
+    const mine = async () => {
+      const list = (await (await fetch(`${OC}/session/${mainId}/message`)).json()) as Array<{
+        info: { role: string };
+        parts: Array<{ type: string; text?: string }>;
+      }>;
+      return list
+        .filter((m) => m.info.role === 'user')
+        .map((m) => m.parts.map((p) => p.text || '').join(''))
+        .filter((t) => t.includes(words));
+    };
+    await expect
+      .poll(mine, { timeout: 30_000 })
+      .toEqual([`Comments on /api/artifact/${PLAN}\n\nPoint 1: ${words}`]);
+    // the bridge saw it come through the tunnel, not the edge
+    await expect
+      .poll(
+        () =>
+          readdirSync(path.join(STATE, 'obs'))
+            .filter((f) => f.startsWith('bridge-events'))
+            .flatMap((f) => readFileSync(path.join(STATE, 'obs', f), 'utf8').split('\n'))
+            .filter((l) => l.includes('api.session') && l.includes('"tunnel"')).length,
+        { timeout: 30_000 }
+      )
+      .toBeGreaterThan(0);
+    // and MAIN's chat shows the owner his own words
+    await page.goto(`${DOOR}${chat}`);
+    await expect(page.getByText(`Point 1: ${words}`, { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
   } finally {
     lan();
     await browser.close();

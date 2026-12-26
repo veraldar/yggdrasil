@@ -1,0 +1,128 @@
+// Comments on an artifact page: which pages opt in, what goes into the owner's message, and which
+// loads of /api/artifact are sent on to the app's view.
+// Run: node --test lib/artifact-comments.test.mjs
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec.startsWith('@/lib/')) {
+      return next(new URL(`./${spec.slice(6)}.ts`, import.meta.url).href, ctx);
+    }
+    if (spec === 'next/server') return next('next/server.js', ctx);
+    return next(spec, ctx);
+  },
+});
+
+const dir = mkdtempSync(path.join(tmpdir(), 'artifact-comments-'));
+process.env.ARTIFACTS_DIR = dir;
+process.env.ARTIFACTS_MAIN_DIR = '';
+
+const PLAN =
+  '<!doctype html><html><head><meta charset="utf-8"><meta name="ygg-comments" content="main"></head>' +
+  '<body><details data-comment="1"><summary>Your yes is a tap</summary></details></body></html>';
+const PLAIN = PLAN.replace('<meta name="ygg-comments" content="main">', '');
+writeFileSync(path.join(dir, 'plan.html'), PLAN);
+writeFileSync(path.join(dir, 'plain.html'), PLAIN);
+writeFileSync(path.join(dir, 'plan.live.html'), PLAN);
+after(() => rmSync(dir, { recursive: true, force: true }));
+
+const C = await import('./artifact-comments.ts');
+const route = await import('../app/api/artifact/[name]/route.ts');
+const get = async (name, headers = {}, q = '') => {
+  const r = await route.GET(new Request(`https://hub.test/api/artifact/${name}${q}`, { headers }), {
+    params: Promise.resolve({ name }),
+  });
+  return { r, text: await r.text() };
+};
+const bounced = (t) =>
+  t.includes('http-equiv="refresh"') && t.includes('/artifacts/comments?name=');
+
+test('a page opts in by its meta, in the head', () => {
+  assert.equal(C.commentsTarget(PLAN), 'main');
+  assert.equal(C.commentsTarget(PLAIN), null);
+  // quoted in the body (a page about this feature) is not an opt-in
+  assert.equal(
+    C.commentsTarget(PLAIN.replace('<body>', '<body><meta name="ygg-comments" content="x">')),
+    null
+  );
+  assert.equal(C.commentsTarget(PLAN.replace('content="main"', 'content="a b/../c"')), 'main');
+});
+
+test('a point id is a number, never words', () => {
+  for (const ok of ['1', '12', 'A3']) assert.equal(C.pointId(ok), ok);
+  for (const no of ['yes', 'go', 'ship it', '1234', '', undefined])
+    assert.equal(C.pointId(no), null);
+});
+
+test('pending: only words not yet delivered, by session, in page order', () => {
+  const points = [
+    { id: '1', to: 'main' },
+    { id: '2', to: 'voice-full-duplex-lead' },
+    { id: '3', to: 'main' },
+    { id: '4', to: 'main' },
+    { id: '5', to: 'main' },
+  ];
+  const got = C.pendingBatches(points, {
+    1: { t: ' yes ' },
+    2: { t: 'later' },
+    3: { t: 'no', sent: 'no' },
+    4: { t: 'now no', sent: 'yes' },
+    5: { t: '   ' },
+  });
+  assert.deepEqual(
+    got.map((b) => [b.to, b.ids]),
+    [
+      ['main', ['1', '4']],
+      ['voice-full-duplex-lead', ['2']],
+    ]
+  );
+  assert.equal(
+    C.commentsMessage('plan.html', got[0].items),
+    'Comments on /api/artifact/plan.html\n\nPoint 1: yes\n\nPoint 4 (changed): now no'
+  );
+  assert.match(
+    C.commentsMessage('plan.html', got[1].items, 'old-lead'),
+    /meant for the session old-lead/
+  );
+});
+
+test('a broken or foreign store record is dropped', () => {
+  assert.deepEqual(C.parseStore('not json'), {});
+  assert.deepEqual(C.parseStore(null), {});
+  assert.deepEqual(C.parseStore('{"1":{"t":"a","sent":"a"},"yes":{"t":"b"},"2":{"t":5}}'), {
+    1: { t: 'a', sent: 'a' },
+  });
+});
+
+test('a top-level load of an opted-in page goes on to the app view', async () => {
+  for (const headers of [
+    { 'sec-fetch-dest': 'document', accept: 'text/html' },
+    { 'x-bifrost-dest': 'document', accept: 'text/html' }, // the pinned channel
+    { accept: 'text/html,*/*' }, // no dest at all
+  ]) {
+    const { r, text } = await get('plan.html', headers);
+    assert.equal(r.status, 200);
+    assert.ok(bounced(text), JSON.stringify(headers));
+  }
+});
+
+test('frames, fetches, ?plain=1, other pages and sealed pages are served as before', async () => {
+  const doc = { 'sec-fetch-dest': 'document', accept: 'text/html' };
+  for (const [name, headers, q] of [
+    ['plan.html', { 'sec-fetch-dest': 'iframe', accept: 'text/html' }],
+    ['plan.html', { 'x-bifrost-dest': 'iframe', accept: 'text/html' }],
+    ['plan.html', { accept: '*/*' }],
+    ['plan.html', doc, '?plain=1'],
+    ['plain.html', doc],
+    ['plan.live.html', { 'sec-fetch-dest': 'iframe' }, '?sealed=1'],
+  ]) {
+    const { text } = await get(name, headers, q);
+    assert.ok(!bounced(text), `${name} ${JSON.stringify(headers)} ${q ?? ''}`);
+  }
+  assert.equal((await get('plan.html', doc, '?plain=1')).text, PLAN);
+});

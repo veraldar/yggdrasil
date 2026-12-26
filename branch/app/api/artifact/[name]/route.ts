@@ -10,6 +10,7 @@
 import { NextResponse } from 'next/server';
 import { readFile, stat } from 'fs/promises';
 import path from 'path';
+import { commentsBounce, commentsTarget } from '@/lib/artifact-comments';
 import { isCompressibleType, maybeGzip } from '@/lib/artifact-gzip';
 import { bytesWithRoot, linksRoot } from '@/lib/artifact-root-links';
 import { ARTIFACT_TYPES, resolveArtifact, safeArtifactName } from '@/lib/artifacts';
@@ -98,6 +99,20 @@ async function serve(
         ),
       },
     });
+  }
+  // a page that takes comments (lib/artifact-comments), opened on its own: on to the app's view of
+  // it. Only this box's own files (they carry a tag): another root's points name its own sessions.
+  if (html && doc && tag && !isLiveName(name) && !new URL(req.url).searchParams.has('plain')) {
+    if (commentsTarget(Buffer.from(await bytes()).toString('utf-8'))) {
+      return new Response(commentsBounce(name), {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Artifact-Source': source,
+        },
+      });
+    }
   }
   if (md && doc) {
     try {
