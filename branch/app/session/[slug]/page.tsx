@@ -98,7 +98,6 @@ import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
 import { useSkinScope, useWornSkin } from '@/components/skin/skin-provider';
 import {
-  DOCK_H,
   HeadFace,
   SkinDock,
   SkinFeed,
@@ -106,8 +105,9 @@ import {
   SkinMainLayer,
   TextFigure,
 } from '@/components/skin/skin-stage';
-import { useSlotReady, useSnapshot } from '@/lib/skin/feed';
-import { useRecede } from '@/lib/skin/recede';
+import { useSlotOff, useSlotReady, useSnapshot } from '@/lib/skin/feed';
+import { hasSlot } from '@/lib/skin/pack';
+import { FreeLine } from '@/components/skin/free-line';
 import { setMicLevel } from '@/lib/skin/levels';
 import { feedRunLine, resetRunSignals } from '@/lib/skin/run-lines';
 import { useWord } from '@/lib/skin/worn';
@@ -487,14 +487,25 @@ export default function SessionView({
   // skins: the skin this page's root wears (lib/skin/choice.ts; none = nothing below mounts), and the skin's
   // words for the strings it may re-word (lib/skin/words-keys.json)
   const worn = useWornSkin();
-  const dockReady = useSlotReady('dock');
-  const dockOn = !!worn && skinMain && dockReady;
+  const dockOff = useSlotOff('dock');
+  const mainOff = useSlotOff('main');
   const mainReady = useSlotReady('main');
   const skinSnap = useSnapshot();
   const [mode, setMode] = useState<Mode>('text');
   const mainUp = !!worn && skinMain && mainReady;
   // the full page is hands-free's alone; outside it the skin is a figure in the text (owner 12-26)
   const mainOn = mainUp && mode === 'free';
+  // hands-free with a figure (owner 12-26 18:30 "build hand free B"): it stands in place of the messages — the pack's full page, or its
+  // presence stage — and the footer has only ■, his bars and the mute key. A pack without either, or a stage that was dropped: as without a skin.
+  const freeFig =
+    mode === 'free' && worn && skinMain
+      ? hasSlot(worn.manifest, 'main') && !mainOff
+        ? 'main'
+        : hasSlot(worn.manifest, 'presence')
+          ? 'dock'
+          : null
+      : null;
+  const figOn = freeFig === 'main' || (freeFig === 'dock' && !dockOff);
   const wordPlaceholder = useWord('message_placeholder', 'message…');
   const wordWorking = useWord('working', 'working…');
   const wordCancel = useWord('cancel', 'cancel');
@@ -512,11 +523,12 @@ export default function SessionView({
   const wordDelete = useWord('delete', 'delete');
   // tts deck store (speak-last-reply dock) + seek-bar drag state
   const speech = useSyncExternalStore(subscribeSpeech, getSpeech, getSpeechServer);
-  // recede: a skin that claims the full page gets the screen while a reply is spoken (spec §5)
-  const { receded, guard: recedeGuard } = useRecede(
-    !!worn?.manifest.recede && mainOn,
-    speech.phase
-  );
+  // hands-free with a figure: the speech card shows on a tap on the line under the figure, until that reply is over
+  const [cardUp, setCardUp] = useState(false);
+  const speaks = speech.phase !== 'idle';
+  useEffect(() => {
+    if (!speaks || !figOn) setCardUp(false);
+  }, [speaks, figOn]);
   // the line under the dock after a voice switch (lib/root-switch.ts) — it outlives the jump
   const switchNote = useSyncExternalStore(subscribeSwitchNote, getSwitchNote, getSwitchNoteServer);
   const [seekFrac, setSeekFrac] = useState<number | null>(null);
@@ -4238,6 +4250,13 @@ export default function SessionView({
     const secs = setInterval(() => setFreeSecs((s) => s + 1), 1_000);
     return () => clearInterval(secs);
   }, [mode]);
+  // the newest message when hands-free began: the line under the figure shows only what came after it
+  const [freeFrom, setFreeFrom] = useState(Infinity);
+  const loaded = msgs.length > 0;
+  useLayoutEffect(() => {
+    if (mode !== 'free') setFreeFrom(Infinity);
+    else if (loaded) setFreeFrom((t) => (t === Infinity ? (msgsRef.current.at(-1)?.time ?? 0) : t));
+  }, [mode, loaded]);
 
   async function loadOlder() {
     if (loadingOlder || !slug || total <= msgs.length) return;
@@ -5167,6 +5186,32 @@ export default function SessionView({
     ),
   };
 
+  const convChip = (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={conv === 'new'}
+      aria-label="conversation rules: classic or new"
+      data-testid="conv-chip"
+      data-conv={conv}
+      onClick={() => {
+        if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
+        flipConv();
+      }}
+      className="oz-conv"
+    >
+      <span data-on={conv === 'classic'}>classic</span>
+      <span className="bar" aria-hidden>
+        |
+      </span>
+      <span data-on={conv === 'new'}>new</span>
+    </button>
+  );
+  // the figure has the place of the messages; an open search or the full log brings them back until it is closed
+  const figPage = figOn && !searchOpen && !logOn;
+  const cards = !figPage || cardUp;
+  const lineMsg = figPage ? (shownMsgs.findLast((m) => m.time > freeFrom && !!m.text.trim()) ?? null) : null;
+
   return (
     <main
       className={[
@@ -5176,7 +5221,6 @@ export default function SessionView({
         .filter(Boolean)
         .join(' ')}
       data-skin-main={mainOn ? '1' : undefined}
-      data-recede={receded ? '1' : undefined}
     >
       {/* cold entry: MAIN walks back to the roots, a session to its list (ADDENDUM-16 c) */}
       <ColdSeed
@@ -5196,8 +5240,9 @@ export default function SessionView({
         <HeadRows
           kind="session"
           keys={headKeyDraws}
+          extra={figOn ? convChip : null}
           headerClass="oz-head oz-head2"
-          headerProps={{ 'data-skin-fade': '', 'data-testid': 'session-head' }}
+          headerProps={{ 'data-testid': 'session-head' }}
           rightClass="oz-hk"
           barLabel="session keys"
           title={
@@ -5238,7 +5283,7 @@ export default function SessionView({
           }
         />
       ) : (
-        <header className="oz-head" data-skin-fade="">
+        <header className="oz-head">
           <Link
             href={nameHref}
             aria-label="session settings"
@@ -5487,17 +5532,19 @@ export default function SessionView({
         />
       )}
 
-      {/* transcript */}
+      {/* transcript. In hands-free with a figure it keeps its place and its scroll, unseen: the figure stands there */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
+        inert={figPage || undefined}
         onScroll={(e) => {
           const el = e.currentTarget;
           stickRef.current = atBottom(el);
           if (stickRef.current && newBelow) setNewBelow(false);
           if (el.scrollTop <= 2) void loadOlder();
         }}
-        data-skin-fade=""
         className={[
+          figPage && 'invisible',
           'min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain pt-3.5 pb-2',
           // outside hands-free a block, not a flex box: the text runs round the figure (TextFigure sets the room above it)
           mainUp && (mode === 'free' ? 'oz-skin-bottom flex flex-col [&>*]:shrink-0' : 'oz-skin-bottom'),
@@ -5632,6 +5679,19 @@ export default function SessionView({
             </button>
           </div>
         )}
+      </div>
+
+      {worn && freeFig === 'dock' && <SkinDock worn={worn} covered={!figPage} />}
+      {figPage && !cardUp && !(speech.held && speech.ready) && (
+        <FreeLine
+          phase={speech.phase}
+          msg={lineMsg}
+          working={busy ? busySecs : brainBusy ? brainSecs : null}
+          words={{ working: wordWorking, cancel: wordCancel, synth: wordSynth }}
+          onCard={() => setCardUp(true)}
+          onCancel={abortGeneration}
+        />
+      )}
       </div>
 
       {/* swipe-history browser — fixed overlay, one message at a time */}
@@ -5773,7 +5833,7 @@ export default function SessionView({
           </div>
         </div>
       )}
-      {speech.phase === 'loading' && !(speech.held && speech.ready) && (
+      {cards && speech.phase === 'loading' && !(speech.held && speech.ready) && (
         <div className="oz-deck oz-tick oz-fade" data-st="synth" data-testid="synthesizing">
           {/* a stalled synthesis must be user-stoppable (the Mac once never
               delivered audio, req 09-30) — same one-stop corner button */}
@@ -5795,7 +5855,7 @@ export default function SessionView({
         </div>
       )}
 
-      {(speech.phase === 'playing' || speech.phase === 'paused') && (
+      {cards && (speech.phase === 'playing' || speech.phase === 'paused') && (
         <div
           className={`oz-deck oz-tick ${speech.phase === 'paused' ? 'paused' : ''}`}
           data-emo={speech.emo ?? undefined}
@@ -6031,25 +6091,19 @@ export default function SessionView({
             aria-label="send what you said"
             onClick={() => {
               if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
-              if (recedeGuard()) return; // the tap that only brought the UI back (skins, spec §5 recede)
               void commitFreeTurn();
             }}
             data-turn={turnOpen ? 'open' : 'closed'}
             data-badge={freeBadge}
             data-mic={micMuted ? 'off' : micOpening ? 'opening' : 'on'}
             className={`oz-pill strip ${voiceState === 'ready' && !micOpening ? '' : 'wait'} ${micMuted ? 'muted' : ''}`}
-            style={dockOn ? { position: 'relative', minHeight: DOCK_H } : undefined}
           >
-            {/* skins (spec §5): MAIN's stage sits in the dock's centre, behind the mic bars, which stay
-                mounted (they feed the mic level) and are only hidden behind a stage that is ready */}
-            {worn && skinMain && <SkinDock worn={worn} />}
             {voiceState !== 'ready' ? (
               <span className="oz-breathe" aria-label={stripWord}>
                 ○ ○ ○
               </span>
             ) : micMuted || micOpening ? (
-              /* `on-stage`: a skin's stage fills the strip — "mic off" stands on top of it */
-              <span className={`oz-micoff ${dockOn ? 'on-stage' : ''}`}>
+              <span className="oz-micoff">
                 <span className="oz-bars flat" aria-hidden>
                   {Array.from({ length: PTT_BARS }, (_, i) => (
                     <i key={i} />
@@ -6061,31 +6115,11 @@ export default function SessionView({
               /* duplex 12-17 (R1): the mic is open from arming to the red ■ (or his mute key) — the bars are live in
                  every state (listening, working, synthesizing, speaking); the activity is the
                  working row and the deck card, the strip stays wordless */
-              <span style={dockOn ? { opacity: 0 } : undefined}>
-                <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
-              </span>
+              <MicBars active={mode === 'free' && voiceState === 'ready'} roomRef={roomRef} />
             )}
           </button>
-          {/* the A/B switch: one tap flips it, even mid-conversation; the next turn uses it. Always here while hands-free is on. */}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={conv === 'new'}
-            aria-label="conversation rules: classic or new"
-            data-testid="conv-chip"
-            data-conv={conv}
-            onClick={() => {
-              if (Date.now() < freeGhostGuardRef.current) return; // gesture ghost — see freeGhostGuardRef
-              flipConv();
-            }}
-            className="oz-conv"
-          >
-            <span data-on={conv === 'classic'}>classic</span>
-            <span className="bar" aria-hidden>
-              |
-            </span>
-            <span data-on={conv === 'new'}>new</span>
-          </button>
+          {/* the A/B switch: one tap flips it, even mid-conversation; the next turn uses it. With a figure it stands behind ⋮. */}
+          {!(figOn && newHead) && convChip}
           <span aria-label="hands-free duration" className="oz-htime sr-only">
             {Math.floor(freeSecs / 60)}:{String(freeSecs % 60).padStart(2, '0')}
           </span>
@@ -6118,7 +6152,6 @@ export default function SessionView({
             </div>
           )}
           <div
-            data-skin-fade=""
             className="oz-dock -mx-3 px-3"
             onDragOver={(e) => {
               if (Array.from(e.dataTransfer?.types || []).includes('Files')) e.preventDefault();

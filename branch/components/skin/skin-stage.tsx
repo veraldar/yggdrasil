@@ -69,7 +69,7 @@ import { type Worn, useUiSet, useWornSkin } from './skin-provider';
  *  15 s (a live stage is ~13 MB on the first visit, then cached) — spec §4.5 */
 const READY_MS = 3000;
 const FETCH_MS = 15000;
-export const DOCK_H = 130; // the hands-free dock: the presence stage at 130 px (addendum 1, ruling 3)
+const LINE_H = 48; // the line under the figure in hands-free (.oz-freeline)
 export const HOME_SIZE = 54; // MAIN's figure in the home roots bar (ruling 1)
 /** MAIN's figure in its header (hands-free with the keyboard open); a set may ask for a smaller one (styles/brand.css) */
 const FACE_SIZE = 'var(--oz-head-face, 36px)';
@@ -421,6 +421,9 @@ function SkinFrame({
   const snapRef = useRef(snap);
   snapRef.current = snap;
   const name = worn.manifest.name || worn.id;
+  /** a stage that stands on the page itself has no strip to put the voice link's light in: it would be a dot on the page (the bars tell it) */
+  const onPage = (x: Snapshot): Snapshot =>
+    bare ? { ...x, voice: { ...x.voice, link: 'off' } } : x;
 
   /** the envelope (and a drawn stage without its ground) takes the colour scheme the frame has here: with another one the browser would
    *  paint it an opaque ground */
@@ -523,7 +526,7 @@ function SkinFrame({
     try {
       const html = f.contentDocument?.documentElement;
       if (!html || html.dataset.kind !== 'drawn') return gate.fail('not a drawn stage');
-      if (snapRef.current) writeDrawn(html, snapRef.current, stage, motionRef.current);
+      if (snapRef.current) writeDrawn(html, onPage(snapRef.current), stage, motionRef.current);
       if (bare) {
         for (const el of [html, f.contentDocument?.body])
           el?.style.setProperty('background', 'transparent', 'important');
@@ -546,7 +549,7 @@ function SkinFrame({
     try {
       if (kind === 'drawn') {
         const doc = f.contentDocument;
-        if (doc?.documentElement) writeDrawn(doc.documentElement, snapRef.current, stage, motion);
+        if (doc?.documentElement) writeDrawn(doc.documentElement, onPage(snapRef.current), stage, motion);
         if (doc && text) writeText(doc, snapRef.current, '');
       } else {
         f.contentWindow?.postMessage(liveMessage(snapRef.current), '*');
@@ -986,8 +989,9 @@ export function TextFigure({
   );
 }
 
-/** the presence stage in the hands-free strip, at the dock's height */
-export function SkinDock({ worn }: { worn: Worn }) {
+/** the presence stage in hands-free, in place of the messages (owner 12-26 18:30): it stands on the page itself, without its ground, over
+ *  the line that says what was heard or said. `covered`: the messages are back for a moment (an open search) */
+export function SkinDock({ worn, covered }: { worn: Worn; covered: boolean }) {
   const snap = useSnapshot();
   if (!hasSlot(worn.manifest, 'presence')) return null;
   return (
@@ -995,12 +999,13 @@ export function SkinDock({ worn }: { worn: Worn }) {
       worn={worn}
       slot="dock"
       snap={snap}
+      bare
+      covered={covered}
       box={{
         position: 'absolute',
-        inset: 0,
-        height: '100%',
-        borderRadius: 18,
+        inset: `0 0 ${LINE_H}px`,
         overflow: 'hidden',
+        visibility: covered ? 'hidden' : 'visible',
       }}
     />
   );

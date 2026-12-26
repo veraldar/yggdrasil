@@ -15,9 +15,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..'); // branch/
 const MARKER = '/* § skins (ygg-skin/1 §5)';
-// sha256 of brand.css up to the marker (= the file at d816ce74, before skins, plus the six model-tag lines of tree-next dd45b1cc and the hands-free mute key's of 0680046d)
+// sha256 of brand.css up to the marker (= the file at d816ce74, before skins, plus the six model-tag lines of tree-next dd45b1cc and the hands-free mute key's of 0680046d, minus the
+// "mic off" over a skin's dock, gone with hands-free B, 12-26)
 // 12-26: `.oz-film iframe` became `.oz-film > iframe` (the film's own frame only: it hid the figure on a root's tile, c355fd06)
-const BASE_SHA = 'a963d9b5ca867131b131e5252c7511cff3f488b2577cdb6e628f41e25926e83a';
+const BASE_SHA = 'd8b28d370defd64b5066d48dd880826cb8915485827ea4a184480f9159d2e741';
 
 /** a selector is scoped when it can only match under a skin / UI-set root or inside a tile's own body */
 const SCOPE = [
@@ -38,6 +39,14 @@ const GLOBAL = {
   '.oz-bar': 'H7 ⋮ bar (rev 2.9 B4): the plain bar, flag off too; class only on that nav',
   '.oz-bar .oz-k': 'H7 ⋮ bar: its keys',
   '.oz-bar .oz-ic': 'H7 ⋮ bar: its icons',
+  // ── hands-free B (owner 12-26): the line under the figure; the class is only on that element, which exists only while a skin is worn
+  '.oz-freeline': 'hands-free B: the line under the figure',
+  '.oz-freeline.card': 'hands-free B: the line as the button that opens the speech card',
+  '.oz-freeline .w': 'hands-free B: its words, cut with …',
+  '.oz-freeline .w b': 'hands-free B: its dot',
+  '.oz-freeline .w b.on': 'hands-free B: its dot while MAIN works',
+  '.oz-freeline .s': 'hands-free B: the seconds MAIN has worked',
+  '.oz-freeline .oz-caption': 'hands-free B: the spoken sentence, two lines at most',
   // ── slice H: the edit mode of the header (classes only the markup this slice adds carries; `[data-hedit]` is put on the header and the bar by a long press, which exists only while the device has not turned skins off)
   'html[data-hdr-wait] .oz-head2 > div > .oz-k': 'slice H: the header keys wait, unseen, for this device\'s own layout (the pre-paint script puts the mark only when one is stored)',
   '.oz-hkw': 'slice H edit mode: the wrapper a key gets while editing (class only on that span)',

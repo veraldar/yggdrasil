@@ -1,9 +1,9 @@
 // Owner 12-26: "there is no footer to go from session list to main. Also if not in hand free mochi/vanta should be minimized".
 // The two defects on a rig (sim/skins/rig.sh, SLOT), with the REAL Mochi and Vanta (real-packs.json), her WebGL on the GPU.
 //   node footer-mini.cjs <outdir>     env: PW · SLOT · RIG · APP (point it at the branch point's app, :4304 + 100·SLOT, to see it red)
-//     PARTS=list,main,narrow,drop,cost,leave  SKINS=blob,vanta   (cost, leave: only when named; BASE_APP=<the branch point's app>)
+//     PARTS=list,main,text,free,narrow,drop,cost,leave  SKINS=blob,vanta   (cost, leave: only when named; BASE_APP=<the branch point's app>)
 //   list    the MAIN bar on home's list and on another root's: there, in the set's look, opens MAIN, hold = talk, nothing under it
-//   main    outside hands-free: only the figure in the text (128 px wide, no plate round it), nothing in the header; on → full, off → small, the same frame, one fetch; recede only in it
+//   main    outside hands-free: only the figure in the text (128 px wide, no plate round it), nothing in the header; on → full, off → small, the same frame, one fetch
 //   narrow  320 px: five keys, long names, edit mode; no overflow, no key moved by the figure
 //   drop    a main stage the host drops (slow · never ready): the header as without a skin
 const { chromium, devices } = require(process.env.PW || 'playwright');
@@ -17,7 +17,7 @@ const PORT = (n) => n + 100 * SLOT;
 const APP = process.env.APP || `http://127.0.0.1:${PORT(8300)}`;
 const RIG = process.env.RIG || path.join(HOME, `.cache/skins-apphost/rig${SLOT ? `-s${SLOT}` : ''}`);
 const PACKS = process.env.PACKS || path.join(HOME, '.cache/skins-apphost/packs');
-const PARTS = (process.env.PARTS || 'list,main,text,narrow,drop').split(',');
+const PARTS = (process.env.PARTS || 'list,main,text,free,narrow,drop').split(',');
 const SKINS = (process.env.SKINS || 'blob,vanta').split(',');
 const ROOT = 'skin0';
 fs.mkdirSync(OUT, { recursive: true });
@@ -80,6 +80,14 @@ const dismissAll = async (p) => {
     await d.first().click({ timeout: 3000 }).catch(() => {});
     await p.waitForTimeout(250);
   }
+};
+// these parts are about where the figure stands, for longer than the 10 s of the fps rule (e2e.cjs tests that rule): a busy test machine that
+// draws her at 5 fps must not end it, so the page hears 20
+const keepFps = async (p) => {
+  await p.addInitScript(() => {
+    if (window !== top) return;
+    addEventListener('message', (e) => { const d = e.data; if (!d || d.kind !== 'perf' || !(d.fps < 20)) return; e.stopImmediatePropagation(); window.dispatchEvent(new MessageEvent('message', { data: { ...d, fps: 20 }, source: e.source, origin: e.origin })); }, true);
+  });
 };
 const openMain = async (p, url = '/session/main?hook') => {
   await p.goto(APP + url, { waitUntil: 'domcontentloaded' });
@@ -283,15 +291,14 @@ async function mainPage(b, n, skin) {
     const s3 = await state(p);
     await p.screenshot({ path: path.join(OUT, `${n}-360-free-${root}.png`) });
     if (full) chk('hands-free on: the full page, as today (360 × 640 behind the UI, its scrim)', w1.r && s3.stages.length === 1 && s3.stages[0].w === 360 && s3.stages[0].h === 640 && s3.stages[0].st === 'ready' && s3.scrim === 1 && s3.dressed === 1, JSON.stringify(s3));
-    else chk('hands-free on: she sits in the dock, as today, and no longer in the text', w1.r && s3.stages.length === 1 && s3.stages[0].id === 'skin-dock' && s3.stages[0].st === 'ready' && s3.stages[0].h >= 120, JSON.stringify(s3));
+    else chk('hands-free on: she stands in place of the messages, large, and no longer in the text or in the footer', w1.r && s3.stages.length === 1 && s3.stages[0].id === 'skin-dock' && s3.stages[0].st === 'ready' && s3.stages[0].w === 336 && s3.stages[0].h >= 350 && s3.stages[0].y >= s3.chatTop, JSON.stringify(s3));
     chk('switching on: the chat starts at the same place in every frame, its end stays at its end, the header keys do not move', w1.top === 0 && w1.end <= 2 && w1.scroll <= 2 && w1.key === 0, JSON.stringify(w1));
     if (full && !url) {
       await p.evaluate((t) => window.__ozSpeak?.(t), 'The first sentence of a reply in hands-free. And a second one that goes on a little longer.');
-      const rec = await p.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).then(() => true, () => false);
-      chk('hands-free: while the reply is spoken the UI steps back', rec);
-      await p.touchscreen.tap(180, 200);
+      const rec = await p.waitForSelector('[data-testid="free-line"][data-say="reply"]', { timeout: 20000 }).then(() => true, () => false);
+      chk('hands-free: while the reply is spoken its sentence is the line under her', rec);
+      await p.getByTestId('free-line').click({ timeout: 4000 }).catch(() => {});
       await p.getByRole('button', { name: 'stop speaking' }).click({ timeout: 4000 }).catch(() => {});
-      await p.waitForSelector('main:not([data-recede])', { timeout: 5000 }).catch(() => {});
       await p.waitForTimeout(500);
     }
     // off again, twice round (the rig has no voice agent: its red note under the header goes first)
@@ -386,12 +393,7 @@ async function textFigure(b, n) {
   const p = await c.newPage();
   const errs = [];
   p.on('pageerror', (e) => errs.push(String(e).slice(0, 160)));
-  // this part is about where she stands, for longer than the 10 s of the fps rule (e2e.cjs tests that rule): a busy test machine that
-  // draws her at 5 fps must not end it, so the page hears 20
-  await p.addInitScript(() => {
-    if (window !== top) return;
-    addEventListener('message', (e) => { const d = e.data; if (!d || d.kind !== 'perf' || !(d.fps < 20)) return; e.stopImmediatePropagation(); window.dispatchEvent(new MessageEvent('message', { data: { ...d, fps: 20 }, source: e.source, origin: e.origin })); }, true);
-  });
+  await keepFps(p);
   let msgs = CHAT.few;
   await p.route(/\/api\/session\/main\/messages\?/, async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
@@ -482,6 +484,99 @@ async function textFigure(b, n) {
   await c.close();
 }
 /** the keyboard (emulated: the visual viewport shrinks) changes nothing about the small figure */
+// ── hands-free B (owner 12-26 18:30: "build hand free B"): the footer has only ■, his bars and mute; the figure stands in place of the
+// messages; one line says what was heard or said; an open search brings the messages back until it is closed ──
+async function freeB(b, n) {
+  const fig = n === 'vanta' ? '[data-testid="skin-main"]' : '[data-testid="skin-dock"]';
+  const chk = (name, ok, d) => check(`[${n} · free] ${name}`, ok, d);
+  const c = await phone(b);
+  const p = await c.newPage();
+  const errs = [];
+  p.on('pageerror', (e) => { if (!/sandbox|serviceWorker|localStorage/i.test(String(e))) errs.push(String(e).slice(0, 160)); });
+  let msgs = CHAT.long;
+  await keepFps(p);
+  await p.route(/\/api\/session\/main\/messages\?/, async (r) => {
+    if (r.request().method() !== 'GET') return r.continue();
+    const a = await r.fetch().catch(() => null);
+    if (!a) return r.abort().catch(() => {});
+    return r.fulfill({ response: a, headers: { ...a.headers(), 'x-total-count': String(msgs.length) }, body: JSON.stringify(msgs) }).catch(() => {});
+  });
+  await openMain(p);
+  await p.waitForTimeout(1500);
+  const LOOK = (s) => {
+    const q = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom }; };
+    const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(e).visibility === 'visible'; };
+    const f = document.querySelector(s), sc = document.querySelector('[data-mid]').parentElement, l = document.querySelector('[data-testid="free-line"]');
+    return {
+      keys: [...document.querySelectorAll('.oz-dock button, .oz-dock textarea, .oz-dock iframe')].filter(seen).map((e) => e.dataset.testid || e.tagName),
+      fig: q(f), st: f?.dataset.state, figVis: f ? getComputedStyle(f).visibility : null, chat: getComputedStyle(sc).visibility, inert: sc.inert,
+      line: l ? { say: l.dataset.say, text: l.innerText.replace(/\s+/g, ' ').trim(), ...q(l) } : null,
+      head: q(document.querySelector('[data-testid="session-head"]')).b, dock: q(document.querySelector('.oz-dock')), strip: q(document.querySelector('[data-testid="free-strip"]')),
+      bars: document.querySelectorAll('[data-testid="free-strip"] .oz-bars i, [data-testid="free-strip"] .oz-breathe').length, over: document.documentElement.scrollWidth - innerWidth,
+    };
+  };
+  const only3 = (g) => JSON.stringify(g.keys) === '["free-exit","free-strip","free-mute"]';
+  chk('hands-free on', await goFree(p));
+  await p.waitForSelector(`${fig}[data-state="ready"]`, { timeout: 60000 }).catch(() => {});
+  await p.waitForTimeout(1500);
+  await dismissAll(p);
+  for (const w of [320, 360, 412]) {
+    await p.setViewportSize({ width: w, height: 640 });
+    await p.waitForTimeout(700);
+    const g = await p.evaluate(LOOK, fig);
+    await p.screenshot({ path: path.join(OUT, `${n}-${w}-freeb.png`) });
+    const place = n === 'vanta' ? g.fig && Math.round(g.fig.w) === w && Math.round(g.fig.h) === 640 : g.fig && g.fig.y >= g.head && g.fig.b <= g.dock.y && Math.round(g.fig.w) === w - 24 && g.fig.h >= 350;
+    chk(`${w} px: the footer has only ■, the bars and mute, ${n === 'vanta' ? 'she has the whole page' : 'she stands between the header and the footer'}, no message is seen, nothing hangs over`, only3(g) && g.st === 'ready' && g.figVis === 'visible' && g.chat === 'hidden' && g.inert && place && g.bars > 0 && g.strip.h < 60 && g.over <= 0, JSON.stringify(g));
+  }
+  await p.setViewportSize({ width: 360, height: 640 });
+  // no ground of her own behind Mochi: the corners of her place are the page's own colour
+  if (n !== 'vanta') {
+    const f = await box(p, fig);
+    const edge = await p.evaluate(async (b64) => {
+      const im = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+      const x = Object.assign(document.createElement('canvas'), { width: im.width, height: im.height }).getContext('2d'); x.drawImage(im, 0, 0);
+      const page = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g).map(Number);
+      const at = (i, j) => [...x.getImageData(i, j, 1, 1).data].slice(0, 3);
+      const far = (v) => Math.max(...v.map((q, k) => Math.abs(q - page[k])));
+      const W = im.width - 1, H = im.height - 1;
+      let blue = 0; const all = x.getImageData(0, 0, im.width, im.height).data;
+      for (let i = 0; i < all.length; i += 4) if (all[i + 2] > 190 && all[i] < 170) blue++;
+      return { page, corners: [[2, 2], [W - 2, 2], [2, H - 2], [W - 2, H - 2]].map(([i, j]) => far(at(i, j))), blue: blue / (all.length / 4) };
+    }, (await p.screenshot({ clip: { x: f.x, y: f.y, width: f.w, height: f.h } })).toString('base64'));
+    const link = await p.evaluate((x) => document.querySelector(x + ' iframe').contentDocument.documentElement.dataset.link, fig);
+    chk('no circle, no box, no light behind her: the corners are the page, she is painted large', edge.corners.every((d) => d <= 8) && edge.blue > 0.1 && link === 'off', JSON.stringify({ ...edge, link }));
+  }
+  const g0 = await p.evaluate(LOOK, fig);
+  chk('nothing was said yet in this hands-free: no old message on the line', g0.line === null, JSON.stringify(g0.line));
+  const last = (role, text, k) => ({ ...CHAT.long[1], id: `msg_fb${k}`, role, text, time: Date.now() + k, done: role === 'assistant' });
+  msgs = [...CHAT.long, last('user', 'and the upload?', 1)];
+  const heard = await p.waitForFunction(() => /heard: “and the upload\?”/.test(document.querySelector('[data-testid="free-line"]')?.innerText || ''), null, { timeout: 20000 }).then(() => true, () => false);
+  const g1 = await p.evaluate(LOOK, fig);
+  await p.screenshot({ path: path.join(OUT, `${n}-360-freeb-heard.png`) });
+  chk('what was heard is the line under the figure, on one line, clear of the footer', heard && g1.line.h <= 52 && g1.line.b <= g1.dock.y + 1 && g1.line.x >= 0 && g1.line.r <= 360, JSON.stringify(g1.line));
+  msgs = [...msgs, last('assistant', '**Also live.** A file of 60 MB now goes up in about `half a minute`, and the chip shows how far it is while you wait.', 2)];
+  const said = await p.waitForFunction(() => /said: “Also live\. A file of 60 MB now goes up in about half a minute/.test(document.querySelector('[data-testid="free-line"]')?.innerText || ''), null, { timeout: 20000 }).then(() => true, () => false);
+  const g2 = await p.evaluate(LOOK, fig);
+  chk('the answer is the line next, without its marks, still one line', said && g2.line.h <= 52, JSON.stringify(g2.line));
+  // an open search needs the messages
+  await p.getByTestId('search-key').click({ timeout: 5000 }).catch(async () => { await p.getByRole('button', { name: /search/i }).first().click({ timeout: 5000 }).catch(() => {}); });
+  await p.waitForTimeout(600);
+  const g3 = await p.evaluate(LOOK, fig);
+  await p.screenshot({ path: path.join(OUT, `${n}-360-freeb-search.png`) });
+  chk('an open search brings the messages back, the footer stays', g3.chat === 'visible' && !g3.inert && g3.line === null && only3(g3) && (n === 'vanta' || g3.figVis === 'hidden'), JSON.stringify(g3));
+  await p.getByTestId('search-key').click({ timeout: 5000 }).catch(async () => { await p.getByRole('button', { name: /search/i }).first().click({ timeout: 5000 }).catch(() => {}); });
+  await p.waitForTimeout(600);
+  const g4 = await p.evaluate(LOOK, fig);
+  chk('search closed: the figure again', g4.chat === 'hidden' && g4.figVis === 'visible' && g4.st === 'ready', JSON.stringify(g4));
+  // off: the messages at their end, the footer with the text field
+  chk('hands-free off', await endFree(p));
+  await p.waitForTimeout(1500);
+  const g5 = await p.evaluate(() => { const sc = document.querySelector('[data-mid]').parentElement; return { chat: getComputedStyle(sc).visibility, inert: sc.inert, end: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), text: sc.innerText.includes('Also live') }; });
+  chk('the messages are back, at their end, with what was said meanwhile', g5.chat === 'visible' && !g5.inert && g5.end <= 2 && g5.text, JSON.stringify(g5));
+  chk('no error on the page', errs.length === 0, errs.join(' | '));
+  await c.close();
+}
+
 async function fsKeyboard(b, n, sel) {
   const c = await phone(b);
   const p = await c.newPage();
@@ -589,11 +684,9 @@ async function leave(b, n) {
     await p.waitForTimeout(1500);
     const on = mode === 'small' ? null : await goFree(p);
     await p.waitForTimeout(1500);
-    if (mode === 'spoken') { // right after a reply spoken in hands-free: the UI stepped back, a tap brought it back, ■ stop
+    if (mode === 'spoken') { // right after a reply spoken in hands-free: the line opened the card, ■ stop
       await p.evaluate((t) => window.__ozSpeak?.(t), 'The first sentence of a reply in hands-free. And a second one that goes on a little longer.');
-      await p.waitForSelector('main[data-recede="1"]', { timeout: 20000 }).catch(() => {});
-      await p.waitForTimeout(600);
-      await p.touchscreen.tap(180, 200);
+      await p.locator('[data-testid="free-line"][data-say="reply"]').click({ timeout: 20000 }).catch(() => {});
       await p.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
     }
     const still = await p.locator('[data-testid="skin-main"]').count();
@@ -689,6 +782,7 @@ async function drop(b) {
       await part(`list ${n}`, () => list(b, n, s));
       await part(`main ${n}`, () => mainPage(b, n, s));
       await part(`text ${n}`, () => textFigure(b, n));
+      await part(`free ${n}`, () => freeB(b, n));
       await part(`narrow ${n}`, () => narrow(b, n));
       if (n === 'vanta') await part(`cost ${n}`, () => cost(b, n));
       if (n === 'vanta') await part(`leave ${n}`, () => leave(b, n));
