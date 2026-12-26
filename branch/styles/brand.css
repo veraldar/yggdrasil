@@ -1303,8 +1303,7 @@ html[data-ui='edge'] [data-slot='bubble-content'] { border-radius: 0; clip-path:
 
 /* apps (ygg-mod/1, wireframes D1–D12) — every class from here on is only on elements the apps markup draws: with no app on,
    offered or in the library none of them exists, so no page changes. */
-.oz-app-ic { display: block; position: relative; flex: none; overflow: hidden; }
-.oz-app-ic > img { display: block; position: relative; max-width: none; }
+.oz-app-ic { display: block; flex: none; background: currentColor; -webkit-mask-position: center; mask-position: center; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-size: contain; mask-size: contain; }
 .oz-app-box { flex: none; padding: 0; cursor: default; }
 /* the rows of the library, of a root's apps block and of an app's permissions (D1, D2, D8) */
 .oz-app-list { margin: 0; list-style: none; }

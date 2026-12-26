@@ -94,7 +94,6 @@ const GLOBAL = {
   '.oz-conv .bar': 'the chip: the divider between the two words',
   // ── apps (ygg-mod/1): classes only the apps markup carries — with no app on, offered or in the library none is drawn
   '.oz-app-ic': "apps: an app's icon (class only on that span)",
-  '.oz-app-ic > img': "apps: an app's icon (class only on that span)",
   '.oz-app-box': "apps: the icon box of an app row (only in apps markup)",
   '.oz-app-list': "apps D1/D2/D8: the rows of apps (only in apps markup; no app, no row)",
   '.oz-blk > .oz-app-list': "apps D1/D2/D8: the rows of apps (only in apps markup; no app, no row)",
