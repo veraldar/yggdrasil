@@ -91,18 +91,20 @@ const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.
       if (keep) window.__YGG_HOLD_3D = true;
       if (window !== top) return;
       // the longest silence of the stage: the app takes one that says nothing for 10 s off the screen. Without a GPU that rule and the
-      // "under 15 fps" one are held off (a word is said in her name every 3 s), and the silence is written down
+      // "under 15 fps" one are held off, and the silence is written down
       const P = (window.__perf = { last: 0, gap: 0, fps: [] });
-      let from = null;
       addEventListener('message', (e) => {
         const d = e.data;
         if (d?.ygg !== 'skin/1' || d.kind !== 'perf' || d.kept) return;
         const t = performance.now();
         if (P.last) P.gap = Math.max(P.gap, t - P.last);
-        P.last = t; P.fps.push(d.fps); from = e;
+        P.last = t; P.fps.push(d.fps);
         if (keep && d.fps < 20) { e.stopImmediatePropagation(); dispatchEvent(new MessageEvent('message', { data: { ...d, fps: 20, kept: true }, source: e.source, origin: e.origin })); }
       }, true);
-      if (keep) setInterval(() => { if (from) dispatchEvent(new MessageEvent('message', { data: { ygg: 'skin/1', kind: 'perf', fps: 20, kept: true }, source: from.source, origin: from.origin })); }, 3000);
+      if (!keep) return;
+      // software WebGL freezes the whole page while a head is built, and the app's watch then fires before any word gets through: it is not started
+      const every = window.setInterval.bind(window);
+      window.setInterval = (f, ...a) => (String(f).includes('no perf for 10 s') ? 0 : every(f, ...a));
     }, soft);
     const p = await c.newPage();
     const errs = [];
