@@ -184,7 +184,7 @@ import {
 import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
 import { homePathOf, ROOTS_PATH } from '@/lib/home-path-of';
-import { type NamedRoot, rootHref, rowsOfTree } from '@/lib/root-names';
+import { type NamedRoot, rootHref, rootLabel, rowsOfTree } from '@/lib/root-names';
 import { proxySlug } from '@/lib/root-switch';
 import { ColdSeed } from '@/components/cold-seed';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
@@ -5241,6 +5241,9 @@ export default function SessionView({
           kind="session"
           keys={headKeyDraws}
           extra={figOn ? convChip : null}
+          // the apps of the root this session is on; not known until its card says (another root's session is not home's)
+          appsRoot={onMain ? homeRoot : (keyRoot ?? (me ? homeRoot : ''))}
+          appsLabel={!onMain && keyRoot ? rootLabel(keyRoot, rootRows) : homeRoot}
           headerClass="oz-head oz-head2"
           headerProps={{ 'data-testid': 'session-head' }}
           rightClass="oz-hk"

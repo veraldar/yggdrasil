@@ -847,6 +847,7 @@ export default function SessionsPage() {
             <HomeHead
               title={homeRoot || '…'}
               newHead={newHead}
+              appsRoot={homeRoot}
               settingsHref="/settings"
               artifactsHref="/artifacts"
               requestsHref="/requests"
@@ -869,6 +870,7 @@ export default function SessionsPage() {
           <ListHead
             ui={ui}
             title={homeRoot || 'sessions'}
+            appsRoot={homeRoot}
             sub={listSub(
               sessions.filter((x) => !isMainSlug(slugify(x.title || ''))).length,
               askCount

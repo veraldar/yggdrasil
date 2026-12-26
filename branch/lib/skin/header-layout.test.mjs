@@ -189,3 +189,43 @@ test('drop index: the other keys\' places at the start of the drag, in reading o
   assert.equal(dropIndex(wrapped, 10, 141), 2, 'left end of the second line comes after the first line');
   assert.equal(dropIndex(wrapped, 300, 99), 2, 'right end of the first line comes before the second');
 });
+
+// apps (APPS-BUILD): `mod:<id>` is a key while that app is on for the page's root — `avail` says so, the layout never does
+const { isModKey, modKey } = L;
+const APPS = new Set([...MAIN, 'mod:kanban', 'mod:leads']);
+
+test('G4: an app that is on is drawn in its place and offered in the tray; an off or unknown one is skipped and kept', () => {
+  const l = mk(['roots', 'mod:nope', 'artifacts'], ['log', 'mod:kanban']);
+  assert.deepEqual(shown(l, APPS), { row1: ['roots', 'artifacts'], row2: ['log', 'mod:kanban'] });
+  // turned off: the key is gone from the page, the layout keeps it, and turning it on brings it back where it was
+  assert.deepEqual(shown(l, MAIN).row2, ['log']);
+  assert.deepEqual(parseLayout(serializeLayout(l), defaultLayout('session')), l);
+  assert.deepEqual(shown(parseLayout(serializeLayout(l), defaultLayout('session')), APPS).row2, ['log', 'mod:kanban']);
+  // the tray: today's keys first, then the apps of this root that no row shows
+  assert.deepEqual(trayKeys(mk(['roots'], ['mod:leads']), APPS).slice(-1), ['mod:kanban']);
+  assert.ok(!trayKeys(mk(['roots'], []), MAIN).some((x) => String(x).startsWith('mod:')), 'no app on: today\'s tray');
+});
+
+test('an app key is added, moved and removed like any key — only where it is on', () => {
+  const l = mk(['roots', 'mod:nope'], ['log']);
+  assert.deepEqual(addKey(l, APPS, 'mod:kanban', 2).layout.row2, ['log', 'mod:kanban']);
+  assert.equal(addKey(l, MAIN, 'mod:kanban', 2).ok, false);
+  assert.deepEqual(moveKey(mk(['roots', 'mod:nope'], ['mod:kanban']), APPS, 'mod:kanban', 1, 0).layout.row1, ['mod:kanban', 'roots', 'mod:nope']);
+  assert.deepEqual(removeKey(mk(['roots'], ['log', 'mod:kanban']), 'mod:kanban', APPS).layout.row2, ['log']);
+  assert.equal(removeKey(mk(['roots'], ['mod:kanban']), 'mod:kanban').ok, false, 'without the page\'s word an app key is not touched');
+  assert.equal(removeKey(mk(['roots', 'mod:nope'], []), 'mod:nope', APPS).ok, false);
+});
+
+test('a row takes app keys up to its limit; a skipped one takes no place', () => {
+  const full = mk([], ['log', 'context', 'search', 'refresh', 'requests', 'mod:leads']);
+  assert.equal(addKey(full, APPS, 'mod:kanban', 2).why, 'full');
+  assert.equal(addKey(full, new Set([...MAIN, 'mod:kanban']), 'mod:kanban', 2).ok, true, 'leads off: its place is free');
+});
+
+test('only a well-formed app id is a key', () => {
+  assert.equal(modKey('kanban'), 'mod:kanban');
+  assert.ok(isModKey('mod:a-1'));
+  for (const bad of ['mod:', 'mod:../x', 'mod:A', 'mod:a b', 'kanban', 'mod:a"b', 7, null]) assert.equal(isModKey(bad), false, String(bad));
+  const odd = new Set([...MAIN, 'mod:../x']);
+  assert.deepEqual(shown(mk(['roots', 'mod:../x'], []), odd).row1, ['roots']);
+});

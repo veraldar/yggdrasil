@@ -18,6 +18,7 @@ import { useTheme } from 'next-themes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MainBlock } from '@/components/app/main-block';
+import { AppsBlock } from '@/components/apps/apps-block';
 import { useRootIdentity } from '@/components/root-identity';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
@@ -550,6 +551,8 @@ function RootSettings({ rootId }: { rootId: string }) {
           )}
         </ul>
       </section>
+
+      <AppsBlock root={rootId} label={rootName} slug={hs} reachable={reachable} />
 
       {/* MAIN's own session settings (rev 3.1 P5): this root's MAIN — home's is `main`, another root's is its proxy `main-<root>` */}
       {(isHome || settings || cachedHome) && (

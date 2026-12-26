@@ -1,0 +1,91 @@
+// The words and rules of apps on the phone (lib/mods.ts). The words are the drawings' (D1–D12).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+const M = await import('./mods.ts');
+
+const lib = (x) => ({ id: 'kanban', name: 'kanban', version: '0.1.0', sha256: 'a'.repeat(64), state: 'installed', built_by: 'omarchy', scope: 'all', wants: ['sessions.read'], sites: [], icon: 'icon.svg', page: 'page.html', update: null, roots: {}, ...x });
+const weather = lib({ id: 'weather', name: 'weather', wants: [], sites: ['api.open-meteo.com'] });
+
+test('the permissions of a pack: wants, then one net.read per site; the call each one is for', () => {
+  assert.deepEqual(M.permsOf(lib({})), ['sessions.read']);
+  assert.deepEqual(M.permsOf(weather), ['net.read:api.open-meteo.com']);
+  assert.equal(M.permForCall('sessions.list', {}), 'sessions.read');
+  assert.equal(M.permForCall('roots.sessions', {}), 'sessions.read.all');
+  assert.equal(M.permForCall('usage.get', {}), 'usage.read');
+  assert.equal(M.permForCall('net.get', { site: 'api.open-meteo.com', path: '/x' }), 'net.read:api.open-meteo.com');
+  for (const c of ['store.get', 'store.put', 'ui.open', 'nope']) assert.equal(M.permForCall(c, {}), null);
+});
+
+test('D2 / D8: the short words of a permission', () => {
+  assert.equal(M.permShort('sessions.read'), 'read sessions');
+  assert.equal(M.permShort('sessions.read.all'), 'read sessions on every root');
+  assert.equal(M.permShort('usage.read'), 'read harness usage');
+  assert.equal(M.permShort('net.read:api.open-meteo.com'), 'api.open-meteo.com');
+  assert.equal(M.permRow('net.read:api.open-meteo.com'), 'read from api.open-meteo.com');
+  assert.equal(M.permRow('sessions.read'), 'read sessions');
+});
+
+test('D1B / D1D: what the card says the app wants', () => {
+  assert.equal(M.wantsLine(['sessions.read.all'], [], 'omarchy'), 'wants to read sessions on every root');
+  assert.equal(M.wantsLine(['sessions.read'], [], 'thor'), 'wants to read thor’s sessions');
+  assert.equal(M.wantsLine([], ['api.open-meteo.com'], 'omarchy'), 'wants to read from api.open-meteo.com');
+  assert.equal(M.wantsLine(['sessions.read', 'usage.read'], [], 'thor'), 'wants to read thor’s sessions and harness usage');
+  assert.equal(M.wantsLine([], [], 'omarchy'), 'reads nothing of yours');
+});
+
+test('D3 / D11: the first-use sheet, word for word', () => {
+  assert.deepEqual(M.askWords('kanban', 'sessions.read', 'thor'), {
+    what: 'read thor’s sessions',
+    detail: 'titles, roles and states · never messages, never other roots',
+    note: 'asked by bifrost, outside the app’s page; change it later in thor’s settings',
+  });
+  assert.deepEqual(M.askWords('weather', 'net.read:api.open-meteo.com', 'omarchy'), {
+    what: 'read from api.open-meteo.com',
+    detail: 'This site only. It sees what weather asks it for and your home’s internet address. It never gets your sessions, a cookie or a key.',
+    note: 'asked by bifrost, outside the app’s page; change it later in omarchy’s settings',
+  });
+  assert.equal(M.askWords('leads', 'sessions.read.all', 'omarchy').what, 'read sessions on every root');
+  assert.equal(M.askWords('leads', 'sessions.read.all', 'omarchy').detail, 'titles, roles and states · never messages');
+  assert.equal(M.askWords('usage', 'usage.read', 'omarchy').what, 'read harness usage');
+});
+
+test('D2: the line under an app in a root’s apps block', () => {
+  assert.equal(M.blockLine(weather, null), 'off here · reads one site');
+  assert.equal(M.blockLine(lib({}), null), 'off here · reads sessions');
+  assert.equal(M.blockLine(lib({ wants: ['sessions.read.all'] }), null), 'off here · reads sessions on every root');
+  assert.equal(M.blockLine(lib({ wants: [] }), null), 'off here');
+  assert.equal(M.blockLine(lib({}), { grants: { 'sessions.read': { at: 1 } } }), 'read sessions');
+  assert.equal(M.blockLine(lib({}), { grants: {} }), 'nothing allowed yet');
+  assert.equal(M.blockLine(lib({ wants: [] }), { grants: {} }), 'reads nothing of yours');
+});
+
+test('D1A: the ask writes a draft and keeps one that is there', () => {
+  assert.equal(M.draftWithAsk(''), 'build an app that ');
+  assert.equal(M.draftWithAsk('the voice keeps dropping'), 'the voice keeps dropping\nbuild an app that ');
+  assert.equal(M.draftWithAsk('the voice keeps dropping\n'), 'the voice keeps dropping\nbuild an app that ');
+  assert.equal(M.draftWithAsk('build an app that '), 'build an app that ', 'tapped twice: not written twice');
+});
+
+test('the apps on for a root: the root’s own version of each, from the library; its icon by hash', () => {
+  const old = 'b'.repeat(64);
+  const up = lib({ id: 'usage', name: 'usage', wants: ['usage.read'], sha256: old, version: '0.1.0', update: { sha256: 'c'.repeat(64), version: '0.2.0', wants: ['usage.read'], sites: [] }, roots: { thor: { sha256: 'c'.repeat(64) } } });
+  const on = M.appsOn({ root: 'thor', rev: 3, mods: { kanban: { sha256: lib({}).sha256, version: '0.1.0', name: 'kanban', grants: {} }, usage: { sha256: 'c'.repeat(64), version: '0.2.0', name: 'usage', grants: {} }, gone: { sha256: old, version: '1.0.0', name: 'gone', grants: {} } } }, [lib({}), up]);
+  assert.deepEqual(on.map((a) => [a.id, a.version, a.sha]), [['kanban', '0.1.0', 'a'.repeat(64)], ['usage', '0.2.0', 'c'.repeat(64)]]);
+  assert.equal(on[0].icon, `/api/mod/${'a'.repeat(64)}/icon.svg`);
+  assert.equal(on[0].page, `/api/mod/${'a'.repeat(64)}/page.html`);
+  assert.equal(on[0].builtBy, 'omarchy');
+});
+
+test('D1: an app with a newer pack that some root has not moved to says so; what the new one also wants', () => {
+  const up = lib({ update: { sha256: 'c'.repeat(64), version: '0.2.0', wants: ['sessions.read', 'usage.read'], sites: [] }, roots: { thor: { sha256: 'a'.repeat(64) } } });
+  assert.equal(M.updatable(up), true);
+  assert.deepEqual(M.updateNews(up), ['usage.read']);
+  assert.equal(M.updatable(lib({ update: up.update, roots: {} })), false);
+  assert.equal(M.updatable(lib({ update: up.update, roots: { thor: { sha256: 'c'.repeat(64) } } })), false);
+  assert.equal(M.updatable(lib({})), false);
+});
+
+test('D8: when a grant was given', () => {
+  assert.equal(M.since(new Date(2026, 11, 24, 17, 2).getTime()), 'since 24 Dec 17:02');
+});
