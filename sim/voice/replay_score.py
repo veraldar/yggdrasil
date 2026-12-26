@@ -177,8 +177,13 @@ def inner_silences(case, tr, t0=0):
             nxt = [x for x, m in zip(tts, member) if m and x["t"] + (x.get("head_ms") or 0) <= hi + 200 and x["t"] + (x.get("head_ms") or 0) > lo]
             asked = max((x["t"] for x in nxt), default=None)
             paused = any(p and lo - 1000 <= t0 + sec * 1000 <= hi for sec, p in stops)
-            best = {"ms": int(hi - lo), "text_ms": 0 if asked is None else int(max(0, asked - lo)),
-                    "voice_ms": 0 if asked is None else int(hi - max(lo, asked)), "paused": paused}
+            voice = 0 if asked is None else int(hi - max(lo, asked))
+            # no new request in it, yet longer than a sentence pause, and he was not speaking: the next piece of a request
+            # already answered had not come (the phone starts a reply at its first piece)
+            spoke = any(x.get("do") == "say" and x["t0"] < hi and x.get("t1", x["t0"]) > lo for x in tr.get("steps") or [])
+            if asked is None and hi - lo >= 1000 and not paused and not spoke and any(m and x["t"] < lo for x, m in zip(tts, member)):
+                voice = int(hi - lo)
+            best = {"ms": int(hi - lo), "text_ms": 0 if asked is None else int(max(0, asked - lo)), "voice_ms": voice, "paused": paused}
         out.append(best)
     return out
 

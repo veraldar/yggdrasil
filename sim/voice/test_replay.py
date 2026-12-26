@@ -509,3 +509,12 @@ def test_the_longest_silence_inside_a_reply_and_what_it_waited_for():
     assert got[1] == {"ms": 0, "text_ms": 0, "voice_ms": 0, "paused": False}
     paused = rs.inner_silences(case, dict(tr, page=["3s your words over the reply — it pauses until you say over", "12s turn closed (asked) — the paused reply goes on"]), t0=T0)
     assert paused[0]["paused"] and paused[0]["ms"] == 9100
+
+
+def test_a_stall_inside_one_request_is_the_voice_unless_he_was_speaking():
+    """12-26 first-piece: a reply starts with its first piece, so it can now wait for the next piece of the SAME request"""
+    case = {"replies": [{"text": "The bakery order is ready. The flour arrived this morning."}]}
+    tr = {"tts": [{"t": T0, "head_ms": 800, "text": case["replies"][0]["text"]}], "spans": [{"a": T0 + 900, "b": T0 + 3000}, {"a": T0 + 6000, "b": T0 + 8000}], "page": []}
+    assert rs.inner_silences(case, tr)[0] == {"ms": 3000, "text_ms": 0, "voice_ms": 3000, "paused": False}
+    spoke = dict(tr, steps=[{"do": "say", "t0": T0 + 3500, "t1": T0 + 5000}])
+    assert rs.inner_silences(case, spoke)[0] == {"ms": 3000, "text_ms": 0, "voice_ms": 0, "paused": False}
