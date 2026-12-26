@@ -12,8 +12,10 @@ import { YggTree } from '@/components/ygg';
 import { BUILTIN_THEMES } from '@/lib/skin/builtin.gen';
 import {
   type SkinChoice,
+  type SkinRefusal,
   type SkinThemes,
   type TreeLike,
+  refusalKind,
   skinInTree,
   withSkinTheme,
 } from '@/lib/skin/choice';
@@ -392,13 +394,12 @@ export function SkinPicker({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: s.id, sha256: s.sha256, look: look || null, theme }),
       }).catch(() => null);
-      const d = (await r?.json().catch(() => null)) as {
-        error?: string;
-        outdated?: boolean;
-      } | null;
+      const d = (await r?.json().catch(() => null)) as SkinRefusal | null;
       if (!r) setErr(`${rootName} did not answer`);
       else if (!r.ok) {
-        if (r.status === 404 || r.status === 409 || d?.outdated) setRootOld(true);
+        const why = refusalKind(r.status, d);
+        if (why === 'old') setRootOld(true);
+        else if (why === 'update') setErr(`${rootName} needs an update before it can wear this skin`);
         else setErr(d?.error || `${rootName} did not save it (${r.status})`);
       } else {
         setCurrent({ id: s.id, sha256: s.sha256, look, theme: theme ?? '' });
@@ -422,14 +423,11 @@ export function SkinPicker({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: 'yggdrasil', theme: w }),
       }).catch(() => null);
-      const d = (await r?.json().catch(() => null)) as {
-        error?: string;
-        outdated?: boolean;
-      } | null;
+      const d = (await r?.json().catch(() => null)) as SkinRefusal | null;
       if (!r) setErr(`${rootName} did not answer`);
       else if (!r.ok) {
         // a brain from before skins has no such route: one plain line, never the status (as a pack choice does)
-        if (r.status === 404 || r.status === 409 || d?.outdated) setRootOld(true);
+        if (refusalKind(r.status, d) === 'old') setRootOld(true);
         else setErr(d?.error || `${rootName} did not save it (${r.status})`);
       } else {
         // the hub's tree takes `theme_rev` from this route at once (the skin route leaves it to the next poll): the root list's tile

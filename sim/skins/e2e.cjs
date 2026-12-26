@@ -1228,7 +1228,6 @@ async function groupJ(b) {
   const setLab = (name) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look: lookOf(name), theme: null } : { id: null }) });
   for (const n of ['softface', 'edgebar', 'softbad', 'edgedead']) {
     await ensureInstalled(n);
-    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
   }
   // sessions with roles on both roots (the app's own route keeps a 60 s list cache that its own create / delete drop)
   const mk = async (title, agent, root) => (await j(`${APP}/api/session`, { method: 'POST', body: JSON.stringify({ name: title, agent, ...(root ? { root } : {}) }) })).id;
@@ -1529,11 +1528,33 @@ async function groupL(b) {
   const urlIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(location.pathname), re.source, { timeout: 20000 }).then(() => true, () => false);
   const htmlVar = (p, v) => p.evaluate((k) => document.documentElement.style.getPropertyValue(k), v);
   const setLab = (name, look) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look, theme: null } : { id: null }) });
-  // the pack is on the lab brain too (a root's own store), as on home
-  for (const n of ['flowmain']) {
-    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
-  }
+  // the packs are on home only: lab is a v1 joined root (rig.sh), it keeps the choice and never the bytes (owner 12-26, sigyn)
   await setSkin(null);
+  // the owner's own tap (12-26, "on sigyn root can not change skin"): a card on that root's settings page
+  {
+    const c0 = await phone(b);
+    await c0.addInitScript(() => localStorage.setItem('bifrost-door', 'v2'));
+    const p0 = await c0.newPage();
+    await p0.goto(`${APP}/roots/lab/settings`, { waitUntil: 'domcontentloaded' });
+    const card = p0.locator('[data-testid="skin-theme"]:not([data-skin="yggdrasil"])').first();
+    await card.waitFor({ timeout: 30000 });
+    const id = await card.getAttribute('data-skin');
+    const ans = p0.waitForResponse((x) => x.url().endsWith('/api/roots/lab/skin') && x.request().method() === 'PUT', { timeout: 20000 }).then((x) => x.status(), () => 0);
+    await card.click();
+    const st = await ans;
+    await p0.waitForTimeout(1200);
+    const said = await p0.evaluate(() => [...document.querySelectorAll('[data-testid="skin-root-old"],[data-testid="skin-err"]')].map((e) => e.textContent.trim()).join(' | '));
+    const worn = (await j(`${LAB}/root`))?.skin?.id;
+    check('l', "a tap on a skin's card on the lab root's settings page: lab wears it, no refusal line, and the pack is on home only", st === 200 && !said && worn === id && (await heldSkins(`${LAB}`)).length === 0, JSON.stringify({ st, said, worn, id }));
+    // a root whose brain still asks for the bytes: it needs an update, it is not "too old for skins"
+    await p0.route('**/api/roots/lab/skin', (rt) => (rt.request().method() === 'PUT' ? rt.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'root lab needs an update before it can wear this skin', needs_update: true }) }) : rt.continue()));
+    await p0.locator('[data-testid="skin-theme"]:not([data-skin="yggdrasil"])').nth(1).click();
+    await p0.waitForTimeout(1200);
+    const upd = await p0.evaluate(() => ({ old: !!document.querySelector('[data-testid="skin-root-old"]'), err: document.querySelector('[data-testid="skin-err"]')?.textContent.trim() || '' }));
+    check('l', 'a root that only needs an update says so, not "too old for skins"', !upd.old && /needs an update before it can wear this skin/.test(upd.err), JSON.stringify(upd));
+    await c0.close();
+    await setLab(null);
+  }
   const r = await setLab('flowmain', 'one');
   check('l', 'the lab root wears flowmain (a choice per root, through the app)', !r.error && r.skin?.id === 'flowmain', JSON.stringify(r).slice(0, 160));
   const c = await phone(b);
@@ -1611,9 +1632,8 @@ async function groupL(b) {
 
   // the REAL Vanta on the other computer: its root wears her, home does not; the tap opens that root's MAIN with her page
   const real = await ensureReal(b, 'l');
-  // by the same registry line, fetched by the lab brain itself from the local repo
-  const ins = await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ line: real.vanta.line }) });
-  check('l', 'the real Vanta pack is on the lab brain too (its own store; the same registry line, the same hash)', ins.status === 200 && (await heldSkins(`${LAB}`)).some((x) => x.sha256 === real.vanta.sha), `${ins.status} ${ins.status === 200 ? '' : (await ins.text()).slice(0, 160)}`);
+  const labHeld = await heldSkins(`${LAB}`);
+  check('l', 'the lab brain holds no pack at all: what it wears comes from the home brain', labHeld.length === 0, JSON.stringify(labHeld).slice(0, 160));
   const rl = await j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify({ id: real.vanta.id, sha256: real.vanta.sha, look: real.vanta.m.looks[0], theme: real.vanta.m.default || null }) });
   check('l', 'the lab root wears the real Vanta', !rl.error && rl.skin?.id === 'vanta', JSON.stringify(rl).slice(0, 140));
   const c2 = await phone(b);
@@ -2768,7 +2788,6 @@ async function groupX(b) {
     const cfg = L_CFG[set];
     for (const n of [cfg.pack]) {
       await ensureInstalled(n);
-      await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK_X }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
     }
     const uiOf = (q) => q.evaluate(() => document.documentElement.getAttribute('data-ui') ?? 'plain');
     await rev3Arms(p, chk, { set, sidL });
@@ -2880,7 +2899,6 @@ async function groupX(b) {
     await setLabSkin({ id: 'yggdrasil', theme: 'terminus' });
     if (set === 'plain') await setLabSkin({ id: null });
     // lab wears the same set while its pages are read
-    if (skinName) await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK_X }, body: JSON.stringify({ dir: path.join(PACKS, skinName) }) });
     if (skinName) await setLabSkin({ id: packs[skinName].id, sha256: packs[skinName].sha, look: lookOf(skinName), theme: null });
     const caps = async (label, url, sel, text, aria) => {
       await go(url, sel);
@@ -4098,7 +4116,6 @@ async function groupT(b) {
   const setLab = (name) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(name ? { id: packs[name].id, sha256: packs[name].sha, look: lookOf(name), theme: null } : { id: null }) });
   for (const n of ['softface', 'edgebar']) {
     await ensureInstalled(n);
-    await fetch(`${LAB}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': LAB_TOK }, body: JSON.stringify({ dir: path.join(PACKS, n) }) });
   }
   const s1 = await setSkin('softface', 'plain');
   const s2 = await setLab('edgebar');

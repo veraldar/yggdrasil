@@ -112,9 +112,10 @@ run ${PFX}brain "$T/brain.log" --working-directory="$T/work" \
   -E YGG_SKIN_ALLOW_DIR=1 -E YGG_ARTIFACTS_DIR="$T/artifacts" \
   -E YGG_PEERS=lab=http://127.0.0.1:$P_LAB,moss=http://127.0.0.1:$P_MOSS -E YGG_PEER_TOKEN=rig-peer-token -E YGG_SKIN_GIT_BASE="$T/git" \
   "$T/bin/yggdrasil"
-# RIG_JOINED=1: lab and moss are joined roots as the installer sets them up (they run their own MAIN and know that skin0 is home); without it
-# they are what they always were here, brains that name no home — such a brain takes nobody's word for its voice (sim/voice-per-root)
-JOINED=(); [ -n "${RIG_JOINED:-}" ] && JOINED=(-E YGG_ROOT_MAIN=1 -E YGG_HOME_ROOT=skin0)
+# lab and moss are joined roots. By default as the installer joins them today (v1): they run their own MAIN and name no home, exactly
+# like sigyn, thor and the others (owner 12-26: such a root refused every skin, and the rig hid it by installing the pack on lab too).
+# RIG_JOINED=1: as v0.9 joined them, they also know that skin0 is home. RIG_JOINED=0: brains that say nothing about themselves.
+case "${RIG_JOINED:-v1}" in 0) JOINED=() ;; 1) JOINED=(-E YGG_ROOT_MAIN=1 -E YGG_HOME_ROOT=skin0) ;; *) JOINED=(-E YGG_ROOT_MAIN=1) ;; esac
 # a second computer, `lab` (:4311), a peer of the home brain: another ROOT in the tree, with its own MAIN and its own skin choice
 mkdir -p "$T/lab/data" "$T/lab/work"; echo '{"agent":{}}' > "$T/lab/agents.json"
 echo "rig-lab-door-token-$(date +%s)" > "$T/lab/door-token"; chmod 600 "$T/lab/door-token"
