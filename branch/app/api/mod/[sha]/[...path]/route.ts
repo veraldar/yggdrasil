@@ -36,7 +36,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ sha: string; pa
   }
   if (body.length > MAX) return refuse(413, 'too large');
   const h: Record<string, string> = {
-    'Content-Type': typeOf(p),
+    // the icon is drawn as a CSS mask: with `nosniff` the browser takes it only under its own type (skins have no svg,
+    // so their table does not name it). Its sandbox below holds if anyone opens it as a page.
+    'Content-Type': /\.svg$/i.test(p) ? 'image/svg+xml' : typeOf(p),
     'X-Content-Type-Options': 'nosniff',
     // a hash names bytes that never change
     'Cache-Control': 'private, max-age=31536000, immutable',
