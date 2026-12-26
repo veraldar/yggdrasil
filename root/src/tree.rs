@@ -1337,6 +1337,42 @@ fn is_content_word(w: &str) -> bool {
     w.chars().count() >= 4 && !FILLER.contains(&w) && !w.chars().all(|c| c.is_ascii_digit())
 }
 
+/// The head of the refusal for a kept fact that lists questions waiting on the owner.
+pub(crate) const OPEN_ASKS_IN_FACT: &str = "not kept: the fact lists questions that still wait on the owner";
+
+/// Words of a fact that say a question to the owner is open NOW ("yet", "still", "standing"): a rule about
+/// questions ("anything with a pending owner decision") says none of them.
+const OPEN_ASK_WORDS: &[&str] = &[
+    "no answer yet", "not answered yet", "not yet answered", "still unanswered", "unanswered questions", "questions unanswered", "standing questions", "open questions", "outstanding questions",
+    "pending questions", "questions pending", "questions still open", "still waiting on the owner", "still waiting for the owner", "still waits on the owner", "still waits for the owner",
+    "still waiting on his", "still waiting for his", "still waits on his", "still waits for his", "still pending his", "still waiting on the user", "still waiting for the user",
+];
+
+/// R1226-26 (12-26 03:42, #523): MAIN kept "standing questions with no answer yet: … (b) the mute key as drawn …" as
+/// a fact. The mute key had its yes since 18:04; a fact stays current until somebody replaces it, a list of open
+/// questions is out of date with the owner's next message. The live list is in front of MAIN every turn
+/// (`ledger::owner_now_line`), so a coordinator's fact that lists them is not kept. One that names a route id is: the
+/// ledger follows that item, and an evaluation asks for such facts by id (R1226-34).
+pub(crate) fn remember_open_asks_refusal(st: &AppState, caller: &str, input: &Value) -> Option<String> {
+    let fact = input["fact"].as_str().unwrap_or_default();
+    if crate::names_route_id(fact) {
+        return None;
+    }
+    let words = format!(" {} ", claim_words(fact).join(" "));
+    let has = |w: &str| words.contains(&format!(" {w} "));
+    let said = OPEN_ASK_WORDS.iter().find(|w| has(w))?;
+    if !["owner", "owners", "user", "users", "he", "his", "him"].iter().any(|w| has(w)) {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    if crate::profile_name_of(st, &sessions.get(caller)?.info) != "coordinator" {
+        return None;
+    }
+    Some(format!(
+        "{OPEN_ASKS_IN_FACT} (\u{201c}{said}\u{201d}). It is out of date with the owner's next message, and the open questions are in front of you every turn (\"Owner's list now\"). Keep what was decided, in the owner's words with the time, or nothing; a fact about one route item names its id.",
+    ))
+}
+
 /// R1222-46 (12-22 #8422: on a wake that held only a trunk alert, MAIN's quote "I want a second Mochi speed
 /// run on the Mac" was refused twice, and the same order went out unquoted — "The owner asked, in the chat,
 /// for a second Mochi speed run on the Mac" — and the work ran on it; the owner had asked for nothing of the
@@ -1412,7 +1448,7 @@ fn claim_words(t: &str) -> Vec<String> {
 }
 
 /// A word without its ending ("runs", "checked", "checking" → "run", "check").
-fn stem(w: &str) -> String {
+pub(crate) fn stem(w: &str) -> String {
     for suf in ["ing", "ed", "es", "s"] {
         if let Some(b) = w.strip_suffix(suf).filter(|b| b.chars().count() >= 3) {
             return b.to_string();
@@ -2050,6 +2086,13 @@ pub(crate) fn open_sessions(st: &AppState, caller: &str) -> Vec<(String, String,
         .collect()
 }
 
+/// A done card whose done report is newer than its question (needs_at) has settled it: the
+/// question left over on the card is no ask (12-16 #7463)
+/// (a question MAIN left with the user on purpose — `deferred` — is not settled by any report)
+pub(crate) fn question_settled(card: &Value) -> bool {
+    card["status"] == "done" && card["deferred"].is_null() && card["done_at"].as_u64().is_some_and(|d| d > card["needs_at"].as_u64().unwrap_or(0))
+}
+
 pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> String {
     let card = &s.info["card"];
     // live truth first: a run in flight is `running` whatever the last card said
@@ -2067,10 +2110,7 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
         (Some(at), None) => format!(" (MAIN answered this without the owner at {}: still theirs)", crate::usage::short_time(at)),
         _ => String::new(),
     };
-    // a done card whose done report is newer than its question (needs_at) has settled it: the
-    // question left over on the card is no ask (12-16 #7463)
-    // (a question MAIN left with the user on purpose — `deferred` — is not settled by any report)
-    let settled = card["status"] == "done" && card["deferred"].is_null() && card["done_at"].as_u64().is_some_and(|d| d > card["needs_at"].as_u64().unwrap_or(0));
+    let settled = question_settled(card);
     let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running && !settled).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
     let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {}", st.config.peers.label(r)))

@@ -116,7 +116,8 @@ async fn a_door_that_dropped_200_lines_at_low_tokens_rolls_up_over_them() {
     let id = long_door(&st, 260); // 260 digest lines: 240 dropped, 20 kept
     let msgs = st.sessions.lock().unwrap()[&id].messages.clone();
     assert!(rollup::est_tokens(&upstream_history(&msgs)) < st.config.rollup_tokens / 2, "low tokens: the 200k path would never fire");
-    assert_eq!(assemble(&st, &id, &msgs, Mode::Preview).1.fold_lines, 240);
+    // (240 behind the cut, all the owner's: R1226-22 keeps the newest of his until the roll-up below covers them)
+    assert_eq!(assemble(&st, &id, &msgs, Mode::Preview).1.fold_lines, 240 - OWNER_LINES_KEEP);
     assert!(digests_dropped_since_rollup(&msgs, 200));
     let (tx, _rx) = mpsc::channel::<Event>(64);
     rollup_after_reply(&st, &id, &tx).await;

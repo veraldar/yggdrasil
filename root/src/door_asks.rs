@@ -299,6 +299,70 @@ pub fn carried_unsaid(messages: &[Value], o: &Value) -> bool {
         && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && asks_it(&message_text(m), q))
 }
 
+/// The byte ranges of the sentences of one line: each ends at a `.`, `!` or `?` (closing quotes, brackets and
+/// marks with it) before a space, or at the line's end. `5.5` cuts nothing, nor does a stop inside brackets
+/// (`(renew vs. swap)`) or a quote the sentence runs on after (`"may I?" — the services …`).
+pub fn sentences_of(line: &str) -> Vec<std::ops::Range<usize>> {
+    let (mut out, mut from) = (Vec::new(), 0);
+    let (mut ended, mut closed, mut deep) = (false, false, 0usize);
+    for (i, c) in line.char_indices() {
+        match c {
+            '(' => deep += 1,
+            ')' => deep = deep.saturating_sub(1),
+            _ => {}
+        }
+        if ended && c.is_whitespace() {
+            let next = line[i..].trim_start().chars().next();
+            if !next.is_some_and(|n| matches!(n, '—' | '–' | '-') || (closed && (n.is_lowercase() || n == '('))) && !(deep > 0 && line[i..].contains(')')) {
+                out.push(from..i);
+                from = i + c.len_utf8();
+            }
+            (ended, closed) = (false, false);
+        } else if ended && matches!(c, '*' | '_' | '`' | '"' | '”' | '’' | '\'' | ')' | ']') {
+            closed = true;
+        } else {
+            (ended, closed) = (matches!(c, '.' | '!' | '?'), false);
+        }
+    }
+    if from < line.len() {
+        out.push(from..line.len());
+    }
+    out
+}
+
+/// A question a session of the door's holds for the owner.
+pub struct Held {
+    pub title: String,
+    pub question: String,
+    /// when it was put to him (`None`: not yet)
+    pub asked_at: Option<u64>,
+}
+
+/// R1226-24: the open questions the sessions under `door` hold for the owner, the longest asked first: every one
+/// that was put to him, and a direct child's that was not yet (a grandchild's goes to its own lead first). As on
+/// the board (`tree::card_line`): one its done report settled is no question, and a session at work asks nothing
+/// new. Work another root asked for is that root's owner's.
+pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
+    let sessions = st.sessions.lock().unwrap();
+    let running = st.running.lock().unwrap();
+    let mut out: Vec<Held> = crate::tree::descendants(&sessions, door)
+        .into_iter()
+        .filter_map(|id| {
+            let s = sessions.get(&id)?;
+            let card = &s.info["card"];
+            let q = card["needs"].as_str().filter(|n| !n.trim().is_empty())?;
+            let asked_at = card["asked_at"].as_u64().or(card["answered_without_owner"]["told_at"].as_u64());
+            let new = || s.info["parentID"] == door && !running.contains_key(&id);
+            if crate::tree::is_archived(s) || s.info["report_to"]["root"].is_string() || crate::tree::question_settled(card) || !(asked_at.is_some() || new()) {
+                return None;
+            }
+            Some(Held { title: s.info["title"].as_str().unwrap_or("a session").to_string(), question: q.to_string(), asked_at })
+        })
+        .collect();
+    out.sort_by_key(|h| (h.asked_at.unwrap_or(u64::MAX), h.title.clone()));
+    out
+}
+
 /// The questions the owner was given and has not answered, of every open session: (question, title).
 fn put_questions(st: &AppState) -> Vec<(String, String)> {
     let sessions = st.sessions.lock().unwrap();
@@ -319,6 +383,113 @@ const REPEAT_FRAME: &[&str] = &[
 /// 5, #8964's line also held the owner's pick between three icons.
 const REPEAT_OTHER_WORDS: usize = 4;
 
+/// How a line says that something waits on the owner.
+const WAITS: &[&str] = &["waiting on you", "waits on you", "wait on you", "waiting for you", "waits for you", "wait for you", "on your desk", "parked on your", "unanswered"];
+/// What may stand before those words when they open the sentence ("What waits on you is unchanged", "Older owner
+/// calls still unanswered").
+const WAITS_LEAD: &[&str] = &["still", "also", "and", "now", "just", "what", "the", "all", "only", "older", "earlier", "same", "again", "open", "owner", "calls", "call", "questions", "question"];
+/// Its own words that it was said before.
+const SAID_BEFORE: &[&str] = &["still", "unchanged", "again", "same", "already", "unanswered", "earlier", "older", "before"];
+
+/// The questions MAIN put to the owner before, answered or not: the ones still open, the ones its record holds
+/// (`meta.ask`: a question's own wake) and the Owner's calls asked: (question, title).
+fn known_questions(st: &AppState, door: &str, open: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = open.to_vec();
+    if let Some(s) = st.sessions.lock().unwrap().get(door) {
+        out.extend(s.messages.iter().filter_map(|m| m["info"]["meta"]["ask"]["needs"].as_str()).map(|q| (q.to_string(), String::new())));
+    }
+    out.extend(crate::ledger::owner_calls(st, door, true).into_iter().map(|(_, text)| (text, String::new())));
+    out
+}
+
+fn stems(w: HashSet<String>) -> HashSet<String> {
+    w.iter().map(|w| crate::tree::stem(w)).collect()
+}
+
+/// Does `text`, which asks nothing itself, name `question`: 60 % of the words of what it asks, two at least?
+/// ("Mute key as drawn … — suggested yes" for "Shall I build the mute key as drawn?")
+fn names_it(text: &str, question: &str) -> bool {
+    let asked = questions(question);
+    let q = stems(said_words(asked.first().map_or(question, String::as_str)));
+    let need = (q.len() * 6).div_ceil(10).max(2);
+    stems(said_words(text)).intersection(&q).count() >= need
+}
+
+/// Words of `text` that belong to none of the questions `hit`, their sessions' names or the frame of a repeat.
+fn other_words(text: &str, hit: &[&(String, String)]) -> usize {
+    let known: HashSet<String> = hit.iter().flat_map(|(q, title)| said_words(q).into_iter().chain(said_words(title))).collect();
+    let stemmed = stems(known.clone());
+    said_words(text).iter().filter(|w| !known.contains(*w) && !stemmed.contains(&crate::tree::stem(w)) && !REPEAT_FRAME.contains(&w.as_str())).count()
+}
+
+enum Recap {
+    /// nothing in it but what he already has
+    Only,
+    /// it holds something else too
+    Mixed,
+}
+
+/// R1226-25 (12-26 02:42 #9242, 02:43 #9244, 03:42 #9246): the check read lines with a `?` alone, and only the
+/// questions still open. "Waiting on you, unchanged: … build the mute key as drawn" has none, and that question had
+/// its yes eight hours before. Is this sentence (`rest` = the list under it, when it ends in `:`) a list of what
+/// waits on the owner, told again? It opens by saying so in words that say it is no news ("still", "unchanged"),
+/// or it says that something waits, or was suggested, and names a question he was given before (`known`). One that
+/// names an Owner's call MAIN has yet to put (`fresh`) is never one: that line is how it is put.
+fn recap(sentence: &str, rest: &str, known: &[(String, String)], fresh: &[(String, String)]) -> Option<Recap> {
+    let low = sentence.to_lowercase().replace('’', "'");
+    let body = low.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let whole = format!("{sentence}\n{rest}");
+    let cut = [":", " — ", " – "].iter().filter_map(|c| body.find(c)).min();
+    let head = &body[..cut.unwrap_or(body.len())];
+    let says = WAITS.iter().filter_map(|w| head.find(w)).min();
+    let end = body.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let suggested = ["suggested yes", "suggested no"].iter().any(|s| end.ends_with(s));
+    let list = says.is_some_and(|at| {
+        let tokens = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
+        let nothing = |t: &str| tokens(t).iter().any(|w| matches!(w.as_str(), "nothing" | "none" | "no" | "not" | "nobody"));
+        let after = cut.map_or("", |c| &body[c..]);
+        !nothing(&head[..at]) && !tokens(after).first().is_some_and(|w| nothing(w))
+    });
+    let opens = list && head[..says.unwrap_or(0)].split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| WAITS_LEAD.contains(&w));
+    if !(opens || suggested || (list && cut.is_some())) || fresh.iter().any(|(id, text)| crate::ledger::names_call(&whole, id, text)) {
+        return None;
+    }
+    if opens && head.split(|c: char| !c.is_alphanumeric()).any(|w| SAID_BEFORE.contains(&w)) {
+        return Some(Recap::Only);
+    }
+    let hit: Vec<&(String, String)> = known.iter().filter(|(q, _)| names_it(&whole, q)).collect();
+    if hit.is_empty() {
+        return None;
+    }
+    // "**Mute key** as drawn (red square on the right, sound bars in the middle) — suggested yes": one question told again
+    let one = suggested && !list && sentences_of(sentence).len() == 1;
+    Some(if one || other_words(&whole, &hit) <= REPEAT_OTHER_WORDS { Recap::Only } else { Recap::Mixed })
+}
+
+/// "I suggest yes: nothing changes until you tap it." — the suggestion of the question before it.
+fn suggests(sentence: &str) -> bool {
+    let low = sentence.to_lowercase();
+    low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(3).any(|w| matches!(w, "suggest" | "suggests" | "suggested"))
+}
+
+/// The list lines right under `lines[i]`, which ends in `:` (a blank line may stand between): where they end.
+fn list_under(lines: &[&str], i: usize) -> usize {
+    let item = |l: &str| {
+        let l = l.trim_start();
+        let digits = l.chars().take_while(char::is_ascii_digit).count();
+        ["- ", "* ", "• "].iter().any(|m| l.starts_with(m)) || (digits > 0 && [". ", ") "].iter().any(|m| l[digits..].starts_with(m)))
+    };
+    let mut end = i + 1;
+    if lines.get(end).is_some_and(|l| l.trim().is_empty()) && lines.get(end + 1).is_some_and(|l| item(l)) {
+        end += 1;
+    }
+    let first = end;
+    while lines.get(end).is_some_and(|l| item(l)) {
+        end += 1;
+    }
+    if end == first { i + 1 } else { end }
+}
+
 /// A wake's reply that asks the owner again what he was already given.
 pub struct ReAsked {
     /// the lines that do
@@ -332,30 +503,76 @@ pub struct ReAsked {
 /// `None` = it asks nothing again. Never on his own turn (he may ask what waits on him), never on the turn that
 /// puts the question.
 pub fn re_asked(st: &AppState, door: &str, turn_id: &str, text: &str) -> Option<ReAsked> {
-    if !text.contains('?') || !turn_meta(st, door, turn_id).is_some_and(|(ask, wake)| wake && ask.is_null()) {
+    if text.trim().is_empty() || !turn_meta(st, door, turn_id).is_some_and(|(ask, wake)| wake && ask.is_null()) {
         return None;
     }
     let put = put_questions(st);
-    let (mut lines, mut mixed, mut left): (Vec<String>, bool, Vec<&str>) = (Vec::new(), false, Vec::new());
-    for l in text.lines() {
-        let hit: Vec<&(String, String)> = put.iter().filter(|(q, _)| asks_it(l, q)).collect();
-        if hit.is_empty() {
-            left.push(l);
-            continue;
-        }
-        lines.push(l.to_string());
-        let known: HashSet<String> = hit.iter().flat_map(|(q, title)| said_words(q).into_iter().chain(said_words(title))).collect();
-        if said_words(l).iter().filter(|w| !known.contains(*w) && !REPEAT_FRAME.contains(&w.as_str())).count() > REPEAT_OTHER_WORDS {
-            mixed = true;
-            left.push(l);
-            continue;
-        }
+    let known = known_questions(st, door, &put);
+    let fresh = crate::ledger::owner_calls(st, door, false);
+    let (mut lines, mut mixed, mut left): (Vec<String>, bool, Vec<String>) = (Vec::new(), false, Vec::new());
+    // a heading left with nothing under it goes with what stood there
+    let unhead = |left: &mut Vec<String>| {
         while left.last().is_some_and(|p| p.trim().is_empty() || p.trim_end_matches(['*', ' ']).ends_with(':')) {
             left.pop();
         }
+    };
+    let all: Vec<&str> = text.lines().collect();
+    let (mut i, mut dropped) = (0, false);
+    while i < all.len() {
+        let l = all[i];
+        i += 1;
+        let hit: Vec<&(String, String)> = put.iter().filter(|(q, _)| asks_it(l, q)).collect();
+        if !hit.is_empty() {
+            lines.push(l.to_string());
+            if other_words(l, &hit) > REPEAT_OTHER_WORDS {
+                mixed = true;
+                left.push(l.to_string());
+            } else {
+                dropped = true;
+                unhead(&mut left);
+            }
+            continue;
+        }
+        let under = if l.trim_end_matches(['*', ' ']).ends_with(':') { list_under(&all, i - 1) } else { i };
+        let (mut kept, mut cut, mut after) = (String::new(), false, false);
+        for r in sentences_of(l) {
+            let s = &l[r.clone()];
+            // the suggestion goes with the question it was for
+            if std::mem::take(&mut after) && suggests(s) {
+                continue;
+            }
+            let rest = if r.end == l.len() { all[i..under].join("\n") } else { String::new() };
+            match recap(s, &rest, &known, &fresh) {
+                Some(Recap::Only) => {
+                    (cut, after) = (true, true);
+                    lines.push(s.to_string());
+                    if r.end == l.len() {
+                        i = under; // its list goes with it
+                    }
+                    continue;
+                }
+                Some(Recap::Mixed) => {
+                    mixed = true;
+                    lines.push(s.to_string());
+                }
+                None => {}
+            }
+            if !kept.is_empty() {
+                kept.push(' ');
+            }
+            kept.push_str(s);
+        }
+        dropped |= cut;
+        if !cut {
+            left.push(l.to_string());
+        } else if kept.chars().any(char::is_alphanumeric) {
+            left.push(kept);
+        } else {
+            unhead(&mut left);
+        }
     }
     // the choice offered between them goes with them ("Say \"yes both\", or just which one you take")
-    if lines.len() > usize::from(mixed) {
+    if dropped {
         left.retain(|l| {
             let l = l.to_lowercase();
             l.chars().count() > 160 || !["yes both", "both yes", "yes to both", "which one you", "your two yeses"].iter().any(|w| l.contains(w))
@@ -367,7 +584,7 @@ pub fn re_asked(st: &AppState, door: &str, turn_id: &str, text: &str) -> Option<
 /// What the loop says, once, to a wake's reply that asks again.
 pub fn re_asked_note(lines: &[String]) -> String {
     format!(
-        "Your reply asks the user again what was already put to them and is still with them: {}. Give the reply again without it — only what is new, or exactly (quiet) when nothing else is. {}",
+        "Your reply asks the user again what was already put to them (it is still with them, or they answered it): {}. Give the reply again without it — only what is new, or exactly (quiet) when nothing else is. {}",
         lines.iter().map(|l| format!("\"{}\"", crate::tree::one_line(l, 200))).collect::<Vec<_>>().join("; "),
         crate::claims::NOT_FROM_USER
     )
