@@ -4556,6 +4556,8 @@ async function groupZ(b) {
       if (RED === 'wrapkeys') await pa.evaluate(() => document.querySelector('header.oz-head2 .oz-k')?.setAttribute('data-x', '1'));
       if (RED === 'shiftkey') await pa.evaluate(() => { const k = document.querySelector('header.oz-head2 .oz-k'); if (k) k.style.marginLeft = '3px'; });
       const [sa, sb] = [await snapOf(pa, pg.bar), await snapOf(pb, pg.bar)];
+      // the skins head marked what stepped back while a reply was spoken; hands-free B took that rule out (12-26), and the mark with it
+      for (const k of ['html', 'barHtml']) if (sb[k]) sb[k] = sb[k].replaceAll(' data-skin-fade=""', '');
       chk(`${S.set} · ${pg.name}: the header's HTML is the skins head's, before any long press`, sa.html === sb.html, sa.html === sb.html ? `${sa.html.length} chars` : `new ${sa.html.slice(0, 400)} ≠ ref ${sb.html.slice(0, 400)}`);
       chk(`${S.set} · ${pg.name}: no figure in this header, in both builds`, !sa.fig && !sb.fig, JSON.stringify([sa.fig, sb.fig]));
       const same = JSON.stringify(sa.boxes) === JSON.stringify(sb.boxes);
