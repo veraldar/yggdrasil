@@ -349,12 +349,6 @@ pub async fn get(wire: &Wire, app: &str, site: &str, path: &str, house: &[String
     Ok(got)
 }
 
-/// Forgets what an app fetched (it was turned off everywhere, or a test starts over).
-#[cfg(test)]
-pub fn forget(app: &str) {
-    APPS.lock().unwrap().remove(app);
-}
-
 #[cfg(test)]
 mod tests {
     /// Slow enough never to meet the minute's limit, an app still stops at the day's.

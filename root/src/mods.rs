@@ -413,14 +413,23 @@ fn on_at(st: &AppState, ix: &Map<String, Value>, root: &str, id: &str) -> Option
     ix.get("roots").and_then(|r| r[root][id].as_str()).map(String::from)
 }
 
-fn record_offer(st: &AppState, sha: &str, card: &Card, built_by: &str, for_root: &str) -> Result<Value, Refusal> {
+/// `built_by` made the pack; `by` asked for this offer (the same root, unless it offers an app the
+/// library already holds) — bifrost shows the card in that root's MAIN too.
+fn record_offer(st: &AppState, sha: &str, card: &Card, built_by: &str, by: &str, for_root: &str) -> Result<Value, Refusal> {
     let oid = format!("off_{}", &packs::sha_hex(format!("{sha}\n{built_by}\n{for_root}").as_bytes())[..16]);
     let _g = packs::lock();
     let mut ix = index(st);
     let on = on_at(st, &ix, for_root, &card.id);
     let rec = match section(&mut ix, "offers").get(&oid).cloned() {
         // the same offer again is the same record; asking again brings back a dismissed one
-        Some(o) if offer_view(&o, on.as_deref())["state"] != "dismissed" => o,
+        Some(mut o) if offer_view(&o, on.as_deref())["state"] != "dismissed" => {
+            if o["by"] != by {
+                o["by"] = json!(by);
+                section(&mut ix, "offers").insert(oid.clone(), o.clone());
+                save_index(st, ix)?;
+            }
+            o
+        }
         old => {
             let seq = next_seq(&mut ix);
             let offers = section(&mut ix, "offers");
@@ -429,7 +438,7 @@ fn record_offer(st: &AppState, sha: &str, card: &Card, built_by: &str, for_root:
                     offers.remove(&k);
                 }
             }
-            let o = json!({ "oid": oid, "id": card.id, "name": card.name, "version": card.version, "sha256": sha, "built_by": built_by, "for": for_root,
+            let o = json!({ "oid": oid, "id": card.id, "name": card.name, "version": card.version, "sha256": sha, "built_by": built_by, "by": by, "for": for_root,
                 "wants": card.wants, "sites": card.sites, "at": now_ms(), "state": "open", "seq": seq });
             offers.insert(oid.clone(), o.clone());
             save_index(st, ix)?;
@@ -507,7 +516,7 @@ async fn offer(st: &AppState, body: &Value, caller: &str) -> Result<Value, Refus
         (sha, by)
     };
     let card = kept_card(st, &sha).ok_or_else(|| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "the kept pack does not read"))?;
-    record_offer(st, &sha, &card, &built_by, &for_root)
+    record_offer(st, &sha, &card, &built_by, caller, &for_root)
 }
 
 async fn keep_blocking(st: &AppState, pack: Pack, sha: Option<String>, id: Option<String>, caller: &str, source: Value) -> Result<String, Refusal> {

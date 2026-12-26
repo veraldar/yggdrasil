@@ -163,7 +163,7 @@ async fn offer_library_turn_on_and_each_answers_its_shape() {
     let o = &r.1["offer"];
     let mut keys: Vec<&str> = o.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
-    assert_eq!(keys, ["at", "built_by", "for", "id", "name", "oid", "sha256", "state", "version", "wants", "sites"].iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    assert_eq!(keys, ["at", "built_by", "by", "for", "id", "name", "oid", "sha256", "state", "version", "wants", "sites"].iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
     assert_eq!((o["id"].as_str(), o["sha256"].as_str(), o["built_by"].as_str(), o["for"].as_str(), o["state"].as_str()), (Some("kanban"), Some(sha.as_str()), Some("home"), Some("home"), Some("open")));
     // the same offer twice is the same record
     assert_eq!(offer(&url, &dir).await.1["offer"], *o);
@@ -369,6 +369,9 @@ async fn a_joined_root_keeps_its_own_choice_and_answers_the_broker() {
     let r = req("POST", &format!("{}/mods/offer", p.lurl), &[], Some(json!({ "dir": dir.display().to_string(), "from": "home" }))).await;
     assert_eq!((r.0, r.1["offer"]["built_by"].as_str(), r.1["offer"]["for"].as_str()), (200, Some("lab"), Some("lab")), "{:?}", r.1);
     assert!(!p.lab.data_dir.join("mods").exists());
+    // a root may ask for an app the library holds to be put on another: the record says who asked
+    let r = req("POST", &format!("{}/mods/offer", p.lurl), &[], Some(json!({ "id": "kanban", "for": "home" }))).await;
+    assert_eq!((r.0, r.1["offer"]["built_by"].as_str(), r.1["offer"]["by"].as_str(), r.1["offer"]["for"].as_str()), (200, Some("home"), Some("lab"), Some("home")), "{:?}", r.1);
     // another root does not overwrite it with a pack of the same id
     let mine = offer(&p.hurl, &repo("home-usage", &card("usage", "0.2.0", &["usage.read"], &[]))).await;
     assert_eq!(mine.0, 409, "{:?}", mine.1);
