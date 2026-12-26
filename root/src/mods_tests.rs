@@ -288,6 +288,13 @@ async fn g2_a_call_without_a_grant_or_a_live_ticket_reads_nothing() {
     let r = call(&url, "kanban", "home", "sessions.list", json!({}), Some(&t)).await;
     assert_eq!(r.0, 200, "{:?}", r.1);
     assert!(r.1["data"].as_array().unwrap().iter().any(|s| s["id"] == secret.as_str()));
+    // the same call, everything else in order: without the door, or over the link, it reads nothing
+    let body = json!({ "root": "home", "call": "sessions.list", "args": {}, "ticket": t });
+    let linked = [(door::HEADER, door::TEST_TOKEN), ("x-ygg-via", "wg"), ("x-ygg-peer", TOKEN)];
+    for headers in [&[][..], &linked[..]] {
+        let r = req("POST", &format!("{url}/mods/kanban/call"), headers, Some(body.clone())).await;
+        assert!(r.0 == 403 && r.1["data"].is_null() && !r.1.to_string().contains("secret"), "{headers:?} {:?}", r.1);
+    }
     // never on disk
     for f in ["mods.json", "mods/index.json"] {
         assert!(!std::fs::read_to_string(st.data_dir.join(f)).unwrap().contains(&t), "{f}");

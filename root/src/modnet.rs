@@ -354,3 +354,18 @@ pub async fn get(wire: &Wire, app: &str, site: &str, path: &str, house: &[String
 pub fn forget(app: &str) {
     APPS.lock().unwrap().remove(app);
 }
+
+#[cfg(test)]
+mod tests {
+    /// Slow enough never to meet the minute's limit, an app still stops at the day's.
+    #[test]
+    fn g12_five_hundred_a_day_and_the_next_day_again() {
+        let mut app = super::App::default();
+        for n in 0..super::PER_DAY as u64 {
+            super::count(&mut app, n * 4_000).unwrap();
+        }
+        let e = super::count(&mut app, super::PER_DAY as u64 * 4_000).unwrap_err();
+        assert!(e.why().contains("a day"), "{e:?}");
+        super::count(&mut app, 86_400_000).unwrap(); // the first of yesterday has left the window
+    }
+}
