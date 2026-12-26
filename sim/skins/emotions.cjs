@@ -2,6 +2,7 @@
 // emotion-scenes.json while a page wears the REAL Mochi or Vanta, and the figure on the screen is watched — the feeling it is told,
 // when, what it paints, how it looks while work runs — in text mode (the reply is played with its listen key) and in hands-free B
 // (the turn comes in as speech, the page speaks the answer by itself). Everything on sim/skins/rig.sh; never a live door, never a live voice.
+// LOOK=<look> wears another look of the pack (LOOK=silver: Vanta's second head); PACK_VANTA=<dir> takes the pack from a folder instead of its repo.
 //   node emotions.cjs <outdir>    env: PW · SLOT · RIG · APP · SKINS=blob,vanta · MODES=text,free · SCENES=<ids> · ROUNDS=1 · GPU=0 (software)
 // Numbers in <outdir>/numbers.json and at the end: fps (the stage's own `perf` and the page's frames), first byte per route, turn → first
 // words, turn → voice, unanswered turns, how far each feeling is from its word, processor time.
@@ -53,13 +54,16 @@ async function realPacks() {
     const dir = path.join(OUT, `.real-${n}`);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
-    execFileSync('bash', ['-c', `git -C '${repo}' archive ${commit} pack | tar -x -C '${dir}'`]);
+    const local = process.env[`PACK_${n.toUpperCase()}`];
+    if (local) fs.cpSync(local, path.join(dir, 'pack'), { recursive: true });
+    else execFileSync('bash', ['-c', `git -C '${repo}' archive ${commit} pack | tar -x -C '${dir}'`]);
     const m = JSON.parse(fs.readFileSync(path.join(dir, 'pack/skin.json'), 'utf8'));
-    const { id: sha256 } = packDir(path.join(dir, 'pack'));
-    execFileSync('bash', ['-c', `git -C '${repo}' show ${commit}:PACK.sha256 > '${dir}/PACK.sha256'`]);
+    const { id: sha256, text } = packDir(path.join(dir, 'pack'));
+    if (local) fs.writeFileSync(path.join(dir, 'PACK.sha256'), text);
+    else execFileSync('bash', ['-c', `git -C '${repo}' show ${commit}:PACK.sha256 > '${dir}/PACK.sha256'`]);
     const r = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': TOKEN }, body: JSON.stringify({ dir }) });
     if (r.status !== 200) console.log(`  install ${n}: ${r.status} ${(await r.text()).slice(0, 200)}`);
-    out[n] = { id: m.id, sha256, look: m.looks[0], theme: null, version: m.version };
+    out[n] = { id: m.id, sha256, look: m.looks.includes(process.env.LOOK) ? process.env.LOOK : m.looks[0], theme: null, version: m.version };
   }
   return out;
 }
@@ -133,7 +137,7 @@ const lastTold = (p, f) => p.waitForFunction(f, null, { timeout: 60000, polling:
 async function run(b, n, skin, mode, round, nums) {
   const who = `${NAMES[n]} · ${mode}`;
   const c = await b.newContext({ ...devices['Pixel 7'], viewport: { width: 360, height: 640 }, screen: { width: 360, height: 640 }, deviceScaleFactor: 2, serviceWorkers: 'block', permissions: ['microphone'] });
-  if (nums.keep) await c.addInitScript(() => { window.__keep = true; });
+  if (nums.keep) await c.addInitScript(() => { window.__keep = true; window.__YGG_HOLD_3D = true; }); // the second head would go flat on a machine without a GPU
   await c.addInitScript(spy);
   const p = await c.newPage();
   const errs = [];
