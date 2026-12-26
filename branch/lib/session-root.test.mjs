@@ -5,7 +5,7 @@
 // coordinator's default: root · glm-5.3-flash".
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { remoteDefault, remoteRoster } from './session-root.ts';
+import { modelName, remoteDefault, remoteRoster } from './session-root.ts';
 
 // loki's GET /root/loki/settings once its brain offers only what its host can run (the Pi has no
 // claude, agy, opencode or codex), its oMLX provider parked
@@ -182,4 +182,24 @@ test("a remote session's default model is what its root says runs it — never h
   // a root that has not said: unknown, not home's glm-5.3-flash
   assert.equal(remoteDefault({ runs: { engine: 'root', model: null } }), null);
   assert.equal(remoteDefault({}), null);
+});
+
+test('a model has one name: provider/model, never a second prefix (12-26 omarchy-lab)', () => {
+  // the env provider's own model gets its prefix
+  assert.equal(modelName('yggdrasil', 'glm-5.3-flash'), 'yggdrasil/glm-5.3-flash');
+  // another root's list names its other providers' models already routed
+  assert.equal(modelName('yggdrasil', 'omlx/qwen4-35b'), 'omlx/qwen4-35b');
+  // a session on a provider's model keeps the routed id beside the provider
+  assert.equal(modelName('omlx', 'omlx/qwen4-35b'), 'omlx/qwen4-35b');
+  assert.equal(modelName('omlx', 'qwen4-35b'), 'omlx/qwen4-35b');
+  // a harness's own ids may hold a slash: they keep the harness in front
+  assert.equal(modelName('opencode', 'openai/gpt-5'), 'opencode/openai/gpt-5');
+});
+
+test("a root's model group wears its name, not its id (12-26 sigyn read rt_mNHY…)", () => {
+  const r = remoteRoster('rt_mNHY', { ...LOKI, root: 'rt_mNHY', label: 'sigyn' });
+  assert.equal(r.providers[0].name, 'sigyn');
+  assert.equal(r.rootProviders[0].name, 'sigyn');
+  // an older root's answer has no label: the id, as before
+  assert.equal(remoteRoster('loki', LOKI).rootProviders[0].name, 'loki');
 });

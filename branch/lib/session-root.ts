@@ -13,6 +13,8 @@ import type { ProviderInfo } from './providers.ts';
 /** GET /api/roots/<root>/settings, as far as the session page reads it */
 export type RootSettings = {
   root?: string;
+  /** the name it wears; its id can be another word (sigyn is rt_mNHY…, thor is thor-2) */
+  label?: unknown;
   reachable?: boolean;
   models?: unknown;
   roles?: unknown;
@@ -45,6 +47,15 @@ const strs = (v: unknown): string[] =>
 /** the env provider's id on every root: a root model with no `provider/` prefix is its */
 export const ROOT_PROVIDER = 'yggdrasil';
 
+/** One name for a model, as the brain writes it: `provider/model`. A root lists its other
+ *  providers' models already routed (`omlx/qwen4-35b`), and a session on one keeps that routed id
+ *  beside its provider — a second prefix made "yggdrasil/omlx/qwen4-35b" (12-26, omarchy-lab). */
+export function modelName(providerID: string, modelID: string): string {
+  const routed =
+    modelID.startsWith(`${providerID}/`) || (providerID === ROOT_PROVIDER && modelID.includes('/'));
+  return routed ? modelID : `${providerID}/${modelID}`;
+}
+
 export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
   const agents: AgentRow[] = (Array.isArray(s.roles) ? s.roles : [])
     .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object')
@@ -76,6 +87,7 @@ export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
       labels: e.labels && typeof e.labels === 'object' ? (e.labels as Record<string, string>) : {},
       more: e.more === true,
     }));
+  const name = str(s.label) ?? root;
   const listed = strs(s.models);
   const rootRow = rows.find((e) => e.name === 'root');
   const rootModels = rootRow?.models.length ? rootRow.models : listed;
@@ -98,7 +110,7 @@ export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
     ? [
         {
           id: ROOT_PROVIDER,
-          name: root,
+          name,
           models: rootModels.map((id) => ({ id, name: id, variants: [] })),
         },
       ]
@@ -107,7 +119,7 @@ export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
     ? [
         {
           id: ROOT_PROVIDER,
-          name: root,
+          name,
           type: 'openai-compatible',
           dialect: '',
           baseURL: '',

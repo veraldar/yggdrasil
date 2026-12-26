@@ -32,6 +32,7 @@ import {
   roleOf,
   roleTag,
 } from '@/lib/agents';
+import { draftFilesKey } from '@/lib/draft-files';
 import { cachedHomePath } from '@/lib/home-path';
 import {
   type ProviderInfo,
@@ -42,10 +43,9 @@ import {
   usageTone,
 } from '@/lib/providers';
 import { proxySlug } from '@/lib/root-switch';
-import { type RootSettings, remoteRoster } from '@/lib/session-root';
+import { type RootSettings, modelName, remoteRoster } from '@/lib/session-root';
 import { slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
-import { draftFilesKey } from '@/lib/draft-files';
 
 /** sessions on these run another agent harness; their models are the harness's own */
 const HARNESSES = new Set(['claude', 'opencode', 'codex', 'antigravity']);
@@ -309,10 +309,9 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
   const onDefault = !!info && !model;
   // the role (the brain's `agent`; an old root's `claude` / `agy` read as build)
   const agent = info?.agent ? roleOf(info.agent) : '';
-  const modelKey = (m: ModelRef) => `${m.providerID}/${m.modelID}`;
+  const modelKey = (m: ModelRef) => modelName(m.providerID, m.modelID);
   // MAIN is the coordinator on its root: the slug `main` (home), a joined root's MAIN proxy, and the MAIN block of a root's settings page
-  const isMain =
-    isMainSlug(slug) || embedded || (!!info?.root && slug === proxySlug(info.root));
+  const isMain = isMainSlug(slug) || embedded || (!!info?.root && slug === proxySlug(info.root));
   // the owner's own terminal conversation: it runs on its own engine, and has no role until one
   // is picked (it reads only the shared prompt)
   const attached = info?.harness?.attached === true;
@@ -443,7 +442,9 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
           noQuota: false,
           reachable: null as boolean | null,
         }))
-        .filter((m) => !q || `${m.providerID}/${m.id} ${m.name}`.toLowerCase().includes(q));
+        .filter(
+          (m) => !q || `${modelName(m.providerID, m.id)} ${m.name}`.toLowerCase().includes(q)
+        );
     }
     const seen = new Set<string>();
     const rows: {
@@ -485,7 +486,9 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
         });
       }
     }
-    return rows.filter((m) => !q || `${m.providerID}/${m.id} ${m.name}`.toLowerCase().includes(q));
+    return rows.filter(
+      (m) => !q || `${modelName(m.providerID, m.id)} ${m.name}`.toLowerCase().includes(q)
+    );
   }, [providers, rootProviders, filter, onHarness, engines, harnessModels, modelLabels]);
 
   const patch = useCallback(
@@ -979,7 +982,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
             />
             <ul className="oz-mlist mt-1.5 max-h-64 overflow-y-auto">
               {modelList.map((m) => {
-                const active = !!model && modelKey(model) === `${m.providerID}/${m.id}`;
+                const active = !!model && modelKey(model) === modelName(m.providerID, m.id);
                 return (
                   <li key={`${m.providerID}/${m.id}`}>
                     <button
@@ -1003,7 +1006,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
                       }}
                     >
                       <span className="truncate">
-                        {m.providerID}/{m.id}
+                        {modelName(m.providerID, m.id)}
                         {onHarness && m.name && (
                           <span className="text-[var(--oz-dim)]"> · {m.name}</span>
                         )}
@@ -1013,7 +1016,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
                           <span className="text-[var(--oz-danger)]"> · unreachable</span>
                         )}
                         {info?.defaultModel &&
-                          modelKey(info.defaultModel) === `${m.providerID}/${m.id}` &&
+                          modelKey(info.defaultModel) === modelName(m.providerID, m.id) &&
                           ' · default'}
                       </span>
                     </button>

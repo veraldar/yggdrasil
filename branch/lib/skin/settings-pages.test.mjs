@@ -109,7 +109,8 @@ test('MAIN: its settings are the last block of the root\'s page (one component f
   assert.match(blk, /<h2>MAIN<\/h2>/);
   assert.match(blk, /<SessionSettings slug=\{slug\} embedded \/>/);
   assert.match(read('app/settings/page.tsx'), /<MainBlock slug="main" \/>/);
-  assert.match(read('app/roots/[root]/settings/page.tsx'), /<MainBlock slug=\{isHome \? 'main' : proxySlug\(rootId\)\} gone=\{!reachable\} \/>/);
+  // by the root's name, never its id (12-26 sigyn, thor): home titles a root's MAIN by the name it wears
+  assert.match(read('app/roots/[root]/settings/page.tsx'), /<MainBlock\s+key=\{rootName\}\s+slug=\{isHome \? 'main' : proxySlug\(rootName\)\}[^\n]*\n\s+gone=\{!reachable\}\s+\/>/);
   const s = read('app/session/[slug]/settings/page.tsx');
   assert.match(s, /router\.replace\('\/settings#main'\)/);
   assert.match(s, /rootHref\(root, rows, '\/settings'\) \+ '#main'/);
