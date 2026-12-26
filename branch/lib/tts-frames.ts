@@ -7,10 +7,11 @@
  *    frame = type u8 | length u32 little-endian | payload[length]
  *    0x01 PCM    int16 LE mono samples
  *    0x02 MARK   JSON {"i","emo","mood","sample"} — accepted and ignored (the pieces carry the moods)
- *    0x03 PIECE  JSON {"i","charStart","charEnd","sample","via"}, written before that piece's PCM.
+ *    0x03 PIECE  JSON {"i","charStart","charEnd","sample","via","samples"?}, written before that piece's PCM.
  *                sample = PCM samples already sent in this reply = the piece's first sample; a piece
  *                ends at the next PIECE's sample or at the end of the stream. charStart/charEnd are
- *                UTF-16 indexes (JS string indexes) into the request's `text`.
+ *                UTF-16 indexes (JS string indexes) into the request's `text`. samples = this piece's own
+ *                length, when the door knows it (lib/first-piece.ts plays the piece as soon as it is all in).
  *    other       skipped (0x04 is kept free for exact word times)
  *
  *  Pure module, no DOM: the phone's deck, the app's route (its metrics) and the tests share it. */
@@ -22,7 +23,7 @@ export const FRAME_PIECE = 3;
 const MAX_FRAME = 16 * 1024 * 1024; // a corrupt header, not a frame
 const MAX_META = 64 * 1024; // a JSON frame this large is not ours
 
-export type WirePiece = { i: number; charStart: number; charEnd: number; sample: number; via: string };
+export type WirePiece = { i: number; charStart: number; charEnd: number; sample: number; via: string; samples?: number };
 export type Frame = { type: 'pcm'; data: Uint8Array } | { type: 'piece'; piece: WirePiece };
 
 export function encodeFrame(type: number, payload: Uint8Array): Uint8Array {
@@ -50,6 +51,7 @@ function cleanPiece(j: unknown): WirePiece | null {
     charEnd: charEnd as number,
     sample: sample as number,
     via: typeof p.via === 'string' ? p.via.slice(0, 20) : '',
+    ...(Number.isInteger(p.samples) && (p.samples as number) >= 0 ? { samples: p.samples as number } : {}),
   };
 }
 

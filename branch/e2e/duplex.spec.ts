@@ -1321,7 +1321,7 @@ test('DX-27i: a later unit of an early reply that is already sounding is asked o
   const q = brain.ask(`${id} owner turn one`);
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
-  brain.startTurn('', q);
+  const run = brain.startTurn('', q);
   expect(await agent!.early(`T${id}`, 1, `${id} first unit of the reply.`)).toBe('ok');
   await expect(speaking(page)).toBeVisible({ timeout: 8_000 });
   await talks(page, 15_000); // over the reply, no turn yet
@@ -1330,4 +1330,317 @@ test('DX-27i: a later unit of an early reply that is already sounding is asked o
   const s = await starts(page);
   expect(times(said, `${id} second unit`)).toBe(1);
   expect(s[1].t - s[0].t, 'the second unit follows the first, not his silence').toBeLessThan(7_000);
+  brain.endTurn(run, `${id} first unit of the reply. ${id} second unit of the reply.`); // an open run would be the next test's newest (and unshown) message
+});
+
+// ── DX-29 FIRST PIECE (12-25): in "new" a reply plays as soon as its first sentence is made. The speech door here is a
+// fake in the page: a framed v1 stream whose piece i is written `at[i]` ms after the ask (when it "is made"), `secs[i]`
+// of one constant level per piece — so what was HEARD is read back from the wavs that played to their end.
+type Door = { at: number[]; secs: number[]; done?: number; old?: boolean; say?: string[] };
+type Heard = { asked: number[]; sent: number[]; done: number; plays: { t: number; src: string; v: number }[]; ended: { t: number; runs: [number, number][] }[] };
+async function fakeDoor(page: Page, first: Door, later: Door = first) {
+  await page.addInitScript(([first, later]: Door[]) => {
+    const w = window as unknown as { __ozQuietIgnoreMic: boolean; __ozRig: boolean; __door: { sent: number[]; done: number; asks: number; asked: number[]; plays: unknown[]; ended: unknown[] } };
+    w.__ozQuietIgnoreMic = true;
+    w.__ozRig = true;
+    w.__door = { sent: [], done: 0, asks: 0, asked: [], plays: [], ended: [] };
+    const frame = (type: number, payload: Uint8Array) => {
+      const f = new Uint8Array(5 + payload.length);
+      f[0] = type;
+      new DataView(f.buffer).setUint32(1, payload.length, true);
+      f.set(payload, 5);
+      return f;
+    };
+    const fetch0 = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input instanceof Request ? input.url : input).includes('/api/tts/stream')) return fetch0(input, init);
+      const text = String(JSON.parse(String(init?.body || '{}')).text || '');
+      if (!text.includes('zulu')) return new Response(new Uint8Array(4_800), { headers: { 'x-sample-rate': '24000' } });
+      const plan = w.__door.asks++ ? later : first;
+      w.__door.asked.push(Date.now());
+      const parts = plan.say || text.split(/(?<=[.!?])\s+/);
+      const timers: number[] = [];
+      let sample = 0;
+      let from = 0;
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          plan.at.forEach((at, i) => {
+            const n = Math.round(plan.secs[i] * 24_000);
+            const charStart = text.indexOf(parts[i], from);
+            from = charStart + parts[i].length;
+            const meta = { i, charStart, charEnd: from, sample, via: 'rig', ...(plan.old ? {} : { samples: n }) };
+            sample += n;
+            timers.push(window.setTimeout(() => {
+              c.enqueue(frame(3, new TextEncoder().encode(JSON.stringify(meta))));
+              c.enqueue(frame(1, new Uint8Array(new Int16Array(n).fill((i + 1) * 1000).buffer)));
+              w.__door.sent[i] = Date.now();
+            }, at));
+          });
+          timers.push(window.setTimeout(() => {
+            w.__door.done = Date.now();
+            c.close();
+          }, plan.done ?? plan.at[plan.at.length - 1] + 20));
+          init?.signal?.addEventListener('abort', () => {
+            timers.forEach(clearTimeout);
+            c.error(new DOMException('aborted', 'AbortError'));
+          });
+        },
+      });
+      return new Response(body, { headers: { 'x-sample-rate': '24000', 'x-tts-framing': 'v1' } });
+    };
+    // what the deck played: every blob wav it started, and — once it played to its END — the levels in it
+    const blobs = new Map<string, Blob>();
+    const make = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (b: Blob | MediaSource) => {
+      const url = make(b);
+      if (b instanceof Blob && b.type === 'audio/wav') blobs.set(url, b);
+      return url;
+    };
+    const play = HTMLMediaElement.prototype.play;
+    const hooked = new WeakSet<HTMLMediaElement>();
+    // what each element was told to play: by the time 'ended' reaches us the deck has refilled or cleared its src
+    const saying = new WeakMap<HTMLMediaElement, Blob | undefined>();
+    HTMLMediaElement.prototype.play = function (...a: []) {
+      if (this.src.startsWith('blob:')) {
+        w.__door.plays.push({ t: Date.now(), src: this.src, v: this.volume });
+        saying.set(this, blobs.get(this.src));
+        if (!hooked.has(this)) {
+          hooked.add(this);
+          this.addEventListener('ended', () => {
+            const b = saying.get(this);
+            const e = { t: Date.now(), runs: [] as [number, number][] };
+            w.__door.ended.push(e);
+            void b?.arrayBuffer().then((buf) => {
+              const runs: [number, number][] = [];
+              for (const s of new Int16Array(buf, 44)) {
+                const v = Math.round(s / 1000);
+                const last = runs[runs.length - 1];
+                if (last && last[0] === v) last[1]++;
+                else runs.push([v, 1]);
+              }
+              e.runs = runs;
+            });
+          }, true); // capture: before the deck's own listener — its microtasks may already be playing the next speech
+        }
+      }
+      return play.apply(this, a);
+    };
+  }, [first, later]);
+}
+const door = (page: Page) => page.evaluate(() => (window as unknown as { __door: Heard }).__door);
+/** [piece number, samples] of everything that played to its end, in the order it sounded */
+const heard = async (page: Page) =>
+  (await door(page)).ended.flatMap((e) => e.runs).reduce<[number, number][]>((out, [v, n]) => {
+    const last = out[out.length - 1];
+    if (last && last[0] === v) last[1] += n;
+    else out.push([v, n]);
+    return out;
+  }, []);
+const whole = (secs: number[]) => secs.map((s, i) => [i + 1, s * 24_000]);
+/** a report that the fake door will speak, `n` sentences */
+const SENT = ['The zulu report begins here.', 'Then the second sentence follows.', 'And the third one ends it.'];
+async function firstRig(page: Page, c: 'new' | 'classic', plan: Door, text = SENT.slice(0, plan.at.length).join(' ')) {
+  test.setTimeout(150_000);
+  await conv(page, c);
+  await fakeDoor(page, plan);
+  await enterHandsFree(page);
+  await allHeard(page);
+  brain.exchange('[inbox] a session report', text, { auto: true });
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __door: { asks: number } }).__door.asks), { timeout: 45_000, intervals: [50] }).toBe(1);
+}
+const sent = async (page: Page, i: number) => {
+  await expect.poll(async () => (await door(page)).sent[i] || 0, { timeout: 30_000, intervals: [50] }).toBeGreaterThan(0);
+  return (await door(page)).sent[i];
+};
+const played = async (page: Page) => (await door(page)).plays.length;
+const ends = async (page: Page, n: number) => expect.poll(async () => (await door(page)).ended.filter((e) => e.runs.length).length, { timeout: 30_000, intervals: [100] }).toBeGreaterThanOrEqual(n);
+/** nothing on the deck any more */
+async function idle(page: Page) {
+  await expect(speaking(page)).toBeHidden({ timeout: 3_000 });
+  await expect(paused(page)).toBeHidden({ timeout: 3_000 });
+}
+
+test('DX-29a new: the first sentence sounds before the second is made; a pause, then each sentence once, whole, in order', async ({ page }) => {
+  await firstRig(page, 'new', { at: [600, 4_600], secs: [2, 2] });
+  await ends(page, 2);
+  await page.waitForTimeout(500);
+  const d = await door(page);
+  console.log(`  [DX-29a] first sound ${d.plays[0].t - d.sent[0]} ms after piece 1 was made, ${d.sent[1] - d.plays[0].t} ms before piece 2; silence between them ${d.plays[1].t - d.ended[0].t} ms; piece 2 → sound ${d.plays[1].t - d.sent[1]} ms`);
+  expect(d.plays[0].t, 'sounds before piece 2 is made').toBeLessThan(d.sent[1]);
+  expect(d.plays[1].t - d.sent[1], 'the next sentence plays by itself').toBeLessThan(600);
+  expect(await heard(page)).toEqual(whole([2, 2]));
+  expect(d.plays.length).toBe(2);
+});
+
+test('DX-29b classic: as today — nothing sounds until the stream is done, one wav', async ({ page }) => {
+  await firstRig(page, 'classic', { at: [600, 4_600], secs: [2, 2] });
+  await ends(page, 1);
+  const d = await door(page);
+  console.log(`  [DX-29b] first sound ${d.plays[0].t - d.sent[0]} ms after piece 1 was made`);
+  expect(d.plays[0].t, 'not before the stream is done').toBeGreaterThanOrEqual(d.done);
+  expect(d.plays.length).toBe(1);
+  expect(await heard(page)).toEqual(whole([2, 2]));
+});
+
+test('DX-29b2 classic: the third 10 s wav arrives while the second plays (a slow voice) — it is played, not the first one again', async ({ page }) => {
+  await firstRig(page, 'classic', { at: [300, 600, 16_000], secs: [10, 10, 10] });
+  await ends(page, 2);
+  await sent(page, 2);
+  await expect.poll(async () => (await door(page)).ended.filter((e) => e.runs.length).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(3);
+  await page.waitForTimeout(1_000);
+  expect(await heard(page)).toEqual(whole([10, 10, 10]));
+  expect(await played(page)).toBe(3);
+});
+
+test('DX-29c new, a door that says no lengths (today’s Mac): a sentence plays when the next one’s mark says it is in', async ({ page }) => {
+  await firstRig(page, 'new', { old: true, at: [600, 1_600, 6_600], secs: [2, 2, 2] });
+  await ends(page, 3);
+  const d = await door(page);
+  console.log(`  [DX-29c] first sound ${d.plays[0].t - d.sent[1]} ms after piece 2 was made`);
+  expect(d.plays[0].t).toBeGreaterThanOrEqual(d.sent[1]);
+  expect(d.plays[0].t, 'before the third').toBeLessThan(d.sent[2]);
+  expect(await heard(page)).toEqual(whole([2, 2, 2]));
+});
+
+test('DX-29d new: talked over in the gap — paused, the next sentence comes in silently, "over" plays it once; a duck holds too', async ({ page }) => {
+  await firstRig(page, 'new', { at: [600, 7_000], secs: [1.5, 2] });
+  await ends(page, 1);
+  await expect(speaking(page), 'the gap is part of the speech').toBeVisible();
+  await agent!.call('duck', { on: true, seq: 1 });
+  await agent!.pushTurn(true);
+  await expect(paused(page)).toBeVisible({ timeout: 1_500 });
+  await sent(page, 1);
+  await page.waitForTimeout(2_000);
+  expect(await played(page), 'nothing sounds over him').toBe(1);
+  await expect(paused(page)).toBeVisible();
+  await agent!.pushTurn(false);
+  await ends(page, 2);
+  expect(await heard(page)).toEqual(whole([1.5, 2]));
+  expect(await played(page)).toBe(2);
+});
+
+test('DX-29d2 new: a duck that lands in the gap is on the next sentence', async ({ page }) => {
+  await firstRig(page, 'new', { at: [600, 5_000], secs: [1.5, 2] });
+  await ends(page, 1);
+  await agent!.call('duck', { on: true, seq: 1 });
+  await ends(page, 2);
+  const d = await door(page);
+  expect(d.plays[1].v).toBeCloseTo(0.3 * d.plays[0].v, 2);
+  expect(await heard(page)).toEqual(whole([1.5, 2]));
+});
+
+test('DX-29e new: stopped in the gap — what comes after never sounds', async ({ page }) => {
+  await firstRig(page, 'new', { at: [600, 6_000], secs: [1.5, 2], done: 6_500 });
+  await ends(page, 1);
+  await page.getByRole('button', { name: 'stop speaking' }).tap();
+  await idle(page);
+  await page.waitForTimeout(7_000);
+  expect(await played(page)).toBe(1);
+  await idle(page);
+});
+
+test('DX-29f new: the last sentence late, the stream done well after it — both sound, then the deck closes by itself', async ({ page }) => {
+  await firstRig(page, 'new', { at: [600, 5_000], secs: [1.5, 1.5], done: 9_000 });
+  await ends(page, 2);
+  await expect(speaking(page), 'waiting for the stream’s end').toBeVisible();
+  await expect.poll(async () => (await door(page)).done, { timeout: 15_000 }).toBeGreaterThan(0);
+  await idle(page);
+  expect(await heard(page)).toEqual(whole([1.5, 1.5]));
+});
+
+test('DX-29g new: a door piece cut inside a sentence is never played on its own', async ({ page }) => {
+  const say = ['The zulu report is one very long sentence that the door', 'cuts at a space because it is long.'];
+  await firstRig(page, 'new', { at: [600, 4_600], secs: [2, 2], say }, say.join(' '));
+  await ends(page, 1);
+  const d = await door(page);
+  expect(d.plays[0].t).toBeGreaterThanOrEqual(d.sent[1]);
+  expect(await heard(page)).toEqual(whole([2, 2]));
+  expect(d.plays.length).toBe(1);
+});
+
+test('DX-29h new: a sentence that arrives after the one before it started is not replaced by an older one', async ({ page }) => {
+  // piece 3 arrives while piece 2 plays: the twin element still holds piece 1
+  await firstRig(page, 'new', { at: [300, 600, 3_600], secs: [2, 2, 2] });
+  await ends(page, 3);
+  await page.waitForTimeout(1_000);
+  expect(await heard(page)).toEqual(whole([2, 2, 2]));
+  expect(await played(page)).toBe(3);
+});
+
+test('DX-29i new: paused and resumed in the gap — the next sentence once, at its time', async ({ page }) => {
+  await firstRig(page, 'new', { at: [600, 6_000], secs: [1.5, 2] });
+  await ends(page, 1);
+  await page.getByRole('button', { name: 'pause speech' }).tap();
+  await expect(paused(page)).toBeVisible();
+  await page.getByRole('button', { name: 'resume speech' }).tap();
+  await expect(speaking(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await played(page), 'the finished sentence is not said again').toBe(1);
+  await ends(page, 2);
+  expect(await heard(page)).toEqual(whole([1.5, 2]));
+  expect(await played(page)).toBe(2);
+});
+
+test('DX-29j new: an early unit of two sentences sounds before its second sentence is made', async ({ page }) => {
+  const id = 'DX-29j';
+  test.setTimeout(150_000);
+  await conv(page, 'new');
+  await fakeDoor(page, { at: [700, 4_700], secs: [2, 2] });
+  await enterHandsFree(page);
+  await allHeard(page);
+  const q = brain.ask(`${id} owner turn one`);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run = brain.startTurn('', q);
+  expect(await agent!.early(`T${id}`, 1, `${SENT[0]} ${SENT[1]}`)).toBe('ok');
+  await ends(page, 2);
+  const d = await door(page);
+  console.log(`  [DX-29j] early unit: first sound ${d.plays[0].t - d.sent[0]} ms after sentence 1 was made, ${d.sent[1] - d.plays[0].t} ms before sentence 2`);
+  expect(d.plays[0].t).toBeLessThan(d.sent[1]);
+  expect(await heard(page)).toEqual(whole([2, 2]));
+  brain.endTurn(run, `${SENT[0]} ${SENT[1]}`);
+});
+
+test('DX-29k new: a seek past what has been cut waits for the sentence that holds it, and starts there', async ({ page }) => {
+  await firstRig(page, 'new', { at: [600, 6_000], secs: [2, 6] });
+  await expect.poll(() => played(page), { timeout: 30_000, intervals: [50] }).toBe(1);
+  const bar = await page.locator('.oz-seek').boundingBox();
+  await page.mouse.click(bar!.x + bar!.width * 0.85, bar!.y + bar!.height / 2);
+  await sent(page, 1);
+  await ends(page, 1);
+  await expect.poll(() => played(page), { timeout: 10_000 }).toBeGreaterThan(1);
+  await expect.poll(async () => (await door(page)).ended.filter((e) => e.runs.some(([v]) => v === 2)).length, { timeout: 20_000 }).toBe(1);
+  const d = await door(page);
+  const on = d.plays[d.plays.length - 1];
+  const end = d.ended.find((e) => e.runs.some(([v]) => v === 2))!;
+  console.log(`  [DX-29k] after the seek the second sentence played ${end.t - on.t} ms of its 6000`);
+  expect(on.t, 'not before the sentence is in').toBeGreaterThanOrEqual(d.sent[1]);
+  expect(end.t - on.t, 'from the point he chose, not from its start').toBeLessThan(5_300);
+  await idle(page);
+});
+
+// the numbers of the report: one reply, two early units. Unit 1 is one sentence (made in 0.5 s, 2 s long); unit 2 is
+// two sentences and arrives while unit 1 plays: sentence 1 made 0.9 s after the ask, sentence 2 4 s later (the Mac's
+// pace in replay c04). Prints first sound and the silence between the units; run it on both apps.
+test('DX-29m measure: first sound of a unit, and the silence before the next one', async ({ page }) => {
+  const id = 'DX-29m';
+  test.setTimeout(150_000);
+  await conv(page, 'new');
+  const two = ['Then the zulu second sentence follows.', SENT[2]];
+  await fakeDoor(page, { at: [500], secs: [2] }, { at: [900, 4_900], secs: [3, 3], say: two });
+  await enterHandsFree(page);
+  await allHeard(page);
+  const q = brain.ask(`${id} owner turn one`);
+  await agent!.freeState('processing');
+  await agent!.pushTurn(false);
+  const run = brain.startTurn('', q);
+  expect(await agent!.early(`T${id}`, 1, SENT[0])).toBe('ok');
+  await expect.poll(() => played(page), { timeout: 30_000, intervals: [50] }).toBeGreaterThan(0);
+  await page.waitForTimeout(800);
+  expect(await agent!.early(`T${id}`, 2, two.join(' '))).toBe('ok');
+  await expect.poll(async () => (await heard(page)).reduce((n, [, x]) => n + x, 0), { timeout: 40_000 }).toBe(8 * 24_000);
+  const d = await door(page);
+  const next = d.plays[1];
+  console.log(`  [DX-29m] unit 1: first sound ${d.plays[0].t - d.asked[0]} ms after its ask · unit 2: ${next.t - d.asked[1]} ms after its ask, silence after unit 1 = ${next.t - d.ended[0].t} ms · silence inside unit 2 = ${d.plays.length > 2 ? d.plays[2].t - d.ended[1].t : 0} ms`);
+  brain.endTurn(run, [SENT[0], ...two].join(' '));
 });

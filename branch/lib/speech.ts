@@ -181,6 +181,8 @@ const subs = new Set<() => void>();
 import { wornVoiceBody } from '@/lib/skin/worn';
 import { ttsStream } from '@/lib/voice-tts';
 import { QUIET_CAP_MS } from '@/lib/quiet-gate';
+import { readConv } from '@/lib/conv';
+import { PieceCuts } from '@/lib/first-piece';
 import { diagEvent } from '@/lib/diag';
 import { stripMarkers } from '@/lib/tree-first';
 import { buildSpeechRequest, SPEECH_MAX_CHARS } from '@/lib/speech-request';
@@ -327,6 +329,16 @@ let pendingLen = 0;
 let totalReceived = 0;
 let streamDone = false;
 let pendingSkip: number | null = null; // seek target beyond received audio
+// FIRST PIECE (the "new" conversation only, decided when a speech starts): the reply plays as soon as its first
+// sentence is made (lib/first-piece.ts). `cuts` = the door's marks of a framed reply that can be cut that way
+let firstPiece = false;
+let cuts: PieceCuts | null = null;
+const bySentence = (): boolean => cuts?.bySentence === true;
+/** between two sentences with the next one still being made: the deck stays 'playing' — it is a pause in the
+ *  speech, so his words pause it, a duck applies and no watch takes it for a stuck deck */
+let dry = false;
+let dryTimer: ReturnType<typeof setTimeout> | null = null; // no audio at all for FIRST_AUDIO_MS: the stream is dead
+let dryAsk: ReturnType<typeof setTimeout> | null = null; // the next sentence is in, and waits for his sound to end
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let startedAt = 0;
 
@@ -357,10 +369,10 @@ function skinLoop(): void {
     const el = els[activeEl];
     const pc = pieces[curIdx];
     const sample = seekHold && seekHold.el === el ? seekHold.sample : pc.startSample + el.currentTime * SAMPLE_RATE;
-    mouthNow = state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0;
+    mouthNow = state.phase === 'playing' && !dry && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0;
     if (cues.length) {
       const t = moodQueue.tick(sample / SAMPLE_RATE);
-      moodQueue.setMouth(state.phase === 'playing' && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0);
+      moodQueue.setMouth(state.phase === 'playing' && !dry && pc.levels ? mouthAt(pc.levels, el.currentTime) : 0);
       const f = t.lastFired;
       if ((f?.emo ?? null) !== state.emo || (f?.stance ?? null) !== state.stance) {
         set({ emo: f?.emo ?? null, mood: f?.mood ?? null, stance: f?.stance ?? null });
@@ -510,6 +522,8 @@ function onPieceEnded(el: HTMLAudioElement): void {
   if (nextIdx < pieces.length) {
     activeEl = 1 - activeEl;
     const el2 = els![activeEl];
+    // the next wav can have come after the twin was last filled (a slow voice): it would say an old piece again
+    if (el2.getAttribute('src') !== pieces[nextIdx].url) el2.src = pieces[nextIdx].url;
     el2.playbackRate = state.rate;
     if (!userPaused) {
       void el2.play().catch((e) => console.warn('tts swap play failed:', String(e)));
@@ -529,10 +543,66 @@ function onPieceEnded(el: HTMLAudioElement): void {
       endNatural = true;
       stopSpeech(); // natural end
     }
+  } else if (bySentence() && pendingSkip === null) {
+    diagEvent('tts', 'between two sentences: the next one is still being made');
+    goDry(); // enqueue() resumes playback
   } else {
     diagEvent('tts', 'boundary stall: stream lagging behind playback');
     setPhase('loading'); // stream lagging — enqueue() resumes playback
   }
+}
+
+function goDry(): void {
+  endDry();
+  dry = true;
+  armDry();
+}
+
+function armDry(): void {
+  if (dryTimer) clearTimeout(dryTimer);
+  const myGen = gen;
+  dryTimer = setTimeout(() => {
+    if (gen !== myGen || !dry || state.phase !== 'playing') return;
+    console.warn(`tts: nothing more after ${FIRST_AUDIO_MS}ms — giving up`); // diag
+    giveUp();
+  }, FIRST_AUDIO_MS);
+}
+
+function endDry(): void {
+  dry = false;
+  if (dryTimer) clearTimeout(dryTimer);
+  if (dryAsk) clearTimeout(dryAsk);
+  dryTimer = dryAsk = null;
+}
+
+/** the next sentence is in after a dry gap. Like a later unit of an early reply: one ask of the quiet gate */
+function resumeDry(idx: number): void {
+  if (dryAsk) return;
+  const wait = userPaused ? 0 : (quietGate?.(false) ?? 0);
+  if (wait > 0) {
+    const myGen = gen;
+    dryAsk = setTimeout(() => {
+      dryAsk = null;
+      if (gen === myGen && dry) playPiece(idx);
+    }, wait);
+    return;
+  }
+  playPiece(idx);
+}
+
+/** first piece: a seek past what had been cut. It plays when the wav that holds it is in; the stream over,
+ *  what lies past the end is the end. True = the seek decides what plays next. */
+function settleSkip(): boolean {
+  const skip = pendingSkip;
+  if (skip === null) return false;
+  let at = pieces.findIndex((p) => skip >= p.startSample && skip < p.startSample + p.samples);
+  if (at < 0) {
+    if (!streamDone || !pieces.length) return true;
+    at = pieces.length - 1;
+  }
+  pendingSkip = null;
+  playPiece(at, Math.max(0, Math.min(skip - pieces[at].startSample, pieces[at].samples)) / SAMPLE_RATE);
+  return true;
 }
 
 function tick(): void {
@@ -624,6 +694,7 @@ function playPiece(idx: number, offsetSec = 0): void {
   activeEl = 0;
   const piece = pieces[idx];
   curIdx = idx;
+  endDry();
   e0.src = piece.url;
   e0.playbackRate = state.rate;
   e1.removeAttribute('src'); // clear the twin
@@ -712,7 +783,19 @@ function enqueuePiece(startSample: number, len: number): void {
   // TWO pieces (20s of audio) first: the stream synths 3× faster than
   // playback, so this only delays the start ~2s while absorbing network
   // hiccups that would otherwise break playback at an early boundary
-  const initialReady = curIdx < 0 && (pieces.length >= 2 || streamDone);
+  // first piece: a wav ends with a sentence, so one is enough to start
+  const initialReady = curIdx < 0 && (pieces.length >= (bySentence() ? 1 : 2) || streamDone);
+  if (bySentence()) {
+    if (settleSkip()) return;
+    if (curIdx >= 0) {
+      // only a gap is resumed here: a piece that just ended chains by its own 'ended' (never a skip over one)
+      if (idx !== curIdx + 1 || !els) return;
+      if (dry) resumeDry(idx);
+      else if (state.phase === 'loading' && els[activeEl].ended) playPiece(idx); // a seek that overshot the end
+      else els[1 - activeEl].src = url; // the twin, ready for the swap
+      return;
+    }
+  }
   const stalledAtBoundary = curIdx >= 0 && idx === curIdx + 1 && state.phase === 'loading';
   const continuationWhileEnded =
     curIdx >= 0 && els !== null && els[activeEl].ended;
@@ -775,6 +858,7 @@ async function run(text: string, myGen: number, pre: { res: Promise<Response>; a
     const decoder = res.headers.get('X-Tts-Framing') === FRAMING ? new FrameDecoder() : null;
     framed = !!decoder;
     marks = new SpeechMarks(text, { samplesPerChar: voicePace(msgLang) * SAMPLE_RATE });
+    cuts = firstPiece && decoder ? new PieceCuts(text) : null;
     voice = new VoiceMap(SAMPLE_RATE);
     marks.setVoice(voice);
     const reader = res.body!.getReader();
@@ -805,6 +889,8 @@ async function run(text: string, myGen: number, pre: { res: Promise<Response>; a
         }
         if (f.piece.sample !== totalReceived) moved++;
         if (marks.addPiece(f.piece)) placeMoods();
+        cuts?.add(f.piece, totalReceived);
+        cutSentences(); // this mark says the piece before it is all in
       }
     }
     streamDone = true;
@@ -829,6 +915,7 @@ async function run(text: string, myGen: number, pre: { res: Promise<Response>; a
       // never comes — start it now (fast short replies: eternal 'synthesizing')
       playPiece(0);
     }
+    if (bySentence()) settleSkip(); // the last wav can have gone out before the stream was known to be over
     // if the last piece already ended while we were wrapping, finish now
     if (curIdx >= pieces.length - 1) maybeFinish();
   } catch (e) {
@@ -863,6 +950,8 @@ function appendPcm(int16: Int16Array, myGen: number): void {
     setPhase('loading');
     return;
   }
+  if (dry) armDry(); // slow is not dead
+  if (bySentence()) return cutSentences(); // never by the clock: that would cut inside a sentence
   if (pendingLen >= SAMPLE_RATE * PIECE_SEC) {
     const start = totalReceived - pendingLen;
     enqueuePiece(start, pendingLen);
@@ -870,6 +959,19 @@ function appendPcm(int16: Int16Array, myGen: number): void {
     pendingLen = 0;
     if (framed) placeMoods(); // a streaming piece's estimate firms up with the audio that came
   }
+}
+
+/** first piece: a wav of everything up to the last sentence that is all in */
+function cutSentences(): void {
+  if (!bySentence() || (pendingSkip !== null && totalReceived < pendingSkip)) return;
+  const start = totalReceived - pendingLen;
+  const len = cuts!.end(totalReceived) - start;
+  if (len <= 0) return;
+  const rest = pendingFloat!.slice(len, pendingLen);
+  enqueuePiece(start, len);
+  pendingFloat = rest.length ? rest : null;
+  pendingLen = rest.length;
+  placeMoods();
 }
 
 /** Start speaking `text` from the beginning (stops any current playback). */
@@ -970,6 +1072,8 @@ export function startSpeech(
   gated = !!opts.gated && !held;
   quietPending = gated; // only a reply the page chose to start (not the owner's own tap on ▶ / listen)
   auto = !!opts.gated;
+  firstPiece = readConv() === 'new';
+  cuts = null;
   ducked = false;
   heldAt = null;
   ensureEls();
@@ -1020,6 +1124,9 @@ export function resumeSpeech(): void {
     } else if (streamDone) {
       endNatural = true;
       stopSpeech();
+    } else if (bySentence() && pendingSkip === null) {
+      goDry();
+      setPhase('playing');
     } else setPhase('loading');
     return;
   }
@@ -1063,6 +1170,7 @@ export function seekSpeech(fraction: number): void {
     return;
   }
   // beyond received — wait for the stream
+  endDry();
   pendingSkip = target;
   setPhase('loading');
 }
@@ -1137,6 +1245,8 @@ export function stopSpeech(): void {
   quietPending = false;
   auto = false;
   endWait();
+  endDry();
+  cuts = null;
   ducked = false;
   heldAt = null;
   startedAt = 0;
