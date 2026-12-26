@@ -63,3 +63,30 @@ export async function readRow(
   const all = (await fetch(path)).data as RowMsg[];
   return { all, total: all.length };
 }
+
+/** how long the list waits for the transcript of a session that lives on another root */
+export const REMOTE_ROW_WAIT_MS = 1_500;
+
+/** readRow, but another root's transcript is waited for only so long: the whole list waits for its
+ *  slowest row, and a mirror of a session on a root that is away, with no copy here yet, took the
+ *  brain's full 8 s on every build (12-26, an old rollout session on loki). Past the wait it throws
+ *  (the list shows the brain's own row); the read is NOT aborted, so a slow root's answer still
+ *  lands in the brain's copy for the next build. Own sessions are always waited for. */
+export async function readRowInTime(
+  fetch: Fetch,
+  sid: string,
+  proxy: boolean,
+  wait = REMOTE_ROW_WAIT_MS
+): Promise<{ all: RowMsg[]; total: number }> {
+  const read = readRow(fetch, sid, proxy);
+  if (!proxy) return read;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no transcript of ${sid} in ${wait} ms`)), wait);
+  });
+  try {
+    return await Promise.race([read, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
