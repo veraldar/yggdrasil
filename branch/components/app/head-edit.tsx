@@ -205,6 +205,8 @@ export function HeadRows({
     y: number;
     t: ReturnType<typeof setTimeout>;
     id: number;
+    /** when the finger went down (the event's own time) */
+    at: number;
   } | null>(null);
   const fired = useRef(false);
   const firedT = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -237,14 +239,26 @@ export function HeadRows({
           cancelHold();
           const x = e.clientX;
           const y = e.clientY;
-          hold.current = { x, y, id: e.pointerId, t: setTimeout(fire, HOLD_MS) };
+          hold.current = {
+            x,
+            y,
+            id: e.pointerId,
+            at: e.timeStamp,
+            t: setTimeout(fire, HOLD_MS),
+          };
         },
         onPointerMove: (e: React.PointerEvent) => {
           const h = hold.current;
           if (h && h.id === e.pointerId && Math.hypot(e.clientX - h.x, e.clientY - h.y) > HOLD_SLOP)
             cancelHold();
         },
-        onPointerUp: () => cancelHold(),
+        // a page that was busy when the finger went down starts its timer late: how long it was held is the events' to say,
+        // or a long press would count as a tap and open the key's page
+        onPointerUp: (e: React.PointerEvent) => {
+          const h = hold.current;
+          if (h && h.id === e.pointerId && e.timeStamp - h.at >= HOLD_MS) fire();
+          else cancelHold();
+        },
         onPointerCancel: () => cancelHold(),
         // the release after a fired hold is not a tap; in edit mode keys never navigate
         onClickCapture: (e: React.MouseEvent) => {

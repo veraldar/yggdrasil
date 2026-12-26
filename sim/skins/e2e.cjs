@@ -4905,6 +4905,36 @@ async function groupZ(b) {
       }
   }
 
+  // ─────────── a long press on a page that is busy: still a long press, never a tap (and a tap stays a tap) ───────────
+  // The page is blocked from `from` ms after the press, for `busy` ms. Press and release go to the browser without waiting for the page
+  // (p.mouse waits for its answer: the hold would grow by the stall).
+  for (const S of SETS) {
+    if (!part('bar')) break;
+    await wear(S);
+    for (const [when, from, busy, ms, want] of [['as the finger goes down', 0, 400, 750, 1], ['as the finger goes down', 0, 400, 200, 0], ['in the middle of the hold', 300, 600, 750, 1]]) {
+      const c = await zphone(b);
+      const p = await c.newPage();
+      await gotoMain(p);
+      await p.evaluate(([f, d]) => {
+        const block = () => { const end = performance.now() + d; while (performance.now() < end); };
+        window.addEventListener('pointerdown', (e) => { window.__down = e.timeStamp; if (f) setTimeout(block, f); else block(); }, { capture: true, once: true });
+        window.addEventListener('pointerup', (e) => { sessionStorage.setItem('__held', String(Math.round(e.timeStamp - window.__down))); }, { capture: true, once: true });
+      }, [from, busy]);
+      const bb = await p.getByTestId('artifacts-key').boundingBox();
+      const at = { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2, button: 'left', clickCount: 1 };
+      const cdp = await c.newCDPSession(p);
+      await p.mouse.move(at.x, at.y);
+      const down = cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', buttons: 1, ...at });
+      await new Promise((r) => setTimeout(r, ms));
+      const up = cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
+      await Promise.all([down, up]);
+      await p.waitForTimeout(1200);
+      const on = { editing: await editing(p), path: new URL(p.url()).pathname, held: +(await p.evaluate(() => sessionStorage.getItem('__held'))) };
+      chk(`${S.set}: the page is busy for ${busy} ms ${when} — held ${ms} ms is ${want ? 'a long press: edit mode, and the key opens nothing' : 'a tap: the key opens its page'}`, on.editing === want && (on.path === '/session/main') === !!want && Math.abs(on.held - ms) < 100, JSON.stringify(on));
+      await c.close();
+    }
+  }
+
   // ─────────── a long press while the ⋮ bar is open: one step into edit mode, one history entry for both ───────────
   for (const S of SETS) {
     if (!part('bar')) break;
