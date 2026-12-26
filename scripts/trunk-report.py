@@ -49,9 +49,14 @@ LOCAL = dt.datetime.now().astimezone().tzinfo
 ROOT_NAME = os.environ.get("TRUNK_REPORT_ROOT") or socket.gethostname().split(".")[0]
 VPS_NAME = os.environ.get("TRUNK_REPORT_VPS") or "ap.veraldar.org"
 # release-check's first byte: a route is compared with ≥ FB_MIN_N requests on both sides, and
-# reported worse when its p95 is 1.5× and ≥ FB_MIN_MS slower
+# reported worse when its p95 is 1.5× and ≥ FB_MIN_MS slower AND its median is FB_MIN_MEDIAN× slower.
+# R1226-31: a p95 of a few dozen requests is its two or three slowest. 12-25 release 1931 read
+# "api.session.messages 942 ms → 1.73 s" from four slow requests of 38 while the median fell, 264 →
+# 220 ms. Over 137 deploys (12-05..12-26) the medians of the routes with a slower p95 part at 1.2:
+# 11 of 33 are at 1.16× or less, the next is 1.43×. The slow tail alone is told in the line, not flagged
 FB_MIN_N = 20
 FB_MIN_MS = 100
+FB_MIN_MEDIAN = 1.2
 # a device paired and revoked within this long is a check's throwaway pairing (the integrator's
 # door check after a deploy: 6 s–3 min, 62 of them 11-30..12-08), never one of the owner's devices.
 # 12-08 release 20261208-1355 read "api.artifact 404 ms → 614 ms": 369 of the 379 artifact reads
@@ -334,7 +339,7 @@ def analyze(obs, start, end, skip=(), deploys=()):
             own.setdefault(s.get("route", "?"), []).append(s["ttfb_ms"])
     tt = [v for vals in own.values() for v in vals]
     R["ttfb"] = {"p50": pct(tt, 50), "p95": pct(tt, 95), "n": len(tt), "test_pairing": left_out,
-                 "routes": {r: {"n": len(v), "p95": pct(v, 95)} for r, v in own.items()}}
+                 "routes": {r: {"n": len(v), "p95": pct(v, 95), "p50": pct(v, 50)} for r, v in own.items()}}
     # a 5xx is an answer of 500 or more; "no answer" (st 0) is a stream that ended before any answer
     # came: mostly the client leaving (the phone asleep, a page navigated away), sometimes a hang
     fails = lambda ss: {"5xx": sum(1 for s in ss if s.get("st", 0) >= 500), "no_answer": sum(1 for s in ss if s.get("st", 0) == 0),
@@ -1101,19 +1106,25 @@ def cmd_release_check(a):
     # all routes follows the MIX — an hour of 5 ms artifact reads against 15 minutes of ~150 ms
     # transcript polls reads "2× slower" with every route as fast as before. A route is compared
     # when both windows hold FB_MIN_N of its requests; it is worse when its p95 is 1.5× AND
-    # FB_MIN_MS slower (a p95 of a few dozen requests moves tens of ms on its own).
+    # FB_MIN_MS slower (a p95 of a few dozen requests moves tens of ms on its own), and its median
+    # is slower too (FB_MIN_MEDIAN): a few slow requests in one burst are no slower release.
     bt, at = before["ttfb"], early["ttfb"]
     both = sorted((r for r, v in bt["routes"].items() if v["n"] >= FB_MIN_N and at["routes"].get(r, {}).get("n", 0) >= FB_MIN_N),
                   key=lambda r: -at["routes"][r]["n"])
     pair = lambda r: f"{r} {ms_s(bt['routes'][r]['p95'])} → {ms_s(at['routes'][r]['p95'])}"
-    slower = [r for r in both if at["routes"][r]["p95"] > 1.5 * bt["routes"][r]["p95"]
-              and at["routes"][r]["p95"] - bt["routes"][r]["p95"] >= FB_MIN_MS]
+    tail = [r for r in both if at["routes"][r]["p95"] > 1.5 * bt["routes"][r]["p95"]
+            and at["routes"][r]["p95"] - bt["routes"][r]["p95"] >= FB_MIN_MS]
+    slower = [r for r in tail if at["routes"][r]["p50"] >= FB_MIN_MEDIAN * bt["routes"][r]["p50"]]
+    medians = lambda r: f"{pair(r)}, median {ms_s(bt['routes'][r]['p50'])} → {ms_s(at['routes'][r]['p50'])}"
     tests = (f"; {at['test_pairing']} of a test pairing not counted" if at["test_pairing"] else "")
     rows.append(f"first byte p95, your devices: {ms_s(bt['p95'])} → {ms_s(at['p95'])} ("
                 + (", ".join(pair(r) for r in both[:3]) if both else f"no route with {FB_MIN_N}+ of them on both sides")
                 + tests + ")")
     if slower:
-        worse.append("first byte p95 (" + ", ".join(pair(r) for r in slower) + ")")
+        worse.append("first byte p95 (" + ", ".join(medians(r) for r in slower) + ")")
+    few = [r for r in tail if r not in slower]
+    if few:
+        rows.append("a few slow requests only, the median is no slower, not flagged: " + "; ".join(medians(r) for r in few))
 
     # counts: an hour's against an hour's, never a short window multiplied up. Worse = at least
     # `least` of them after AND 1.5× the hour before (per hour, when another deploy cut a window).

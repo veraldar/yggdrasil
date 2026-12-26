@@ -4083,16 +4083,25 @@ fn post_alert_lines(st: &AppState, parent: &str, alerts: &[Value]) {
 /// since — is `told_before`: one forced answer per change of state. (12-06 night: the Hub session
 /// filed `done` six times in 17 minutes and each forced a message to a sleeping owner; 12-08: 12
 /// forced `(quiet)` retries in one window.)
+///
+/// R1226-28: the reports of ONE wake reach the door together (`take_events` has marked them all
+/// delivered by now), so none of them was "told before" by another. (12-26 01:00, #9233: release 1931's
+/// "worse" read "told before" because eight other release checks came in the same wake.) What a wake
+/// carries still counts as a change of state between an older report and a newer one.
 fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(parent) else { return };
     let owner_since = |t: u64| s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
+    let batch: HashSet<String> = events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect();
+    let in_batch = |o: &Value| o["id"].as_str().is_some_and(|id| batch.contains(id));
     for e in events.iter_mut() {
         let at = e["at"].as_u64().unwrap_or(u64::MAX);
         if trunk_alert_line(e) {
             // R1222-45: a trunk alert is told once per outage. A repeat of an alert the door was
             // given (same words, or the same ongoing "… since" line with a later time) with no
-            // "answers again" in between is told before; a recovery, or a new outage, never is
+            // "answers again" in between is told before; a recovery, or a new outage, never is.
+            // Alerts of the same wake count here: the brain says each new one itself
+            // (`post_alert_lines`), and one outage is one line
             let line = |o: &Value| o["body"].as_str().filter(|b| !b.trim().is_empty()).or(o["title"].as_str()).unwrap_or_default().to_string();
             let mine = line(e);
             let earlier = s
@@ -4109,12 +4118,14 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
                 }
             }
         } else if matches!(e["status"].as_str(), Some("done" | "failed")) {
-            let last = s
-                .inbox
-                .iter()
-                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at)
-                .max_by_key(|o| o["at"].as_u64().unwrap_or(0));
-            if last.is_some_and(|o| o["status"] == e["status"] && !owner_since(o["at"].as_u64().unwrap_or(0))) {
+            let when = |o: &Value| o["at"].as_u64().unwrap_or(u64::MAX);
+            let earlier = |o: &&Value| o["id"] != e["id"] && same_source(o, e) && when(o) < at;
+            let last = s.inbox.iter().filter(earlier).filter(|o| o["delivered"] == true && !in_batch(o)).max_by_key(|o| when(o));
+            let told = last.is_some_and(|l| {
+                let changed = s.inbox.iter().filter(earlier).any(|o| in_batch(o) && when(o) > when(l) && o["status"] != e["status"]);
+                l["status"] == e["status"] && !changed && !owner_since(when(l))
+            });
+            if told {
                 e["told_before"] = json!(true);
             }
         }
@@ -4202,7 +4213,9 @@ fn same_source(o: &Value, e: &Value) -> bool {
 
 /// An automation report's identity: its `[tag]` and the first words of its subject, up to the
 /// first number, time or bracket ("[trunk alert] the trunk is not answering since 06:09 (…)" →
-/// "trunk alert|the trunk is not answering since"). Two lines about different things differ.
+/// "trunk alert|the trunk is not answering since"). Two lines about different things differ, and so
+/// do two releases: the id after the word "release" stays in the key (R1226-29: every "! worse after
+/// release <id>: …" was "trunk|worse after release", so one release's verdict hid the next one's).
 fn automation_key(e: &Value) -> String {
     let text = [&e["body"], &e["title"], &e["headline"]].iter().find_map(|v| v.as_str().filter(|t| !t.trim().is_empty())).unwrap_or_default();
     automation_key_of(text)
@@ -4215,13 +4228,21 @@ pub(crate) fn automation_key_of(text: &str) -> String {
         Some((tag, rest)) if tag.chars().count() <= 24 => (tag.trim().to_lowercase(), rest.trim()),
         _ => (String::new(), first),
     };
-    let subject: Vec<String> = rest
-        .split_whitespace()
-        .take_while(|w| !w.starts_with('(') && !w.chars().any(|c| c.is_ascii_digit()))
-        .take(8)
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '✓' && c != '✗').to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect();
+    let mut subject: Vec<String> = Vec::new();
+    for w in rest.split_whitespace().take(8) {
+        let word = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '✓' && c != '✗').to_lowercase();
+        let numbered = w.chars().any(|c| c.is_ascii_digit());
+        let release_id = numbered && !w.starts_with('(') && subject.last().is_some_and(|l| l == "release");
+        if (w.starts_with('(') || numbered) && !release_id {
+            break;
+        }
+        if !word.is_empty() {
+            subject.push(word);
+        }
+        if release_id {
+            break;
+        }
+    }
     format!("{tag}|{}", subject.join(" "))
 }
 
@@ -4317,6 +4338,29 @@ fn new_trunk_alert(e: &Value) -> bool {
 /// reports were re-forced because `told_before` is set only for done/failed).
 fn new_link(e: &Value) -> bool {
     e["told_before"] != true && e["links_told"] != true && e["links"].as_array().is_some_and(|l| !l.is_empty())
+}
+
+/// The release a release check found worse ("[trunk] ! worse after release <id>: …",
+/// scripts/trunk-report.py), or None for any other report.
+fn worse_release(e: &Value) -> Option<&str> {
+    if e["from"] != "external" {
+        return None;
+    }
+    [&e["body"], &e["title"]].iter().find_map(|v| {
+        let line = v.as_str()?.trim_start();
+        let line = line.strip_prefix("[trunk]").unwrap_or(line).trim_start();
+        let id = line.strip_prefix("! worse after release ")?.split_whitespace().next()?;
+        Some(id.trim_end_matches(':'))
+    })
+}
+
+/// R1226-30: the reports of a door wake in the order MAIN reads them: releases that came out worse
+/// first, the rest as they came. (#9233 had two "worse" releases 5th and 6th of ten; MAIN read the
+/// first and the last and wrote "Overnight releases all held".)
+fn worse_first(events: &[Value]) -> Vec<&Value> {
+    let (mut worse, rest): (Vec<&Value>, Vec<&Value>) = events.iter().partition(|e| worse_release(e).is_some());
+    worse.extend(rest);
+    worse
 }
 
 /// An automation's "✓ …" report (the trunk watcher's "✓ release 2331"): routine, never forced.
@@ -4701,6 +4745,9 @@ pub const ALERT_ASK: &str = "A trunk alert above is new: tell the user in ONE li
 /// The same, when the wake also carries other news that makes the door answer.
 pub const ALERT_ALSO: &str = " The trunk alert above is one line of that reply: what is down, since when, and whether the user must act.";
 
+/// R1226-30: added to the ask when release checks came out worse; the releases' ids follow it.
+pub const WORSE_ASK: &str = " Release checks above came out worse. Name each of these releases to the user, by its id and with what got worse, and never sum them up with the ones that passed: ";
+
 /// R1222-45: how a door wake ends when it carries only trunk alerts the user was already told
 /// (the same outage said again).
 pub const ALERT_TOLD: &str = "The trunk alert above repeats one the user was already told (the same outage, nothing new): reply exactly (quiet).";
@@ -4724,8 +4771,8 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
         }
         out
     };
-    events
-        .iter()
+    worse_first(events)
+        .into_iter()
         .take(3)
         .map(|e| {
             format!(
@@ -4780,11 +4827,11 @@ pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
 /// `line`, the one line the user reads.
 pub(crate) fn ask_wake_text(events: &[Value], line: &str) -> String {
     let ask = if events.iter().any(answered_untold) { crate::door_asks::ASK_STILL_THEIRS } else { crate::door_asks::ASK_ALONE };
-    format!("{}{ask}\n{line}", wake_lines(events))
+    format!("{}{ask}\n{line}", wake_lines(&events.iter().collect::<Vec<_>>()))
 }
 
 /// The reports of a door wake, as MAIN reads them.
-fn wake_lines(events: &[Value]) -> String {
+fn wake_lines(events: &[&Value]) -> String {
     let mut t = String::from("[inbox] Reports from your sessions since the user last heard from you:\n");
     for e in events {
         let question = e["needs"].as_str().filter(|n| !n.is_empty() && e["ask_replaced"] != true).map(|n| {
@@ -4855,7 +4902,7 @@ fn wake_lines(events: &[Value]) -> String {
 }
 
 pub(crate) fn door_wake_text(events: &[Value]) -> String {
-    let mut t = wake_lines(events);
+    let mut t = wake_lines(&worse_first(events));
     // facts override the model: an outcome is what the user waits for, so (quiet) is not offered
     // (11-13: a MAIN whose history held a run of quiet replies kept answering a finished build with it)
     let forced: Vec<&Value> = events.iter().filter(|e| makes_door_answer(e)).collect();
@@ -4871,6 +4918,10 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
         }
         if forced.iter().any(|e| new_trunk_alert(e)) {
             t.push_str(ALERT_ALSO);
+        }
+        let worse: Vec<&str> = worse_first(events).into_iter().filter(|e| e["told_before"] != true).filter_map(worse_release).collect();
+        if !worse.is_empty() {
+            t.push_str(&format!("{WORSE_ASK}{}.", worse.join(", ")));
         }
     } else if events.iter().all(trunk_alert_line) && !events.is_empty() {
         t.push_str(ALERT_TOLD);
@@ -5395,6 +5446,9 @@ mod cap_leads_tests;
 #[path = "cap_1224_tests.rs"]
 mod cap_1224_tests;
 
+#[cfg(test)]
+#[path = "release_checks_1226_tests.rs"]
+mod release_checks_1226_tests;
 #[cfg(test)]
 #[path = "alert_cards_tests.rs"]
 mod alert_cards_tests;
