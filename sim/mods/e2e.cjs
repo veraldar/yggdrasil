@@ -846,6 +846,7 @@ async function groupD() {
       await openApp(page, 'mute');
       await tid(page, 'app-dead').waitFor({ timeout: 16000 });
     });
+    await op(HOME, { op: 'off', id: 'mute' }); // the rig's test page is not one of the drawings' apps
     for (const n of ['weather', 'leads', 'usage', 'kanban']) await on(HOME, n);
     await step('tray', async () => {
       await go(page, MAIN());
