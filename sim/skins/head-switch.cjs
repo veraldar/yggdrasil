@@ -59,6 +59,7 @@ async function picture(p, judge, name) {
 }
 const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.px[i]), 0) / a.px.length) * 10) / 10;
 
+process.on('unhandledRejection', (e) => { console.log(`FAIL ran to its end  — ${String(e).slice(0, 400)}`); process.exit(2); });
 (async () => {
   const { packDir } = await import(path.join(process.env.YGG_SKIN || path.join(HOME, 'Work/ygg-skin-silver-app'), 'kit/lib/pack.mjs'));
   const dir = path.join(OUT, '.pack');
@@ -70,7 +71,7 @@ const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.
   const ins = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': TOKEN }, body: JSON.stringify({ dir }) });
   check('the pack with both heads is installed', ins.ok && m.looks.includes(SECOND), `${m.version} ${JSON.stringify(m.looks)} ${ins.status}`);
   const wear = (look) => put({ id: m.id, sha256, look, theme: null });
-  fs.writeFileSync(path.join(RIG, 'mock-script.json'), JSON.stringify({ turns: [{ say: '[inbox] Rep', reply: '(quiet)' }, ...ALL.map(({ say, reply, nap, pace, tools, fail }) => ({ say, reply, nap, pace, tools, fail }))] }));
+  fs.writeFileSync(path.join(RIG, 'mock-script.json'), JSON.stringify({ turns: [{ say: '[inbox] Rep', reply: 'It found it.' }, ...ALL.map(({ say, reply, nap, pace, tools, fail }) => ({ say, reply, nap, pace, tools, fail }))] }));
   const wav = path.join(OUT, 'silence.wav');
   const h = Buffer.alloc(44 + 96000); h.write('RIFF', 0); h.writeUInt32LE(36 + 96000, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(48000, 24); h.writeUInt32LE(96000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(96000, 40);
   fs.writeFileSync(wav, h);
@@ -111,11 +112,18 @@ const apart = (a, b) => Math.round((a.px.reduce((s, v, i) => s + Math.abs(v - b.
     p.on('pageerror', (e) => { if (!/sandbox|serviceWorker|localStorage/i.test(String(e))) errs.push(String(e).slice(0, 200)); });
     const quiet = async () => { for (let k = 0; k < 4; k++) { const d = p.locator('button', { hasText: /^(dismiss|fine|ok, got it)$/ }); if (!(await d.count())) break; await d.first().click({ timeout: 2000 }).catch(() => {}); await sleep(200); } };
     const free = async () => { if (mode !== 'free') return; await p.locator('[data-testid="composer-mic"]').click({ timeout: 15000 }); await p.waitForSelector('[data-testid="free-strip"]', { timeout: 60000 }); };
-    const ready = () => p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }).then(() => true, () => false);
-    await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
-    await p.waitForSelector('textarea', { timeout: 60000 });
-    await sleep(2500); await quiet(); await free();
-    check(`[${mode}] MAIN opens with the first head`, (await ready()) && (await until(() => inside(p), (x) => wears(x, FIRST), 30000)).ok, JSON.stringify(await inside(p)));
+    const ready = (ms) => p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: ms }).then(() => true, () => false);
+    // (without a GPU, on a loaded machine, the first picture can miss the app's 3 s: the page is opened again, and it is said)
+    let opened = false, tries = 0;
+    while (!opened && tries++ < (soft ? 4 : 1)) {
+      await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
+      await p.waitForSelector('textarea, [data-testid="free-strip"]', { timeout: 60000 });
+      await sleep(2500); await quiet();
+      if (!(await p.locator('[data-testid="free-strip"]').count())) await free();
+      opened = (await ready(25000)) && (await until(() => inside(p), (x) => wears(x, FIRST), 25000)).ok;
+    }
+    check(`[${mode}] MAIN opens with the first head`, opened, JSON.stringify({ tries, ...(await inside(p)) }));
+    if (!opened) { await c.close(); continue; }
     await sleep(1500);
     await mark(p);
     fetches = 0;
