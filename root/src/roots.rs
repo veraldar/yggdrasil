@@ -1893,6 +1893,7 @@ pub(crate) mod tests {
             .route("/skins/registry", get(crate::skins::get_registry))
             .route("/skins/install", post(crate::skins::post_install))
             .route("/skin/{sha}/{*path}", get(crate::skins::get_skin_file))
+            .merge(crate::mods_routes())
             .route("/root/{name}/settings", get(get_settings))
             .route("/root/{name}/agent/{agent}", get(get_root_agent).put(put_root_agent))
             .route("/root/{name}/engine/{engine}", axum::routing::put(put_root_engine))
@@ -2529,7 +2530,7 @@ pub(crate) mod tests {
     /// `switch::perform`): it performs every call against the brain behind it, marked
     /// `x-ygg-via: wg` and `x-ygg-from: <whose tunnel it came in>`. On a joined node the hub's
     /// tunnel is its pinned peer `local` (wg.toml, written by join.sh).
-    async fn door(brain: String, from: &'static str) -> String {
+    pub(crate) async fn door(brain: String, from: &'static str) -> String {
         use axum::response::IntoResponse;
         let (l, url) = bind().await;
         let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
