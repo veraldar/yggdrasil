@@ -21,8 +21,8 @@ import { MainBlock } from '@/components/app/main-block';
 import { useRootIdentity } from '@/components/root-identity';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
-import { VoiceBlock } from '@/components/voice-block';
 import { useSkinScope } from '@/components/skin/skin-provider';
+import { VoiceBlock } from '@/components/voice-block';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { ROOTS_PATH } from '@/lib/home-path';
 import { usePinState } from '@/lib/pinned';
@@ -553,7 +553,11 @@ function RootSettings({ rootId }: { rootId: string }) {
 
       {/* MAIN's own session settings (rev 3.1 P5): this root's MAIN — home's is `main`, another root's is its proxy `main-<root>` */}
       {(isHome || settings || cachedHome) && (
-        <MainBlock slug={isHome ? 'main' : proxySlug(rootId)} gone={!reachable} />
+        <MainBlock
+          key={rootName}
+          slug={isHome ? 'main' : proxySlug(rootName)} // home titles it by the name it wears, not its id (12-26 sigyn)
+          gone={!reachable}
+        />
       )}
 
       {/* remove: another computer only (works while it is off too) */}

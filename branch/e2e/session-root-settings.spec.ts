@@ -80,3 +80,38 @@ test("a home session keeps home's engines and models (the fix reads another root
     'Antigravity',
   ]);
 });
+
+test("lab's MAIN: its second provider's model has one name and can be picked (12-26 omarchy-lab)", async ({
+  page,
+}) => {
+  await open(page, 'main-lab');
+  const block = page.locator('section.oz-blk:has(> h2:text-is("model"))');
+  const pick = block.locator('.oz-pick');
+  await expect(pick).toContainText('yggdrasil/glm-5.3-flash', { timeout: 20_000 });
+  await pick.click();
+  const row = block.locator('.oz-mlist button', { hasText: 'qwen4-35b' });
+  await shot(page, 'lab-list');
+  // home has no such model: the pick is lab's to judge, not home's
+  await row.click();
+  await expect(pick).toContainText('qwen4-35b');
+  await shot(page, 'lab-picked');
+  expect((await pick.innerText()).match(/\S*qwen4-35b/)?.[0]).toBe('omlx/qwen4-35b');
+  await expect(page.locator('body')).not.toContainText('unknown model');
+});
+
+test("lab's settings page: MAIN's block loads lab's MAIN though its id is not its name (12-26 sigyn)", async ({
+  page,
+}) => {
+  await open(page, 'main-lab'); // the cookie
+  await page.goto('/roots/lab/settings');
+  const main = page.getByTestId('main-block');
+  await expect(main.getByTestId('runs-on-providers')).toBeVisible({ timeout: 20_000 });
+  await shot(page, 'lab-root-page');
+  await expect(main).toHaveAttribute('data-main-slug', 'main-lab');
+  // lab's own models, as one group: not home's
+  await expect(main.locator('.oz-pgrp .oz-chips button')).toHaveText([
+    'glm-5.3-flash',
+    'omlx/qwen4-35b',
+  ]);
+  await expect(main).not.toContainText("couldn't load this session");
+});
