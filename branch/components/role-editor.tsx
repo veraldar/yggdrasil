@@ -8,11 +8,11 @@
  *  the role into my defaults and applies it to every root still on the old default).
  *  Every call goes through /api/roots/<root>/…; a root whose brain lacks the route reads
  *  "<root> needs an update for this", an off root shows its last known values read-only. */
-import { useRootIdentity } from '@/components/root-identity';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import OzPicker, { type OzPickItem, OzPickList } from '@/components/app/oz-picker';
 import { LineIcon } from '@/components/line-icon';
+import { useRootIdentity } from '@/components/root-identity';
 import { OldNote, SvHead } from '@/components/sv';
 import {
   type AgentDetail,
@@ -43,6 +43,7 @@ import {
   resetBody,
   roleState,
 } from '@/lib/role-defaults';
+import { asListed, pickerProviders } from '@/lib/session-root';
 import { useRootBundle } from '@/lib/use-root-bundle';
 
 type Draft = Pick<
@@ -418,7 +419,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
           });
         seen.add(m.providerID);
       }
-      for (const p of providers) {
+      for (const p of pickerProviders(providers)) {
         if (seen.has(p.id)) continue;
         const sub =
           [p.lan && 'LAN', p.noQuota && 'no quota', p.reachable === false && 'unreachable']
@@ -436,8 +437,11 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
       const list = byHarness[h] || models;
       items = list.map((id) => ({ key: id, label: id, sub: labels[h]?.[id] }));
     }
-    if (!items.some((it) => it.key === cur)) items.unshift({ key: cur, label: cur });
-    return items.map((it) => ({ ...it, active: it.key === cur }));
+    const keys = items.map((it) => it.key);
+    // a root role's saved `omlx/…` may be listed under its bare name: that entry is it
+    const on = h === 'root' ? asListed(cur, keys) : keys.includes(cur) ? cur : null;
+    if (!on) items.unshift({ key: cur, label: cur });
+    return items.map((it) => ({ ...it, active: it.key === (on ?? cur) }));
   }, [draft?.model, h, rootModels, providers, byHarness, models, labels]);
 
   const { items: fallbackItems, stepByKey } = useMemo(() => {

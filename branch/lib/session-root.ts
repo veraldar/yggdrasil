@@ -56,6 +56,30 @@ export function modelName(providerID: string, modelID: string): string {
   return routed ? modelID : `${providerID}/${modelID}`;
 }
 
+/** The model as the brain's own lists write it: the upstream's bare, another provider's routed. */
+export const listKey = (providerID: string, modelID: string): string =>
+  providerID === ROOT_PROVIDER ? modelID : modelName(providerID, modelID);
+
+/** Which entry of a list a saved model is. A root lists each model once: `omlx/qwen4` saved on a
+ *  role or a session is its `qwen4` when oMLX is the root's own upstream (12-26). null = none. */
+export function asListed(saved: string, keys: readonly string[]): string | null {
+  if (keys.includes(saved)) return saved;
+  const bare = saved.slice(saved.indexOf('/') + 1);
+  return keys.includes(bare) ? bare : null;
+}
+
+/** The groups a model picker draws: each model once. A provider that only repeats the install
+ *  provider goes, and the install provider wears its name ("Mac oMLX", not "upstream"). */
+export function pickerProviders(all: ProviderInfo[]): ProviderInfo[] {
+  const left = (p: ProviderInfo) => p.models.filter((m) => !p.twins?.includes(m));
+  const same = all.find((p) => !p.env && !!p.twins?.length && !left(p).length);
+  return all
+    .filter((p) => p.env || !p.twins?.length || left(p).length > 0)
+    .map((p) =>
+      p.env ? { ...p, name: same?.name ?? p.name } : p.twins?.length ? { ...p, models: left(p) } : p
+    );
+}
+
 export function remoteRoster(root: string, s: RootSettings): RemoteRoster {
   const agents: AgentRow[] = (Array.isArray(s.roles) ? s.roles : [])
     .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object')

@@ -43,7 +43,14 @@ import {
   usageTone,
 } from '@/lib/providers';
 import { proxySlug } from '@/lib/root-switch';
-import { type RootSettings, modelName, remoteRoster } from '@/lib/session-root';
+import {
+  type RootSettings,
+  asListed,
+  listKey,
+  modelName,
+  pickerProviders,
+  remoteRoster,
+} from '@/lib/session-root';
 import { slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
 
@@ -145,6 +152,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
   const [engines, setEngines] = useState<EngineRow[] | null>(null);
   // root providers (GET /provider) + live usage (GET /usage): degrade cleanly on 404
   const [rootProviders, setRootProviders] = useState<ProviderInfo[]>([]);
+  const pickProviders = useMemo(() => pickerProviders(rootProviders), [rootProviders]);
   const [usage, setUsage] = useState<UsageState | null>(null);
   // may this session notify the phone (off by default, MAIN on): null until known
   const [notify, setNotify] = useState<boolean | null>(null);
@@ -470,7 +478,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
         });
       }
     }
-    for (const rp of rootProviders) {
+    for (const rp of pickProviders) {
       for (const id of rp.models) {
         const key = `${rp.id}/${id}`;
         if (seen.has(key)) continue;
@@ -489,7 +497,31 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
     return rows.filter(
       (m) => !q || `${modelName(m.providerID, m.id)} ${m.name}`.toLowerCase().includes(q)
     );
-  }, [providers, rootProviders, filter, onHarness, engines, harnessModels, modelLabels]);
+  }, [
+    providers,
+    rootProviders,
+    pickProviders,
+    filter,
+    onHarness,
+    engines,
+    harnessModels,
+    modelLabels,
+  ]);
+
+  // the chip that is the running model: a saved `omlx/…` may be listed under its bare name
+  const runChip = run
+    ? asListed(
+        listKey(run.providerID, run.modelID),
+        pickProviders.flatMap((p) => p.models.map((m) => listKey(p.id, m)))
+      )
+    : null;
+  const listed = (m: ModelRef | null | undefined) =>
+    m
+      ? asListed(
+          listKey(m.providerID, m.modelID),
+          modelList.map((x) => listKey(x.providerID, x.id))
+        )
+      : null;
 
   const patch = useCallback(
     async (body: Record<string, unknown>, block: Block) => {
@@ -737,7 +769,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
         )}
         {rootProviders.length > 0 && (isMain || engine === 'root') && (
           <div className="flex flex-col gap-2 pt-0" data-testid="runs-on-providers">
-            {rootProviders.map((p) => {
+            {pickProviders.map((p) => {
               const isZai = p.type === 'zai' || p.id === 'zai' || p.id === 'yggdrasil';
               const zaiPct = isZai ? usage?.byEngine.root?.pct : null;
               const unreachable = p.reachable === false;
@@ -768,12 +800,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
                   {list.length > 0 ? (
                     <div className="oz-chips">
                       {list.map((m) => {
-                        const active =
-                          engine === 'root' &&
-                          !!run &&
-                          (run.modelID === m ||
-                            run.modelID === `${p.id}/${m}` ||
-                            (run.providerID === p.id && run.modelID === m));
+                        const active = engine === 'root' && runChip === listKey(p.id, m);
                         return (
                           <button
                             key={`${p.id}/${m}`}
@@ -982,7 +1009,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
             />
             <ul className="oz-mlist mt-1.5 max-h-64 overflow-y-auto">
               {modelList.map((m) => {
-                const active = !!model && modelKey(model) === modelName(m.providerID, m.id);
+                const active = listed(model) === listKey(m.providerID, m.id);
                 return (
                   <li key={`${m.providerID}/${m.id}`}>
                     <button
@@ -1015,9 +1042,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
                         {m.reachable === false && (
                           <span className="text-[var(--oz-danger)]"> · unreachable</span>
                         )}
-                        {info?.defaultModel &&
-                          modelKey(info.defaultModel) === modelName(m.providerID, m.id) &&
-                          ' · default'}
+                        {listed(info?.defaultModel) === listKey(m.providerID, m.id) && ' · default'}
                       </span>
                     </button>
                   </li>

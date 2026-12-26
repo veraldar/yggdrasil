@@ -451,6 +451,18 @@ impl Registry {
         self.providers.iter().find(|p| p.id == id)
     }
 
+    /// `p`'s models that are the root's own upstream under a second name: same address, dialect and
+    /// key, and the upstream serves the id. They stay callable (`omlx/x` saved on a role runs), but
+    /// a list names each model once (12-26: every root with oMLX as both showed qwen4 twice).
+    pub fn twins(&self, p: &Provider) -> Vec<String> {
+        let Some(env) = self.provider(ENV_PROVIDER).filter(|e| e.id != p.id) else { return vec![] };
+        let url = |u: &str| u.trim_end_matches('/').to_ascii_lowercase();
+        if url(&env.base_url) != url(&p.base_url) || env.dialect != p.dialect || env.key != p.key {
+            return vec![];
+        }
+        p.model_ids().into_iter().filter(|m| env.serves(m)).collect()
+    }
+
     pub fn knows(&self, r: &Ref) -> bool {
         self.provider(&r.provider).is_some_and(|p| p.serves(&r.model))
     }
@@ -1948,6 +1960,29 @@ mod tests {
             max_tokens: None,
             reset_offset_min: offset,
         }
+    }
+
+    #[test]
+    fn a_provider_that_is_the_upstream_again_is_a_twin() {
+        let dir = std::env::temp_dir().join(format!("ygg-prov-twin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("providers.json");
+        let p = |url: &str, key: &str, dialect: &str| json!({ "dialect": dialect, "options": { "baseURL": url, "apiKey": key }, "models": { "q": {}, "other": {} } });
+        std::fs::write(&f, json!({ "provider": {
+            "omlx": p("http://mac:8000/v1/", "sk-1", "openai"),
+            "otherkey": p("http://mac:8000/v1", "sk-2", "openai"),
+            "otherhost": p("http://pc:8000/v1", "sk-1", "openai"),
+            "otherwire": p("http://mac:8000/v1", "sk-1", "anthropic")
+        } }).to_string()).unwrap();
+        let env = env_of(&[("YGG_UPSTREAM_BASE_URL", "http://mac:8000/v1"), ("YGG_UPSTREAM_STYLE", "openai"), ("YGG_UPSTREAM_API_KEY", "sk-1"), ("YGG_UPSTREAM_MODEL", "q")]);
+        let reg = Registry::load(&env, &f).unwrap().unwrap();
+        let twins = |id: &str| reg.twins(reg.provider(id).unwrap());
+        assert_eq!(twins("omlx"), ["q"], "the model the upstream serves too, not the provider's other one");
+        for id in ["otherkey", "otherhost", "otherwire", ENV_PROVIDER] {
+            assert!(twins(id).is_empty(), "{id} is not the upstream again");
+        }
+        assert!(reg.knows(&Ref::parse("omlx/q").unwrap()), "a saved omlx/q still runs");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
