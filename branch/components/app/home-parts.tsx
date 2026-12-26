@@ -116,6 +116,7 @@ export function HomeHead({
   gone = false,
   onRefresh,
   newHead = false,
+  appsRoot,
 }: {
   /** what sits top left: the root's own display name — the home root's on the tree's home screen (never "BIFROST", owner 12-24 14:39), a computer's on its own */
   title: string;
@@ -136,6 +137,8 @@ export function HomeHead({
   onRefresh: () => void;
   /** rev 2.7 (addendum 15): roots first on the left and the roots key leaves the right group (no back key: back is the phone's, rev 2.8) */
   newHead?: boolean;
+  /** the root this list is of, for its apps' keys */
+  appsRoot?: string;
 }) {
   const keys = listKeyDraws({
     joins,
@@ -155,6 +158,8 @@ export function HomeHead({
         headerClass="oz-head oz-head2"
         rightClass="flex flex-none items-center gap-1.5"
         barLabel="list keys"
+        appsRoot={appsRoot}
+        appsLabel={title}
         title={<HeadName title={title} href={settingsHref} gone={gone} />}
       />
     );
@@ -274,8 +279,10 @@ export function ListHead({
   loading = false,
   joins = 0,
   behind = 0,
+  appsRoot,
 }: {
   ui: 'soft' | 'edge';
+  appsRoot?: string;
   /** sessions working now (the same busy state the rows show): the band's motif */
   working: number;
   /** sessions that ask the owner: a steady dot in the band */
@@ -312,6 +319,8 @@ export function ListHead({
         headerProps={{ 'data-testid': 'list-head', 'data-ui-head': ui }}
         rightClass="oz-hk"
         barLabel="list keys"
+        appsRoot={appsRoot}
+        appsLabel={title}
         title={<HeadName title={title} href={settingsHref} />}
       />
       <ListBand ui={ui} working={working} asks={asks} sub={sub} />

@@ -158,6 +158,12 @@ mod stale_state_clock_tests;
 mod door_gate_tests;
 mod loopguard;
 mod news;
+mod modnet;
+mod mods;
+#[cfg(test)]
+#[path = "mods_tests.rs"]
+mod mods_tests;
+mod packs;
 mod peers;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
@@ -2132,6 +2138,23 @@ async fn get_tree(State(st): State<AppState>) -> Json<Value> {
         .collect();
     rows.sort_by_key(|r| (r["depth"].as_u64().unwrap_or(0), std::cmp::Reverse(r["updated"].as_u64().unwrap_or(0))));
     Json(Value::Array(rows))
+}
+
+/// The routes of apps (mods.rs), one list for the brain's router and the tests' one.
+fn mods_routes() -> Router<AppState> {
+    use axum::routing::{delete, put};
+    Router::new()
+        .route("/mods", get(mods::get_mods))
+        .route("/mods/offer", post(mods::post_offer))
+        .route("/mods/offers", get(mods::get_offers))
+        .route("/mods/offers/{oid}", put(mods::put_offer))
+        .route("/mods/{id}/ticket", post(mods::post_ticket))
+        .route("/mods/ticket/{ticket}", delete(mods::delete_ticket))
+        .route("/mods/{id}/call", post(mods::post_call))
+        .route("/mod/{sha}/{*path}", get(mods::get_mod_file))
+        .route("/root/mods", get(mods::get_self_mods).put(mods::put_self_mods))
+        .route("/root/{name}/mods", get(mods::get_peer_mods).put(mods::put_peer_mods))
+        .route("/root/mods-data/{id}", get(mods::get_self_data).put(mods::put_self_data))
 }
 
 /// `GET /root` — what this root is (peers.rs).
@@ -9782,6 +9805,7 @@ async fn main() {
         .route("/root/skin", axum::routing::put(skins::put_self_skin))
         .route("/root/{name}/skin", axum::routing::put(skins::put_peer_skin))
         .route("/roots/{name}/skin", axum::routing::put(skins::put_peer_skin))
+        .merge(mods_routes())
         .route("/root/{name}/settings", get(roots::get_settings))
         .route("/root/{name}/agent/{agent}", get(roots::get_root_agent).put(roots::put_root_agent))
         .route("/root/{name}/provider", get(roots::get_root_provider).put(roots::put_root_provider))

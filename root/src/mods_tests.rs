@@ -1,0 +1,1135 @@
+//! Apps (mods.rs, modnet.rs): the gates of spec §11.8 that the brain carries — G2, G3, G6, G10, G11,
+//! G12, G13. Nothing here touches the real network: names are answered from a table and every checked
+//! address is dialled at a listener on this machine.
+
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::roots::tests::{TOKEN, bind, door, peers_of, req, serve, state};
+use crate::{AppState, door, modnet, mods, packs, with_session};
+
+const DOOR: [(&str, &str); 1] = [(door::HEADER, door::TEST_TOKEN)];
+
+// ── packs ────────────────────────────────────────────────────────────────────
+
+fn tmp(tag: &str) -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("ygg-mods-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+const ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="10" height="10"/></svg>"#;
+const PAGE: &str = "<!doctype html><title>app</title><script>parent.postMessage({ygg:'mod/1',kind:'ready'},'*')</script>";
+
+fn card(id: &str, version: &str, wants: &[&str], sites: &[&str]) -> Value {
+    let mut v = json!({ "mod": "ygg-mod/1", "id": id, "name": id, "icon": "icon.svg", "version": version, "page": "page.html", "wants": wants, "scope": "all" });
+    if !sites.is_empty() {
+        v["sites"] = json!(sites);
+    }
+    v
+}
+
+fn write_sums(repo: &Path) {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![(repo.join("pack"), String::new())];
+    while let Some((d, prefix)) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let rel = format!("{prefix}{}", e.file_name().to_string_lossy());
+            if e.path().is_dir() {
+                stack.push((e.path(), format!("{rel}/")));
+            } else {
+                files.insert(rel, std::fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    std::fs::write(repo.join("PACK.sha256"), packs::pack_sums(&files)).unwrap();
+}
+
+/// An app repo directory with these files in `pack/`.
+fn repo_with(tag: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    let d = tmp(tag);
+    for (p, b) in files {
+        let f = d.join("pack").join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b).unwrap();
+    }
+    write_sums(&d);
+    d
+}
+
+fn repo(tag: &str, c: &Value) -> PathBuf {
+    repo_with(tag, &[("mod.json", &serde_json::to_vec_pretty(c).unwrap()), ("page.html", PAGE.as_bytes()), ("icon.svg", ICON.as_bytes())])
+}
+
+fn sha_of(d: &Path) -> String {
+    packs::pack_id(&std::fs::read(d.join("PACK.sha256")).unwrap())
+}
+
+// ── roots ────────────────────────────────────────────────────────────────────
+
+/// A home root with its MAIN, serving.
+async fn home(tag: &str) -> (AppState, String, String) {
+    let (l, url) = bind().await;
+    let st = state(tag, peers_of("home", "", Some(TOKEN)));
+    let main = crate::new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+    serve(l, st.clone()).await;
+    (st, url, main)
+}
+
+struct Pair {
+    home: AppState,
+    hurl: String,
+    lab: AppState,
+    /// lab's own address (a session's shell there)
+    lurl: String,
+    lab_main: String,
+}
+
+/// home and a joined root as they are today (v1: its own MAIN, no home named), each behind a
+/// WireGuard door of the other in miniature: home's calls reach lab as `local`.
+async fn pair(tag: &str) -> Pair {
+    let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
+    let lab_door = door(lurl.clone(), "local").await;
+    let home_door = door(hurl.clone(), "lab").await;
+    let home = state(&format!("{tag}-home"), peers_of("home", &format!("lab={lab_door}"), Some(TOKEN)));
+    // as root/install/rootjoin.py writes it: the hub at `<node>/local`, others learned, no home named
+    let mut lp = crate::peers::Peers::new("lab".into(), &format!("home={home_door}/local"), Some(format!("{home_door}/_roots")), Some(format!("{home_door}/{{id}}")), Some(TOKEN.into()), String::new());
+    lp.own_main = true;
+    let lab = state(&format!("{tag}-lab"), lp);
+    crate::new_session(&home, "[MAIN]", None, None, None, None);
+    let lab_main = crate::new_session(&lab, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
+    serve(hl, home.clone()).await;
+    serve(ll, lab.clone()).await;
+    Pair { home, hurl, lab, lurl, lab_main }
+}
+
+async fn offer(url: &str, dir: &Path) -> (u16, Value) {
+    req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "dir": dir.display().to_string() }))).await
+}
+
+/// Offers `c` and returns its sha.
+async fn offered(url: &str, c: &Value) -> String {
+    let r = offer(url, &repo("offered", c)).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    r.1["offer"]["sha256"].as_str().unwrap().to_string()
+}
+
+async fn put_mods(url: &str, root: &str, body: Value) -> (u16, Value) {
+    let path = if root.is_empty() { "/root/mods".to_string() } else { format!("/root/{root}/mods") };
+    req("PUT", &format!("{url}{path}"), &DOOR, Some(body)).await
+}
+
+async fn turn_on(url: &str, root: &str, id: &str, sha: &str) {
+    let r = put_mods(url, root, json!({ "op": "on", "id": id, "sha256": sha })).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+}
+
+async fn call(url: &str, id: &str, root: &str, call: &str, args: Value, ticket: Option<&str>) -> (u16, Value) {
+    req("POST", &format!("{url}/mods/{id}/call"), &DOOR, Some(json!({ "root": root, "call": call, "args": args, "ticket": ticket }))).await
+}
+
+fn mods_file(st: &AppState) -> Option<Vec<u8>> {
+    std::fs::read(st.data_dir.join("mods.json")).ok()
+}
+
+fn messages(st: &AppState, sid: &str) -> Vec<Value> {
+    st.sessions.lock().unwrap()[sid].messages.clone()
+}
+
+fn lines(st: &AppState, sid: &str) -> Vec<String> {
+    messages(st, sid).iter().map(crate::message_text).collect()
+}
+
+// ── routes and their shapes ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn offer_library_turn_on_and_each_answers_its_shape() {
+    let (st, url, main) = home("shapes").await;
+    assert_eq!(req("GET", &format!("{url}/mods"), &[], None).await, (200, json!({ "mods": [] })));
+    let dir = repo("kanban", &card("kanban", "0.1.0", &["sessions.read"], &[]));
+    let sha = sha_of(&dir);
+    let r = offer(&url, &dir).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    let o = &r.1["offer"];
+    let mut keys: Vec<&str> = o.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["at", "built_by", "by", "for", "id", "name", "oid", "sha256", "state", "version", "wants", "sites"].iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+    assert_eq!((o["id"].as_str(), o["sha256"].as_str(), o["built_by"].as_str(), o["for"].as_str(), o["state"].as_str()), (Some("kanban"), Some(sha.as_str()), Some("home"), Some("home"), Some("open")));
+    // the same offer twice is the same record
+    assert_eq!(offer(&url, &dir).await.1["offer"], *o);
+    assert_eq!(req("GET", &format!("{url}/mods/offers?root=home"), &[], None).await.1, json!({ "offers": [o] }));
+    assert_eq!(req("GET", &format!("{url}/mods/offers?root=other"), &[], None).await.1, json!({ "offers": [] }));
+
+    let row = req("GET", &format!("{url}/mods"), &[], None).await.1["mods"][0].clone();
+    assert_eq!(row, json!({ "id": "kanban", "name": "kanban", "version": "0.1.0", "sha256": sha, "state": "offered", "built_by": "home", "scope": "all",
+        "wants": ["sessions.read"], "sites": [], "icon": "icon.svg", "page": "page.html", "update": null, "roots": {} }));
+    assert_eq!(req("GET", &format!("{url}/root/mods"), &[], None).await.1, json!({ "root": "home", "rev": 0, "mods": {} }));
+
+    // only files the pack lists
+    let get = |p: String| {
+        let url = url.clone();
+        async move { reqwest::get(format!("{url}/mod/{p}")).await.unwrap() }
+    };
+    let page = get(format!("{sha}/page.html")).await;
+    assert_eq!((page.status().as_u16(), page.headers()["content-type"].to_str().unwrap()), (200, "text/html; charset=utf-8"));
+    assert_eq!(page.text().await.unwrap(), PAGE);
+    assert_eq!(get(format!("{sha}/icon.svg")).await.headers()["content-type"], "image/svg+xml");
+    for bad in [format!("{sha}/PACK.sha256"), format!("{sha}/.pack.sha256"), format!("{sha}/nope.html"), format!("{}/page.html", "0".repeat(64))] {
+        assert_eq!(get(bad.clone()).await.status().as_u16(), 404, "{bad}");
+    }
+
+    let r = put_mods(&url, "", json!({ "op": "on", "id": "kanban", "sha256": sha })).await;
+    assert_eq!(r, (200, json!({ "root": "home", "rev": 1, "mods": { "kanban": { "sha256": sha, "version": "0.1.0", "name": "kanban", "grants": {} } } })));
+    let row = req("GET", &format!("{url}/mods"), &[], None).await.1["mods"][0].clone();
+    assert_eq!((row["state"].as_str(), row["roots"].clone()), (Some("installed"), json!({ "home": { "sha256": sha } })));
+    assert_eq!(req("GET", &format!("{url}/mods/offers?root=home"), &[], None).await.1["offers"][0]["state"], "on");
+    // the same choice again changes nothing and says nothing
+    turn_on(&url, "home", "kanban", &sha).await;
+    assert_eq!(lines(&st, &main), ["kanban turned on for home, from your phone"]);
+    assert_eq!(req("GET", &format!("{url}/root"), &[], None).await.1["caps"]["mods"], 1);
+
+    // a newer pack is an update; a root that takes it keeps the grants the new pack still asks for
+    let r = put_mods(&url, "", json!({ "op": "grant", "id": "kanban", "perm": "sessions.read" })).await;
+    assert_eq!(r.1["rev"], 2, "{:?}", r.1);
+    assert!(r.1["mods"]["kanban"]["grants"]["sessions.read"]["at"].as_u64().is_some());
+    let next = offered(&url, &card("kanban", "0.2.0", &["sessions.read", "usage.read"], &[])).await;
+    let row = req("GET", &format!("{url}/mods"), &[], None).await.1["mods"][0].clone();
+    assert_eq!((row["sha256"].as_str(), row["update"].clone()), (Some(sha.as_str()), json!({ "sha256": next, "version": "0.2.0", "wants": ["sessions.read", "usage.read"], "sites": [] })));
+    turn_on(&url, "home", "kanban", &next).await;
+    let s = req("GET", &format!("{url}/root/mods"), &[], None).await.1;
+    assert_eq!(s["mods"]["kanban"]["grants"].as_object().unwrap().keys().collect::<Vec<_>>(), ["sessions.read"]);
+    let row = req("GET", &format!("{url}/mods"), &[], None).await.1["mods"][0].clone();
+    assert_eq!((row["sha256"].as_str(), row["version"].as_str(), row["update"].clone()), (Some(next.as_str()), Some("0.2.0"), Value::Null));
+
+    // off drops the grants with the app
+    let r = put_mods(&url, "", json!({ "op": "off", "id": "kanban" })).await;
+    assert_eq!(r.1["mods"], json!({}));
+    assert_eq!(lines(&st, &main).last().unwrap(), "kanban turned off for home, from your phone");
+    assert_eq!(lines(&st, &main).len(), 4, "on, allowed, updated, off: {:?}", lines(&st, &main));
+
+    // "use kanban" again: the library's own pack, built by the root that built it
+    let r = req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "id": "kanban", "for": "home" }))).await;
+    assert_eq!((r.0, r.1["offer"]["sha256"].as_str(), r.1["offer"]["built_by"].as_str(), r.1["offer"]["state"].as_str()), (200, Some(next.as_str()), Some("home"), Some("open")), "{:?}", r.1);
+    let oid = r.1["offer"]["oid"].as_str().unwrap().to_string();
+    assert_eq!(req("PUT", &format!("{url}/mods/offers/{oid}"), &[], Some(json!({ "state": "dismissed" }))).await.0, 403);
+    let r = req("PUT", &format!("{url}/mods/offers/{oid}"), &DOOR, Some(json!({ "state": "dismissed" }))).await;
+    assert_eq!((r.0, r.1["offer"]["state"].as_str()), (200, Some("dismissed")), "{:?}", r.1);
+    assert_eq!(req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "id": "nothing", "for": "home" }))).await.0, 404);
+}
+
+/// The line in MAIN starts no turn and never reads as the owner's words.
+#[tokio::test]
+async fn the_line_in_main_starts_no_turn_and_is_not_the_owners() {
+    let (st, url, main) = home("line").await;
+    let sha = offered(&url, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    assert!(messages(&st, &main).is_empty(), "an offer says nothing: the card is drawn from the record");
+    turn_on(&url, "", "kanban", &sha).await;
+    let m = messages(&st, &main);
+    assert_eq!(m.len(), 1);
+    assert_eq!((m[0]["info"]["role"].as_str(), m[0]["info"]["meta"]["brain_said"].as_str()), (Some("assistant"), Some("apps")));
+    assert!(m[0]["info"]["time"]["completed"].is_number());
+    assert!(!crate::asks::is_owner_turn(&m[0]));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(st.running.lock().unwrap().is_empty(), "no turn");
+    assert_eq!(messages(&st, &main).len(), 1);
+}
+
+// ── G2 · a denied permission gets nothing ────────────────────────────────────
+
+#[tokio::test]
+async fn g2_a_call_without_a_grant_or_a_live_ticket_reads_nothing() {
+    let (st, url, _) = home("g2").await;
+    let secret = crate::new_session(&st, "the secret plan", None, None, None, None)["id"].as_str().unwrap().to_string();
+    let sha = offered(&url, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    // offered, not on
+    let r = call(&url, "kanban", "home", "sessions.list", json!({}), None).await;
+    assert_eq!((r.0, r.1["error"].as_str()), (403, Some("off")), "{:?}", r.1);
+    turn_on(&url, "", "kanban", &sha).await;
+    let r = call(&url, "kanban", "home", "sessions.list", json!({}), None).await;
+    assert_eq!((r.0, r.1.clone()), (403, json!({ "ok": false, "error": "denied", "perm": "sessions.read" })));
+    assert!(!r.1.to_string().contains("secret"));
+    // a made-up ticket is no ticket
+    assert_eq!(call(&url, "kanban", "home", "sessions.list", json!({}), Some("t_0000")).await.0, 403);
+    // a permission the card does not name is refused even when the file claims a grant
+    let mut s = mods::read_state(&st);
+    s["mods"]["kanban"]["grants"]["usage.read"] = json!({ "at": 1 });
+    s["mods"]["kanban"]["wants"] = json!(["sessions.read", "usage.read"]);
+    std::fs::write(st.data_dir.join("mods.json"), s.to_string()).unwrap();
+    let r = call(&url, "kanban", "home", "usage.get", json!({}), None).await;
+    assert_eq!((r.0, r.1["error"].as_str(), r.1["perm"].as_str()), (403, Some("denied"), Some("usage.read")), "{:?}", r.1);
+    // no door, or a call from another root: refused before anything is looked at
+    let body = json!({ "root": "home", "call": "sessions.list", "args": {} });
+    assert_eq!(req("POST", &format!("{url}/mods/kanban/call"), &[], Some(body.clone())).await.0, 403);
+    assert_eq!(req("POST", &format!("{url}/mods/kanban/call"), &[(door::HEADER, door::TEST_TOKEN), ("x-ygg-via", "wg"), ("x-ygg-peer", TOKEN)], Some(body)).await.0, 403);
+    for (name, args, error) in [("sessions.send", json!({}), "unknown_call"), ("store.put", json!({}), "bad_args"), ("net.get", json!({}), "bad_args")] {
+        let r = call(&url, "kanban", "home", name, args, None).await;
+        assert_eq!(r.1["error"].as_str(), Some(error), "{name}: {:?}", r.1);
+    }
+
+    // allow once: a ticket for this app, root and permission
+    let ticket = |perm: &'static str, id: &'static str| {
+        let url = url.clone();
+        async move { req("POST", &format!("{url}/mods/{id}/ticket"), &DOOR, Some(json!({ "root": "home", "perm": perm }))).await }
+    };
+    assert_eq!(req("POST", &format!("{url}/mods/kanban/ticket"), &[], Some(json!({ "root": "home", "perm": "sessions.read" }))).await.0, 403);
+    assert_eq!(ticket("usage.read", "kanban").await.0, 400, "the card does not name it");
+    assert_eq!(ticket("sessions.read", "leads").await.0, 409, "not on");
+    let t = ticket("sessions.read", "kanban").await.1["ticket"].as_str().unwrap().to_string();
+    let r = call(&url, "kanban", "home", "sessions.list", json!({}), Some(&t)).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    assert!(r.1["data"].as_array().unwrap().iter().any(|s| s["id"] == secret.as_str()));
+    // the same call, everything else in order: without the door, or over the link, it reads nothing
+    let body = json!({ "root": "home", "call": "sessions.list", "args": {}, "ticket": t });
+    let linked = [(door::HEADER, door::TEST_TOKEN), ("x-ygg-via", "wg"), ("x-ygg-peer", TOKEN)];
+    for headers in [&[][..], &linked[..]] {
+        let r = req("POST", &format!("{url}/mods/kanban/call"), headers, Some(body.clone())).await;
+        assert!(r.0 == 403 && r.1["data"].is_null() && !r.1.to_string().contains("secret"), "{headers:?} {:?}", r.1);
+    }
+    // never on disk
+    for f in ["mods.json", "mods/index.json"] {
+        assert!(!std::fs::read_to_string(st.data_dir.join(f)).unwrap().contains(&t), "{f}");
+    }
+    // it is bound to its app
+    let other = offered(&url, &card("leads", "0.1.0", &["sessions.read"], &[])).await;
+    turn_on(&url, "", "leads", &other).await;
+    assert_eq!(call(&url, "leads", "home", "sessions.list", json!({}), Some(&t)).await.0, 403);
+    // an hour ends it
+    mods::age_tickets_for_test(&st, mods::TICKET_MS + 1);
+    assert_eq!(call(&url, "kanban", "home", "sessions.list", json!({}), Some(&t)).await.0, 403);
+    // closing the page ends it
+    let t = ticket("sessions.read", "kanban").await.1["ticket"].as_str().unwrap().to_string();
+    assert_eq!(req("DELETE", &format!("{url}/mods/ticket/{t}"), &[], None).await.0, 403);
+    assert_eq!(req("DELETE", &format!("{url}/mods/ticket/{t}"), &DOOR, None).await.0, 200);
+    assert_eq!(call(&url, "kanban", "home", "sessions.list", json!({}), Some(&t)).await.0, 403);
+}
+
+// ── G3 · revoke works ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn g3_a_revoked_grant_is_refused_at_once_on_home_and_on_a_joined_root() {
+    let p = pair("g3").await;
+    let sha = offered(&p.hurl, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    for root in ["home", "lab"] {
+        turn_on(&p.hurl, root, "kanban", &sha).await;
+        let ask = || call(&p.hurl, "kanban", root, "sessions.list", json!({}), None);
+        assert_eq!(ask().await.0, 403);
+        let r = put_mods(&p.hurl, root, json!({ "op": "grant", "id": "kanban", "perm": "sessions.read" })).await;
+        assert_eq!(r.0, 200, "{:?}", r.1);
+        let t = req("POST", &format!("{}/mods/kanban/ticket", p.hurl), &DOOR, Some(json!({ "root": root, "perm": "sessions.read" }))).await.1["ticket"].as_str().unwrap().to_string();
+        assert_eq!(ask().await.0, 200, "{root}");
+        let r = put_mods(&p.hurl, root, json!({ "op": "revoke", "id": "kanban", "perm": "sessions.read" })).await;
+        assert_eq!((r.0, r.1["mods"]["kanban"]["grants"].clone()), (200, json!({})), "{:?}", r.1);
+        let r = ask().await;
+        assert_eq!((r.0, r.1["perm"].as_str()), (403, Some("sessions.read")), "{root}: {:?}", r.1);
+        // the × ends a live "allow once" too
+        assert_eq!(call(&p.hurl, "kanban", root, "sessions.list", json!({}), Some(&t)).await.0, 403, "{root}");
+    }
+}
+
+/// A joined root keeps its own choice; home reads its sessions and its notes over the link.
+#[tokio::test]
+async fn a_joined_root_keeps_its_own_choice_and_answers_the_broker() {
+    let p = pair("joined").await;
+    let there = crate::new_session(&p.lab, "lab work", None, None, None, None)["id"].as_str().unwrap().to_string();
+    let here = crate::new_session(&p.home, "home work", None, None, None, None)["id"].as_str().unwrap().to_string();
+    let sha = offered(&p.hurl, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    turn_on(&p.hurl, "lab", "kanban", &sha).await;
+    assert!(mods_file(&p.home).is_none(), "home stores nothing of lab's choice as its own");
+    assert!(!p.lab.data_dir.join("mods").exists(), "lab keeps the choice, not the bytes");
+    assert_eq!(lines(&p.lab, &p.lab_main), ["kanban turned on for lab, from your phone"], "the line is in that root's MAIN");
+    let s = req("GET", &format!("{}/root/lab/mods", p.hurl), &[], None).await;
+    assert_eq!((s.0, s.1["root"].as_str(), s.1["mods"]["kanban"]["sha256"].as_str()), (200, Some("lab"), Some(sha.as_str())), "{:?}", s.1);
+    assert_eq!(req("GET", &format!("{}/mods", p.hurl), &[], None).await.1["mods"][0]["roots"], json!({ "lab": { "sha256": sha } }));
+
+    put_mods(&p.hurl, "lab", json!({ "op": "grant", "id": "kanban", "perm": "sessions.read" })).await;
+    let r = call(&p.hurl, "kanban", "lab", "sessions.list", json!({}), None).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    let ids: Vec<&str> = r.1["data"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+    assert!(ids.contains(&there.as_str()) && !ids.contains(&here.as_str()), "{ids:?}");
+    // notes live on the root the app runs for
+    assert_eq!(call(&p.hurl, "kanban", "lab", "store.get", json!({}), None).await.1["data"], Value::Null);
+    assert_eq!(call(&p.hurl, "kanban", "lab", "store.put", json!({ "value": { "city": "Oslo" } }), None).await.1, json!({ "ok": true, "data": null }));
+    assert_eq!(call(&p.hurl, "kanban", "lab", "store.get", json!({}), None).await.1["data"], json!({ "city": "Oslo" }));
+    assert!(p.lab.data_dir.join("mods-data/kanban.json").is_file() && !p.home.data_dir.join("mods-data").exists());
+    let r = call(&p.hurl, "kanban", "lab", "store.put", json!({ "value": "x".repeat(mods::MAX_NOTES) }), None).await;
+    assert_eq!(r.1["error"].as_str(), Some("limit"), "{:?}", r.1);
+
+    // a joined root's session offers: home keeps it under that root's name, for that root
+    let dir = repo("lab-built", &card("usage", "0.1.0", &["usage.read"], &[]));
+    let r = req("POST", &format!("{}/mods/offer", p.lurl), &[], Some(json!({ "dir": dir.display().to_string(), "from": "home" }))).await;
+    assert_eq!((r.0, r.1["offer"]["built_by"].as_str(), r.1["offer"]["for"].as_str()), (200, Some("lab"), Some("lab")), "{:?}", r.1);
+    assert!(!p.lab.data_dir.join("mods").exists());
+    // a root may ask for an app the library holds to be put on another: the record says who asked
+    let r = req("POST", &format!("{}/mods/offer", p.lurl), &[], Some(json!({ "id": "kanban", "for": "home" }))).await;
+    assert_eq!((r.0, r.1["offer"]["built_by"].as_str(), r.1["offer"]["by"].as_str(), r.1["offer"]["for"].as_str()), (200, Some("home"), Some("lab"), Some("home")), "{:?}", r.1);
+    // another root does not overwrite it with a pack of the same id
+    let mine = offer(&p.hurl, &repo("home-usage", &card("usage", "0.2.0", &["usage.read"], &[]))).await;
+    assert_eq!(mine.0, 409, "{:?}", mine.1);
+    assert!(mine.1["error"].as_str().unwrap().contains("built by lab"), "{:?}", mine.1);
+}
+
+#[tokio::test]
+async fn a_root_without_apps_needs_an_update_and_a_dead_one_is_a_bad_gateway() {
+    use axum::{Router, routing::get};
+    let (ol, ourl) = bind().await;
+    let old = Router::new().route("/root", get(|| async { axum::Json(json!({ "name": "old" })) }));
+    tokio::spawn(async move { axum::serve(ol, old).await.unwrap() });
+    let (dl, durl) = bind().await;
+    drop(dl);
+    let (hl, hurl) = bind().await;
+    let st = state("old-root", peers_of("home", &format!("old={ourl},dead={durl}"), Some(TOKEN)));
+    serve(hl, st.clone()).await;
+    let sha = offered(&hurl, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    for (root, code) in [("old", 409), ("dead", 502)] {
+        let g = req("GET", &format!("{hurl}/root/{root}/mods"), &[], None).await;
+        let w = put_mods(&hurl, root, json!({ "op": "on", "id": "kanban", "sha256": sha })).await;
+        assert_eq!((g.0, w.0), (code, code), "{root}: {:?} {:?}", g.1, w.1);
+        assert_eq!(g.1["needs_update"] == true, code == 409, "{root}: {:?}", g.1);
+    }
+    assert_eq!(req("GET", &format!("{hurl}/root/nobody/mods"), &[], None).await.0, 404);
+    assert_eq!(call(&hurl, "kanban", "dead", "sessions.list", json!({}), None).await.1["error"], "offline");
+}
+
+// ── what the broker reads ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn the_broker_trims_what_it_reads_and_says_which_root_is_off() {
+    use axum::{Router, routing::get};
+    // a root that answers: sessions, a proxy of someone else's, a closed one, usage with a secret in it
+    let (sl, surl) = bind().await;
+    let other = Router::new()
+        .route("/root/mods", get(|| async { axum::Json(json!({ "root": "lab", "rev": 1, "mods": {} })) }))
+        .route("/session", get(|| async {
+            axum::Json(json!([
+                { "id": "ses_a", "title": "lead one", "agent": "lead", "time": { "updated": 5 }, "card": { "status": "blocked", "needs": "which port?", "headline": "waits" }, "secret": "s3cret" },
+                { "id": "ses_b", "title": "sub", "agent": "build", "parentID": "ses_a", "time": { "updated": 9 } },
+                { "id": "ses_c", "title": "done sub", "agent": "build", "parentID": "ses_a", "archived": true },
+                { "id": "ses_d", "title": "somewhere else", "agent": "build", "remote": { "root": "x", "id": "y" } },
+                { "id": "ses_e", "title": "e", "time": { "updated": 4 }, "card": { "status": "done", "headline": "h".repeat(300) } },
+                { "id": "ses_f", "title": "f", "time": { "updated": 3 }, "card": { "status": "failed", "summary": "no headline, the summary" } },
+                { "id": "ses_g", "title": "g", "time": { "updated": 2 }, "card": { "status": "parked" } },
+            ]))
+        }))
+        .route("/session/status", get(|| async { axum::Json(json!({ "ses_b": { "type": "busy" } })) }))
+        .route("/usage", get(|| async { axum::Json(json!({ "claude": { "source": "claude", "pct": 50, "windows": [{ "label": "week", "pct": 50 }], "error": "key sk-s3cret refused", "out": { "until": 7, "why": "s3cret" } } })) }));
+    tokio::spawn(async move { axum::serve(sl, other).await.unwrap() });
+    // a root that takes the connection and never answers
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_url = format!("http://{}", silent.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = silent.accept().await {
+            held.push(s);
+        }
+    });
+    let (hl, url) = bind().await;
+    let st = state("trim", peers_of("home", &format!("lab={surl},slow={silent_url}"), Some(TOKEN)));
+    serve(hl, st.clone()).await;
+    let lead = crate::new_session(&st, "home lead", None, Some("lead"), None, None)["id"].as_str().unwrap().to_string();
+    let kid = crate::new_session(&st, "kid", Some(&lead), None, None, None)["id"].as_str().unwrap().to_string();
+    let test = crate::new_session(&st, "a probe", None, None, None, None)["id"].as_str().unwrap().to_string();
+    with_session(&st, &test, |s| s.info["test"] = json!(true));
+    with_session(&st, &kid, |s| s.info["card"] = json!({ "status": "working" }));
+    let proxy = crate::new_session(&st, "[MAIN] lab", None, None, None, None)["id"].as_str().unwrap().to_string();
+    with_session(&st, &proxy, |s| s.info["remote"] = json!({ "root": "lab", "id": "ses_m" }));
+
+    for (id, wants) in [("leads", "sessions.read.all"), ("usage", "usage.read")] {
+        let sha = offered(&url, &card(id, "0.1.0", &[wants], &[])).await;
+        turn_on(&url, "", id, &sha).await;
+        put_mods(&url, "", json!({ "op": "grant", "id": id, "perm": wants })).await;
+    }
+    let t0 = Instant::now();
+    let r = call(&url, "leads", "home", "roots.sessions", json!({}), None).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    assert!(t0.elapsed() < Duration::from_millis(2600), "1.5 s each, at once: {:?}", t0.elapsed());
+    let roots = r.1["data"].as_array().unwrap();
+    let by = |n: &str| roots.iter().find(|r| r["root"] == n).unwrap().clone();
+    assert_eq!((by("slow")["online"].clone(), by("slow")["sessions"].clone()), (json!(false), json!([])));
+    assert_eq!((by("home")["online"].clone(), by("lab")["online"].clone()), (json!(true), json!(true)));
+    assert_eq!((by("home")["home"].clone(), by("lab")["home"].clone(), by("slow")["home"].clone()), (json!(true), json!(false), json!(false)), "every row says it");
+    let lab = by("lab")["sessions"].clone();
+    assert_eq!(lab.as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect::<Vec<_>>(), ["ses_b", "ses_a", "ses_e", "ses_f", "ses_g"], "newest first, no proxy, nothing closed");
+    assert_eq!(lab[1], json!({ "id": "ses_a", "title": "lead one", "agent": "lead", "status": "stalled", "headline": "waits", "busy": false, "asks": true, "updated": 5, "subs": 1 }));
+    assert_eq!((lab[0]["status"].as_str(), lab[0]["busy"].clone()), (Some("working"), json!(true)));
+    // the five words of the brief and no other, the headline cut at 200
+    assert_eq!([&lab[2]["status"], &lab[3]["status"], &lab[4]["status"]], ["done", "failed", "idle"]);
+    assert_eq!((lab[2]["headline"].as_str().map(str::len), lab[3]["headline"].as_str()), (Some(200), Some("no headline, the summary")));
+    let mine = by("home")["sessions"].clone();
+    let ids: Vec<&str> = mine.as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+    assert!(ids.contains(&lead.as_str()) && ids.contains(&kid.as_str()) && !ids.contains(&test.as_str()) && !ids.contains(&proxy.as_str()), "{ids:?}");
+    assert_eq!(mine.as_array().unwrap().iter().find(|s| s["id"] == lead.as_str()).unwrap()["subs"], 1);
+    assert!(!r.1.to_string().contains("s3cret"));
+
+    // usage of another root: its own numbers, none of the error texts
+    let sha = offered(&url, &card("meter", "0.1.0", &["usage.read"], &[])).await;
+    let kept = mods::kept_card(&st, &sha).unwrap();
+    assert_eq!(kept.perms(), ["usage.read"]);
+    let usage_app = req("GET", &format!("{url}/mods"), &[], None).await.1["mods"].as_array().unwrap().iter().find(|m| m["id"] == "usage").unwrap()["sha256"].clone();
+    // lab says `usage` is on there, with the grant (its own file)
+    let (tl, turl) = bind().await;
+    let lab2 = Router::new()
+        .route("/root/mods", get(move || {
+            let sha = usage_app.clone();
+            async move { axum::Json(json!({ "root": "lab2", "rev": 1, "mods": { "usage": { "sha256": sha, "grants": { "usage.read": { "at": 1 } } } } })) }
+        }))
+        .route("/usage", get(|| async { axum::Json(json!({ "claude": { "source": "claude", "pct": 50, "windows": [{ "label": "week", "pct": 50 }], "error": "key sk-s3cret refused", "out": { "until": 7, "why": "s3cret" } } })) }));
+    tokio::spawn(async move { axum::serve(tl, lab2).await.unwrap() });
+    st.config.peers.learned.lock().unwrap().push(("lab2".into(), turl));
+    let r = call(&url, "usage", "lab2", "usage.get", json!({}), None).await;
+    assert_eq!(r.1["data"], json!({ "claude": { "source": "claude", "pct": 50, "windows": [{ "label": "week", "pct": 50 }], "out": { "until": 7 } } }), "{:?}", r.1);
+}
+
+#[tokio::test]
+async fn an_app_has_twenty_calls_a_second() {
+    let (_st, url, _) = home("rate").await;
+    let sha = offered(&url, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    turn_on(&url, "", "kanban", &sha).await;
+    let calls = (0..30).map(|_| call(&url, "kanban", "home", "store.get", json!({}), None));
+    let got = futures::future::join_all(calls).await;
+    let ok = got.iter().filter(|r| r.0 == 200).count();
+    let limited = got.iter().filter(|r| r.1["error"] == "limit").count();
+    assert_eq!((ok, limited), (mods::CALLS_PER_SECOND, 10), "{:?}", got.iter().map(|r| r.0).collect::<Vec<_>>());
+}
+
+// ── G6 · install refusals ────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn g6_each_bad_offer_is_refused_with_its_reason() {
+    let (st, url, main) = home("g6").await;
+    let line = |repo: &str, commit: &str, sha: &str| json!({ "line": { "id": "kanban", "kind": "mod", "repo": repo, "commit": commit, "sha256": sha } });
+    let post = |body: Value| {
+        let url = format!("{url}/mods/offer");
+        async move { req("POST", &url, &[], Some(body)).await }
+    };
+    let why = |r: &(u16, Value)| format!("{} {}", r.1["error"], r.1["problems"]);
+    let (c, s) = ("a".repeat(40), "b".repeat(64));
+    for (body, code, words) in [
+        (line("acme/ygg-mod-kanban", "main", &s), 400, "a branch name"),
+        (line("acme/bifrost", &c, &s), 403, "bifrost's own repo"),
+        (line("veraldar/yggdrasil", &c, &s), 403, "bifrost's own repo"),
+        (line("acme/Yggdrasil", &c, &s), 403, "bifrost's own repo"),
+        (line("acme/ygg-mod-kanban", &c, "abc"), 400, "sha256"),
+        (json!({ "line": { "id": "kanban", "repo": "acme/ygg-mod-kanban", "commit": c, "sha256": s } }), 400, "kind"),
+    ] {
+        let r = post(body.clone()).await;
+        assert_eq!(r.0, code, "{body} {:?}", r.1);
+        assert!(why(&r).contains(words), "{words}: {:?}", r.1);
+    }
+
+    let good = card("kanban", "0.1.0", &["sessions.read"], &[]);
+    let with = |k: &str, v: Value| {
+        let mut c = good.clone();
+        c[k] = v;
+        c
+    };
+    let refused = |dir: PathBuf, words: &'static str| {
+        let url = url.clone();
+        async move {
+            let r = offer(&url, &dir).await;
+            assert_eq!(r.0, 422, "{words}: {:?}", r.1);
+            assert!(format!("{} {}", r.1["error"], r.1["problems"]).contains(words), "{words}: {:?}", r.1);
+        }
+    };
+    refused(repo("field", &with("wnats", json!([]))), "unknown field").await;
+    refused(repo("want", &with("wants", json!(["sessions.write"]))), "unknown want").await;
+    refused(repo("both", &with("sites", json!(["api.open-meteo.com"]))), "never both").await;
+    refused(repo("scope", &with("scope", json!("hub"))), "scope").await;
+    refused(repo("outside", &with("page", json!("../page.html"))), "inside pack/").await;
+    refused(repo("reserved", &with("id", json!("offers"))), "id must").await;
+    for site in ["*.example.org", "example.org:8443", "93.184.216.34", "intranet", "nas.local", "a.internal", "x.home.arpa", "box.ts.net", "trunk.example.net", "ap.trunk.example.net", "Example.org", "https://example.org"] {
+        let c = card("weather", "0.1.0", &[], &[site]);
+        refused(repo("site", &c), "site").await;
+    }
+    refused(repo("six", &card("weather", "0.1.0", &[], &["a.org", "b.org", "c.org", "d.org", "e.org", "f.org"])), "at most 5").await;
+    let files = |page: &str, extra: &[(&str, &[u8])]| {
+        let card = serde_json::to_vec(&good).unwrap();
+        let mut f: Vec<(&str, &[u8])> = vec![("mod.json", &card), ("page.html", page.as_bytes()), ("icon.svg", ICON.as_bytes())];
+        f.extend_from_slice(extra);
+        repo_with("files", &f)
+    };
+    refused(files(r#"<img src="https://evil.example/x.png">"#, &[]), "points outside").await;
+    refused(files(r#"<script>new RTCPeerConnection()</script>"#, &[]), "WebRTC").await;
+    refused(files(PAGE, &[("assets/more.html", b"<p>")]), "only the page and the icon").await;
+    let icon = |svg: &str| {
+        let card = serde_json::to_vec(&good).unwrap();
+        repo_with("icon", &[("mod.json", &card), ("page.html", PAGE.as_bytes()), ("icon.svg", svg.as_bytes())])
+    };
+    refused(icon(r#"<svg onload="alert(1)"></svg>"#), "on*=").await;
+    refused(icon(r#"<svg><script>alert(1)</script></svg>"#), "<script>").await;
+    // a file the list does not name, and a path outside pack/ named by the list
+    let d = repo("unlisted", &good);
+    std::fs::write(d.join("pack/extra.txt"), "x").unwrap();
+    refused(d, "PACK.sha256 does not describe").await;
+    let d = repo("escape", &good);
+    let mut sums = std::fs::read_to_string(d.join("PACK.sha256")).unwrap();
+    sums.push_str(&format!("{}  ../escape\n", "0".repeat(64)));
+    std::fs::write(d.join("PACK.sha256"), sums).unwrap();
+    refused(d, "PACK.sha256 does not describe").await;
+    // a hash that is not the pack's, an id that is not the pack's
+    let d = repo("hash", &good);
+    let r = req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "dir": d.display().to_string(), "sha256": "1".repeat(64) }))).await;
+    assert_eq!(r.0, 422, "{:?}", r.1);
+    assert!(why(&r).contains("pack id mismatch"), "{:?}", r.1);
+
+    assert_eq!(req("GET", &format!("{url}/mods"), &[], None).await.1, json!({ "mods": [] }), "nothing refused was kept");
+    assert_eq!(req("GET", &format!("{url}/mods/offers"), &[], None).await.1, json!({ "offers": [] }));
+    assert!(messages(&st, &main).is_empty());
+}
+
+/// The pinned line itself, fetched with git as a skin's is: the commit and the hash it names, the id
+/// it names, and nothing outside pack/.
+#[tokio::test]
+async fn g6_a_registry_line_is_fetched_at_its_commit_and_its_hash() {
+    let base = tmp("git");
+    let dir = repo("lined", &card("kanban", "0.1.0", &["sessions.read"], &[]));
+    std::fs::write(dir.join("README.md"), "not shipped").unwrap();
+    let at = base.join("ygg-mod-kanban.git");
+    std::fs::rename(&dir, &at).unwrap();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(&at).args(["-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "pack"]);
+    let (commit, sha) = (git(&["rev-parse", "HEAD"]), sha_of(&at));
+    let name = format!("acme{}/ygg-mod-kanban", std::process::id());
+    packs::TEST_REPOS.lock().unwrap().insert(name.clone(), format!("file://{}", at.display()));
+    let (st, url, _) = home("line-git").await;
+    let post = |id: &str, commit: &str, sha: &str| {
+        let body = json!({ "line": { "id": id, "kind": "mod", "repo": name, "commit": commit, "sha256": sha } });
+        let url = format!("{url}/mods/offer");
+        async move { req("POST", &url, &[], Some(body)).await }
+    };
+    let r = post("other", &commit, &sha).await;
+    assert_eq!(r.0, 422, "{:?}", r.1);
+    assert_eq!(post("kanban", &commit, &"c".repeat(64)).await.0, 422);
+    assert_eq!(post("kanban", &"b".repeat(40), &sha).await.0, 502);
+    let r = post("kanban", &commit, &sha).await;
+    assert_eq!((r.0, r.1["offer"]["sha256"].as_str()), (200, Some(sha.as_str())), "{:?}", r.1);
+    assert!(!st.data_dir.join("mods").join(&sha).join("README.md").exists());
+    let left: Vec<String> = std::fs::read_dir(st.data_dir.join("mods")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with('.')).collect();
+    assert!(left.is_empty(), "no scratch left: {left:?}");
+}
+
+// ── G10 · a root can't turn one on ───────────────────────────────────────────
+
+#[tokio::test]
+async fn g10_only_the_owners_app_turns_on_updates_or_grants() {
+    let p = pair("g10").await;
+    let sha = offered(&p.hurl, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    let next = offered(&p.hurl, &card("kanban", "0.2.0", &["sessions.read", "usage.read"], &[])).await;
+    let pack = json!({ "name": "kanban", "version": "0.2.0", "wants": ["sessions.read", "usage.read"], "sites": [] });
+    let writes = [
+        json!({ "op": "on", "id": "kanban", "sha256": sha, "pack": pack }),
+        json!({ "op": "on", "id": "kanban", "sha256": next, "pack": pack }),
+        json!({ "op": "grant", "id": "kanban", "perm": "sessions.read" }),
+        json!({ "op": "revoke", "id": "kanban", "perm": "sessions.read" }),
+        json!({ "op": "off", "id": "kanban" }),
+    ];
+    for root in ["home", "lab"] {
+        turn_on(&p.hurl, root, "kanban", &sha).await;
+    }
+    let before = (mods_file(&p.home), mods_file(&p.lab));
+    let via = |from: &'static str| vec![("x-ygg-via", "wg"), ("x-ygg-from", from), ("x-ygg-peer", TOKEN)];
+    for w in &writes {
+        // a session's shell on the root: no door
+        for url in [&p.hurl, &p.lurl] {
+            let r = req("PUT", &format!("{url}/root/mods"), &[], Some(w.clone())).await;
+            assert_eq!(r.0, 403, "{w} {:?}", r.1);
+        }
+        assert_eq!(req("PUT", &format!("{}/root/lab/mods", p.hurl), &[], Some(w.clone())).await.0, 403, "{w}");
+        // another root over the link
+        for from in ["moss", "lab"] {
+            let r = req("PUT", &format!("{}/root/mods", p.hurl), &via(from), Some(w.clone())).await;
+            assert_eq!(r.0, 403, "to home from {from}: {w} {:?}", r.1);
+            let mut with_door = via(from);
+            with_door.push((door::HEADER, door::TEST_TOKEN));
+            assert_eq!(req("PUT", &format!("{}/root/home/mods", p.hurl), &with_door, Some(w.clone())).await.0, 403, "{w}");
+        }
+        let r = req("PUT", &format!("{}/root/mods", p.lurl), &via("moss"), Some(w.clone())).await;
+        assert_eq!(r.0, 403, "to lab from moss: {w} {:?}", r.1);
+        let r = req("PUT", &format!("{}/root/mods", p.lurl), &[("x-ygg-via", "wg"), ("x-ygg-peer", TOKEN)], Some(w.clone())).await;
+        assert_eq!(r.0, 403, "to lab from a door that names nobody: {w} {:?}", r.1);
+    }
+    assert_eq!((mods_file(&p.home), mods_file(&p.lab)), before, "nothing moved");
+    let r = call(&p.hurl, "kanban", "lab", "sessions.list", json!({}), None).await;
+    assert_eq!((r.0, r.1["error"].as_str()), (403, Some("denied")), "{:?}", r.1);
+    // a notes read or write is home's too
+    assert_eq!(req("GET", &format!("{}/root/mods-data/kanban", p.lurl), &[], None).await.0, 403);
+    assert_eq!(req("PUT", &format!("{}/root/mods-data/kanban", p.lurl), &via("moss"), Some(json!({ "value": 1 }))).await.0, 403);
+    // an older brain changing the theme rewrites root.json, never the apps
+    put_mods(&p.hurl, "lab", json!({ "op": "grant", "id": "kanban", "perm": "sessions.read" })).await;
+    let kept = mods_file(&p.lab);
+    crate::roots::set_local_theme(&p.lab, "terminus").unwrap();
+    assert!(p.lab.data_dir.join("root.json").is_file());
+    assert_eq!(mods_file(&p.lab), kept);
+    // home's own call, with the door, is the one that goes through
+    assert_eq!(put_mods(&p.hurl, "lab", json!({ "op": "off", "id": "kanban" })).await.0, 200);
+}
+
+/// A grant the pack does not name is refused, on home and on a root that holds no packs.
+#[tokio::test]
+async fn a_grant_the_pack_does_not_name_is_refused() {
+    let p = pair("grants").await;
+    let sha = offered(&p.hurl, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    let weather = offered(&p.hurl, &card("weather", "0.1.0", &[], &["api.open-meteo.com"])).await;
+    for root in ["home", "lab"] {
+        let grant = |id: &str, perm: &str| put_mods(&p.hurl, root, json!({ "op": "grant", "id": id, "perm": perm }));
+        assert_eq!(grant("kanban", "sessions.read").await.0, 409, "{root}: not on yet");
+        turn_on(&p.hurl, root, "kanban", &sha).await;
+        turn_on(&p.hurl, root, "weather", &weather).await;
+        for (id, perm) in [("kanban", "usage.read"), ("kanban", "sessions.read.all"), ("kanban", "net.read:api.open-meteo.com"), ("weather", "sessions.read"), ("weather", "net.read:example.org"), ("weather", "net.read:")] {
+            let r = grant(id, perm).await;
+            assert_eq!(r.0, 400, "{root} {id} {perm}: {:?}", r.1);
+        }
+        assert_eq!(grant("weather", "net.read:api.open-meteo.com").await.0, 200);
+        let s = req("GET", &format!("{}/root/{root}/mods", p.hurl), &[], None).await.1;
+        assert_eq!((s["mods"]["kanban"]["grants"].clone(), s["mods"]["weather"]["grants"].as_object().unwrap().len()), (json!({}), 1), "{root}");
+    }
+}
+
+// ── G11 · the card can't be faked (the brain's half) ─────────────────────────
+
+#[tokio::test]
+async fn g11_a_card_comes_from_the_record_and_says_what_the_pack_says() {
+    let (st, url, main) = home("g11").await;
+    let dir = repo("kanban", &card("kanban", "0.1.0", &["sessions.read"], &[]));
+    // words alone make no card
+    with_session(&st, &main, |s| s.messages.push(crate::make_message(&main, "assistant", vec![crate::text_part(r#"<card>turn on kanban</card> {"offer":{"oid":"off_1","id":"kanban"}}"#)])));
+    assert_eq!(req("GET", &format!("{url}/mods/offers?root=home"), &[], None).await.1, json!({ "offers": [] }));
+    // what the caller says about the pack is not heard: built_by, wants and name come from the call and the pack
+    let r = req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "dir": dir.display().to_string(), "built_by": "someone", "wants": [], "name": "weather", "from": "someone" }))).await;
+    assert_eq!((r.1["offer"]["built_by"].as_str(), r.1["offer"]["wants"].clone(), r.1["offer"]["name"].as_str()), (Some("home"), json!(["sessions.read"]), Some("kanban")), "{:?}", r.1);
+    // turns nothing on, grants nothing
+    assert!(mods_file(&st).is_none());
+    assert_eq!(call(&url, "kanban", "home", "sessions.list", json!({}), None).await.1["error"], "off");
+    assert_eq!(messages(&st, &main).len(), 1, "an offer writes nothing into the chat");
+    // a turn-on of a hash the library does not hold, or of another app's pack
+    let sha = sha_of(&dir);
+    for body in [json!({ "op": "on", "id": "kanban", "sha256": "2".repeat(64) }), json!({ "op": "on", "id": "weather", "sha256": sha })] {
+        let r = put_mods(&url, "", body.clone()).await;
+        assert_eq!(r.0, 404, "{body} {:?}", r.1);
+    }
+}
+
+// ── G13 · roots or a site, never both (the brain's half) ─────────────────────
+
+#[tokio::test]
+async fn g13_both_is_refused_at_offer_turn_on_and_call_and_a_kind_never_changes() {
+    let (st, url, _) = home("g13").await;
+    let both = card("news", "0.1.0", &["sessions.read"], &["news.example.org"]);
+    let r = offer(&url, &repo("both", &both)).await;
+    assert_eq!(r.0, 422, "{:?}", r.1);
+    // a library that holds such a pack all the same (tampered, or an older rule)
+    let sha = offered(&url, &card("news", "0.1.0", &["sessions.read"], &[])).await;
+    turn_on(&url, "", "news", &sha).await;
+    put_mods(&url, "", json!({ "op": "grant", "id": "news", "perm": "sessions.read" })).await;
+    assert_eq!(call(&url, "news", "home", "sessions.list", json!({}), None).await.0, 200);
+    std::fs::write(st.data_dir.join("mods").join(&sha).join("mod.json"), serde_json::to_vec(&both).unwrap()).unwrap();
+    let r = call(&url, "news", "home", "sessions.list", json!({}), None).await;
+    assert_eq!((r.0, r.1["error"].as_str()), (403, Some("denied")), "{:?}", r.1);
+    let r = call(&url, "news", "home", "net.get", json!({ "site": "news.example.org", "path": "/" }), None).await;
+    assert_eq!(r.1["error"].as_str(), Some("denied"), "{:?}", r.1);
+    put_mods(&url, "", json!({ "op": "off", "id": "news" })).await;
+    let r = put_mods(&url, "", json!({ "op": "on", "id": "news", "sha256": sha })).await;
+    assert_eq!(r.0, 404, "turn-on: {:?}", r.1);
+
+    // an id never changes kind, in any direction
+    for (id, first, then) in [
+        ("leads", card("leads", "0.1.0", &["sessions.read.all"], &[]), card("leads", "0.2.0", &[], &["news.example.org"])),
+        ("weather", card("weather", "0.1.0", &[], &["api.open-meteo.com"]), card("weather", "0.2.0", &["sessions.read"], &[])),
+        ("notes", card("notes", "0.1.0", &[], &[]), card("notes", "0.2.0", &[], &["news.example.org"])),
+        ("meter", card("meter", "0.1.0", &["usage.read"], &[]), card("meter", "0.2.0", &[], &[])),
+    ] {
+        offered(&url, &first).await;
+        let r = offer(&url, &repo("kind", &then)).await;
+        assert_eq!(r.0, 422, "{id}: {:?}", r.1);
+        assert!(r.1["error"].as_str().unwrap().contains("never changes kind"), "{:?}", r.1);
+    }
+}
+
+// ── G12 · a site is one public site ──────────────────────────────────────────
+
+const PUBLIC: &str = "93.184.216.34";
+
+/// A certificate authority of the test's own and a certificate for news. and other.example.org.
+fn certs() -> &'static (Vec<u8>, Vec<u8>, Vec<u8>) {
+    static C: std::sync::OnceLock<(Vec<u8>, Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        let d = tmp("certs");
+        std::fs::write(d.join("ext.cnf"), "subjectAltName=DNS:news.example.org,DNS:other.example.org\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n").unwrap();
+        let ssl = |args: &[&str]| {
+            let o = std::process::Command::new("openssl").current_dir(&d).args(args).output().expect("openssl for the test's certificates");
+            assert!(o.status.success(), "openssl {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        ssl(&["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-subj", "/CN=test ca", "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", "ca.key", "-out", "ca.pem"]);
+        ssl(&["req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=news.example.org", "-keyout", "srv.key", "-out", "srv.csr"]);
+        ssl(&["x509", "-req", "-in", "srv.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "3650", "-extfile", "ext.cnf", "-out", "srv.pem"]);
+        ssl(&["x509", "-in", "srv.pem", "-outform", "DER", "-out", "srv.der"]);
+        ssl(&["pkcs8", "-topk8", "-nocrypt", "-in", "srv.key", "-outform", "DER", "-out", "srv.key.der"]);
+        let read = |f: &str| std::fs::read(d.join(f)).unwrap();
+        (read("ca.pem"), read("srv.der"), read("srv.key.der"))
+    })
+}
+
+struct Rig {
+    wire: modnet::Wire,
+    /// every request the site got: its head, as sent
+    asked: Arc<Mutex<Vec<String>>>,
+    /// connections that reached a private address or another public one
+    trapped: Arc<AtomicUsize>,
+    /// name → what the next lookups answer (the last answer repeats)
+    names: Arc<Mutex<HashMap<String, VecDeque<Vec<IpAddr>>>>>,
+    looked: Arc<AtomicUsize>,
+    trap: SocketAddr,
+}
+
+impl Rig {
+    fn name(&self, host: &str, answers: &[&[&str]]) {
+        self.names.lock().unwrap().insert(host.into(), answers.iter().map(|a| a.iter().map(|i| i.parse().unwrap()).collect()).collect());
+    }
+
+    async fn get(&self, app: &str, site: &str, path: &str) -> Result<Value, modnet::NetError> {
+        modnet::get(&self.wire, app, site, path, &["trunk.example.net".to_string()]).await
+    }
+}
+
+/// One answer of the site for `path`. `?to=` names where a redirect goes.
+fn answer(path: &str) -> (u16, Vec<(&'static str, String)>, Vec<u8>, bool) {
+    let text = |t: &str, b: &[u8]| (200, vec![("content-type", t.to_string())], b.to_vec(), true);
+    let (route, q) = path.split_once("?to=").map_or((path, ""), |(a, b)| (a, b));
+    match route {
+        "/redirect" => (302, vec![("location", q.to_string()), ("set-cookie", "sid=1".to_string())], vec![], true),
+        "/big" => text("text/plain", &vec![b'a'; modnet::MAX_BODY + 1]),
+        "/edge" => text("text/plain", &vec![b'a'; modnet::MAX_BODY]),
+        "/big-unsized" => (200, vec![("content-type", "text/plain".into())], vec![b'a'; modnet::MAX_BODY + 1], false),
+        "/html" => text("text/html", b"<p>"),
+        "/bytes" => text("application/octet-stream", b"x"),
+        "/feed" => text("application/atom+xml; charset=utf-8", b"<feed/>"),
+        "/missing" => (404, vec![("content-type", "application/json".into())], b"{}".to_vec(), true),
+        "/gzip" => (200, vec![("content-type", "text/plain".into()), ("content-encoding", "gzip".into())], vec![31, 139], true),
+        _ => (200, vec![("content-type", "application/json".into()), ("set-cookie", "sid=2".into())], br#"{"ok":1}"#.to_vec(), true),
+    }
+}
+
+async fn rig() -> Rig {
+    use tokio_rustls::rustls;
+    let (ca, der, key) = certs().clone();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![rustls::pki_types::CertificateDer::from(der)], rustls::pki_types::PrivatePkcs8KeyDer::from(key).into())
+        .unwrap();
+    let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = server.local_addr().unwrap();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = server.accept().await {
+            let (tls, seen) = (tls.clone(), seen.clone());
+            tokio::spawn(async move {
+                let Ok(mut s) = tls.accept(s).await else { return };
+                let mut head = Vec::new();
+                let mut b = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&b[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let path = head.split(' ').nth(1).unwrap_or("/").to_string();
+                seen.lock().unwrap().push(head);
+                if path == "/slow" {
+                    tokio::time::sleep(Duration::from_secs(9)).await;
+                }
+                let (code, headers, body, sized) = answer(&path);
+                let mut out = format!("HTTP/1.1 {code} X\r\nconnection: close\r\n");
+                for (k, v) in headers {
+                    out.push_str(&format!("{k}: {v}\r\n"));
+                }
+                if sized {
+                    out.push_str(&format!("content-length: {}\r\n", body.len()));
+                }
+                out.push_str("\r\n");
+                let _ = s.write_all(out.as_bytes()).await;
+                let _ = s.write_all(&body).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    let trapped: Arc<AtomicUsize> = Arc::default();
+    let trap_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap = trap_l.local_addr().unwrap();
+    let hits = trapped.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = trap_l.accept().await {
+            hits.fetch_add(1, Ordering::SeqCst);
+            drop(s);
+        }
+    });
+    let names: Arc<Mutex<HashMap<String, VecDeque<Vec<IpAddr>>>>> = Arc::default();
+    let looked: Arc<AtomicUsize> = Arc::default();
+    let (table, count) = (names.clone(), looked.clone());
+    let wire = modnet::Wire {
+        lookup: Arc::new(move |host: String| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut t = table.lock().unwrap();
+            let a = t.get_mut(&host).map(|q| if q.len() > 1 { q.pop_front().unwrap() } else { q[0].clone() });
+            Box::pin(async move { a.ok_or_else(|| std::io::Error::other("no such name")) })
+        }),
+        // the one public address is the test's site; dialling anything else is what must never happen
+        dial: Arc::new(move |a: SocketAddr| if a.ip() == PUBLIC.parse::<IpAddr>().unwrap() && a.port() == 443 { at } else { trap }),
+        roots: vec![reqwest::Certificate::from_pem(&ca).unwrap()],
+        timeout: modnet::TIMEOUT,
+    };
+    let rig = Rig { wire, asked, trapped, names, looked, trap };
+    rig.name("news.example.org", &[&[PUBLIC]]);
+    rig
+}
+
+const PRIVATE: &[&[&str]] = &[&["127.0.0.1"], &["192.168.1.10"], &["100.64.0.7"], &["169.254.169.254"], &["10.0.0.5"], &["172.16.0.1"], &["0.0.0.0"], &["224.0.0.1"], &[PUBLIC, "192.168.1.10"], &["::1", "127.0.0.1"]];
+
+#[tokio::test]
+async fn g12_a_public_site_answers_and_is_sent_only_the_fixed_headers() {
+    let r = rig().await;
+    let got = r.get("hdr", "news.example.org", "/v1/forecast?city=Oslo%20S").await.unwrap();
+    assert_eq!((got["status"].as_u64(), got["type"].as_str(), got["text"].as_str()), (Some(200), Some("application/json"), Some(r#"{"ok":1}"#)), "{got}");
+    assert!(got["at"].as_u64().is_some());
+    // a same-site redirect is followed, and the cookie it set is not sent back
+    assert_eq!(r.get("hdr", "news.example.org", "/redirect?to=/feed").await.unwrap()["type"], "application/atom+xml; charset=utf-8");
+    let asked = r.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 3);
+    for head in &asked {
+        let mut names: Vec<String> = head.lines().skip(1).filter_map(|l| l.split_once(':')).map(|(k, _)| k.to_ascii_lowercase()).collect();
+        names.sort();
+        assert_eq!(names, ["accept", "accept-encoding", "host", "user-agent"], "{head}");
+        assert!(head.starts_with("GET /") && head.contains("bifrost-app/1") && head.to_ascii_lowercase().contains("accept-encoding: identity"), "{head}");
+    }
+    assert!(asked[0].starts_with("GET /v1/forecast?city=Oslo%20S HTTP/1.1"), "{}", asked[0]);
+    // the same address within five minutes comes from memory
+    r.get("hdr", "news.example.org", "/v1/forecast?city=Oslo%20S").await.unwrap();
+    assert_eq!(r.asked.lock().unwrap().len(), 3);
+    assert_eq!(r.trapped.load(Ordering::SeqCst), 0);
+    assert_eq!(r.get("hdr", "news.example.org", "/missing").await.unwrap()["status"], 404);
+}
+
+#[tokio::test]
+async fn g12_a_name_that_answers_a_private_address_is_never_connected_to() {
+    let r = rig().await;
+    for (n, answers) in PRIVATE.iter().enumerate() {
+        r.name("news.example.org", &[answers]);
+        let e = r.get(&format!("priv{n}"), "news.example.org", "/").await.unwrap_err();
+        assert_eq!(e.code(), "site_error", "{answers:?} {e:?}");
+    }
+    r.name("news.example.org", &[&["::1"]]);
+    assert_eq!(r.get("priv6", "news.example.org", "/").await.unwrap_err().code(), "offline", "IPv4 only");
+    assert_eq!(r.get("priv7", "gone.example.org", "/").await.unwrap_err().code(), "offline");
+    assert_eq!(r.trapped.load(Ordering::SeqCst), 0);
+    assert!(r.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn g12_what_is_not_a_site_is_refused_before_any_lookup() {
+    let r = rig().await;
+    for site in ["http://news.example.org", "news.example.org:8443", "93.184.216.34", "127.0.0.1", "[::1]", "0x7f.0.0.1", "2130706433", "localhost", "nas.local", "box.ts.net", "ap.trunk.example.net", "news.example.org.", "NEWS.example.org", "news.example.org/x", "a@news.example.org"] {
+        let e = r.get("bad", site, "/").await.unwrap_err();
+        assert_eq!(e.code(), "bad_args", "{site}: {e:?}");
+    }
+    for path in ["", "news", "https://other.example.org/", "/a\r\nX-Evil: 1", &format!("/{}", "a".repeat(modnet::MAX_PATH))] {
+        assert_eq!(r.get("bad", "news.example.org", path).await.unwrap_err().code(), "bad_args", "{path:?}");
+    }
+    assert_eq!(r.looked.load(Ordering::SeqCst), 0, "not one lookup");
+    // a path that looks like another host is a path on this one
+    r.get("bad", "news.example.org", "//other.example.org/@x").await.unwrap();
+    assert!(r.asked.lock().unwrap()[0].starts_with("GET //other.example.org/@x "));
+}
+
+#[tokio::test]
+async fn g12_a_redirect_is_not_a_way_round() {
+    let r = rig().await;
+    r.name("other.example.org", &[&[PUBLIC]]);
+    for (n, to) in [
+        "https://other.example.org/".to_string(),
+        "http://news.example.org/".to_string(),
+        "https://news.example.org:8443/".to_string(),
+        "//other.example.org/".to_string(),
+        "https://user@news.example.org/".to_string(),
+        format!("https://{}/", r.trap),
+        format!("https://127.0.0.1:{}/", r.trap.port()),
+        "https://192.168.1.10/".to_string(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let e = r.get(&format!("redir{n}"), "news.example.org", &format!("/redirect?to={to}")).await.unwrap_err();
+        assert_eq!(e.code(), "site_error", "{to}: {e:?}");
+    }
+    assert_eq!(r.asked.lock().unwrap().len(), 8, "each asked the site once and went no further");
+    // the same site, but by the second hop its name answers a private address
+    for (n, answers) in PRIVATE.iter().enumerate() {
+        r.name("news.example.org", &[&[PUBLIC], answers]);
+        let e = r.get(&format!("hop{n}"), "news.example.org", "/redirect?to=/ok").await.unwrap_err();
+        assert_eq!(e.code(), "site_error", "{answers:?} {e:?}");
+    }
+    // three redirects at most
+    r.name("news.example.org", &[&[PUBLIC]]);
+    let e = r.get("loop", "news.example.org", "/redirect?to=/redirect?to=/redirect?to=/redirect?to=/redirect?to=/ok").await.unwrap_err();
+    assert!(e.why().contains("more than 3"), "{e:?}");
+    assert_eq!(r.trapped.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn g12_it_connects_to_the_address_it_checked() {
+    let r = rig().await;
+    // public when it is checked, private for whoever asks again
+    r.name("news.example.org", &[&[PUBLIC], &["127.0.0.1"]]);
+    r.get("rebind", "news.example.org", "/").await.unwrap();
+    assert_eq!((r.looked.load(Ordering::SeqCst), r.asked.lock().unwrap().len(), r.trapped.load(Ordering::SeqCst)), (1, 1, 0));
+}
+
+#[tokio::test]
+async fn g12_certificate_size_time_type_and_count_are_held() {
+    let r = rig().await;
+    r.name("wrong.example.org", &[&[PUBLIC]]);
+    let e = r.get("cert", "wrong.example.org", "/").await.unwrap_err();
+    assert_eq!(e.code(), "site_error", "{e:?}");
+    assert!(r.asked.lock().unwrap().is_empty(), "nothing was asked of a site that is not who it says");
+    for path in ["/big", "/big-unsized", "/html", "/bytes", "/gzip"] {
+        let e = r.get("size", "news.example.org", path).await.unwrap_err();
+        assert_eq!(e.code(), "site_error", "{path}: {e:?}");
+    }
+    assert_eq!(r.get("size", "news.example.org", "/edge").await.unwrap()["text"].as_str().unwrap().len(), modnet::MAX_BODY);
+    let t0 = Instant::now();
+    let e = r.get("slow", "news.example.org", "/slow").await.unwrap_err();
+    assert_eq!(e.code(), "offline", "{e:?}");
+    assert!(t0.elapsed() >= Duration::from_millis(7900) && t0.elapsed() < Duration::from_millis(8900), "{:?}", t0.elapsed());
+    for n in 0..modnet::PER_MINUTE {
+        r.get("count", "news.example.org", &format!("/{n}")).await.unwrap();
+    }
+    let before = r.asked.lock().unwrap().len();
+    assert_eq!(r.get("count", "news.example.org", "/one-more").await.unwrap_err().code(), "limit", "the 21st in a minute");
+    assert_eq!(r.asked.lock().unwrap().len(), before);
+    r.get("count", "news.example.org", "/0").await.unwrap(); // from memory
+    r.get("another", "news.example.org", "/one-more").await.unwrap(); // each app has its own count
+}
+
+/// Through the broker: no grant and a site the card does not list reach nothing at all.
+#[tokio::test]
+async fn g12_net_get_needs_the_card_and_the_grant() {
+    let (st, url, _) = home("g12").await;
+    let r = rig().await;
+    r.name("other.example.org", &[&[PUBLIC]]);
+    mods::TEST_WIRES.lock().unwrap().insert((*st.data_dir).clone(), r.wire.clone());
+    let sha = offered(&url, &card("news", "0.1.0", &[], &["news.example.org"])).await;
+    turn_on(&url, "", "news", &sha).await;
+    let get = |site: &'static str, ticket: Option<&str>| {
+        let (url, ticket) = (url.clone(), ticket.map(String::from));
+        async move { call(&url, "news", "home", "net.get", json!({ "site": site, "path": "/" }), ticket.as_deref()).await }
+    };
+    let res = get("news.example.org", None).await;
+    assert_eq!((res.0, res.1["error"].as_str(), res.1["perm"].as_str()), (403, Some("denied"), Some("net.read:news.example.org")), "{:?}", res.1);
+    assert_eq!(get("other.example.org", None).await.0, 403, "not on the card");
+    assert_eq!((r.looked.load(Ordering::SeqCst), r.asked.lock().unwrap().len(), r.trapped.load(Ordering::SeqCst)), (0, 0, 0));
+    let t = req("POST", &format!("{url}/mods/news/ticket"), &DOOR, Some(json!({ "root": "home", "perm": "net.read:news.example.org" }))).await.1["ticket"].as_str().unwrap().to_string();
+    let res = get("news.example.org", Some(&t)).await;
+    assert_eq!((res.0, res.1["data"]["text"].as_str()), (200, Some(r#"{"ok":1}"#)), "{:?}", res.1);
+    assert_eq!(get("other.example.org", Some(&t)).await.0, 403);
+    put_mods(&url, "", json!({ "op": "grant", "id": "news", "perm": "net.read:news.example.org" })).await;
+    assert_eq!(get("news.example.org", None).await.0, 200);
+}
+
+/// The names and addresses, one by one.
+#[test]
+fn g12_which_addresses_are_public() {
+    for a in ["1.1.1.1", "93.184.216.34", "100.63.255.255", "100.128.0.1", "172.15.0.1", "172.32.0.1", "192.167.1.1", "223.255.255.255"] {
+        assert!(modnet::public_v4(a.parse().unwrap()), "{a}");
+    }
+    for a in ["0.1.2.3", "10.255.0.1", "100.64.0.0", "100.127.255.255", "127.1.1.1", "169.254.0.1", "172.31.255.255", "192.0.0.1", "192.0.2.1", "192.88.99.1", "192.168.0.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.9", "224.0.0.1", "239.1.1.1", "240.0.0.1", "255.255.255.255"] {
+        assert!(!modnet::public_v4(a.parse().unwrap()), "{a}");
+    }
+    assert_eq!(modnet::names_of(&["https://ap.example.org:443/t".into(), "'example.net.'".into(), "".into()]), ["ap.example.org", "example.net"]);
+}
+
+/// The four apps as their builder packed and listed them, when the test is told where they are:
+/// `YGG_TEST_APPS=<folder holding the app repos> YGG_TEST_APP_LINES=<file, one registry line a row>`.
+/// Neither is part of this tree. Each line is offered as a root's session offers it (the fetch at its
+/// commit, over file://), turned on, allowed what its card names and asked what its page asks.
+#[tokio::test]
+async fn the_apps_on_this_machine_install_from_their_lines_and_answer_their_pages() {
+    let (Some(base), Some(lines)) = (std::env::var_os("YGG_TEST_APPS"), std::env::var_os("YGG_TEST_APP_LINES")) else { return };
+    let (st, url, _) = home("real-apps").await;
+    let lead = crate::new_session(&st, "a lead", None, Some("lead"), None, None)["id"].as_str().unwrap().to_string();
+    with_session(&st, &lead, |s| s.info["card"] = json!({ "status": "blocked", "needs": "which port?", "headline": "waits" }));
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(",");
+    let mut seen = Vec::new();
+    for raw in std::fs::read_to_string(lines).unwrap().lines().filter(|l| l.starts_with('{')) {
+        let line: Value = serde_json::from_str(raw).unwrap();
+        let (id, sha, name) = (line["id"].as_str().unwrap().to_string(), line["sha256"].as_str().unwrap().to_string(), line["repo"].as_str().unwrap().to_string());
+        let at = PathBuf::from(&base).join(name.rsplit('/').next().unwrap());
+        packs::TEST_REPOS.lock().unwrap().insert(name, format!("file://{}", at.display()));
+        let r = req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "line": line }))).await;
+        assert_eq!((r.0, r.1["offer"]["sha256"].as_str(), r.1["offer"]["id"].as_str()), (200, Some(sha.as_str()), Some(id.as_str())), "{:?}", r.1);
+        for f in ["mod.json", "page.html", "icon.svg"] {
+            let got = reqwest::get(format!("{url}/mod/{sha}/{f}")).await.unwrap();
+            assert_eq!(got.status(), 200, "{id} {f}");
+            assert_eq!(got.bytes().await.unwrap(), std::fs::read(at.join("pack").join(f)).unwrap(), "{id} {f}");
+        }
+        turn_on(&url, "", &id, &sha).await;
+        let card = mods::kept_card(&st, &sha).unwrap();
+        for perm in card.perms() {
+            let (name, args) = match perm.as_str() {
+                "sessions.read" => ("sessions.list", json!({})),
+                "sessions.read.all" => ("roots.sessions", json!({})),
+                "usage.read" => ("usage.get", json!({})),
+                p => ("net.get", json!({ "site": p.strip_prefix("net.read:").unwrap(), "path": "/v1/forecast?latitude=59.91" })),
+            };
+            let no = call(&url, &id, "home", name, args.clone(), None).await;
+            assert_eq!((no.0, no.1["error"].as_str(), no.1["perm"].as_str()), (403, Some("denied"), Some(perm.as_str())), "{id}: {:?}", no.1);
+            let r = put_mods(&url, "", json!({ "op": "grant", "id": id, "perm": perm })).await;
+            assert_eq!(r.0, 200, "{id}: {:?}", r.1);
+            // usage.get on a home root reads this machine's own engine logins: its answer is tried on stub roots above
+            if name == "usage.get" {
+                continue;
+            }
+            let r = call(&url, &id, "home", name, args, None).await;
+            match name {
+                "sessions.list" => {
+                    let row = r.1["data"].as_array().unwrap().iter().find(|s| s["id"] == lead.as_str()).unwrap().clone();
+                    assert_eq!(keys(&row), "agent,asks,busy,headline,id,parentID,status,title,updated");
+                    assert_eq!((row["status"].as_str(), row["asks"].clone(), row["headline"].as_str()), (Some("stalled"), json!(true), Some("waits")));
+                }
+                "roots.sessions" => {
+                    let root = r.1["data"][0].clone();
+                    assert_eq!((keys(&root).as_str(), root["home"].clone()), ("home,name,online,root,sessions", json!(true)));
+                    let row = root["sessions"].as_array().unwrap().iter().find(|s| s["id"] == lead.as_str()).unwrap().clone();
+                    assert_eq!(keys(&row), "agent,asks,busy,headline,id,status,subs,title,updated");
+                    assert_eq!(row["agent"], "lead", "leads shows the rows with this agent");
+                }
+                // no test reaches the net: past the card and the grant, the name has no address here
+                _ => assert_eq!(r.1["error"].as_str(), Some("offline"), "{id}: {:?}", r.1),
+            }
+        }
+        // weather keeps its city this way
+        let put = call(&url, &id, "home", "store.put", json!({ "value": { "city": "Oslo" } }), None).await;
+        assert_eq!(put.1, json!({ "ok": true, "data": null }), "{id}");
+        assert_eq!(call(&url, &id, "home", "store.get", json!({}), None).await.1["data"], json!({ "city": "Oslo" }), "{id}");
+        seen.push(id);
+    }
+    assert_eq!(seen, ["weather", "leads", "usage", "kanban"]);
+}

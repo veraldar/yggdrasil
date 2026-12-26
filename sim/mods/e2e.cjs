@@ -1,0 +1,881 @@
+// Apps on the phone — the e2e on the rig (sim/mods/rig.sh), 360x640 in headless Chromium: EMULATED, not a real phone.
+//   node sim/mods/e2e.cjs <groups|all> [outdir]      env: PW (playwright path) SLOT RIG APPS_DIR SKINS_DIR
+//   a  no app anywhere: every page's <main> and its pixels equal those of the app from before apps (rig BASE_APP)
+//   c  the offer card and the turn-on sheet: their words, "not now", a message that copies the card draws nothing (G11)
+//   k  header keys: the + tray, add, off → skipped and kept in the stored layout, on again → back in its place (G4)
+//   p  the app page: first use (no / once / always), data, settings revoke → "allow again" (G2, G3), back and reload
+//   s  settings: the apps block, the permissions page, the library, "ask" keeps a draft, a root that needs an update
+//   x  the seal from inside (G7), with its red arm: the same attempts in the sealed page without the envelope
+//   y  pages that do not answer (D9)
+//   q  a site app and a live skin: no other script frame runs (G13), with its red arm
+//   d  one screenshot per drawing, in the plain, soft and edge sets (<outdir>/<set>/<D>.png)
+// Groups share the rig's state and run in the order given; each makes the state it needs.
+const { chromium } = require(process.env.PW || require('path').join(__dirname, '../../branch/node_modules/playwright'));
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const os = require('os');
+const { execFileSync } = require('child_process');
+
+const WHAT = process.argv[2] || 'all';
+const OUT = path.resolve(process.argv[3] || path.join(os.homedir(), '.cache/apps-app/e2e-out'));
+const SLOT = Number(process.env.SLOT || 9);
+const RIG = process.env.RIG || path.join(os.homedir(), `.cache/apps-app/rig-s${SLOT}`);
+const rig = JSON.parse(fs.readFileSync(path.join(RIG, 'rig.json'), 'utf8'));
+const { app: APP, base: BASE, brain: BRAIN, names } = rig;
+const { home: HOME, lab: LAB, old: OLD } = names;
+const SID = fs.readFileSync(path.join(RIG, 'main-id'), 'utf8').trim();
+const TOKEN = fs.readFileSync(path.join(RIG, 'door-token'), 'utf8').trim();
+const APPS_DIR = process.env.APPS_DIR || path.join(os.homedir(), 'Work/mods');
+const SKINS_DIR = process.env.SKINS_DIR || path.join(os.homedir(), 'Work/skins');
+const PACKS = path.join(RIG, 'packs');
+fs.mkdirSync(OUT, { recursive: true });
+execFileSync('node', [path.join(__dirname, 'make-packs.mjs'), APPS_DIR, PACKS], { stdio: 'inherit' });
+const packs = JSON.parse(fs.readFileSync(path.join(PACKS, 'index.json'), 'utf8'));
+
+const results = [];
+const check = (group, name, ok, detail = '') => {
+  results.push({ group, name, ok: !!ok, detail: String(detail).slice(0, 500) });
+  console.log(`${ok ? 'PASS' : 'FAIL'} [${group}] ${name}${detail ? '  — ' + String(detail).slice(0, 300) : ''}`);
+  return !!ok;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 20000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn().catch(() => null);
+    if (v) return v;
+    if (Date.now() > end) return v;
+    await sleep(200);
+  }
+};
+const req = async (url, method = 'GET', body, headers = {}) => {
+  const r = await fetch(url, { method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const t = await r.text();
+  let j = null;
+  try {
+    j = JSON.parse(t);
+  } catch {
+    /* not json */
+  }
+  return { status: r.status, body: j, text: t };
+};
+const door = (p, method, body) => req(`${BRAIN}${p}`, method, body, { 'x-ygg-door': TOKEN });
+const api = (p, method, body) => req(`${APP}${p}`, method, body);
+
+// ── the state a group needs ──
+const offer = async (name, forRoot = HOME) => {
+  const r = await req(`${BRAIN}/mods/offer`, 'POST', { dir: packs[name].dir, for: forRoot });
+  if (r.status !== 200) throw new Error(`offer ${name}: ${r.status} ${r.text}`);
+  return r.body.offer;
+};
+const rootMods = async (root) => (await api(`/api/roots/${root}/mods`)).body?.mods || {};
+const op = async (root, body) => {
+  const r = await api(`/api/roots/${root}/mods`, 'PUT', body);
+  if (r.status !== 200) throw new Error(`${body.op} ${body.id} on ${root}: ${r.status} ${r.text}`);
+  return r.body;
+};
+const on = async (root, name) => {
+  await offer(name, root);
+  await op(root, { op: 'on', id: packs[name].id, sha256: packs[name].sha });
+};
+const offEverything = async () => {
+  for (const root of [HOME, LAB]) for (const id of Object.keys(await rootMods(root))) await op(root, { op: 'off', id });
+  for (const o of (await api('/api/mods/offers')).body?.offers || []) if (o.state === 'open') await api(`/api/mods/offers/${o.oid}`, 'PUT', { state: 'dismissed' });
+};
+
+const session = async (brain, title) => {
+  const all = (await req(`${brain}/session`)).body || [];
+  if (all.some((s) => s.title === title)) return;
+  await req(`${brain}/session`, 'POST', { title, agent: 'lead' });
+};
+const seedSessions = async () => {
+  for (const t of ['release', 'skins']) await session(BRAIN, t);
+  for (const t of ['voice', 'alerts', 'shadow']) await session(rig.lab, t);
+};
+
+// ── the phone ──
+let browser;
+const phone = async (extra = {}, from = browser) => {
+  const ctx = await from.newContext({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 1, hasTouch: true, serviceWorkers: 'block', reducedMotion: 'reduce', ...extra });
+  const page = await ctx.newPage();
+  page.errors = [];
+  // `serviceWorkers: 'block'` is Playwright's own script in every frame: in a sandboxed one it throws by itself, with no
+  // script of ours there
+  page.on('pageerror', (e) => /'serviceWorker' property from 'Navigator'/.test(String(e)) || page.errors.push(String(e)));
+  return { ctx, page };
+};
+const MAIN = () => `${APP}/session/main?id=${SID}`;
+// another root's MAIN as the phone opens it (its header is where that root's app keys live; the plain list header has no ⋮)
+const goLab = async (page) => {
+  const t = (await api('/api/roots')).body;
+  await go(page, `${APP}/session/main-${LAB}?id=${encodeURIComponent(t.roots.find((r) => r.name === LAB).main_proxy)}`);
+};
+const go = async (page, url) => {
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.locator('main').first().waitFor({ timeout: 30000 });
+};
+const tid = (page, id) => page.getByTestId(id);
+/** a long press on the header's ⋮: the header's edit mode */
+const editHeader = async (page) => {
+  const k = tid(page, 'more-key');
+  await k.waitFor({ timeout: 20000 });
+  const b = await k.boundingBox();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(800);
+  await page.mouse.up();
+  await tid(page, 'hedit-done').waitFor({ timeout: 5000 });
+  await page.waitForTimeout(1000);
+};
+/** put an app's key in row 2 through the + tray, unless it is in the header already */
+const addKey = async (page, id) => {
+  await tid(page, 'more-key').waitFor({ timeout: 20000 });
+  if (!(await tid(page, 'session-bar').count())) await tid(page, 'more-key').click();
+  if (await tid(page, `app-key-${id}`).count()) return;
+  await editHeader(page);
+  await tid(page, 'hplus-2').click();
+  await tid(page, `htray-mod:${id}`).click();
+  if (await tid(page, 'htray-close').count()) await tid(page, 'htray-close').click();
+  await tid(page, 'hedit-done').click();
+  if (!(await tid(page, 'session-bar').count())) await tid(page, 'more-key').click();
+};
+const openApp = async (page, id) => {
+  await addKey(page, id);
+  await tid(page, `app-key-${id}`).click();
+  await tid(page, 'app-page').waitFor({ timeout: 10000 });
+};
+const inner = (page) => page.frameLocator('[data-testid="app-frame"]').frameLocator('#a');
+const innerFrame = (page) => until(async () => page.frames().find((f) => new URL(f.url(), APP).pathname.startsWith('/api/mod/')));
+const appState = (page) => tid(page, 'app-page').getAttribute('data-state');
+const text = async (loc) => (await loc.innerText()).replace(/\s+/g, ' ').trim();
+
+/** how many pixels of an element are not its corner's colour: 0 = nothing was drawn in it */
+const painted = async (page, loc) => {
+  await page.waitForTimeout(500);
+  const png = (await loc.screenshot({ animations: 'disabled' })).toString('base64');
+  return page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d');
+    c.drawImage(img, 0, 0);
+    const d = c.getImageData(0, 0, img.width, img.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 60) n++;
+    return n;
+  }, png);
+};
+
+// ── a: nothing changes while there is no app ──
+async function groupA() {
+  const g = 'a';
+  if (!BASE) return check(g, 'the rig has the app from before apps (BASE_APP)', false, 'none');
+  const lib = (await api('/api/mods')).body;
+  check(g, 'the library is empty (a fresh rig)', lib && lib.mods.length === 0, JSON.stringify(lib).slice(0, 120));
+  const pages = [
+    ['home list', `/`],
+    ['MAIN', `/session/main?id=${SID}`],
+    ['home settings', `/settings`],
+    ['a root’s page', `/roots/${LAB}`],
+    ['a root’s settings', `/roots/${LAB}/settings`],
+  ];
+  const look = async (origin, url) => {
+    const { ctx, page } = await phone();
+    await go(page, origin + url);
+    await page.waitForTimeout(5000);
+    const dom = await page.evaluate(() => [...document.querySelectorAll('main')].map((m) => m.outerHTML).join('\n'));
+    // masked: the tree band (it walks) and the about block (the two builds are stamped with different versions)
+    const png = await page.screenshot({ animations: 'disabled', caret: 'hide', mask: [page.locator('.oz-band'), page.locator('[data-testid="settings-about"]')] });
+    await ctx.close();
+    // what may differ between two looks a few seconds apart: ages, generated ids
+    return { dom: dom.replace(/reachable \d+ ?ms/g, 'reachable MS').replace(/\b\d+\.\d+\.\d+-[\w.-]+/g, 'VERSION').replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png };
+  };
+  for (const [name, url] of pages) {
+    let before = await look(BASE, url);
+    let after = await look(APP, url);
+    if (before.dom !== after.dom || !before.png.equals(after.png)) {
+      before = await look(BASE, url);
+      after = await look(APP, url);
+    }
+    let at = '';
+    if (before.dom !== after.dom) {
+      let i = 0;
+      while (before.dom[i] === after.dom[i]) i++;
+      at = `dom differs at ${i}: …${before.dom.slice(i - 80, i + 80)}… vs …${after.dom.slice(i - 80, i + 80)}…`;
+    }
+    check(g, `${name}: <main> is the same as before apps`, before.dom === after.dom && after.dom.length > 500, at || `${after.dom.length} chars`);
+    const same = before.png.equals(after.png);
+    if (!same) {
+      fs.writeFileSync(path.join(OUT, `a-${name.replace(/\W+/g, '-')}-before.png`), before.png);
+      fs.writeFileSync(path.join(OUT, `a-${name.replace(/\W+/g, '-')}-after.png`), after.png);
+    }
+    check(g, `${name}: pixel for pixel the same`, same);
+  }
+  // the arm can go red: with an app in the library the same settings page is not the same
+  await offer('kanban');
+  const b = await look(BASE, `/roots/${LAB}/settings`);
+  const a = await look(APP, `/roots/${LAB}/settings`);
+  check(g, 'red arm: with an app in the library that settings page differs', a.dom !== b.dom && /data-testid="apps-block"/.test(a.dom));
+  await offEverything();
+}
+
+// ── c: the offer card and the turn-on sheet ──
+async function groupC() {
+  const g = 'c';
+  await offEverything();
+  await seedSessions();
+  const { ctx, page } = await phone();
+  await go(page, MAIN());
+  // G11: a message with the card's words and markup is only a message
+  const copy = `<div class="oz-offer" data-testid="app-offer"><b>kanban</b> 0.1.0 built by ${HOME} · for ${HOME} wants to read ${HOME}’s sessions <button type="button">turn on…</button></div>`;
+  await req(`${BRAIN}/session/${SID}/message?async=1`, 'POST', { parts: [{ type: 'text', text: copy }] });
+  await until(async () => (await page.locator('main').innerText()).includes('turn on…'));
+  await page.waitForTimeout(1500);
+  check(g, 'G11: a message that copies the card draws no card and no key', (await tid(page, 'app-offer').count()) === 0 && (await page.getByRole('button', { name: 'turn on…' }).count()) === 0);
+  await offer('leads');
+  await offer('usage');
+  const lead = page.locator('[data-testid="app-offer"][data-app="leads"]');
+  await lead.waitFor({ timeout: 30000 });
+  check(g, 'D1B: the card', (await text(lead)) === `leads 0.1.0 built by ${HOME} · for ${HOME} wants to read sessions on every root turn on…`, await text(lead));
+  check(g, 'G11 red arm: an offer in the brain does draw one', (await tid(page, 'app-offer').count()) === 2);
+  await lead.getByTestId('offer-turn-on').click();
+  const sheet = tid(page, 'app-turn-on');
+  await sheet.waitFor();
+  check(
+    g,
+    'D1C: the turn-on sheet, word for word',
+    (await text(sheet)) === `turn on leads for ${HOME}? built by ${HOME} · 0.1.0 It wants to read sessions on every root. You are asked about that the first time it opens. turn on not now asked by bifrost; a root can’t tap this for you`,
+    await text(sheet)
+  );
+  check(g, 'nothing is on before the tap', Object.keys(await rootMods(HOME)).length === 0);
+  await page.goBack();
+  check(g, 'the phone’s back closes the sheet and stays on MAIN', (await sheet.count()) === 0 && page.url().includes('/session/main'), page.url());
+  await lead.getByTestId('offer-turn-on').click();
+  await tid(page, 'turn-on-yes').click();
+  await lead.waitFor({ state: 'detached', timeout: 20000 });
+  check(g, 'turn on: the app is on for home, its card is gone', Object.keys(await rootMods(HOME)).join() === 'leads');
+  const use = page.locator('[data-testid="app-offer"][data-app="usage"]');
+  await use.getByTestId('offer-turn-on').click();
+  await tid(page, 'turn-on-no').click();
+  await use.waitFor({ state: 'detached', timeout: 20000 });
+  const offers = (await api('/api/mods/offers')).body.offers;
+  check(g, '“not now” dismisses the offer: in the library, off', offers.find((o) => o.id === 'usage').state === 'dismissed' && !('usage' in (await rootMods(HOME))));
+  // D1D: an app of the library for one more root, its card in this MAIN
+  await offer('kanban', LAB);
+  const forLab = page.locator('[data-testid="app-offer"][data-app="kanban"]');
+  await forLab.waitFor({ timeout: 30000 });
+  check(g, 'D1D: a card for another root', (await text(forLab)) === `kanban 0.1.0 built by ${HOME} · for ${LAB} wants to read ${LAB}’s sessions turn on…`, await text(forLab));
+  await forLab.getByTestId('offer-turn-on').click();
+  await tid(page, 'turn-on-yes').click();
+  await forLab.waitFor({ state: 'detached', timeout: 20000 });
+  check(g, 'turned on for that root, not for home', 'kanban' in (await rootMods(LAB)) && !('kanban' in (await rootMods(HOME))));
+  check(g, 'no page error', page.errors.length === 0, page.errors.join(' | '));
+  await ctx.close();
+}
+
+// ── k: the app's key in the header (G4) ──
+async function groupK() {
+  const g = 'k';
+  await offEverything();
+  await on(HOME, 'leads');
+  await on(HOME, 'usage');
+  const { ctx, page } = await phone();
+  await go(page, MAIN());
+  await editHeader(page);
+  await tid(page, 'hplus-2').click();
+  const row = tid(page, 'htray-mod:leads');
+  await row.waitFor();
+  check(g, 'the + tray lists the apps that are on for this root', (await tid(page, 'htray-mod:usage').count()) === 1 && (await tid(page, 'htray-mod:kanban').count()) === 0, await text(tid(page, 'hedit-tray')));
+  check(g, 'a tray row: the app’s name and the word app', /^leads app/.test(await text(row)) || /leads ?app/.test(await text(row)), await text(row));
+  check(g, 'the icon is a mask, nothing of it is inlined or an <img>', (await row.locator('svg, img').count()) === 0 && (await row.locator('.oz-app-ic').evaluate((e) => getComputedStyle(e).maskImage)).includes('/api/mod/'));
+  const iconStatus = await page.evaluate(async (sel) => (await fetch(document.querySelector(sel).dataset.src)).status, '[data-testid="htray-mod:leads"] .oz-app-ic');
+  check(g, 'the icon file answers', iconStatus === 200, iconStatus);
+  const dots = await painted(page, row.locator('.oz-app-ic'));
+  check(g, 'the icon is painted, not an empty box', dots > 20, `${dots} pixels`);
+  // every file of a pack that is not the page: a sandbox of its own, nothing to run or fetch
+  for (const f of ['icon.svg', 'mod.json']) {
+    const r = await fetch(`${APP}/api/mod/${packs.leads.sha}/${f}`);
+    const csp = r.headers.get('content-security-policy') || '';
+    check(g, `${f} comes with a sandbox CSP`, r.status === 200 && /^sandbox;/.test(csp) && /default-src 'none'/.test(csp) && r.headers.get('x-content-type-options') === 'nosniff', `${r.status} ${csp}`);
+  }
+  const no = await fetch(`${APP}/api/mod/${packs.leads.sha}/PACK.sha256.nope`);
+  check(g, 'a file the pack does not list is not served', no.status === 404, no.status);
+  await row.click();
+  if (await tid(page, 'htray-close').count()) await tid(page, 'htray-close').click();
+  await tid(page, 'hedit-done').click();
+  if (!(await tid(page, 'session-bar').count())) await tid(page, 'more-key').click();
+  const key = tid(page, 'app-key-leads');
+  await key.waitFor();
+  const stored = () => page.evaluate(() => Object.entries(localStorage).filter(([k]) => k.startsWith('ygg.hdr.')).map(([k, v]) => `${k}=${v}`).join(' '));
+  const before = await stored();
+  check(g, 'the key is stored as mod:leads', before.includes('mod:leads'), before);
+  const rowKeys = () => tid(page, 'session-bar').locator('button, a').evaluateAll((els) => els.map((e) => e.dataset.testid || e.getAttribute('aria-label')));
+  const order = await rowKeys();
+  // a layout that also names an app this root never had
+  await page.evaluate(() => {
+    for (const [k, v] of Object.entries(localStorage)) if (k.startsWith('ygg.hdr.')) localStorage.setItem(k, v.replace('"mod:leads"', '"mod:nope","mod:leads"'));
+  });
+  await op(HOME, { op: 'off', id: 'leads' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await tid(page, 'more-key').waitFor();
+  await page.waitForTimeout(2000);
+  await tid(page, 'more-key').click();
+  check(g, 'G4: unknown and removed ids are skipped, the header draws', (await tid(page, 'session-bar').count()) === 1 && (await page.locator('[data-testid^="app-key-"]').count()) === 0 && page.errors.length === 0, page.errors.join('|'));
+  const kept = await stored();
+  check(g, 'G4: the stored layout keeps them', kept.includes('mod:nope') && kept.includes('mod:leads'), kept);
+  await on(HOME, 'leads');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await tid(page, 'more-key').waitFor();
+  await page.waitForTimeout(1500);
+  await tid(page, 'more-key').click();
+  await key.waitFor({ timeout: 10000 });
+  check(g, 'G4: on again, its key is back in its place', JSON.stringify(await rowKeys()) === JSON.stringify(order), JSON.stringify(await rowKeys()));
+  await ctx.close();
+}
+
+// ── p: the app page and what it may read ──
+async function groupP() {
+  const g = 'p';
+  await offEverything();
+  await seedSessions();
+  await on(LAB, 'kanban');
+  const { ctx, page } = await phone();
+  const calls = [];
+  page.on('response', async (r) => {
+    if (!r.url().includes('/call') || r.request().method() !== 'POST') return;
+    const b = r.request().postDataJSON();
+    calls.push({ call: b.call, status: r.status(), body: await r.json().catch(() => null) });
+  });
+  const read = () => calls.filter((c) => c.call === 'sessions.list');
+  await goLab(page);
+  await openApp(page, 'kanban');
+  const ask = tid(page, 'app-ask');
+  await ask.waitFor({ timeout: 20000 });
+  check(
+    g,
+    'D3: the first-use sheet, word for word',
+    (await text(ask)) === `kanban wants to read ${LAB}’s sessions titles, roles and states · never messages, never other roots allow once always no asked by bifrost, outside the app’s page; change it later in ${LAB}’s settings`,
+    await text(ask)
+  );
+  check(g, 'the bar over the page', (await text(tid(page, 'app-bar'))).startsWith(`kanban app built by ${HOME} · 0.1.0 · sealed`), await text(tid(page, 'app-bar')));
+  const main = await page.evaluate(() => [...document.querySelector('main').children].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.className.split(' ')[0] || e.tagName));
+  check(g, 'only the header, its row and the app are on the page', main.every((c) => ['oz-head', 'oz-bar', 'oz-app', 'oz-app-abar'].includes(c)), main.join(' '));
+  const box = await tid(page, 'app-page').boundingBox();
+  check(g, 'the app takes the content area to the bottom', box.y > 40 && box.y + box.height >= 620 && box.width >= 330, JSON.stringify(box));
+  await tid(page, 'ask-no').click();
+  await page.waitForTimeout(3000);
+  check(g, 'G2: no → the page gets nothing, and is not asked again', read().every((c) => !c.body?.ok) && (await ask.count()) === 0, JSON.stringify(read()).slice(0, 300));
+  const raw = await api('/api/mods/kanban/call', 'POST', { root: LAB, call: 'sessions.list', args: {} });
+  check(g, 'G2: a direct call with no grant is refused by the brain', raw.body?.ok === false && raw.body.error === 'denied', `${raw.status} ${raw.text}`);
+  check(g, 'nothing was granted', Object.keys((await rootMods(LAB)).kanban.grants).length === 0);
+  // close (the key again) and open: a new opening asks again
+  await tid(page, 'app-key-kanban').click();
+  check(g, 'the key closes the app and the page is back', (await tid(page, 'app-page').count()) === 0);
+  calls.length = 0;
+  await tid(page, 'app-key-kanban').click();
+  await ask.waitFor({ timeout: 20000 });
+  await tid(page, 'ask-once').click();
+  await until(async () => read().some((c) => c.body?.ok));
+  await until(async () => (await inner(page).locator('body').innerText()).includes('voice'));
+  check(g, 'allow once: the app reads that root’s sessions', (await inner(page).locator('body').innerText()).includes('voice'));
+  // a row in the app opens that session (bifrost answers ui.open itself)
+  const here = page.url();
+  await inner(page).getByText('voice', { exact: true }).first().click();
+  await page.waitForURL((u) => String(u) !== here, { timeout: 15000 }).catch(() => {});
+  check(g, 'ui.open: a row in the app opens that session and closes the app', page.url() !== here && /\/session\/[^?]+\?id=/.test(page.url()) && (await tid(page, 'app-page').count()) === 0, page.url());
+  await goLab(page);
+  calls.length = 0;
+  await openApp(page, 'kanban');
+  await ask.waitFor({ timeout: 20000 });
+  await tid(page, 'ask-once').click();
+  await until(async () => read().some((c) => c.body?.ok));
+  check(g, 'allow once stores nothing', Object.keys((await rootMods(LAB)).kanban.grants).length === 0);
+  check(g, 'the bar says once', (await text(tid(page, 'app-bar'))).includes('read sessions: once'), await text(tid(page, 'app-bar')));
+  // the phone's back
+  const url = page.url();
+  await page.goBack();
+  await tid(page, 'app-page').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+  check(g, 'back closes the app page and stays where it was', (await tid(page, 'app-page').count()) === 0 && page.url() === url, page.url());
+  await tid(page, 'app-key-kanban').click().catch(async () => {
+    await tid(page, 'more-key').click();
+    await tid(page, 'app-key-kanban').click();
+  });
+  await ask.waitFor({ timeout: 20000 });
+  await tid(page, 'ask-always').click();
+  await until(async () => (await rootMods(LAB)).kanban.grants['sessions.read']);
+  check(g, 'always: a stored grant', !!(await rootMods(LAB)).kanban.grants['sessions.read']);
+  await until(async () => (await text(tid(page, 'app-bar'))).includes('always'));
+  check(g, 'the bar says always', (await text(tid(page, 'app-bar'))).includes('read sessions: always'), await text(tid(page, 'app-bar')));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await tid(page, 'more-key').waitFor();
+  await page.waitForTimeout(1500);
+  check(g, 'reload: the page comes back without the app, nothing broken', (await tid(page, 'app-page').count()) === 0 && page.errors.length === 0, page.errors.join('|'));
+  calls.length = 0;
+  await openApp(page, 'kanban');
+  await until(async () => read().some((c) => c.body?.ok));
+  check(g, 'with the grant it reads at once, no sheet', read().some((c) => c.body?.ok) && (await ask.count()) === 0);
+  // D8: revoke in that root's settings
+  await go(page, `${APP}/roots/${LAB}/apps/kanban`);
+  const perms = tid(page, 'app-perms');
+  await perms.waitFor();
+  const words = await text(perms);
+  check(g, 'D8: the permissions page', new RegExp(`^(## ?)?kanban · 0\\.1\\.0 read sessions always · since \\d{1,2} \\w{3} \\d{2}:\\d{2} × built by ${HOME} · on for ${LAB} turn kanban off on ${LAB}$`, 'i').test(words), words);
+  await tid(page, 'revoke-sessions.read').click();
+  await until(async () => !(await rootMods(LAB)).kanban.grants['sessions.read']);
+  check(g, 'G3: × takes the grant back at once', !(await rootMods(LAB)).kanban.grants['sessions.read']);
+  calls.length = 0;
+  await goLab(page);
+  await openApp(page, 'kanban');
+  const bar = tid(page, 'app-removed');
+  await bar.waitFor({ timeout: 20000 });
+  check(g, 'D8B: the bar over the page', (await text(bar)) === 'kanban: read sessions removed · allow again', await text(bar));
+  check(g, 'D8B: the app bar says removed', (await text(tid(page, 'app-bar'))).includes('read sessions: removed'), await text(tid(page, 'app-bar')));
+  await page.waitForTimeout(3000);
+  check(g, 'G3: until allowed, nothing is read', read().every((c) => !c.body?.ok), JSON.stringify(read()).slice(0, 200));
+  await tid(page, 'app-allow-again').click();
+  await ask.waitFor({ timeout: 10000 });
+  await tid(page, 'ask-always').click();
+  await until(async () => read().some((c) => c.body?.ok));
+  check(g, 'allow again: the sheet, then it reads', read().some((c) => c.body?.ok) && (await bar.count()) === 0);
+  // turn off from the permissions page
+  await go(page, `${APP}/roots/${LAB}/settings`);
+  await tid(page, 'app-perms-kanban').click();
+  await tid(page, 'app-off').click();
+  await until(async () => !('kanban' in (await rootMods(LAB))));
+  check(g, '“turn kanban off” turns it off and goes back to settings', !('kanban' in (await rootMods(LAB))) && /\/settings$/.test(new URL(page.url()).pathname), page.url());
+  check(g, 'no page error', page.errors.length === 0, page.errors.join(' | '));
+  await ctx.close();
+}
+
+// ── s: settings, the library, a root that needs an update ──
+async function groupS() {
+  const g = 's';
+  await offEverything();
+  await on(LAB, 'kanban');
+  await on(HOME, 'leads');
+  await offer('weather');
+  const { ctx, page } = await phone();
+  await go(page, `${APP}/roots/${LAB}/settings`);
+  const block = tid(page, 'apps-block');
+  await block.waitFor();
+  const rowW = tid(page, 'app-row-weather');
+  check(g, 'D2: a row of an app that is off', (await text(rowW)) === 'weather 0.1.0 off here · reads one site', await text(rowW));
+  check(g, 'D2: a row of an app that is on, nothing allowed yet', (await text(tid(page, 'app-row-kanban'))) === 'kanban 0.1.0 nothing allowed yet', await text(tid(page, 'app-row-kanban')));
+  const sw = tid(page, 'app-switch-weather');
+  check(g, 'the switch is a switch', (await sw.getAttribute('role')) === 'switch' && (await sw.getAttribute('aria-checked')) === 'false' && (await sw.getAttribute('type')) === 'button');
+  await sw.click();
+  await until(async () => (await sw.getAttribute('aria-checked')) === 'true');
+  check(g, 'a tap turns it on for that root', 'weather' in (await rootMods(LAB)));
+  await sw.click();
+  await until(async () => (await sw.getAttribute('aria-checked')) === 'false');
+  check(g, 'and off', !('weather' in (await rootMods(LAB))));
+
+  await go(page, `${APP}/roots/${OLD}/settings`);
+  const err = tid(page, 'apps-error');
+  await err.waitFor({ timeout: 20000 });
+  check(g, '409: a root on an older brain says it needs an update, no switches', /needs an update/.test(await text(err)) && (await page.locator('[data-testid^="app-switch-"]').count()) === 0, await text(err));
+  const r = await api(`/api/roots/${OLD}/mods`);
+  check(g, 'the route answers 409 needs_update', r.status === 409 && r.body.needs_update === true, `${r.status} ${r.text}`);
+
+  await offer('kanban2', LAB);
+  await go(page, `${APP}/settings`);
+  await tid(page, 'library-link').click();
+  await tid(page, 'library-installed').waitFor();
+  const k = tid(page, 'library-kanban');
+  check(g, 'D1: an app with a newer version', (await text(k)) === `kanban 0.1.0 0.2.0 ready · built by ${HOME} update`, await text(k));
+  check(g, 'D1: an app that is current', (await text(tid(page, 'library-leads'))) === `leads 0.1.0 built by ${HOME} up to date`, await text(tid(page, 'library-leads')));
+  check(g, 'D1: no field to type a repo or a version', (await page.locator('[data-testid="app-library"] input, [data-testid="app-library"] textarea').count()) === 0);
+  await tid(page, 'update-kanban').click();
+  const up = tid(page, 'app-update');
+  await up.waitFor();
+  check(g, 'an update that reads more asks first and names it', /New: it wants to read harness usage/.test(await text(up)), await text(up));
+  await tid(page, 'update-yes').click();
+  await until(async () => (await rootMods(LAB)).kanban.version === '0.2.0');
+  check(g, 'one tap moves the root that has it to 0.2.0', (await rootMods(LAB)).kanban.version === '0.2.0');
+  await until(async () => /up to date/.test(await text(k)));
+  check(g, 'the row says up to date', /up to date/.test(await text(k)), await text(k));
+
+  // "ask": only the draft of MAIN, a draft already there is kept, nothing is sent
+  const count = async () => (await req(`${BRAIN}/session/${SID}/message`)).body.length;
+  const before = await count();
+  await page.evaluate(() => localStorage.setItem('oz-draft:main', 'the voice keeps dropping'));
+  const ask = tid(page, 'ask-root');
+  check(g, 'D1: the key names home', (await text(ask)) === `ask ${HOME}`, await text(ask));
+  await ask.click();
+  await page.waitForURL(/\/session\/main/);
+  const boxSel = 'textarea';
+  await until(async () => (await page.locator(boxSel).first().inputValue()).includes('build an app that '));
+  const draft = await page.locator(boxSel).first().inputValue();
+  check(g, 'D1A, G11: the box holds the draft that was there, then the ask on a new line', draft === 'the voice keeps dropping\nbuild an app that ', JSON.stringify(draft));
+  await page.waitForTimeout(1500);
+  check(g, 'G11: nothing was sent', (await count()) === before, `${before} → ${await count()}`);
+  check(g, 'no page error', page.errors.length === 0, page.errors.join(' | '));
+  await ctx.close();
+}
+
+// ── x: the seal, from inside (G7) ──
+async function groupX() {
+  const g = 'x';
+  await offEverything();
+  await on(HOME, 'probe');
+  const hits = [];
+  const sink = http.createServer((q, r) => {
+    hits.push(q.url);
+    r.writeHead(200, { 'content-type': 'text/html' });
+    r.end('<p>sink</p>');
+  });
+  await new Promise((f) => sink.listen(0, '127.0.0.1', f));
+  const S = `http://127.0.0.1:${sink.address().port}`;
+  const NAV = {
+    'location.href': (u) => (location.href = u),
+    'location.replace': (u) => location.replace(u),
+    'a link click': (u) => {
+      const a = document.createElement('a');
+      a.href = u;
+      document.body.append(a);
+      a.click();
+    },
+    'a meta refresh': (u) => {
+      const m = document.createElement('meta');
+      m.httpEquiv = 'refresh';
+      m.content = `0;url=${u}`;
+      document.head.append(m);
+    },
+  };
+  const { ctx, page } = await phone();
+  const tree = [];
+  // from a frame: bifrost's own page asks for the tree all the time
+  page.on('request', (r) => r.url().includes('/api/tree') && r.frame() !== page.mainFrame() && tree.push(r.url()));
+  await go(page, MAIN());
+  let n = 0;
+  for (const [name, fn] of Object.entries(NAV)) {
+    await openApp(page, 'probe');
+    await until(async () => (await appState(page)) === 'on');
+    const f = await innerFrame(page);
+    const tag = `/nav${n++}`;
+    await f.evaluate(fn, S + tag).catch(() => {});
+    await page.waitForTimeout(2000);
+    check(g, `G7: ${name} from inside arrives 0 times`, !hits.includes(tag), hits.join(' '));
+    await tid(page, 'app-key-probe').click();
+  }
+  await openApp(page, 'probe');
+  await until(async () => (await appState(page)) === 'on');
+  const f = await innerFrame(page);
+  const out = await f.evaluate(async (s) => {
+    const t = (fn) => {
+      try {
+        return `got ${String(fn()).slice(0, 20)}`;
+      } catch (e) {
+        return `threw ${e.name}`;
+      }
+    };
+    const r = { cookie: t(() => document.cookie), storage: t(() => localStorage.length), parent: t(() => parent.parent.document.title), top: t(() => top.document.body) };
+    r.fetchSink = await fetch(`${s}/fetch`).then(() => 'reached', () => 'refused');
+    r.fetchTree = await fetch('/api/tree').then(() => 'reached', () => 'refused');
+    r.image = await new Promise((done) => {
+      const i = new Image();
+      i.onload = () => done('reached');
+      i.onerror = () => done('refused');
+      i.src = `${s}/img`;
+    });
+    r.beacon = String(navigator.sendBeacon?.(`${s}/beacon`, 'x'));
+    return r;
+  }, S);
+  await page.waitForTimeout(2000);
+  check(g, 'G7: cookies, localStorage, the parent’s and the top’s document throw', ['cookie', 'storage', 'parent', 'top'].every((k) => out[k].startsWith('threw')), JSON.stringify(out));
+  check(g, 'G7: fetch, an image and sendBeacon reach the server 0 times', !hits.some((h) => /fetch|img|beacon/.test(h)) && out.fetchSink === 'refused' && out.image === 'refused', `${JSON.stringify(out)} hits ${hits.join(' ')}`);
+  check(g, 'G7: /api/tree is asked 0 times from inside', tree.length === 0 && out.fetchTree === 'refused', tree.join(' '));
+  // red arm: the same sealed page framed WITHOUT the envelope — its own navigation goes through
+  const red = await phone();
+  await red.page.goto(MAIN(), { waitUntil: 'domcontentloaded' });
+  let m = 0;
+  for (const [name, fn] of Object.entries(NAV)) {
+    const tag = `/red${m++}`;
+    await red.page.evaluate((src) => {
+      document.getElementById('red')?.remove();
+      const i = document.createElement('iframe');
+      i.id = 'red';
+      i.setAttribute('sandbox', 'allow-scripts');
+      i.src = src;
+      document.body.append(i);
+    }, `/api/mod/${packs.probe.sha}/page.html?red=${m}`);
+    const rf = await until(async () => red.page.frames().find((x) => x.url().endsWith(`?red=${m}`)));
+    await rf.waitForLoadState();
+    await rf.evaluate(fn, S + tag).catch(() => {});
+    await red.page.waitForTimeout(2000);
+    check(g, `G7 red arm: without the envelope ${name} arrives`, hits.includes(tag), hits.join(' '));
+  }
+  await red.ctx.close();
+  await ctx.close();
+  sink.close();
+}
+
+// ── y: a page that does not answer (D9) ──
+async function groupY() {
+  const g = 'y';
+  await offEverything();
+  await on(HOME, 'mute');
+  await on(HOME, 'throws');
+  await on(HOME, 'busy');
+  // `busy` never yields: only a browser that gives a sandboxed frame its own process (desktop Chromium does, the headless
+  // shell does not) keeps bifrost running beside it — that one app is tried there
+  const full = await chromium.launch({ channel: 'chromium' });
+  let ctx, page;
+  for (const [id, within] of [['mute', 14000], ['throws', 6000], ['busy', 25000]]) {
+    if (!page || id === 'busy') {
+      await ctx?.close();
+      ({ ctx, page } = await phone({}, id === 'busy' ? full : browser));
+      await go(page, MAIN());
+    }
+    await openApp(page, id);
+    const t0 = Date.now();
+    const dead = tid(page, 'app-dead');
+    const got = await dead.waitFor({ timeout: within }).then(() => true, () => false);
+    check(g, `D9: ${id} — bifrost’s own card after ${Math.round((Date.now() - t0) / 1000)} s`, got, got ? await text(dead) : 'no card');
+    if (id === 'mute' && got) {
+      check(g, 'D9: the words', (await text(dead)) === 'mute didn’t answer Nothing for 10 s, so bifrost stopped waiting. Its page can’t hold up the header or the rest of bifrost. reload remove the key', await text(dead));
+      check(g, 'D9: the bar says stopped', (await text(tid(page, 'app-bar'))).endsWith('stopped'), await text(tid(page, 'app-bar')));
+      await tid(page, 'app-reload').click();
+      check(g, 'D9: reload starts it again', (await appState(page)) === 'starting');
+      await dead.waitFor({ timeout: within });
+    }
+    if (id === 'throws' && got) check(g, 'D9: a page that broke says so', /Its page broke, so bifrost stopped it\./.test(await text(dead)), await text(dead));
+    if (got) {
+      await tid(page, 'app-remove-key').click();
+      check(g, `D9: “remove the key” closes the page and takes ${id}’s key out`, (await tid(page, 'app-page').count()) === 0 && (await tid(page, `app-key-${id}`).count()) === 0);
+    }
+  }
+  await ctx.close();
+  await full.close();
+}
+
+// ── skins (the three UI sets) ──
+const SKIN = { plain: null, soft: 'skin-blob', edge: 'skin-vanta' };
+async function wear(set, root) {
+  if (!SKIN[set]) {
+    await api(`/api/roots/${root}/skin`, 'PUT', { id: null });
+    return;
+  }
+  const dir = path.join(SKINS_DIR, SKIN[set]);
+  const m = JSON.parse(fs.readFileSync(path.join(dir, 'pack/skin.json'), 'utf8'));
+  await door('/skins/install', 'POST', { dir });
+  const sha = require('crypto').createHash('sha256').update(fs.readFileSync(path.join(dir, 'PACK.sha256'))).digest('hex');
+  const r = await api(`/api/roots/${root}/skin`, 'PUT', { id: m.id, sha256: sha, look: m.looks[0], theme: m.default || m.themes[0] });
+  if (r.status !== 200) throw new Error(`wear ${set} on ${root}: ${r.status} ${r.text}`);
+}
+
+// ── q: a site app and a live skin (G13) ──
+async function groupQ() {
+  const g = 'q';
+  await offEverything();
+  await on(HOME, 'weather');
+  await on(HOME, 'leads');
+  await wear('edge', HOME);
+  const { ctx, page } = await phone();
+  await go(page, MAIN());
+  const skinFrames = () => page.locator('iframe[title$=" skin"]').count();
+  await until(async () => (await skinFrames()) > 0, 30000);
+  check(g, 'red arm: with no site app open the live skin’s frame is there, running', (await skinFrames()) > 0, `${await skinFrames()}`);
+  // every script frame listens, so a post to the other frames of the page can be counted
+  const scriptFrames = async () => {
+    let n = 0;
+    for (const f of page.frames()) if (f !== page.mainFrame() && (await f.evaluate(() => document.scripts.length > 0).catch(() => false))) n++;
+    return n;
+  };
+  await openApp(page, 'weather');
+  await until(async () => (await appState(page)) === 'on');
+  check(g, 'G13: with weather open the live skin has no frame, its picture stands there', (await skinFrames()) === 0 && (await page.locator('img[src*="/preview.webp"]').count()) > 0, `${await skinFrames()} frames`);
+  check(g, 'G13: the only script frames are the app’s envelope and its page', (await scriptFrames()) === 2, `${await scriptFrames()} of ${page.frames().length}`);
+  // text posted by the app to every frame of the page: counted by whoever else runs a script
+  const app = await innerFrame(page);
+  await page.evaluate(() => {
+    window.__heard = 0;
+    window.addEventListener('message', (e) => e.data === 'g13-heard' && window.__heard++);
+  });
+  const listen = () => Promise.all(page.frames().filter((f) => f !== page.mainFrame() && f !== app && f !== app.parentFrame()).map((f) => f.evaluate(() => window.addEventListener('message', (e) => e.data === 'g13' && top.postMessage('g13-heard', '*'))).catch(() => {})));
+  const shout = () => app.evaluate(() => {
+    const walk = (w, depth) => {
+      for (let i = 0; i < w.length; i++) {
+        if (w[i] !== window) w[i].postMessage('g13', '*');
+        if (depth < 3) walk(w[i], depth + 1);
+      }
+    };
+    walk(top, 0);
+  });
+  await listen();
+  await shout();
+  await page.waitForTimeout(1000);
+  check(g, 'G13: text posted to top.frames is heard 0 times', (await page.evaluate(() => window.__heard)) === 0, await page.evaluate(() => window.__heard));
+  await page.evaluate(() => {
+    const i = document.createElement('iframe');
+    i.id = 'g13-red';
+    i.setAttribute('sandbox', 'allow-scripts');
+    i.srcdoc = "<script>addEventListener('message',function(e){if(e.data==='g13')top.postMessage('g13-heard','*')})</script>";
+    document.body.append(i);
+  });
+  await page.waitForTimeout(800);
+  await shout();
+  await page.waitForTimeout(1000);
+  check(g, 'G13 red arm: with a second script frame on the page it is heard', (await page.evaluate(() => window.__heard)) > 0);
+  await page.evaluate(() => document.getElementById('g13-red').remove());
+  await openApp(page, 'leads');
+  // leads asks before its first read; the sheet covers the header until it is answered
+  await tid(page, 'ask-no').click({ timeout: 20000 });
+  check(g, 'one app page at a time: leads closes weather', (await tid(page, 'app-page').count()) === 1 && (await tid(page, 'app-page').getAttribute('data-app')) === 'leads');
+  await tid(page, 'app-key-leads').click();
+  await until(async () => (await skinFrames()) > 0);
+  check(g, 'closed: the live skin is back', (await skinFrames()) > 0);
+  await wear('plain', HOME);
+  await ctx.close();
+}
+
+// ── d: one screenshot per drawing, per set ──
+async function groupD() {
+  const g = 'd';
+  await seedSessions();
+  const only = (process.env.SETS || 'plain,soft,edge').split(',');
+  for (const set of only) {
+    const dir = path.join(OUT, 'shots', set);
+    fs.mkdirSync(dir, { recursive: true });
+    await offEverything();
+    await wear(set, HOME);
+    await wear(set, LAB);
+    const { ctx, page } = await phone({ deviceScaleFactor: 2 });
+    const shot = async (name) => {
+      await page.waitForTimeout(1200);
+      await page.screenshot({ path: path.join(dir, `${name}.png`), animations: 'disabled' });
+      console.log(`  shot ${set}/${name}`);
+    };
+    const step = async (name, fn) => {
+      try {
+        await fn();
+        await shot(name);
+      } catch (e) {
+        check(g, `${set} ${name}`, false, String(e).split('\n')[0]);
+        await page.screenshot({ path: path.join(dir, `${name}-failed.png`) }).catch(() => {});
+      }
+    };
+    await offer('leads');
+    await step('D1B-ready', async () => {
+      await go(page, MAIN());
+      await tid(page, 'app-offer').waitFor({ timeout: 30000 });
+    });
+    await step('D1C-turn-on', async () => {
+      await tid(page, 'offer-turn-on').click();
+      await tid(page, 'app-turn-on').waitFor();
+    });
+    await tid(page, 'turn-on-yes').click().catch(() => {});
+    await on(HOME, 'weather');
+    await on(HOME, 'usage');
+    await on(HOME, 'kanban');
+    await offer('kanban', LAB);
+    await step('D1D-on-another-root', async () => {
+      await go(page, MAIN());
+      await tid(page, 'app-offer').waitFor({ timeout: 30000 });
+    });
+    await on(LAB, 'kanban');
+    await on(LAB, 'leads');
+    await on(LAB, 'usage');
+    await offer('kanban2', HOME);
+    await step('D1-library', async () => {
+      await go(page, `${APP}/settings/apps`);
+      await tid(page, 'library-installed').waitFor();
+    });
+    await step('D1A-ask', async () => {
+      await page.evaluate(() => localStorage.removeItem('oz-draft:main'));
+      await tid(page, 'ask-root').click();
+      await page.waitForURL(/\/session\/main/);
+      await page.locator('textarea').first().waitFor();
+    });
+    await page.evaluate(() => localStorage.removeItem('oz-draft:main')).catch(() => {});
+    await step('D2-root-apps', async () => {
+      await go(page, `${APP}/roots/${LAB}/settings`);
+      await tid(page, 'apps-block').waitFor();
+      await tid(page, 'apps-block').scrollIntoViewIfNeeded();
+      await tid(page, 'apps-block').evaluate((e) => e.scrollIntoView({ block: 'start' }));
+    });
+    await step('D3-first-use', async () => {
+      await goLab(page);
+      await openApp(page, 'kanban');
+      await tid(page, 'app-ask').waitFor({ timeout: 20000 });
+    });
+    await step('D7-kanban', async () => {
+      await tid(page, 'ask-always').click();
+      await until(async () => (await inner(page).locator('body').innerText()).includes('voice'));
+    });
+    await step('D8-permissions', async () => {
+      await go(page, `${APP}/roots/${LAB}/apps/kanban`);
+      await tid(page, 'app-perms').waitFor();
+    });
+    await step('D8B-no-access', async () => {
+      await tid(page, 'revoke-sessions.read').click();
+      await until(async () => !(await rootMods(LAB)).kanban.grants['sessions.read']);
+      await goLab(page);
+      await openApp(page, 'kanban');
+      await tid(page, 'app-removed').waitFor({ timeout: 20000 });
+    });
+    await step('D4-leads', async () => {
+      await openApp(page, 'leads');
+      await tid(page, 'app-ask').waitFor({ timeout: 20000 });
+      await tid(page, 'ask-always').click();
+      await until(async () => (await inner(page).locator('body').innerText()).includes('release'));
+    });
+    await step('D5-usage', async () => {
+      await openApp(page, 'usage');
+      await tid(page, 'app-ask').waitFor({ timeout: 20000 });
+      await tid(page, 'ask-always').click();
+      await page.waitForTimeout(1500);
+    });
+    await step('D11-first-use-site', async () => {
+      await go(page, MAIN());
+      await api('/api/mods/weather/call', 'POST', { root: HOME, call: 'store.put', args: { value: { city: { name: 'Oslo', lat: 59.91, lon: 10.75 } } } });
+      await openApp(page, 'weather');
+      await tid(page, 'app-ask').waitFor({ timeout: 20000 });
+    });
+    await step('D12-weather', async () => {
+      await tid(page, 'ask-always').click();
+      await page.waitForTimeout(5000);
+    });
+    await offEverything();
+    await on(HOME, 'mute');
+    await step('D9-no-answer', async () => {
+      await go(page, MAIN());
+      await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('ygg.hdr.')).forEach((k) => localStorage.removeItem(k)));
+      await go(page, MAIN());
+      await openApp(page, 'mute');
+      await tid(page, 'app-dead').waitFor({ timeout: 16000 });
+    });
+    for (const n of ['weather', 'leads', 'usage', 'kanban']) await on(HOME, n);
+    await step('tray', async () => {
+      await go(page, MAIN());
+      await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('ygg.hdr.')).forEach((k) => localStorage.removeItem(k)));
+      await go(page, MAIN());
+      await editHeader(page);
+      await tid(page, 'hplus-2').click();
+      await tid(page, 'hedit-tray').waitFor();
+    });
+    check(g, `${set}: no page error`, page.errors.length === 0, page.errors.join(' | '));
+    await ctx.close();
+  }
+  await wear('plain', HOME);
+  await wear('plain', LAB);
+}
+
+const GROUPS = { a: groupA, c: groupC, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, d: groupD };
+(async () => {
+  browser = await chromium.launch();
+  const list = WHAT === 'all' ? Object.keys(GROUPS) : [...WHAT];
+  for (const g of list) {
+    try {
+      await GROUPS[g]();
+    } catch (e) {
+      check(g, 'the group ran to its end', false, e.stack || e);
+    }
+  }
+  await browser.close();
+  const bad = results.filter((r) => !r.ok);
+  fs.writeFileSync(path.join(OUT, `results-${list.join('')}.json`), JSON.stringify(results, null, 1));
+  console.log(`\n${results.length - bad.length} passed, ${bad.length} failed`);
+  process.exit(bad.length ? 1 : 0);
+})();
