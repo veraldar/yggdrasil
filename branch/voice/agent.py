@@ -1112,7 +1112,9 @@ class OpenCodeStream(LLMStream):
         )
 
 
-server = AgentServer()
+# helpers kept ready for the next room. livekit's own count is one per CPU core (16 at home) for the one phone that
+# calls: ~800 MB that the machine swapped out, so a room opened on pages read back from disk (12-27)
+server = AgentServer(num_idle_processes=4)
 
 
 def tts_request(req: dict, text: str, lang: str) -> dict:

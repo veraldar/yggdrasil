@@ -331,6 +331,12 @@ door_gate() {
   echo "hub-units: door gate green ($(( $(date +%s) - t0 )) s)" >&2
 }
 
+# CPUWeight (12-27): builds and test rigs on this box run in units of their own at the default 100, as many as there
+# are sessions, and the live units had the same: at load 70 the owner's voice agent waited 11-14 % of its time and
+# heard slower than he spoke ("VAD inference is slower than realtime"). A weight counts only when the box is full.
+# The voice first, then what carries it, then the brain (its unit also holds the sessions' own commands).
+# MemorySwapMax=0 for the voice agent (12-27): two thirds of it lay in swap (543 of 809 MB), so each room first read its
+# helper back from disk. Squeezed on a rig, the first use took 0.43 s from swap and 0.22 s without. It holds ~0.3 GB.
 render() {
   mkdir -p "$UNITS" "$LOGS"
   local bridge_binds=""
@@ -339,6 +345,11 @@ render() {
   cat >"$UNITS/$P.slice" <<EOF
 [Unit]
 Description=yggdrasil home root: the hub's services, out of systemd-oomd's reach (it kills in app.slice)
+
+[Slice]
+# the units' own CPUWeights count against each other only; this one is the hub against everything in app.slice (100: all
+# builds and rigs together), level with the desktop's own session.slice
+CPUWeight=500
 EOF
   cat >"$UNITS/$P-app.service" <<EOF
 [Unit]
@@ -349,6 +360,7 @@ After=network-online.target
 Slice=$P.slice
 WorkingDirectory=$HUB/current/app
 EnvironmentFile=$CONF/app-public.env
+CPUWeight=500
 ExecStart=$NODE server.mjs
 Restart=on-failure
 RestartSec=3
@@ -365,6 +377,7 @@ After=network-online.target $P-app.service
 
 [Service]$bridge_binds
 Slice=$P.slice
+CPUWeight=500
 ExecStart=$HUB/current/bin/trunk bridge -c $CONF/bridge-public.toml
 Restart=on-failure
 RestartSec=3
@@ -382,6 +395,7 @@ After=$P-bridge.service
 
 [Service]
 Slice=$P.slice
+CPUWeight=500
 ExecStart=$HUB/current/bin/trunk wg -c $CONF/wg-hub.toml
 Restart=on-failure
 RestartSec=3
@@ -403,6 +417,8 @@ After=network-online.target
 Slice=$P.slice
 WorkingDirectory=$HUB/current/voice
 EnvironmentFile=$CONF/voice-agent.env
+CPUWeight=1000
+MemorySwapMax=0
 ExecStart=$HUB/state/voice-venv/bin/python agent.py start
 Restart=on-failure
 RestartSec=3
@@ -423,6 +439,7 @@ After=network-online.target
 Slice=$P.slice
 WorkingDirectory=$HUB/current/app
 EnvironmentFile=$CONF/app-tailnet.env
+CPUWeight=500
 ExecStart=$NODE server.mjs
 Restart=on-failure
 RestartSec=3
@@ -443,6 +460,7 @@ After=network-online.target
 Slice=$P.slice
 WorkingDirectory=%h
 EnvironmentFile=$CONF/brain.env
+CPUWeight=300
 ExecStart=$HUB/current/bin/yggdrasil
 OOMPolicy=continue
 OOMScoreAdjust=100
