@@ -36,7 +36,8 @@ const put = (body) => fetch(`${APP}/api/roots/skin0/skin`, { method: 'PUT', head
 const inside = async (p) => {
   const f = p.frames().filter((x) => /\/stage\/main\.live\.html/.test(x.url())).at(-1);
   if (!f) return null;
-  return f.evaluate(() => ({ look: document.documentElement.dataset.look, on: ['scene', 'silver', 'flat'].filter((id) => { const c = document.getElementById(id); return c && !c.hidden; }), w: innerWidth })).catch(() => null);
+  // what is seen: a head that is being built has its canvas in the page, invisible, beside the one on screen
+  return f.evaluate(() => ({ look: document.documentElement.dataset.look, on: ['scene', 'silver', 'flat'].filter((id) => { const c = document.getElementById(id); return c && !c.hidden && c.style.visibility !== 'hidden'; }), w: innerWidth })).catch(() => null);
 };
 const wears = (h, look) => h && h.look === look && h.on.length === 1 && (look === FIRST ? h.on[0] === 'scene' : h.on[0] !== 'scene');
 const mark = (p) => p.evaluate(() => { window.__same = 'same page'; document.querySelector('[data-testid="skin-main"] iframe').__same = 'same frame'; });
