@@ -37,7 +37,7 @@ import argparse
 import heavy
 from door import door_headers
 import base64, hashlib, random, signal, string, uuid
-import time, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, threading
+import time, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -695,6 +695,8 @@ def main():
                      "YGG_HARNESS_HELPER": f"http://127.0.0.1:{HELPER_PORT}", "YGG_HARNESS_HELPER_TOKEN": "helper-token"} if name == "home" else {"YGG_ROOT_MAIN": "1"}  # lab joined home, as root.sh writes it: a root that is not told so is a home of its own, and takes no orders from another (R1227-2)
             unit(f"{pre}-{name}", [a.bin], dict(base, PATH=FAKE_BIN + ":" + os.environ["PATH"], E2E_BRAIN_API=f"http://127.0.0.1:{port}", YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"), YGG_PROFILES=os.path.join(d, "agents.json"),
                  YGG_PROJECT_DIR=os.path.join(d, "work"), YGG_ROOT_NAME=name, YGG_PEERS=f"{other}=http://127.0.0.1:{oport}", **extra))
+        # the mock too: on a busy machine python came up after the brains, and the first turn was a 500 (12-27)
+        check("the mock model is up", wait(lambda: socket.create_connection(("127.0.0.1", MOCK_PORT), 1).close() or True, 30))
         check("brains up", wait(lambda: req(HOME_PORT, "GET", "/root") and req(LAB_PORT, "GET", "/root"), 10))
         main_id = req(HOME_PORT, "POST", "/session", {"title": "[MAIN]"})["id"]
         check("a new MAIN is stamped coordinator", req(HOME_PORT, "GET", f"/session/{main_id}").get("agent") == "coordinator")
