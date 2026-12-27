@@ -1205,6 +1205,14 @@ def main():
         got = "".join(p.get("text", "") for p in r["parts"] if p["type"] == "text" and not p.get("notice"))
         n400 = req(MOCK_PORT, "GET", "/overflow")["n"]
         check("a context-length 400 is rolled up and retried once, the turn answers", got.strip() == "ROLLED-OK" and n400 == 1, (got, n400, r["info"].get("error")))
+        # 6g. owner 12-27: that roll-up stood in MAIN's chat as a reply ("[This roll-up covers the conversation up to …]").
+        # It is the model's memory: stored, in the full log, never in what the phone shows, finds or previews.
+        if a.app:
+            stored = [m["info"]["id"] for m in req(HOME_PORT, "GET", f"/session/{main_id}/message") if m["info"].get("summary") is True]
+            chat, log = (req(APP_PORT, "GET", f"/api/session/main/messages{q}") for q in ("", "?log=1"))
+            rows = lambda x: x if isinstance(x, list) else x.get("messages", [])
+            check("the roll-up is stored and the full log has it", stored and set(stored) <= {m["id"] for m in rows(log)}, stored)
+            check("…the owner's chat does not", rows(chat) and not [m for m in rows(chat) if m["id"] in stored or "This roll-up covers" in (m.get("text") or "")], [m.get("text", "")[:80] for m in rows(chat)][-4:])
 
         # 7. another root
         r = say(tool([["session_start", {"title": "gamma", "agent": "build", "root": "lab", "brief": "Reply with exactly: GAMMA-ON-LAB"}]]))

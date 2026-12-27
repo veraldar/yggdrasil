@@ -2,7 +2,7 @@
 // Run: node --test lib/station-hide.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hideNarration, isQuietReply, stripStationLine, stripUserMachinery } from './station-hide.ts';
+import { hideNarration, isQuietReply, isRollup, stripStationLine, stripUserMachinery } from './station-hide.ts';
 
 // the shape of the 23 Nov 13:30 leak: a session's final report injected as a plain user turn
 const REPORT = [
@@ -158,6 +158,14 @@ test('a whole "(quiet)" reply is recognised, as the brain\'s is_quiet does', () 
   for (const t of ['(quiet)', ' (quiet). ', '**(Quiet)**', '(QUIET)', '(quiet)\n', '...(quiet)...']) {
     assert.equal(isQuietReply(t), true, JSON.stringify(t));
   }
+});
+
+// owner 12-27: MAIN's roll-up stood in the chat as a reply ("[This roll-up covers the conversation up to …]")
+test('a roll-up is known by the brain\'s marks; a reply that talks about one is a reply', () => {
+  assert.equal(isRollup({ role: 'assistant', summary: true, mode: 'compaction' }), true);
+  assert.equal(isRollup({ role: 'assistant', summary: true }), true);
+  for (const i of [undefined, {}, { role: 'assistant' }, { role: 'assistant', summary: false }, { role: 'user', summary: true }, { role: 'assistant', mode: 'build' }])
+    assert.equal(isRollup(i), false, JSON.stringify(i));
 });
 
 test('a real answer that mentions (quiet) stays shown', () => {

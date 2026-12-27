@@ -27,7 +27,7 @@ import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
 import { LIST_MAX, pickListed, plainPreview, subtreeAt } from '@/lib/session-list-pick';
-import { isOwners, isSwitchLine, readRowInTime, textOf } from '@/lib/session-row-read';
+import { isAside, isOwners, readRowInTime, textOf } from '@/lib/session-row-read';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
 
@@ -160,8 +160,8 @@ async function buildList(gen: number) {
         // API — r.json() throws and every session silently enriched empty
         const { all, total } = await readRowInTime(ocFetchH, s.id, !!s.remote);
         // the line said at a voice switch (C3) is no reply: never unread, never "replied", never
-        // the run's state (the brain appends it while a run may still go)
-        const msgs = all.filter((m) => !isSwitchLine(m));
+        // the run's state (the brain appends it while a run may still go); nor is a roll-up
+        const msgs = all.filter((m) => !isAside(m));
         const last = [...msgs].reverse().find((m) => textOf(m.parts));
         // the owner's own newest message orders the list (owner 11-17): a reply, a report or
         // another session's message never moves a session up (the brain's owner_at)

@@ -2,7 +2,7 @@
 // the list. Run: node --test lib/session-row-read.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readRowInTime } from './session-row-read.ts';
+import { isAside, readRow, readRowInTime } from './session-row-read.ts';
 
 const msg = { info: { role: 'user' }, parts: [{ type: 'text', text: 'hello' }] };
 const answer = () => ({ data: [msg], headers: new Headers({ 'x-transcript-at': '4' }) });
@@ -46,4 +46,18 @@ test('a read that fails after it was given up on raises nothing on its own', asy
   // an unhandled rejection here fails this test run
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(b.seen.done, 1);
+});
+
+test('a roll-up is nothing a row shows, and its request is no message still waiting for an answer', async () => {
+  const pair = [
+    { info: { role: 'user' }, parts: [{ type: 'compaction', auto: true }] },
+    { info: { role: 'assistant', summary: true, mode: 'compaction' }, parts: [{ type: 'text', text: '[This roll-up covers the conversation up to 12-27]' }] },
+  ];
+  assert.deepEqual([msg, ...pair, { info: { role: 'assistant' }, parts: [{ type: 'text', text: 'live' }] }].map(isAside), [false, true, true, false]);
+  // a tail whose only words are the roll-up's says nothing: the transcript is read whole
+  const asked = [];
+  const fetch = async (path) => (asked.push(path), { data: path.includes('last=') ? pair : [msg, ...pair], headers: new Headers({ 'x-transcript-at': '1' }) });
+  const r = await readRow(fetch, 'ses_own', false);
+  assert.equal(asked.length, 2);
+  assert.equal(r.total, 3);
 });
