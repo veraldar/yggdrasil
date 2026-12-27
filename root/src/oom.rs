@@ -4,13 +4,16 @@
 //! `oom_score_adj`. With equal scores the kernel takes the biggest process: with a few GB of sessions in
 //! memory, that is the brain, not the runaway build beside it. Raising a score needs no privilege.
 
-/// Added to a child's badness, in thousandths of the memory it may use: 500 outweighs a brain half that size.
-const CHILD_SCORE: &str = "500";
+/// Added to the brain's own score for what it starts, in thousandths of the memory it may use: 400 outweighs a brain
+/// 40 % of that size. On top of the brain's, never a fixed number: a brain that itself runs at 600 (a gate's unit) would
+/// have been taken before a child at 500.
+const CHILD_MORE: i32 = 400;
 
 /// Marks a process the brain just spawned (and all it will start) as the one to kill first. From the parent,
 /// right after the spawn: a `pre_exec` hook would make every spawn a full fork of the brain. No-op off Linux.
 pub fn first_to_go(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), CHILD_SCORE);
+    let own = std::fs::read_to_string("/proc/self/oom_score_adj").ok().and_then(|s| s.trim().parse::<i32>().ok());
+    if let (Some(pid), Some(own)) = (pid, own) {
+        let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), (own + CHILD_MORE).min(1000).to_string());
     }
 }
