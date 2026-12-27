@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AppIcon } from '@/components/apps/app-icon';
-import { type ModInfo, blockLine, fileUrl } from '@/lib/mods';
+import { type ModInfo, blockLine, fileUrl, packOn } from '@/lib/mods';
 import { type RootAnswer, getRootMods, putRootMods, useLibrary } from '@/lib/mods-client';
 
 export function AppsBlock({
@@ -53,11 +53,11 @@ export function AppsBlock({
           {lib.mods.map((m) => {
             const on = mine.data.mods[m.id] ?? null;
             const newest = m.update?.sha256 ?? m.sha256;
-            // what that root has: the newer pack's words when it is on it (or is not on at all)
-            const pack = m.update && (!on || on.sha256 === m.update.sha256) ? m.update : m;
+            // the words of the version that root has on; off there: of the one a tap would turn on
+            const pack = on ? packOn(m, on.sha256) : (m.update ?? m);
             const name = (
               <>
-                <b>{m.name}</b> {on?.version ?? pack.version}
+                <b>{m.name}</b> {on?.version ?? pack?.version}
                 <small>{blockLine(pack, on)}</small>
               </>
             );

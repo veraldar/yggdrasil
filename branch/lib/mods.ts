@@ -134,18 +134,25 @@ export function askWords(app: string, perm: string, root: string): { what: strin
   };
 }
 
+/** the version a root has on, when the library still has its words; null = a root on another version than these */
+export const packOn = (m: ModInfo, sha256: string): ModInfo | ModUpdate | null =>
+  m.sha256 === sha256 ? m : m.update?.sha256 === sha256 ? m.update : null;
+
 /** what the app asks for and does not have: asked when it opens */
 export const notYet = (m: { wants: string[]; sites: string[] }, on: { grants: Grants }): string[] =>
   permsOf(m).filter((p) => !(p in on.grants));
 
-/** D2: the line under an app's name in a root's apps block. `on` = that root's record, null = off there */
-export function blockLine(m: { wants: string[]; sites: string[] }, on: { grants: Grants } | null): string {
+/** D2: the line under an app's name in a root's apps block. `on` = that root's record, null = off there. `m` null = what
+ *  that root's version asks for is not known here: only what it was given is said */
+export function blockLine(m: { wants: string[]; sites: string[] } | null, on: { grants: Grants } | null): string {
   if (on) {
-    const wait = notYet(m, on);
     const parts = Object.keys(on.grants).map(permShort);
+    if (!m) return parts.join(' · ') || 'nothing allowed yet';
+    const wait = notYet(m, on);
     if (wait.length) parts.push(`not allowed yet: ${wait.map(permShort).join(', ')}`);
     return parts.join(' · ') || 'reads nothing of yours';
   }
+  if (!m) return 'off here';
   const reads = m.sites.length
     ? m.sites.length === 1
       ? 'reads one site'

@@ -7,7 +7,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useRootIdentity } from '@/components/root-identity';
 import { useSkinScope } from '@/components/skin/skin-provider';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
-import { appsOn, notYet, permRow, since } from '@/lib/mods';
+import { notYet, packOn, permRow, since } from '@/lib/mods';
 import { type RootAnswer, getRootMods, putRootMods, rememberGranted, useLibrary } from '@/lib/mods-client';
 
 export default function RootAppPage() {
@@ -37,7 +37,7 @@ export default function RootAppPage() {
   const on = mine?.ok ? (mine.data.mods[id] ?? null) : null;
   const name = on?.name || m?.name || id;
   // what it asks for and does not have yet, in the version that is on here
-  const pack = mine?.ok && lib ? appsOn(mine.data, lib.mods).find((a) => a.id === id) : undefined;
+  const pack = on && m ? packOn(m, on.sha256) : null;
   const wait = on && pack ? notYet(pack, on) : [];
 
   async function change(op: { op: 'revoke'; id: string; perm: string } | { op: 'off'; id: string }) {
