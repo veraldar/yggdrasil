@@ -80,6 +80,7 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream, UnboundedReceiverS
 #[macro_use]
 mod logline;
 mod anthropic;
+mod artifact_owners;
 mod ask_turn;
 mod asks;
 // the root-part id is computed by build.rs (it includes the same file); here only its tests run
@@ -10023,6 +10024,8 @@ async fn main() {
         .route("/file/upload/{upload}", axum::routing::put(files::upload_piece).get(files::upload_status))
         .route("/file/artifact", post(files::share_artifact))
         .route("/file/artifacts", get(files::list_artifacts))
+        .route("/artifacts", get(artifact_owners::get_all))
+        .route("/artifacts/copies", get(artifact_owners::get_copies))
         .route("/file/{hash}", get(files::get_file))
         .route("/file/{hash}/info", get(files::file_info))
         .route("/root/theme", axum::routing::put(roots::put_self_theme))

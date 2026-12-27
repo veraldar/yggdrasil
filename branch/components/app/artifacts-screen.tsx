@@ -14,12 +14,14 @@
  *  opens from home): `/artifacts` is the tree's, `/roots/<name>/artifacts` shows `root`'s files
  *  — the same page, its list from GET /api/roots/<name>/artifacts, its files fetched from that
  *  computer (`?root=`), back to that computer's own page. A computer that is off keeps its
- *  last known list, greyed: nothing opens. */
+ *  last known list, greyed: nothing opens.
+ *
+ *  Each computer lists its own files only, and every file says whose it is (R1227-33). "all roots"
+ *  puts every computer's files in one list (GET /api/artifacts). */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Streamdown } from 'streamdown';
 import { ColdSeed } from '@/components/cold-seed';
 import { LineIcon } from '@/components/line-icon';
-import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { glyphOf, kindOf } from '@/lib/artifact-kind';
 import {
   countUnseen,
@@ -37,7 +39,20 @@ import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useRootWorld } from '@/lib/worlds';
 
 /** a row of the gallery: the home list's ArtifactEntry, or what another computer lists */
-type Entry = { name: string; mtime: number; size: number; type?: string; source?: string };
+type Entry = {
+  name: string;
+  mtime: number;
+  size: number;
+  type?: string;
+  source?: string;
+  label?: string;
+};
+
+/** one computer's files, as its list answers them; `there` = its id, null = the home root (files as they are) */
+type Shelf = { there: string | null; label: string; off: boolean; files: Entry[] };
+
+/** a file on the screen: where it is, and whose */
+type Row = Entry & { there: string | null; label: string; off: boolean };
 
 // instant paint on back-navigation, same trick as the sessions list
 /** the grid card's copy key: tap = the full artifact URL on the clipboard, check for 2 s */
@@ -56,6 +71,19 @@ function CopyKey({ name, src }: { name: string; src: string }) {
 }
 
 const CACHE_KEY = 'oz-artifacts';
+/** every computer's files (no root is named ':all') */
+const ALL_KEY = `${CACHE_KEY}::all`;
+
+function cached(key: string): Shelf[] {
+  try {
+    const raw = sessionStorage.getItem(key);
+    const v = raw ? (JSON.parse(raw) as Shelf[]) : [];
+    // a list kept by the app before the shelves (12-27) is a plain list of files
+    return Array.isArray(v) && v.every((s) => Array.isArray(s?.files)) ? v : [];
+  } catch {
+    return [];
+  }
+}
 
 /** provenance tag — this checkout's own files go untagged */
 const SOURCE_TAG: Record<string, string> = { main: 'main', builtin: 'built-in' };
@@ -66,6 +94,20 @@ function SourceTag({ f }: { f: Entry }) {
   return (
     <span data-testid="artifact-source" className="shrink-0 text-[10px] text-[var(--oz-dim)]">
       {tag}
+    </span>
+  );
+}
+
+/** whose file it is */
+function RootTag({ f }: { f: Row }) {
+  if (!f.label) return null;
+  return (
+    <span
+      data-testid="artifact-root"
+      className="max-w-[9rem] shrink-0 truncate text-[10px] text-[var(--oz-dim)]"
+    >
+      {f.label}
+      {f.off ? ' · off' : ''}
     </span>
   );
 }
@@ -233,69 +275,101 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
   }, []);
   const homeHref = useHomeHref();
   const cacheKey = root ? `${CACHE_KEY}:${root}` : CACHE_KEY;
-  const [files, setFiles] = useState<Entry[]>(() => {
+  // this computer's files, or every computer's; kept for the way back from an opened page
+  const [scope, setScope] = useState<'one' | 'all'>('one');
+  useEffect(() => {
     try {
-      const raw = sessionStorage.getItem(cacheKey);
-      return raw ? (JSON.parse(raw) as Entry[]) : [];
+      if (sessionStorage.getItem(`${cacheKey}:scope`) !== 'all') return;
+      setScope('all');
+      setShelves(cached(ALL_KEY));
     } catch {
-      return [];
+      /* private mode */
     }
-  });
-  // another computer (not the home root): its files come from there, its watermarks are its own
-  const [remote, setRemote] = useState(() => {
+  }, [cacheKey]);
+  const listKey = scope === 'all' ? ALL_KEY : cacheKey;
+  // a shelf per computer: another computer's files come from there, its watermarks are its own; one
+  // that is off keeps its last known list, greyed — nothing opens (never true for the home root)
+  const [shelves, setShelves] = useState<Shelf[]>(() => cached(cacheKey));
+  const [failed, setFailed] = useState(false);
+  const listKeyRef = useRef(listKey);
+  listKeyRef.current = listKey;
+  const pickScope = (to: 'one' | 'all') => {
+    if (to === scope) return;
+    setScope(to);
+    setFailed(false);
+    setShelves(cached(to === 'all' ? ALL_KEY : cacheKey));
     try {
-      return !!root && localStorage.getItem(HOME_ROOT_KEY) !== root;
+      sessionStorage.setItem(`${cacheKey}:scope`, to);
     } catch {
-      return !!root;
+      /* private mode */
     }
-  });
-  // off right now: the last known list, greyed — nothing opens (never true for the home root)
-  const [off, setOff] = useState(false);
-  const [open, setOpen] = useState<Entry | null>(null);
+  };
+  const [open, setOpen] = useState<Row | null>(null);
   // the viewer is an overlay: it owns one history entry, the phone's back closes it (ADDENDUM-16 c)
   useOverlayEntry(!!open, () => setOpen(null));
   // html-only gallery is the default — that's what agents make for you;
   // "all" reveals everything else (md, png, wav, diffs…)
   const [filter, setFilter] = useState<'html' | 'all'>('html');
-  const loadInFlightRef = useRef(false);
-  const there = remote ? root : null;
-  const srcOf = (name: string) =>
-    `/api/artifact/${encodeURIComponent(name)}${there ? `?root=${encodeURIComponent(there)}` : ''}`;
+  const loadInFlightRef = useRef('');
+  const srcOf = (f: Row) =>
+    `/api/artifact/${encodeURIComponent(f.name)}${f.there ? `?root=${encodeURIComponent(f.there)}` : ''}`;
   /** the watermark's name for a file (lib/artifact-read forRoot) */
-  const seenName = (name: string) => (there ? `${there}/${name}` : name);
+  const seenName = (f: Row) => (f.there ? `${f.there}/${f.name}` : f.name);
 
   const load = useCallback(async () => {
-    if (loadInFlightRef.current) return;
-    loadInFlightRef.current = true;
+    if (loadInFlightRef.current === listKey) return;
+    loadInFlightRef.current = listKey;
     try {
       const r = await fetch(
-        root ? `/api/roots/${encodeURIComponent(root)}/artifacts` : '/api/artifact',
+        scope === 'all'
+          ? '/api/artifacts'
+          : root
+            ? `/api/roots/${encodeURIComponent(root)}/artifacts`
+            : '/api/artifact',
         {
           cache: 'no-store',
           signal: AbortSignal.timeout(12_000),
         }
       );
-      const d = (await r.json()) as
-        Entry[] | { home?: boolean; reachable?: boolean; artifacts?: Entry[] };
-      if (!r.ok) return;
-      const list = Array.isArray(d) ? d : (d.artifacts ?? []);
-      const isRemote = !!root && !Array.isArray(d) && d.home !== true;
-      setRemote(isRemote);
-      setOff(isRemote && !Array.isArray(d) && d.reachable === false);
-      setFiles(list);
+      type One = {
+        root?: string;
+        label?: string;
+        home?: boolean;
+        reachable?: boolean;
+        artifacts?: Entry[];
+      };
+      const d = (await r.json()) as Entry[] | (One & { roots?: One[] });
+      // the other list was picked meanwhile: this answer is not what is on the screen
+      if (listKeyRef.current !== listKey) return;
+      if (!r.ok) return setFailed(true);
+      const shelf = (o: One): Shelf => {
+        const there = o.home === true ? null : o.root || root || null;
+        return {
+          there,
+          label: o.label || (there && there === root ? name : '') || o.root || '',
+          off: !!there && o.reachable === false,
+          files: o.artifacts ?? [],
+        };
+      };
+      const list = Array.isArray(d)
+        ? [{ there: null, label: d[0]?.label || '', off: false, files: d }]
+        : (d.roots ?? [d]).map(shelf);
+      setShelves(list);
+      setFailed(false);
       // first run mercy: everything already on disk counts as seen
-      seenInit(forRoot(isRemote ? root : null, list));
+      for (const s of list) seenInit(forRoot(s.there, s.files));
       try {
-        sessionStorage.setItem(cacheKey, JSON.stringify(list));
+        sessionStorage.setItem(listKey, JSON.stringify(list));
       } catch {
         /* quota — skip cache */
       }
     } catch {
       /* transient — keep showing the stale list */
+      if (listKeyRef.current === listKey) setFailed(true);
     } finally {
-      loadInFlightRef.current = false;
+      if (loadInFlightRef.current === listKey) loadInFlightRef.current = '';
     }
-  }, [root, cacheKey]);
+  }, [root, name, scope, listKey]);
 
   useEffect(() => {
     void load();
@@ -318,11 +392,11 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
   const touch = useCallback(() => setTick((n) => n + 1), []);
   // html goes to its raw URL — the browser IS the full-screen page; the
   // in-page viewer only handles the kinds the browser wouldn't render well
-  const openArtifact = (f: Entry) => {
-    if (off) return;
-    markSeen(seenName(f.name), f.mtime);
+  const openArtifact = (f: Row) => {
+    if (f.off) return;
+    markSeen(seenName(f), f.mtime);
     touch();
-    if (kindOf(f.name) === 'html') window.location.assign(srcOf(f.name));
+    if (kindOf(f.name) === 'html') window.location.assign(srcOf(f));
     else setOpen(f);
   };
   const backHref = fromSession
@@ -330,15 +404,23 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
     : root
       ? `/roots/${encodeURIComponent(slug || root)}`
       : homeHref;
-  const seen = forRoot(there, files);
+  const files: Row[] = shelves
+    .flatMap((s) => s.files.map((f) => ({ ...f, there: s.there, label: s.label, off: s.off })))
+    .sort((a, b) => b.mtime - a.mtime);
+  // the whole list is one computer's, and that is off
+  const off = shelves.length > 0 && shelves.every((s) => s.off);
+  const seen = shelves.flatMap((s) => forRoot(s.there, s.files));
   const unread = countUnseen(seen);
   const isHtml = (f: Entry) => kindOf(f.name) === 'html';
-  const rows = files.map((f) => ({ f, isUnread: f.mtime > lastSeen(seenName(f.name)) }));
+  const rows = files.map((f) => ({ f, isUnread: f.mtime > lastSeen(seenName(f)) }));
   const viewRows = filter === 'html' ? rows.filter((r) => isHtml(r.f)) : rows;
   // a computer that is off shows its html files as plain rows: no page to draw a thumbnail from
   const grid = filter === 'html' && !off;
-  const emptyMsg =
-    filter === 'html'
+  // the word for this computer on its tab: what its rows say, else the page's own name for it
+  const own = shelves.find((s) => s.there === (root || null))?.label || name || root;
+  const emptyMsg = failed
+    ? 'no answer yet — trying again'
+    : filter === 'html'
       ? 'no html artifacts yet — switch to all for the rest'
       : 'no artifacts yet — agents drop files here and they show up in chat';
 
@@ -375,6 +457,27 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
       </header>
 
       <div className="mb-2 flex items-center gap-2">
+        <div className="oz-tabs min-w-0" role="group" aria-label="whose artifacts">
+          <button
+            onClick={() => pickScope('one')}
+            aria-pressed={scope === 'one'}
+            data-testid="artifacts-this-root"
+            className="max-w-[12rem] truncate"
+          >
+            {own || 'this root'}
+          </button>
+          <button
+            onClick={() => pickScope('all')}
+            aria-pressed={scope === 'all'}
+            data-testid="artifacts-all-roots"
+            className="shrink-0"
+          >
+            all roots
+          </button>
+        </div>
+      </div>
+
+      <div className="mb-2 flex items-center gap-2">
         <div className="oz-tabs" role="group" aria-label="filter">
           {(['html', 'all'] as const).map((f) => {
             const n = f === 'html' ? countUnseen(seen.filter(isHtml)) : countUnseen(seen);
@@ -394,9 +497,10 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
       {open ? (
         <div className="flex flex-col gap-2" data-testid="artifact-viewer">
           <div className="truncate px-0.5 text-xs text-[var(--oz-dim)]">
-            {open.name} · {fmtTime(open.mtime)} · {fmtSize(open.size)}
+            {open.name} · {open.label && `${open.label} · `}
+            {fmtTime(open.mtime)} · {fmtSize(open.size)}
           </div>
-          <Viewer file={open} src={srcOf(open.name)} />
+          <Viewer file={open} src={srcOf(open)} />
         </div>
       ) : viewRows.length === 0 ? (
         <div className="pt-6 text-center text-xs text-[var(--oz-dim)]">{emptyMsg}</div>
@@ -405,13 +509,23 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
            unseen = weight + a text-colored dot, same law as the session list */
         <div className="grid grid-cols-2 gap-1.5" data-testid="artifact-grid">
           {viewRows.map(({ f, isUnread }) => (
-            <div key={f.name} className="relative">
+            <div
+              key={seenName(f)}
+              className="relative"
+              data-testid="artifact-card"
+              data-name={f.name}
+            >
               <button
                 onClick={() => openArtifact(f)}
                 aria-label={f.name}
-                className="oz-row overflow-hidden p-0"
+                disabled={f.off}
+                className={`oz-row overflow-hidden p-0 ${f.off ? 'oz-gone' : ''}`}
               >
-                <HtmlThumb name={f.name} src={srcOf(f.name)} />
+                {f.off ? (
+                  <div className="aspect-[3/2] w-full bg-[var(--oz-surface-hover)]" />
+                ) : (
+                  <HtmlThumb name={f.name} src={srcOf(f)} />
+                )}
                 <div className="flex items-center gap-1.5 border-t border-[var(--oz-border)] px-2 py-1.5">
                   {isUnread && (
                     <span className="text-[9px]" aria-label="unseen">
@@ -424,23 +538,27 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
                   <span className="ml-auto" />
                   <SourceTag f={f} />
                 </div>
+                <div className="flex px-2 pb-1.5">
+                  <RootTag f={f} />
+                </div>
               </button>
               {/* tap = here; corner keys = the file itself full screen (this window — a new tab
                   on the phone holds none of the app's cookies, owner 12-02), copy link. Sibling
                   overlays — nested buttons are invalid and break the tap */}
               <div className="absolute top-1.5 right-1.5 z-10 flex gap-1">
                 <button
+                  disabled={f.off}
                   onClick={() => {
-                    markSeen(seenName(f.name), f.mtime);
+                    markSeen(seenName(f), f.mtime);
                     touch();
-                    window.location.assign(srcOf(f.name));
+                    window.location.assign(srcOf(f));
                   }}
                   aria-label={openLabel(f.name)}
                   className="oz-k sm text-[var(--oz-text)]"
                 >
                   <LineIcon name="external" size={12} />
                 </button>
-                <CopyKey name={f.name} src={srcOf(f.name)} />
+                <CopyKey name={f.name} src={srcOf(f)} />
               </div>
             </div>
           ))}
@@ -461,13 +579,13 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
                 );
               }
               out.push(
-                <li key={f.name}>
+                <li key={seenName(f)}>
                   <button
                     onClick={() => openArtifact(f)}
-                    disabled={off}
+                    disabled={f.off}
                     data-testid="artifact-row"
                     data-name={f.name}
-                    className={`oz-row ${isUnread ? 'unread' : ''} ${off ? 'oz-gone' : ''}`}
+                    className={`oz-row ${isUnread ? 'unread' : ''} ${f.off ? 'oz-gone' : ''}`}
                   >
                     <div className="oz-r1">
                       <span
@@ -479,6 +597,7 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
                       {isUnread && <span aria-label="unseen">●</span>}
                       <span className={`t ${isUnread ? '' : 'opacity-80'}`}>{f.name}</span>
                       <SourceTag f={f} />
+                      <RootTag f={f} />
                       <time>
                         {fmtTime(f.mtime)} · {fmtSize(f.size)}
                       </time>

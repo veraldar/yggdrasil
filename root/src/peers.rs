@@ -82,6 +82,10 @@ pub struct Peers {
     pub voice: Mutex<(Value, u64)>,
     /// last-known snapshot of each peer (loaded from & persisted to `data/roots/<name>.json`)
     pub snapshots: Mutex<HashMap<String, Value>>,
+    /// when every root's artifact list was last asked for (artifact_owners.rs)
+    pub artifacts_at: std::sync::atomic::AtomicU64,
+    /// this root's artifact folders as they were then
+    pub artifacts_mark: std::sync::atomic::AtomicU64,
     /// trunk v1: root id → sha256 hex of that root's own peer token (from YGG_PEERS_FROM)
     pub root_tokens: Mutex<HashMap<String, String>>,
     /// root id → the name the owner sees and types (the trunk directory's `name`, read from
@@ -225,6 +229,8 @@ impl Peers {
             skin_themes: Mutex::new(serde_json::json!({})),
             voice: Mutex::new((serde_json::json!({}), 0)),
             snapshots: Mutex::new(HashMap::new()),
+            artifacts_at: Default::default(),
+            artifacts_mark: Default::default(),
             root_tokens: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
         }
