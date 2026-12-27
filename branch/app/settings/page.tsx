@@ -169,6 +169,13 @@ export default function SettingsPage() {
               </span>
             )}
           </li>
+          {homeBase && (
+            <li className="prow">
+              <Link href={`${homeBase}/models`} data-testid="models-link" className="oz-k bar">
+                <span className="truncate">models ›</span>
+              </Link>
+            </li>
+          )}
           {!!lib?.mods.length && (
             <li className="prow">
               <Link href="/settings/apps" data-testid="library-link" className="oz-k bar">

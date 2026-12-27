@@ -349,15 +349,15 @@ pub async fn get_mod_file(State(st): State<AppState>, Path((sha, path)): Path<(S
 
 // ── offers ───────────────────────────────────────────────────────────────────
 
-/// Where home answers, from a joined root: the home it names, else the hub's tunnel as its own
-/// WireGuard node calls it (`local`).
+/// Where home answers, from a joined root: the home it was told or learned (`Peers::home_id`), else the
+/// hub's tunnel as a v0.9 WireGuard node calls it (`local`; a v1 node has no such name).
 async fn home_url(st: &AppState) -> Option<String> {
     let p = &st.config.peers;
-    if let Some(h) = &p.home {
-        if p.url(h).is_none() {
+    if let Some(h) = p.home_id() {
+        if p.url(&h).is_none() {
             let _ = peers::learn(st).await;
         }
-        if let Some(u) = p.url(h) {
+        if let Some(u) = p.url(&h) {
             return Some(u);
         }
     }
@@ -780,9 +780,11 @@ fn may_change(st: &AppState, headers: &HeaderMap) -> Result<(), Response> {
     if p.is_home_root() {
         return refuse("only this root's own app changes its apps");
     }
-    // a joined root's doors name home's tunnel `local`; a v1 join names no home at all
-    let from = headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).unwrap_or_default();
-    if p.is_home(from) || (p.home.is_none() && from == peers::HUB_DOOR_NAME) { Ok(()) } else { refuse("only the home root changes this root's apps") }
+    // one judge for every setting home makes on a joined root: its doors name home `local` (v0.9) or by its id (v1)
+    match p.caller(headers) {
+        peers::Caller::Home => Ok(()),
+        _ => refuse("only the home root changes this root's apps"),
+    }
 }
 
 /// `PUT /root/mods {op, id, sha256?, perm?}`

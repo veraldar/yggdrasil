@@ -166,6 +166,9 @@ mod cuts;
 mod cut_reply_1227_tests;
 mod news;
 mod modnet;
+mod models;
+#[cfg(test)]
+mod models_tests;
 mod mods;
 #[cfg(test)]
 #[path = "mods_tests.rs"]
@@ -9995,6 +9998,8 @@ async fn main() {
         .route("/root/peers/{name}", axum::routing::delete(roots::delete_peer))
         .route("/tree/placed", post(roots::post_placed))
         .route("/root/model", get(roots::get_model).put(roots::put_self_model))
+        .route("/root/models", get(models::get_self))
+        .route("/root/{name}/models", get(roots::get_root_models))
         .route("/root/{name}/model", axum::routing::put(roots::put_peer_model))
         .route("/root/peers/{name}/model", post(roots::post_share))
         // L8: a call from another root carries the peer token, whatever route it names

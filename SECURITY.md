@@ -21,7 +21,8 @@ yggdrasil is built around **per-device credentials and pinned cryptographic keys
 
 - **A joined root's token is not a key to home.** Home answers another root only on a short list: looking at sessions and files, work that root placed here itself, its reports, and messages to home's MAIN (`root/src/peers.rs`, `may_ask`). Prompts, roles, engines, providers, deletes and restarts answer `403`. Home still sets the roots that joined it.
 - **The brain says who wrote a message, never the message itself** (`root/src/sender.rs`): another root by the tunnel it came in, a local session by this brain's own list. An approval of yours relayed by another root is refused; you give it on this root.
-- **Still open:** a v1 root is not told which root is home, so a joined root cannot tell home from a sibling and accepts settings from either.
+- **Which root is home:** a v1 root is not told, so every root says in `GET /root` whether it is the home root (`is_home`), and a joined root takes settings, apps and its model only from the one that says so (`root/src/peers.rs`, `home_id`).
+- **Still open:** that is each root's own word. A sibling whose brain is taken over can claim to be home, and then both are obeyed; so is any root until the first answer. The trunk's signed directory does not name the home root yet.
 
 ### What the VPS can see
 - **The web app shell:** HTML, JS, CSS, and the service worker are served through the VPS's TLS endpoint.

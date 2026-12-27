@@ -265,6 +265,7 @@ pub fn load_snapshots(st: &AppState) {
                 "voice": snap["voice"],
                 "voice_rev": snap["voice_rev"],
                 "caps": snap["caps"],
+                "is_home": snap["is_home"],
                 "hardware": snap["hardware"],
                 "models": snap["models"].as_array().into_iter().flatten().map(|m| if m.is_object() { m.clone() } else { json!({ "id": m }) }).collect::<Vec<_>>(),
                 "load": { "running": 0, "sessions": snap["sessions"].as_array().map_or(0, |a| a.len()) },
@@ -331,6 +332,7 @@ pub fn record_peer_root(st: &AppState, name: &str, at: u64, v: &Value) {
         snap["voice"] = crate::voice::clean(&v["voice"]);
         snap["voice_rev"] = json!(v["voice_rev"].as_u64().unwrap_or(0));
         snap["caps"] = if v["caps"].is_object() { v["caps"].clone() } else { Value::Null };
+        snap["is_home"] = v["is_home"].clone();
         if v["hardware"].is_object() {
             snap["hardware"] = v["hardware"].clone();
         }
@@ -1202,11 +1204,8 @@ pub async fn put_self_model(
         if via != "wg" {
             return err(StatusCode::FORBIDDEN, "model updates from another root require the root link (WireGuard)");
         }
-        if let Some(home) = &st.config.peers.home {
-            let from = headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).unwrap_or("");
-            if from != home {
-                return err(StatusCode::FORBIDDEN, "only the home root may change this computer's model");
-            }
+        if st.config.peers.caller(&headers) != peers::Caller::Home {
+            return err(StatusCode::FORBIDDEN, "only the home root may change this computer's model");
         }
     } else if !addr.ip().is_loopback() {
         return err(StatusCode::FORBIDDEN, "only this computer may set its model");
@@ -1578,6 +1577,16 @@ pub async fn get_root_provider(State(st): State<AppState>, Path(name): Path<Stri
     }
 }
 
+/// `GET /root/{name}/models` — that root's `GET /root/models` answer (models.rs), as it is.
+pub async fn get_root_models(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+    let name = st.config.peers.canon(&name);
+    match target(&st, &name) {
+        Err(r) => r,
+        Ok(Target::Me) => crate::models::get_self(State(st)).await,
+        Ok(Target::Peer) => peer_answer(&name, "models", peers::call(&st, &name, "GET", "/root/models", None, 12).await),
+    }
+}
+
 /// `PUT /root/{name}/provider` — add or edit a provider there (body as `PUT /provider`). The key
 /// travels inside the peer link and is stored on that root only: this brain keeps nothing of it
 /// and logs none.
@@ -1923,7 +1932,7 @@ pub(crate) mod tests {
             .route("/tree/report", post(crate::tree_report))
             .route("/tree/placed", post(post_placed))
             .route("/root/peers/{name}", delete(delete_peer))
-            .route("/root/model", get(get_model))
+            .route("/root/model", get(get_model).put(put_self_model))
             .route("/root/peers/{name}/model", post(post_share))
             .layer(axum::middleware::from_fn_with_state(st.clone(), peers::gate))
             .with_state(st);
@@ -2331,6 +2340,30 @@ pub(crate) mod tests {
         assert_eq!(req("POST", &format!("{url2}/session"), &[], body()).await.0, 200);
     }
 
+    /// The model follows the rule of the theme, the skin and the apps: home sets it, by either name its tunnel wears
+    /// on a joined root; another root never does; and nobody sets home's over the link. A body that names no address
+    /// stops at 400, just past the guard, so nothing is written (this brain would restart).
+    #[tokio::test]
+    async fn home_sets_a_joined_roots_model_by_either_name() {
+        let empty = || Some(json!({ "model": "m" }));
+        let wg = |from: &'static str| [("x-ygg-via", "wg"), ("x-ygg-from", from), ("x-ygg-peer", TOKEN)];
+        for (what, joined, told, from, code) in [
+            ("told, by its tunnel's name", true, Some("home"), "local", 400),
+            ("told, by its id", true, Some("home"), "home", 400),
+            ("told, a sibling", true, Some("home"), "moss", 403),
+            ("a v1 join, home by its id", true, None, "home", 400),
+            ("the home root, from a joined one", false, None, "lab", 403),
+        ] {
+            let (l, url) = bind().await;
+            let mut p = peers_of("me", "", Some(TOKEN));
+            p.own_main = joined;
+            p.home = told.map(String::from);
+            serve(l, state("model-guard", p)).await;
+            let r = req("PUT", &format!("{url}/root/model"), &wg(from), empty()).await;
+            assert_eq!(r.0, code, "{what}: {:?}", r.1);
+        }
+    }
+
     /// L15 "Same as the home root": the settings (the key with them) leave only through the
     /// WireGuard door, with the peer token, to a root the owner approved for it and has not removed.
     #[tokio::test]
@@ -2545,6 +2578,11 @@ pub(crate) mod tests {
     /// `x-ygg-via: wg` and `x-ygg-from: <whose tunnel it came in>`. On a joined node the hub's
     /// tunnel is its pinned peer `local` (wg.toml, written by join.sh).
     pub(crate) async fn door(brain: String, from: &'static str) -> String {
+        door_at(brain, from, "local").await
+    }
+
+    /// [`door`], of a node that calls the root behind it `seg` (a v1 node: by its id; it has no `local`).
+    pub(crate) async fn door_at(brain: String, from: &'static str, seg: &'static str) -> String {
         use axum::response::IntoResponse;
         let (l, url) = bind().await;
         let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
@@ -2555,7 +2593,10 @@ pub(crate) mod tests {
                 let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes()).unwrap();
                 // a joined node calls home as `…/local/<path>`: the switch takes that segment off
                 let path = parts.uri.to_string();
-                let path = path.strip_prefix("/local").filter(|p| p.starts_with('/')).unwrap_or(&path);
+                if seg != "local" && path.starts_with("/local/") {
+                    return (axum::http::StatusCode::BAD_GATEWAY, "no root local").into_response();
+                }
+                let path = path.strip_prefix('/').and_then(|p| p.strip_prefix(seg)).filter(|p| p.starts_with('/')).unwrap_or(&path);
                 let mut r = reqwest::Client::new().request(method, format!("{brain}{path}"));
                 for k in ["x-ygg-peer", "content-type"] {
                     if let Some(v) = parts.headers.get(k).and_then(|v| v.to_str().ok()) {

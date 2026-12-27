@@ -13,7 +13,7 @@ use std::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::roots::tests::{TOKEN, bind, door, peers_of, req, serve, state};
+use crate::roots::tests::{TOKEN, bind, door, door_at, peers_of, req, serve, state};
 use crate::{AppState, door, modnet, mods, packs, with_session};
 
 const DOOR: [(&str, &str); 1] = [(door::HEADER, door::TEST_TOKEN)];
@@ -95,22 +95,49 @@ struct Pair {
     lab_main: String,
 }
 
-/// home and a joined root as they are today (v1: its own MAIN, no home named), each behind a
-/// WireGuard door of the other in miniature: home's calls reach lab as `local`.
+/// home and a joined root as they are today, each behind a WireGuard door of the other in miniature.
+/// v1 (all six live roots, 12-27): the join names no home, and each node calls the other by its root id.
 async fn pair(tag: &str) -> Pair {
+    pair_as(tag, "home").await
+}
+
+/// `as_`: what lab's node calls home: its id (v1), or `local` (a v0.9 node).
+async fn pair_as(tag: &str, as_: &'static str) -> Pair {
     let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
-    let lab_door = door(lurl.clone(), "local").await;
-    let home_door = door(hurl.clone(), "lab").await;
+    let lab_door = door(lurl.clone(), as_).await;
+    let home_door = door_at(hurl.clone(), "lab", as_).await;
     let home = state(&format!("{tag}-home"), peers_of("home", &format!("lab={lab_door}"), Some(TOKEN)));
-    // as root/install/rootjoin.py writes it: the hub at `<node>/local`, others learned, no home named
-    let mut lp = crate::peers::Peers::new("lab".into(), &format!("home={home_door}/local"), Some(format!("{home_door}/_roots")), Some(format!("{home_door}/{{id}}")), Some(TOKEN.into()), String::new());
+    let mut lp = crate::peers::Peers::new("lab".into(), &format!("home={home_door}/{as_}"), Some(format!("{home_door}/_roots")), Some(format!("{home_door}/{{id}}")), Some(TOKEN.into()), String::new());
     lp.own_main = true;
     let lab = state(&format!("{tag}-lab"), lp);
     crate::new_session(&home, "[MAIN]", None, None, None, None);
     let lab_main = crate::new_session(&lab, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
     serve(hl, home.clone()).await;
     serve(ll, lab.clone()).await;
+    // the watch's first round (peers::spawn_watch): lab reads home's `GET /root`
+    crate::roots::answers_now(&lab, "home", 5000).await;
     Pair { home, hurl, lab, lurl, lab_main }
+}
+
+/// Owner 12-27 (hub, sigyn): every switch on a joined root's apps answered "only the home root changes this
+/// root's apps" to home itself. Whatever a joined root's node calls home, home turns apps on there, a session
+/// there offers one to home, and a sibling does neither.
+#[tokio::test]
+async fn home_changes_a_joined_roots_apps_whatever_its_node_calls_home() {
+    for as_ in ["home", "local"] {
+        let p = pair_as(&format!("as-{as_}"), as_).await;
+        let sha = offered(&p.hurl, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+        let r = put_mods(&p.hurl, "lab", json!({ "op": "on", "id": "kanban", "sha256": sha })).await;
+        assert_eq!((r.0, r.1["mods"]["kanban"]["sha256"].as_str()), (200, Some(sha.as_str())), "home as {as_}: {:?}", r.1);
+        assert_eq!(put_mods(&p.hurl, "lab", json!({ "op": "off", "id": "kanban" })).await.0, 200, "home as {as_}");
+        let r = offer(&p.lurl, &repo("from-lab", &card("leads", "0.1.0", &["sessions.read"], &[]))).await;
+        assert_eq!((r.0, r.1["offer"]["for"].as_str()), (200, Some("lab")), "offered to home as {as_}: {:?}", r.1);
+        for from in ["moss", "thor"] {
+            let h = [("x-ygg-via", "wg"), ("x-ygg-from", from), ("x-ygg-peer", TOKEN)];
+            let r = req("PUT", &format!("{}/root/mods", p.lurl), &h, Some(json!({ "op": "off", "id": "kanban" }))).await;
+            assert_eq!(r.0, 403, "{from}, home as {as_}: {:?}", r.1);
+        }
+    }
 }
 
 async fn offer(url: &str, dir: &Path) -> (u16, Value) {

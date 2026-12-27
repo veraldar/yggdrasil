@@ -7,6 +7,7 @@
  *                   (each computer keeps its own); the home root's world is the app's
  *    harnesses ›    /roots/<root>/harnesses — what runs a session there (and root's providers)
  *    roles ›        /roots/<root>/roles — every role, the full editor
+ *    models ›       /roots/<root>/models — what its model servers have loaded, could load, how fast
  *    this computer  state, system, cpu, memory, models, joined
  *    remove         (not the home root; works while it is off too)
  *  A computer that is off keeps what home last knew of it, greyed and read-only. A save a
@@ -495,6 +496,11 @@ function RootSettings({ rootId }: { rootId: string }) {
           <li className="prow">
             <Link href={`/roots/${hs}/roles`} data-testid="roles-link" className="oz-k bar">
               <span className="truncate">roles ›</span>
+            </Link>
+          </li>
+          <li className="prow">
+            <Link href={`/roots/${hs}/models`} data-testid="models-link" className="oz-k bar">
+              <span className="truncate">models ›</span>
             </Link>
           </li>
         </ul>

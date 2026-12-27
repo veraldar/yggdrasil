@@ -313,3 +313,39 @@ test('/agents moved under the home root', async ({ page }) => {
   await expect(page).toHaveURL(/\/roots\/omarchy\/roles\/build$/);
   await expect(page.getByTestId('role-editor')).toBeVisible();
 });
+
+test('models: what is loaded, what could be, how fast; an old and an off root in one line', async ({ page }) => {
+  await page.goto('/roots/omarchy-lab/settings');
+  await page.getByTestId('models-link').click();
+  await expect(page).toHaveURL(/\/roots\/omarchy-lab\/models$/);
+  const mac = page.locator('[data-testid=model-server][data-host="192.168.50.1:8000"]');
+  await expect(mac.getByTestId('models-loaded').getByTestId('model-row')).toHaveCount(2);
+  const used = mac.getByTestId('models-loaded').getByTestId('model-row').first();
+  await expect(used).toContainText('qwen4-35b-uncensored');
+  await expect(used).toContainText('in use here');
+  await expect(used).toContainText('llm · 21 GB · 256k context · loads in about 10 s');
+  await expect(mac.getByTestId('models-could').getByTestId('model-row')).toHaveCount(3);
+  await expect(mac.getByTestId('models-could')).toContainText('fits now');
+  await expect(mac.getByTestId('models-could')).toContainText('needs room');
+  await expect(mac.getByTestId('models-could')).toContainText('too large');
+  await expect(mac.getByTestId('server-perf')).toContainText('34 GB of 78 GB');
+  await expect(mac.getByTestId('server-perf')).toContainText('43 tokens/s');
+  await expect(page.getByTestId('server-error')).toHaveText('10.0.0.9:11434 is not answering');
+  await noOverflow(page, 'models');
+  await shot(page, 'models-lab');
+
+  await page.goto('/roots/hub/models');
+  await expect(page.getByTestId('model-server')).toHaveCount(1);
+  await expect(page.getByTestId('model-server')).toContainText('glm-5.3-flash');
+  await expect(page.getByTestId('server-perf')).toHaveCount(0);
+
+  await page.goto('/roots/thor-old/models');
+  await expect(page.getByTestId('models-error')).toHaveText('thor-old needs an update for this');
+  await page.goto('/roots/loki/models');
+  await expect(page.getByTestId('models-error')).toHaveText('loki did not answer');
+
+  await page.goto('/settings');
+  await page.getByTestId('models-link').click();
+  await expect(page).toHaveURL(/\/roots\/omarchy\/models$/);
+  await expect(page.getByTestId('model-server')).toHaveCount(3);
+});
