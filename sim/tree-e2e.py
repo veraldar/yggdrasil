@@ -459,10 +459,12 @@ def questions(main_id, say):
     card = lambda t: tree(HOME_PORT)[t].get("card") or {}
 
     def settled():
-        """no turn, no report waiting, twice 1.5 s apart (a wake is put off while a turn runs, then built)"""
+        """no turn, no report waiting, five looks over 1.6 s (a wake is put off while a turn runs, then built; while it is
+        built its other reports read as delivered for some ms, and a turn just sent is not running yet: two looks 1.5 s
+        apart fell into both under load, 12-27)"""
         still = lambda: not any(e["delivered"] is not True and e.get("relevance") != "routine" for e in req(HOME_PORT, "GET", f"/session/{main_id}/inbox")) \
             and main_id not in (req(HOME_PORT, "GET", "/session/status") or {})
-        return wait(lambda: still() and (time.sleep(1.5) or still()), 60)
+        return wait(lambda: still() and all(time.sleep(0.4) or still() for _ in range(4)), 60)
 
     def one():
         q, sug = "Are the mods right as drawn, so the spec can be finished?", "I suggest yes."
@@ -500,7 +502,8 @@ def questions(main_id, say):
         start(("disk lead", b64(f"PROGRESS-NOTE-D: copied.\n\nQUESTION: {qa} {long}\n\nPROGRESS-NOTE-E: the log is attached.")), ("film lead", b64(f"PROGRESS-NOTE-F: rendered.\n\nQUESTION: {qb} I suggest VP9.")))
         busy(6)
         wait(lambda: card("disk lead").get("status") == "blocked" and card("film lead").get("status") == "blocked", 40)
-        settled()
+        wait(lambda: asks(qa, n) and asks(qb, n), 40)
+        settled()  # (then anything said a second time would be there too)
         a, b = asks(qa, n), asks(qb, n)
         check("two different questions are two messages, one each", len(a) == 1 and len(b) == 1 and qb not in a[0] and qa not in b[0], [x[:160] for x in chat()[n:]])
         check("…a long suggestion arrives whole, without the paragraph after it", len(a) == 1 and a[0].strip().endswith("SUGGESTION-END.") and "PROGRESS-NOTE" not in a[0], a[:1])
