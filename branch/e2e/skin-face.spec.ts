@@ -1,7 +1,7 @@
 // Vanta's second head, the app's side (contract 1.1). A REAL voice turn on MAIN whose plan says sad / angry / smug / tired;
 // a live stage of our own records every message the app posts into it. Then: `mood.face` carries the model's word while
 // `emo` stays one of the seven, the `levels` messages carry the mouth shape while the voice plays and none after; and the
-// settings page's "head" row sends the look's id. Run by `FV_MODE=face sim/feel-voice-e2e.sh` (its own brain, mock, fake
+// head page, reached from the settings' head row, shows the heads by name and sends the look's id. Run by `FV_MODE=face sim/feel-voice-e2e.sh` (its own brain, mock, fake
 // door, app). Never the live brain.
 import { type Page, expect, test } from '@playwright/test';
 import fs from 'node:fs';
@@ -54,8 +54,8 @@ type Msg = {
 };
 
 /** the root wears our stage: the tree and the pack's files are answered here, the rest is the sim's own */
-async function wear(page: Page, looks: string[], stored: { look: string }) {
-  const skin = () => ({ id: 'facer', sha256: SHA, look: stored.look, theme: '' });
+async function wear(page: Page, looks: string[], stored: { look: string }, id = 'facer') {
+  const skin = () => ({ id, sha256: SHA, look: stored.look, theme: '' });
   await page.route('**/api/roots', async (route) => {
     const r = await route.fetch().catch(() => null);
     const t = r?.ok() ? await r.json().catch(() => ({})) : {};
@@ -64,12 +64,12 @@ async function wear(page: Page, looks: string[], stored: { look: string }) {
   await page.route(`**/api/skin/${SHA}/**`, (route) =>
     route.request().url().endsWith('/skin.json')
       ? route.fulfill({
-          json: { id: 'facer', name: 'Facer', version: '1.0.0', interface: '>=1.0 <2', kind: 'live', slots: ['home'], looks, themes: [] },
+          json: { id, name: 'Facer', version: '1.0.0', interface: '>=1.0 <2', kind: 'live', slots: ['home'], looks, themes: [] },
         })
       : route.fulfill({ contentType: 'text/html', body: STAGE })
   );
   await page.route('**/api/skins', (route) =>
-    route.fulfill({ json: { skins: [{ id: 'facer', sha256: SHA, name: 'Facer', kind: 'live', looks, themes: [], slots: ['home'] }] } })
+    route.fulfill({ json: { skins: [{ id, sha256: SHA, name: 'Facer', kind: 'live', looks, themes: [], slots: ['home'] }] } })
   );
   await page.route('**/api/skins/registry', (route) => route.fulfill({ json: { lines: [] } }));
 }
@@ -129,10 +129,10 @@ test('a spoken "sad" sentence reaches the stage as mood.face = sad, with the mou
   expect(shapes.some((s) => s.closed < 0.5), 'the mouth opens on the voice').toBe(true);
 });
 
-test('the "head" row of the skin block sends the look id; a skin with one look has no row', async ({ page }) => {
+test('the head is chosen on its own page: names, the look id on the wire, the settings row says which is on; one look has no row', async ({ page }) => {
   const stored = { look: '' };
   const puts: Record<string, unknown>[] = [];
-  await wear(page, ['vanta', 'ember', 'silver'], stored);
+  await wear(page, ['vanta', 'ember', 'silver'], stored, 'vanta');
   await page.route('**/api/roots/*/skin', async (route) => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
     puts.push(body);
@@ -140,20 +140,29 @@ test('the "head" row of the skin block sends the look id; a skin with one look h
     await route.fulfill({ json: { ok: true } });
   });
   await page.goto('/settings');
+  const link = page.getByTestId('skin-head-link');
+  await expect(link).toContainText('head · Vanta', { timeout: 30_000 });
+  await expect(page.getByTestId('skin-look'), 'the settings page holds no head chips any more').toHaveCount(0);
+  await page.getByTestId('root-skin-block').screenshot({ path: path.join(SHOTS, 'settings-head-row.png') });
+  await link.click();
+  await expect(page).toHaveURL(/\/roots\/[^/]+\/head$/);
   const row = page.getByTestId('skin-looks');
   await expect(row).toBeVisible({ timeout: 30_000 });
-  await expect(row).toContainText('head');
+  await expect(page.getByTestId('head-name')).toHaveText(['Vanta', 'Ember', 'Motoko']);
+  await expect(page.getByTestId('head-page'), 'the id is never shown').not.toContainText(/silver head|^silver$/);
   const chip = (id: string) => row.locator(`[data-look="${id}"]`);
   await expect(chip('vanta'), 'the default is the first look').toHaveAttribute('aria-pressed', 'true');
   await chip('silver').click();
   await expect(chip('silver')).toHaveAttribute('aria-pressed', 'true');
   await expect(chip('vanta')).toHaveAttribute('aria-pressed', 'false');
-  expect(puts, 'the look id, and no theme: the root keeps the one the skin has').toEqual([{ id: 'facer', sha256: SHA, look: 'silver' }]);
-  await page.getByTestId('root-skin-block').screenshot({ path: path.join(SHOTS, 'head-row.png') });
+  expect(puts, 'the look id, and no theme: the root keeps the one the skin has').toEqual([{ id: 'vanta', sha256: SHA, look: 'silver' }]);
+  await page.screenshot({ path: path.join(SHOTS, 'head-page.png') });
+  await page.goBack();
+  await expect(page.getByTestId('skin-head-link')).toContainText('head · Motoko', { timeout: 30_000 });
 
   await page.unrouteAll({ behavior: 'ignoreErrors' });
-  await wear(page, ['vanta'], { look: '' });
+  await wear(page, ['vanta'], { look: '' }, 'vanta');
   await page.goto('/settings');
-  await expect(page.locator('[data-testid="skin-item"][data-skin="facer"][data-worn]')).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId('skin-looks')).toHaveCount(0);
+  await expect(page.locator('[data-testid="skin-item"][data-skin="vanta"][data-worn]')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('skin-head-link')).toHaveCount(0);
 });
