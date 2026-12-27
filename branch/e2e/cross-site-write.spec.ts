@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,6 +57,7 @@ test.beforeAll(async () => {
     res.end('<!doctype html><title>some website</title>');
   });
   state = mkdtempSync(path.join(os.tmpdir(), 'xsite-'));
+  const log = openSync(path.join(state, 'app.log'), 'a');
   app = spawn(process.execPath, ['server.mjs'], {
     cwd: APP_DIR,
     env: {
@@ -70,7 +71,7 @@ test.beforeAll(async () => {
       BIFROST_OBS: 'off',
       ARTIFACTS_DIR: path.join(state, 'artifacts'),
     },
-    stdio: 'ignore',
+    stdio: ['ignore', log, log],
   });
   await expect
     .poll(
@@ -83,6 +84,11 @@ test.beforeAll(async () => {
     )
     .toBe(true);
   expect(app.exitCode).toBeNull(); // the one that answers is ours
+});
+
+// a red run says what the app said, not only the number
+test.afterEach(async ({}, info) => {
+  if (info.status !== info.expectedStatus) console.log(`the app's log:\n${readFileSync(path.join(state, 'app.log'), 'utf8').slice(-4000)}`);
 });
 
 test.afterAll(async () => {
@@ -100,7 +106,7 @@ const send = (page: Page, to: string, text: string, how: RequestInit) =>
   page.evaluate(
     ([url, body, init]) =>
       fetch(url as string, { ...(init as RequestInit), method: 'POST', body: body as string }).then(
-        (r) => r.status,
+        async (r) => (r.status < 500 ? r.status : `${r.status} ${(await r.text()).slice(0, 500)}`),
         (e) => String(e)
       ),
     [to, JSON.stringify({ text }), how] as const

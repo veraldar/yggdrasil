@@ -1239,7 +1239,8 @@ def main():
         # 6g. owner 12-27: that roll-up stood in MAIN's chat as a reply ("[This roll-up covers the conversation up to …]").
         # It is the model's memory: stored, in the full log, never in what the phone shows, finds or previews.
         if a.app:
-            stored = [m["info"]["id"] for m in req(HOME_PORT, "GET", f"/session/{main_id}/message") if m["info"].get("summary") is True]
+            # the brain writes it after the reply is out (rollup_after_reply), so on a busy computer it is not there yet
+            stored = wait(lambda: [m["info"]["id"] for m in req(HOME_PORT, "GET", f"/session/{main_id}/message") if m["info"].get("summary") is True], 40) or []
             chat, log = (req(APP_PORT, "GET", f"/api/session/main/messages{q}") for q in ("", "?log=1"))
             rows = lambda x: x if isinstance(x, list) else x.get("messages", [])
             check("the roll-up is stored and the full log has it", stored and set(stored) <= {m["id"] for m in rows(log)}, stored)
