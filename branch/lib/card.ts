@@ -5,7 +5,7 @@
 export type Card = {
   topic?: string;
   brief?: string;
-  status?: string; // working | done | blocked | failed | archived | aborted
+  status?: string; // working | done | blocked | failed | unknown | archived | aborted
   headline?: string;
   summary?: string;
   needs?: string; // a question for the user ('' = none)
@@ -136,6 +136,8 @@ export const CARD_ST: Record<string, { c: string; w: string; dot?: boolean }> = 
   blocked: { c: 'var(--oz-active)', w: 'needs you', dot: true },
   stalled: { c: 'var(--oz-active)', w: 'stalled', dot: true },
   failed: { c: 'var(--oz-danger)', w: 'failed', dot: true },
+  // the link to its root dropped: it may still run there (R1227-25)
+  unknown: { c: 'var(--oz-active)', w: 'unknown', dot: true },
   // its turn waits for a quota reset: not working, and not a failure (12-01)
   held: { c: 'var(--oz-active)', w: 'held', dot: true },
   done: { c: 'var(--oz-dim)', w: 'done' },

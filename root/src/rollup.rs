@@ -246,6 +246,15 @@ An ask, a \"waiting on you\" or an open item in the lines that is not in this le
     )
 }
 
+/// R1227-27 (12-26 18:18: a roll-up that covered up to 17:08 listed as open a question its session had withdrawn at
+/// 17:09): the questions their sessions took back, whatever the lines below say of them.
+pub fn withdrawn_note(withdrawn: &[String]) -> String {
+    format!(
+        "Withdrawn by the session that asked, after the lines below or in them — off for good: never list one as open, asked or waiting: {}.",
+        withdrawn.join("; ")
+    )
+}
+
 /// `12-17 13:29 CET`: when the last message a roll-up covers was written.
 pub fn cutoff_label(ms: u64) -> String {
     let t = crate::provider::local_time(ms);

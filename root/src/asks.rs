@@ -182,6 +182,51 @@ pub fn question_in(text: &str) -> Option<&str> {
     None
 }
 
+/// R1227-27: does a report take back a question its session asked? A line that begins with `WITHDRAWN:`, or the
+/// session's own plain words: a sentence that opens "(please) withdraw / ignore / disregard my … question", says
+/// "I withdraw / I'm withdrawing my / that question", or "my … question is withdrawn / no longer applies". Its own
+/// question only: a finding, a suggestion or somebody else's question taken back is none, nor is a sentence that
+/// tells of one ("it never said ignore my question").
+pub fn withdraws(text: &str) -> bool {
+    text.lines().any(|line| {
+        let lead = line.trim_start_matches([' ', '\t', '*', '_', '-', '#', '>']);
+        lead.strip_prefix("WITHDRAWN").is_some_and(|r| r.trim_start_matches(['*', '_']).starts_with(':')) || line.split_inclusive(['.', '!', '?', ';']).any(withdrawal_in)
+    })
+}
+
+fn withdrawal_in(sentence: &str) -> bool {
+    let low = sentence.to_lowercase().replace('’', "'");
+    let w: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|x| !x.is_empty()).collect();
+    let at = |i: usize| w.get(i).copied().unwrap_or_default();
+    if w.iter().any(|x| matches!(*x, "if" | "unless")) {
+        return false;
+    }
+    let denied = |i: usize| w[..i].iter().any(|x| matches!(*x, "not" | "never") || x.ends_with("n't"));
+    // "my earlier question": the noun within three words after "my" / "that" / "this"
+    let own = |i: usize, that: bool| (at(i) == "my" || (that && matches!(at(i), "that" | "this"))) && (i + 1..i + 5).any(|j| matches!(at(j), "question" | "questions"));
+    let from = usize::from(at(0) == "please");
+    if matches!(at(from), "withdraw" | "ignore" | "disregard") && own(from + 1, false) {
+        return true;
+    }
+    for i in (0..w.len()).filter(|i| !denied(*i)) {
+        let verb = match (at(i), at(i + 1), at(i + 2)) {
+            ("i", "withdraw" | "withdrew", _) | ("i'm", "withdrawing", _) | ("i've", "withdrawn", _) => Some(i + 2),
+            ("i", "am", "withdrawing") | ("i", "have", "withdrawn") => Some(i + 3),
+            _ => None,
+        };
+        if verb.is_some_and(|j| own(j, true)) {
+            return true;
+        }
+        if at(i) == "my" {
+            let Some(q) = (i + 1..i + 4).find(|j| matches!(at(*j), "question" | "questions")) else { continue };
+            if matches!((at(q + 1), at(q + 2)), ("is" | "are", "withdrawn") | ("no", "longer")) || (at(q + 1) == "is" && at(q + 2) == "no" && at(q + 3) == "longer") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// What one question of a report may hold (a card's `needs` is cut at 300 — see `questions_of`).
 const QUESTION_CHARS: usize = 1200;
 

@@ -436,6 +436,14 @@ def reach(a, tmp, main_id, say, lab_unit):
         row = next((r for r in req(HOME_PORT, "GET", "/tree") if r["id"] == proxy), {})
         check("p2e …the proxy's card says 'no answer from lab'", "no answer from lab" in json.dumps(row.get("card")), row.get("card"))
         check("p2e …and it is no longer busy on home", proxy not in (req(HOME_PORT, "GET", "/session/status") or {}) and not row.get("busy"), row.get("busy"))
+        # R1227-25: lab was only out of reach, its turn runs on. A brain that takes a dropped link for a failure says
+        # "failed" here, and still says it after the link is back
+        status = lambda: (next((r for r in req(HOME_PORT, "GET", "/tree") if r["id"] == proxy), {}).get("card") or {}).get("status")
+        check("p2e …its card says unknown, not failed: it may still run there", status() == "unknown", status())
+        os.kill(pid, signal.SIGCONT)
+        FROZEN.remove(pid)
+        check("p2e link back: the card is corrected by itself, nobody opening the session (working, or how it ended)", bool(wait(lambda: status() in ("working", "done"), 40, 0.5)), status())
+        check("p2e …and the turn that never stopped ends as done", bool(wait(lambda: status() == "done", 130, 1)), status())
     part_of("p2e", e)
 
 

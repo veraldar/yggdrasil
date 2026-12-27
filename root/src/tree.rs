@@ -197,13 +197,22 @@ pub(crate) fn one_line(s: &str, n: usize) -> String {
     clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), n)
 }
 
-/// `id` may be a session id or an exact (case-insensitive) title.
+/// How every session id opens.
+const ID_PREFIX: &str = "ses_";
+
+/// `id` may be a session id, that id without its `ses_`, or an exact (case-insensitive) title.
 pub(crate) fn resolve(sessions: &HashMap<String, Session>, key: &str) -> Option<String> {
     let key = key.trim();
     if sessions.contains_key(key) {
         return Some(key.to_string());
     }
     let low = key.to_lowercase();
+    // R1227-26 (12-26 17:06): MAIN read a session by its id without the `ses_`, got "no such session" and started a
+    // second one for the same work
+    let full = format!("{ID_PREFIX}{low}");
+    if sessions.contains_key(&full) {
+        return Some(full);
+    }
     sessions
         .iter()
         .filter(|(_, s)| title_of(s).to_lowercase() == low)
@@ -317,7 +326,9 @@ const NEAR_PREFIX: usize = 12;
 /// call there, and does nothing: the caller calls again with the exact id.
 fn no_such_session(st: &AppState, sessions: &HashMap<String, Session>, caller: &str, key: &str) -> String {
     let key = key.trim();
-    let shared = |id: &str| id.chars().zip(key.chars()).take_while(|(a, b)| a == b).count();
+    // (typed without its `ses_`, a key is compared as if it had it)
+    let full = if key.starts_with(ID_PREFIX) { key.to_string() } else { format!("{ID_PREFIX}{key}") };
+    let shared = |id: &str| id.chars().zip(full.chars()).take_while(|(a, b)| a == b).count();
     let near = sessions
         .iter()
         .filter(|(id, _)| id.as_str() != caller && shared(id) >= NEAR_PREFIX && in_scope(st, sessions, caller, id))
@@ -2751,7 +2762,7 @@ fn is_stalled(s: &Session, running: bool, now: u64) -> bool {
     let last = s.info["time"]["updated"].as_u64().unwrap_or(0).max(s.info["card"]["updated"].as_u64().unwrap_or(0));
     let age = now.saturating_sub(last);
     match s.info["card"]["status"].as_str() {
-        Some("working") => age > STALL_WORKING_MS,
+        Some("working" | "unknown") => age > STALL_WORKING_MS,
         Some("blocked") => age > STALL_BLOCKED_MS,
         _ => false,
     }
@@ -2785,7 +2796,7 @@ fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>,
     // ones first, then the longest idle, stalled cards last
     let at_work = |id: &str, s: &Session| {
         let run = running.contains_key(id);
-        run || (matches!(s.info["card"]["status"].as_str(), Some("working" | "blocked")) && !is_stalled(s, run, now)) || crate::held_until(&s.info, false).is_some()
+        run || (matches!(s.info["card"]["status"].as_str(), Some("working" | "blocked" | "unknown")) && !is_stalled(s, run, now)) || crate::held_until(&s.info, false).is_some()
     };
     let rows: Vec<(&String, &Session)> = counted.iter().filter_map(|id| sessions.get(id).map(|s| (id, s))).collect();
     let protected = rows.iter().filter(|(_, s)| protected_why(st, s).is_some()).count();
@@ -3967,6 +3978,67 @@ fn put_before(card: &Value, q: &str) -> Option<u64> {
     card["put"]["needs"].as_array()?.iter().filter_map(Value::as_str).any(|n| n == q || same_question(n, q)).then_some(at)
 }
 
+/// How many withdrawn questions a card remembers (`card.withdrawn`).
+const WITHDRAWN_KEPT: usize = 8;
+
+/// R1227-27 (12-26: a session asked the owner to run a script with sudo, took the question back a minute later because
+/// the script was wrong, and it came back in MAIN's reply at 17:16 and in the 18:18 roll-up as still open). A report
+/// that takes its session's question back (`asks::withdraws`) marks it on the card — `withdrawn: [{at, asked_at,
+/// needs: [its wordings]}]` — and on the report (`ev.withdrawn`). Before the card is written, and before a question MAIN
+/// kept open for the owner is carried on (`keep_owner_question`): the asker's own word ends it. The question taken back
+/// is the one the card holds, else the last one that was put to the user; never the one this same report asks.
+fn take_back_question(st: &AppState, sid: &str, ev: &mut Value) {
+    let text = |k: &str| ev[k].as_str().unwrap_or_default().to_string();
+    if ev["withdrew"] != true && !crate::asks::withdraws(&text("body")) && !crate::asks::withdraws(&text("body_tail")) {
+        return;
+    }
+    let asks_now = text("needs");
+    let taken = with_session(st, sid, |s| {
+        let card = &mut s.info["card"];
+        let other = |q: &str| !q.is_empty() && q != WAKE_BUDGET_NEEDS && (asks_now.is_empty() || (q != asks_now && !same_question(q, &asks_now)));
+        let put: Vec<String> = card["put"]["needs"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect();
+        let held = card["needs"].as_str().filter(|q| other(q)).map(String::from);
+        let q = held.clone().or_else(|| put.last().filter(|q| other(q)).cloned())?;
+        let was_put = put.iter().any(|p| *p == q || same_question(p, &q));
+        let asked_at = if held.is_some() { card["asked_at"].as_u64().or(card["answered_without_owner"]["told_at"].as_u64()) } else { None }.or(card["put"]["at"].as_u64().filter(|_| was_put));
+        let mut wordings = vec![q.clone()];
+        if was_put {
+            wordings.extend(put.into_iter().filter(|p| *p != q));
+        }
+        let mut all = card["withdrawn"].as_array().cloned().unwrap_or_default();
+        all.push(json!({ "at": now_ms(), "asked_at": asked_at, "needs": wordings }));
+        let skip = all.len().saturating_sub(WITHDRAWN_KEPT);
+        card["withdrawn"] = json!(all[skip..]);
+        if let Some(c) = card.as_object_mut() {
+            for k in ["needs_at", "asked_at", "answered_without_owner", "deferred", "ask"] {
+                c.remove(k);
+            }
+            if was_put {
+                c.remove("put");
+            }
+        }
+        card["needs"] = json!("");
+        Some(json!({ "needs": q, "asked_at": asked_at }))
+    })
+    .flatten();
+    if let Some(t) = taken {
+        eprintln!("TREE {sid} withdrew its question: {}", one_line(t["needs"].as_str().unwrap_or_default(), 120));
+        ev["withdrawn"] = t;
+    }
+}
+
+/// Was question `q` taken back by its session after `t`?
+fn taken_back_since(card: &Value, q: &str, t: u64) -> bool {
+    card["withdrawn"].as_array().into_iter().flatten().any(|w| {
+        w["at"].as_u64().unwrap_or(0) > t && w["needs"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|n| n == q || same_question(n, q))
+    })
+}
+
+/// A report that takes back a question the user was asked: they have to hear that it is off.
+fn withdrew_put(e: &Value) -> bool {
+    e["withdrawn"]["asked_at"].is_number()
+}
+
 fn write_card(st: &AppState, sid: &str, ev: &Value) {
     let info = with_session(st, sid, |s| {
         let card = &mut s.info["card"];
@@ -3993,6 +4065,14 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         // the stamps of the one the user was already given
         let reworded = !before.is_empty() && !now_q.is_empty() && now_q != before && same_question(&before, &now_q);
         let new_question = now_q != before && !now_q.is_empty() && !reworded;
+        // R1227-27: asked again after it was taken back: a question like any other
+        if new_question {
+            for w in card["withdrawn"].as_array_mut().into_iter().flatten() {
+                if w["again"].is_null() && w["needs"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|n| n == now_q || same_question(n, &now_q)) {
+                    w["again"] = json!(now_ms());
+                }
+            }
+        }
         if (now_q != before && !reworded) || now_q.is_empty() {
             if let Some(c) = card.as_object_mut() {
                 for k in ["needs_at", "asked_at", "answered_without_owner", "deferred"] {
@@ -4091,7 +4171,12 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
     ev["from"] = json!(proxy);
     ev["title"] = json!(title);
     ev["delivered"] = json!(false);
+    take_back_question(st, proxy, &mut ev);
     write_card(st, proxy, &ev);
+    // it speaks for itself again (R1227-25): "unknown" is over
+    if let Some(p) = &parent {
+        close_link_lost(st, p, proxy);
+    }
     eprintln!("TREE peer report for {proxy}: {} / {}", ev["status"].as_str().unwrap_or("?"), ev["relevance"].as_str().unwrap_or("?"));
     if let Some((root, _)) = crate::peers::remote_of(st, proxy) {
         if let Some(e) = st.config.peers.seen.lock().unwrap().get_mut(&root) {
@@ -4108,8 +4193,12 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
 
 /// R1222-49 (eval 12-22): the link to the root behind `proxy` dropped while its turn ran. That root
 /// sends no report of its own (a brain that crash-loops, a tunnel that is down), so before this
-/// only the card changed and MAIN never heard the hub fixer had failed. The session that asked
-/// through the proxy gets it as a failed report (filed, woken like any report), once per drop.
+/// only the card changed and MAIN never heard of it. The session that asked
+/// through the proxy gets it as a report (filed, woken like any report), once per drop.
+///
+/// R1227-25 (12-26 17:04): that report said "failed" and "send the work again" of a session that ran on behind a
+/// 45 s gap in the link; MAIN started a second one. A dropped link says nothing about the session: its state is
+/// `unknown`, and `link_back_report` says how it stands once the link is back.
 /// `false`: nobody to tell (no such proxy, or no parent / asker here).
 pub fn link_lost_report(st: &AppState, proxy: &str, root: &str, why: &str) -> bool {
     let (parent, title, profile, peer_main, said_at) = {
@@ -4136,21 +4225,91 @@ pub fn link_lost_report(st: &AppState, proxy: &str, root: &str, why: &str) -> bo
     } else {
         format!(
             "{why}: the link to root {root} dropped while session {proxy} (“{title}”) was running there. \
-             Its result — or its failure on {root} — did not come back and will not be reported by {root}. \
-             Check that {root} is up (its brain may have stopped), then read it (session_read id={proxy}) or send the work again."
+             Its state is unknown, not failed: it may still be running there. Start no second session for this work and do not \
+             send it again: you are told how it stands when the link is back. To look before that: session_read id={proxy}."
         )
     };
     let mut ev = json!({
         "id": new_id("evt"), "at": now_ms(), "from": proxy, "title": title, "profile": profile,
-        "status": "failed", "headline": one_line(&headline, 200), "summary": one_line(&body, 450), "needs": "",
+        "status": "unknown", "headline": one_line(&headline, 200), "summary": one_line(&body, 450), "needs": "",
         "relevance": "worth_knowing", "body": body, "delivered": false, "link_lost": root,
     });
     if peer_main {
         ev["peer_main"] = json!(true);
     }
-    eprintln!("TREE {proxy} -> {parent}: failed — {headline}");
+    eprintln!("TREE {proxy} -> {parent}: unknown — {headline}");
     deliver(st, &parent, ev);
     true
+}
+
+/// The card of `proxy` says `unknown`: its link dropped, and nothing said since how it stands.
+pub(crate) fn state_unknown(st: &AppState, proxy: &str) -> bool {
+    st.sessions.lock().unwrap().get(proxy).is_some_and(|s| s.info["card"]["status"] == "unknown")
+}
+
+/// Whatever `parent` was told of `proxy`'s dropped link is over: a report it was not given yet goes (`Some(false)`),
+/// one it was given is marked as answered (`Some(true)`: it has to hear how the session stands). `None`: none open.
+fn close_link_lost(st: &AppState, parent: &str, proxy: &str) -> Option<bool> {
+    with_session(st, parent, |s| {
+        let open = |e: &Value| e["from"] == proxy && e["link_lost"].is_string() && e["link_back"].is_null();
+        let told = s.inbox.iter().any(|e| open(e) && e["delivered"] == true);
+        let any = told || s.inbox.iter().any(open);
+        s.inbox.retain(|e| !open(e) || e["delivered"] == true);
+        for e in s.inbox.iter_mut().filter(|e| open(e)) {
+            e["link_back"] = json!(now_ms());
+        }
+        any.then_some(told)
+    })
+    .flatten()
+}
+
+/// R1227-25: the link to `root` is back. `there`: `None` = the session still runs there; else its record on that
+/// root and its last reply. The card says so, and the session that was told `unknown` hears it: that it runs on, or
+/// the report that did not come home.
+pub fn link_back_report(st: &AppState, proxy: &str, root: &str, there: Option<(&Value, &str)>) {
+    let (parent, peer_main) = {
+        let sessions = st.sessions.lock().unwrap();
+        // (its own report, or new work handed to it, said more meanwhile)
+        let Some(s) = sessions.get(proxy).filter(|s| s.info["card"]["status"] == "unknown") else { return };
+        let parent = parent_of(s).filter(|p| sessions.contains_key(p)).or_else(|| s.info["asked_by"].as_str().filter(|a| sessions.contains_key(*a)).map(String::from));
+        (parent, crate::roots::is_root_main(s))
+    };
+    let status = there.map_or("working".to_string(), |(info, _)| card_status(info).filter(|w| w != "unknown").unwrap_or_else(|| "idle".into()));
+    eprintln!("TREE {proxy}: the link to {root} is back — {status}");
+    let lost = parent.as_deref().and_then(|p| close_link_lost(st, p, proxy));
+    // its work ended while the link was down and its report is lost: filed here as that report
+    if let (Some((info, last)), Some(_), false) = (there, lost, peer_main) {
+        let card = &info["card"];
+        let word = |k: &str| card[k].as_str().unwrap_or_default().to_string();
+        let headline = Some(word("headline")).filter(|h| !h.is_empty()).unwrap_or_else(|| one_line(last, 140));
+        let relevance = if word("needs").is_empty() { "worth_knowing" } else { "needs_you" };
+        let ev = json!({
+            "id": new_id("evt"), "at": now_ms(), "profile": card["role"], "status": status, "headline": headline, "summary": card["summary"].as_str().unwrap_or_default(),
+            "needs": word("needs"), "ask": card["ask"], "relevance": relevance, "body": clip(last, crate::ledger::keep_chars(last, 2500, ROUTE_BODY_CAP)),
+            "body_chars": last.chars().count(), "link_back": root,
+        });
+        accept_report(st, proxy, ev);
+        return;
+    }
+    let headline = match there {
+        None => format!("the link to {root} is back: it is still running there"),
+        Some((info, _)) => info["card"]["headline"].as_str().filter(|h| !h.is_empty()).map_or_else(|| format!("the link to {root} is back"), String::from),
+    };
+    let info = with_session(st, proxy, |s| {
+        s.info["card"]["status"] = json!(status);
+        s.info["card"]["headline"] = json!(headline);
+        s.info["card"]["updated"] = json!(now_ms());
+        s.info.clone()
+    });
+    let Some(info) = info else { return };
+    publish(st, "session.updated", json!({ "info": info }));
+    if let (Some(p), Some(true), false) = (parent, lost, peer_main) {
+        let body = format!("{headline}. It never stopped: what you were told of it as unknown is over. It reports back when finished; start nothing in its place.");
+        deliver(st, &p, json!({
+            "id": new_id("evt"), "at": now_ms(), "from": proxy, "title": info["title"], "status": "working", "headline": headline, "summary": body,
+            "needs": "", "relevance": "worth_knowing", "body": body, "delivered": false, "link_back": root,
+        }));
+    }
 }
 
 /// RY (eval 12-08): the report after MAIN answered a session's QUESTION without the owner still
@@ -4286,6 +4445,11 @@ pub fn on_turn_end_to(st: &AppState, sid: &str, targets: Vec<Target>, forced: bo
             }
         });
         let mut ev = digest(&st, &sid, &f).await;
+        // (the whole reply: the report's body may be cut)
+        if f.outcome == "ok" && crate::asks::withdraws(&f.reply) {
+            ev["withdrew"] = json!(true);
+        }
+        take_back_question(&st, &sid, &mut ev);
         keep_owner_question(&st, &sid, &mut ev);
         write_card(&st, &sid, &ev);
         // L6: the hop count rides with the report, so the wake it causes keeps counting
@@ -4794,6 +4958,12 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
             e["asked_before"] = json!(true);
             continue;
         }
+        // its session took it back since: nobody is asked it (R1227-27)
+        if card.is_some_and(|c| taken_back_since(c, n, at)) {
+            e["ask_replaced"] = json!(true);
+            e["ask_withdrawn"] = json!(true);
+            continue;
+        }
         // the session asks something else by now: the older question is not put any more
         if card.and_then(|c| c["needs"].as_str()).is_some_and(|c| !c.is_empty() && c != WAKE_BUDGET_NEEDS && c != n && !same_question(c, n)) {
             e["ask_replaced"] = json!(true);
@@ -4812,6 +4982,7 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
                 && o["from"] == e["from"]
                 && o["needs"].as_str().is_some_and(|on| on == n || same_question(on, n))
                 && o["at"].as_u64().unwrap_or(u64::MAX) < at
+                && !card.is_some_and(|c| taken_back_since(c, n, o["at"].as_u64().unwrap_or(0)))
                 // 12-25 (the skins lead's mods question): the turn that carried it said nothing of it, and every
                 // later wake called it "already put to them"
                 && !crate::door_asks::carried_unsaid(&s.messages, o)
@@ -4821,7 +4992,7 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
         } else if e["asked_at"].is_null() {
             // R1219-11: MAIN's own visible reply already put this session's question to the owner
             // (12-18 13:16: asked at :18, the session's `QUESTION:` landed at :22)
-            if let Some(t) = crate::door_asks::asked_by_main(&s.messages, &s.inbox, e) {
+            if let Some(t) = crate::door_asks::asked_by_main(&s.messages, &s.inbox, e).filter(|t| !card.is_some_and(|c| taken_back_since(c, n, *t))) {
                 e["asked_before"] = json!(true);
                 e["asked_at"] = json!(t);
                 e["asked_by_main"] = json!(true);
@@ -4946,7 +5117,7 @@ fn outgrows_note(messages: &[Value], e: &Value) -> bool {
 /// (`new_news`).
 fn makes_door_answer(e: &Value) -> bool {
     let result = matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true && !routine_check_line(e);
-    result || new_news(e) || is_new_ask(e) || new_trunk_alert(e)
+    result || new_news(e) || is_new_ask(e) || new_trunk_alert(e) || withdrew_put(e)
 }
 
 /// The report says something is live (`news::news_in`), and the door was not told so before.
@@ -4973,6 +5144,7 @@ fn ask_with_user(e: &Value) -> bool {
 pub(crate) fn more_than_its_question(e: &Value, line: &str) -> bool {
     (matches!(e["status"].as_str(), Some("done" | "failed")) && e["told_before"] != true)
         || new_news(e)
+        || withdrew_put(e)
         || (new_link(e) && e["links"].as_array().is_some_and(|l| l.iter().filter_map(Value::as_str).any(|l| !line.contains(l))))
         || crate::ledger::has_route(e["body"].as_str().unwrap_or_default())
 }
@@ -5447,6 +5619,12 @@ pub(crate) const STAYS_WITH_USER: &str = "Its question is already with the user:
 /// The same, after the ending of a wake that also brings other news.
 pub(crate) const STAYS_WITH_USER_ALSO: &str = " A question marked as put to the user is with them: do not ask it again or list it in this reply.";
 
+/// R1227-27: a question the user was asked is off.
+const WITHDRAWN_ASK: &str = " A question above that the user was asked is withdrawn by the session that asked it: tell them once, in one sentence, that it is off and they need do nothing for it. After that never list it as open or waiting.";
+
+/// R1227-25: a session whose link dropped.
+const UNKNOWN_ASK: &str = " A session marked unknown has not failed: the link to its root dropped and it may still be running there. Start nothing in its place, send nothing again, and never tell the user it failed or died: you hear how it stands when the link is back.";
+
 /// Does a stalled / blocked report wait on a yes (`WAITS_ON_OWNER_GO`)? Its headline or report names a
 /// go-ahead, an approval, a green light, a sign-off, "the / a / your / the owner's go|yes", a pitch or new
 /// behaviour, or the owner's call.
@@ -5497,6 +5675,18 @@ fn wake_lines(events: &[&Value]) -> String {
                 format!(" — QUESTION for the user: {n}")
             }
         });
+        // R1227-27
+        let question = match e["withdrawn"]["needs"].as_str() {
+            Some(q) => {
+                let was = match e["withdrawn"]["asked_at"].as_u64() {
+                    Some(at) => format!("the user was asked it at {}", crate::usage::short_time(at)),
+                    None => "the user never got it".to_string(),
+                };
+                Some(format!("{} — it WITHDREW its earlier question ({was}): {}", question.unwrap_or_default(), one_line(q, 300)))
+            }
+            None if e["ask_withdrawn"] == true => Some(" — it has WITHDRAWN the question in this report since".to_string()),
+            None => question,
+        };
         t.push_str(&format!(
             "- \"{}\" ({}{}): {}{} (id={})\n",
             e["title"].as_str().unwrap_or("?"),
@@ -5516,7 +5706,7 @@ fn wake_lines(events: &[&Value]) -> String {
         // 1000th character and MAIN routed only what it saw ("cut: 1000/2855 chars")
         // eval 12-09 SB: the lead's own words ride a stalled wake and a wake with links too — the
         // card digest is a model's reading and once invented "returns to the 3D milestone plan"
-        if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled")) || e["links"].as_array().is_some_and(|l| !l.is_empty()) || e["news"].is_string() {
+        if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled" | "unknown")) || e["links"].as_array().is_some_and(|l| !l.is_empty()) || e["news"].is_string() {
             let full = one_line(e["body"].as_str().unwrap_or_default(), usize::MAX);
             // eval 12-18: a ROUTE block is shown whole whatever the usual cut is; only the prose after it is cut
             let head = WAKE_REPORT_CHARS.max(crate::ledger::route_head_chars(e["body"].as_str().unwrap_or_default()));
@@ -5590,6 +5780,12 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
     if events.iter().any(ask_with_user) && !t.ends_with(STAYS_WITH_USER) {
         t.push_str(STAYS_WITH_USER_ALSO);
     }
+    if events.iter().any(withdrew_put) {
+        t.push_str(WITHDRAWN_ASK);
+    }
+    if events.iter().any(|e| e["status"] == "unknown" && e["peer_main"] != true) {
+        t.push_str(UNKNOWN_ASK);
+    }
     if events.iter().any(automation_news) {
         t.push(' ');
         t.push_str(OPEN_PAGE_FIRST);
@@ -5652,7 +5848,12 @@ pub(crate) fn inbox_line(e: &Value) -> String {
         e["relevance"].as_str().unwrap_or("?"),
         headline,
         news.map(|n| format!(" — result: {n}")).unwrap_or_default(),
-        e["needs"].as_str().filter(|n| !n.is_empty()).map(|n| if ask_with_user(e) { format!(" — asked, already put to the user: {n}") } else { format!(" — asks: {n}") }).unwrap_or_default(),
+        match (e["withdrawn"]["needs"].as_str(), e["needs"].as_str().filter(|n| !n.is_empty() && e["ask_withdrawn"] != true)) {
+            (_, Some(n)) if ask_with_user(e) => format!(" — asked, already put to the user: {n}"),
+            (_, Some(n)) => format!(" — asks: {n}"),
+            (Some(q), None) => format!(" — withdrew its question{}: {}", if withdrew_put(e) { ", which the user was asked (tell them it is off)" } else { "" }, one_line(q, 200)),
+            (None, None) => String::new(),
+        },
         if links.is_empty() { String::new() } else { format!(" — links: {}", links.join(" ")) },
         e["ran_on"].as_str().map(|r| format!(" — ran on {r}")).unwrap_or_default()
     )
@@ -6140,6 +6341,10 @@ mod lead_question_1225_tests;
 #[cfg(test)]
 #[path = "report_news_1226_tests.rs"]
 mod report_news_1226_tests;
+
+#[cfg(test)]
+#[path = "links_ids_1227_tests.rs"]
+mod links_ids_1227_tests;
 
 #[cfg(test)]
 #[path = "claims_1224_tests.rs"]
