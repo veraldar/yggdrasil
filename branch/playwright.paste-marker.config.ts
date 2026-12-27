@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test';
 import base from './playwright.config';
 
-/** Pasted pictures leave `[image N]` in the draft and show inline in the sent bubble. Hermetic:
+/** Pasted pictures leave `📷 image N` in the draft and show inline in the sent bubble. Hermetic:
  *  the app on its own port, every /api call answered by the spec. PM_REUSE=1 drives an app
  *  already up on the port; PM_START="next start" serves a build instead of next dev. */
 const APP_PORT = Number(process.env.PM_APP_PORT || 8296);

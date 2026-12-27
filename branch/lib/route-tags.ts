@@ -42,6 +42,11 @@ export function linkRouteTags(text: string, targets: RouteTarget[]): string {
   if (!text.includes('→') || !targets.length) return text;
   const list = targets
     .filter((t) => t.title.trim())
+    // "[MAIN] thor" is painted "MAIN thor" (lib/plain-marks.ts): the tag links in either form, to the same slug
+    .flatMap((t) => {
+      const plain = t.title.replace(/^\[([^\]]+)\]/, '$1');
+      return plain === t.title ? [t] : [t, { ...t, title: plain }];
+    })
     .sort((a, b) => b.title.length - a.title.length);
   // split keeps the code pieces at odd indexes — only prose (even) is linked
   return text

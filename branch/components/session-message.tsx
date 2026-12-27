@@ -11,6 +11,7 @@ import { chatText } from '@/lib/feel-plan';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type LocatorCopy } from '@/lib/locator-toast';
 import { splitMarkers } from '@/lib/paste-marker';
+import { plainMarks } from '@/lib/plain-marks';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
 import { slugify } from '@/lib/slug';
 import { inSideScroller } from '@/lib/swipe-guard';
@@ -40,9 +41,9 @@ export type Msg = {
 /** Who wrote a message the owner did not: a session here, or on another root. */
 export type Sender = { session: string; title: string; root?: string };
 
-/** "MAIN", "lead · lab" — a sender as the transcript names it. */
+/** "MAIN", "MAIN thor", "lead · lab" — a sender as the transcript names it. */
 export function senderName(f: Sender): string {
-  const t = (f.title || f.session.slice(0, 12)).replace(/^\[(.+)\]$/, '$1');
+  const t = (f.title || f.session.slice(0, 12)).replace(/^\[([^\]]+)\]/, '$1');
   return f.root ? `${t} · ${f.root}` : t;
 }
 
@@ -388,7 +389,9 @@ export function SessionMessage({
     []
   );
   const isUser = m.role === 'user';
-  // images a user's text names with `[image N]` (they show inline, not again at the end)
+  // who wrote it decides which marks are painted as plain labels (lib/plain-marks.ts)
+  const by = !isUser ? 'agent' : m.from || m.auto || m.internal ? 'machine' : 'owner';
+  // images a user's text names with a marker (they show inline, not again at the end)
   const inlineImgs = new Set<number>();
   if (isUser && m.images?.length)
     for (const c of fileChunks(m.text))
@@ -505,9 +508,12 @@ export function SessionMessage({
         fileChunks(m.text).map((c, i) =>
           c.kind === 'prose' ? (
             <span key={i} className="whitespace-pre-wrap">
-              {/* a pasted picture's `[image N]` marker shows the picture itself, at the place the
+              {/* a pasted picture's `📷 image N` marker shows the picture itself, at the place the
                   owner pasted it (the old end-of-message list still shows any with no marker) */}
-              {splitMarkers(c.body, m.images?.length || 0).pieces.map((p, k) =>
+              {splitMarkers(
+                i && by === 'owner' ? c.body : plainMarks(c.body, by),
+                m.images?.length || 0
+              ).pieces.map((p, k) =>
                 'img' in p ? (
                   <button
                     key={k}
@@ -551,7 +557,8 @@ export function SessionMessage({
           {(() => {
             // mood tags never show as brackets in the chat; the raw text stays in m.text (the
             // speech deck reads it) and in the full-log view (raw)
-            const shown = raw ? m.text : chatText(m.text, { streaming: m.done === false });
+            const words = raw ? m.text : chatText(m.text, { streaming: m.done === false });
+            const shown = plainMarks(words, by);
             return routes ? linkRouteTags(shown, routes) : shown;
           })()}
         </Streamdown>

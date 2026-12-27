@@ -22,6 +22,7 @@ import type { Msg } from '@/components/session-message';
 import { shouldAutoSpeak } from '@/lib/auto-speak';
 import { diagEvent } from '@/lib/diag';
 import { chatText } from '@/lib/feel-plan';
+import { plainLine } from '@/lib/plain-marks';
 import { markHeard } from '@/lib/heard';
 import { saveMute } from '@/lib/hf-mute';
 import { pinSource } from '@/lib/pinned';
@@ -112,7 +113,7 @@ function setMode(m: 'text' | 'free') {
 
 /** the first sentence-ish of a reply, for the roots' one line */
 function firstWords(text: string): string {
-  return chatText(stripMarkers(text)).replace(/\s+/g, ' ').trim().slice(0, 160);
+  return plainLine(chatText(stripMarkers(text)), 'agent').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
 export class RootsLine {

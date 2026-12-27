@@ -93,6 +93,7 @@ import {
 } from '@/lib/file-ref';
 import { uploadFile } from '@/lib/file-upload';
 import { insertMarkers, removeMarker, withoutMarkers } from '@/lib/paste-marker';
+import { withoutResent } from '@/lib/plain-marks';
 import { newKey, patientFetch } from '@/lib/wire';
 import { type ErrorDetail } from '@/components/app/error-box';
 import '@/lib/labmic';
@@ -663,10 +664,10 @@ export default function SessionView({
   const attachmentsRef = useRef<Attach[]>([]);
   const attachKeyRef = useRef(0);
   // the session the chips belong to: they are kept with its draft (oz-draft-files:<slug>), so a
-  // restored draft's [image N] still has its picture (R1221-12)
+  // restored draft's image marker still has its picture (R1221-12)
   const chipsSlugRef = useRef('');
   // files accepted by addAttachments but not yet in the list (resize runs first), and the chain
-  // that keeps them in paste order — a pasted image's [image N] marker is numbered by this order
+  // that keeps them in paste order — a pasted image's marker is numbered by this order
   const pendingAttachRef = useRef<File[]>([]);
   const addChainRef = useRef<Promise<void>>(Promise.resolve());
   const [total, setTotal] = useState(0);
@@ -1012,8 +1013,11 @@ export default function SessionView({
     () =>
       msgs
         .filter((m) => m.role === 'user')
-        // a recalled message has no pictures with it: their [image N] markers would dangle
-        .map((m) => (m.images?.length ? withoutMarkers(userProse(m.text)) : userProse(m.text)))
+        // a recalled message has no pictures with it: their image markers would dangle
+        .map((m) => {
+          const said = withoutResent(userProse(m.text));
+          return m.images?.length ? withoutMarkers(said) : said;
+        })
         .filter((t) => t.trim() && t !== ATTACH_ONLY),
     [msgs]
   );
@@ -1182,7 +1186,7 @@ export default function SessionView({
       pinRef.current = sp.id || '';
       setLogMsgs(null);
       // per-session draft: typing here, leaving, coming back must restore it
-      // …and its files with it: a pasted picture's [image N] in the text needs its chip (R1221-12).
+      // …and its files with it: a pasted picture's marker in the text needs its chip (R1221-12).
       // The REFs are with the brain already: the chips come back ready, the thumbnail from there
       // (the same session again — only its ?id= moved — keeps the chips it has: one may be uploading)
       if (chipsSlugRef.current !== p.slug) {
@@ -4661,7 +4665,7 @@ export default function SessionView({
     pendingAttachRef.current = [...pendingAttachRef.current, ...take];
     const at = chipsSlugRef.current; // the session they were added in
     // one after the other: a paste made while the last one is still being resized must not
-    // pass it, or the chips would no longer match the [image N] markers in the draft
+    // pass it, or the chips would no longer match the image markers in the draft
     const run = addChainRef.current.then(async () => {
       for (const f of take) {
         try {
@@ -4695,7 +4699,7 @@ export default function SessionView({
     startUpload(key);
   }
 
-  /** A pasted picture goes the picked files' way, and leaves `[image N]` in the draft where the
+  /** A pasted picture goes the picked files' way, and leaves `📷 image N` in the draft where the
    *  caret was (owner 12-16), so the agent reads where each picture belongs. N = the picture's
    *  place among the message's images (the Nth image ref). No caret from the browser → the end. */
   function pasteFiles(el: HTMLTextAreaElement | null, pasted: File[]) {
@@ -4782,7 +4786,7 @@ export default function SessionView({
     gone?.stop?.abort();
     if (gone?.preview) URL.revokeObjectURL(gone.preview);
     if (gone && isImageMime(gone.mime)) {
-      // its [image N] marker goes from the draft, the ones after it move down
+      // its marker goes from the draft, the ones after it move down
       const n =
         attachmentsRef.current.filter((a) => isImageMime(a.mime)).findIndex((a) => a.key === key) +
         1;

@@ -3,6 +3,7 @@
  *  are pure in-memory scans instead of a 50-session opencode fan-out.
  *  Each message also stores a one-time lowercased copy for search. */
 import { ocFetch } from '@/lib/oc';
+import { plainLine } from '@/lib/plain-marks';
 import { isRollup } from '@/lib/station-hide';
 
 export type TMsg = { role: string; text: string; time: number; low: string };
@@ -21,7 +22,13 @@ export async function loadTranscript(sid: string, updated = 0): Promise<TMsg[]> 
   if (c && c.updated === updated) return c.msgs;
   const raw = (await ocFetch(`/session/${sid}/message`)) as Array<{
     role?: string;
-    info?: { role?: string; summary?: boolean; mode?: string; time?: { created?: number } };
+    info?: {
+      role?: string;
+      summary?: boolean;
+      mode?: string;
+      time?: { created?: number };
+      meta?: { from?: unknown; origin?: unknown; auto?: boolean };
+    };
     parts?: Array<{ type?: string; text?: string }>;
   }>;
   const msgs: TMsg[] = raw
@@ -29,12 +36,20 @@ export async function loadTranscript(sid: string, updated = 0): Promise<TMsg[]> 
     .filter((m) => !isRollup(m.info))
     .map((m) => ({
       role: m.info?.role || m.role || '',
-      text: stripCtx(
-        (m.parts || [])
-          .filter((p) => p.type === 'text')
-          .map((p) => p.text || '')
-          .join('\n')
-          .trim()
+      // found and shown in the words the chat shows: no mark in brackets
+      text: plainLine(
+        stripCtx(
+          (m.parts || [])
+            .filter((p) => p.type === 'text')
+            .map((p) => p.text || '')
+            .join('\n')
+            .trim()
+        ),
+        (m.info?.role || m.role) !== 'user'
+          ? 'agent'
+          : m.info?.meta?.from || m.info?.meta?.origin || m.info?.meta?.auto
+            ? 'machine'
+            : 'owner'
       ),
       time: m.info?.time?.created || 0,
       low: '',

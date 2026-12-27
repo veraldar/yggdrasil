@@ -194,11 +194,18 @@ fn opens_as_question(w: &[String]) -> bool {
     }
 }
 
-/// His message without what is not his own words here: links, message ids, "[image 1]" and what it quotes.
+/// His message without what is not his own words here: links, message ids, "📷 image 1" (until 12-27 "[image 1]") and what it quotes.
 fn bare(text: &str) -> String {
     let mut quoted = crate::go_guard::own_words(text);
     while let Some((from, to)) = quoted.find("[image").and_then(|i| quoted[i..].find(']').map(|j| (i, i + j + 1))) {
         quoted.replace_range(from..to, " ");
+    }
+    // the app's mark for a pasted picture (branch/lib/paste-marker.ts): the sign, "image", the number
+    const PICTURE: &str = "📷 image ";
+    while let Some(from) = quoted.find(PICTURE) {
+        let rest = &quoted[from + PICTURE.len()..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        quoted.replace_range(from..from + PICTURE.len() + digits, " ");
     }
     quoted
         .lines()
