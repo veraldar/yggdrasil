@@ -6,6 +6,7 @@
  *  on their card, the session's numbered questions (permission prompts) as buttons. */
 import { useState } from 'react';
 import { Streamdown } from 'streamdown';
+import { plainLine } from '@/lib/plain-marks';
 
 export type CcItem = {
   k: 'user' | 'assistant' | 'tool' | 'result' | 'note' | 'turn';
@@ -144,7 +145,8 @@ export function Item({
     // a message another session sent: the brain put its sender on the first line
     const raw = it.text || '';
     const sent = /^\[from session “([^”]+)”(?: on root ([^\]]+))?\]\n/.exec(raw);
-    const text = sent ? raw.slice(sent[0].length) : raw;
+    const text = plainLine(sent ? raw.slice(sent[0].length) : raw, sent ? 'machine' : 'owner');
+    const sender = sent ? sent[1].replace(/^\[([^\]]+)\]/, '$1') : '';
     return (
       <div
         className={`text-[13.5px] leading-relaxed break-words ${sent ? 'oz-from' : ''}`}
@@ -155,7 +157,7 @@ export function Item({
         <div className="oz-who">
           {sent ? (
             <span data-testid="msg-from" className="text-[var(--oz-info)]">
-              ← {sent[2] ? `${sent[1]} · ${sent[2]}` : sent[1]}
+              ← {sent[2] ? `${sender} · ${sent[2]}` : sender}
             </span>
           ) : (
             <span className="oz-wt you">you</span>

@@ -4,7 +4,7 @@
 
 use super::tests::{sess, tree_state};
 use super::*;
-use crate::ask_turn::{Kind, kind, only_questions};
+use crate::ask_turn::{Kind, bare, kind, only_questions};
 
 // ── the words, reworded ──────────────────────────────────────────────────────
 
@@ -339,6 +339,8 @@ fn his_messages_read_as_order_question_or_statement() {
         "Can you ask her, ask her to send a photo of the new counter",
         "\"Closed on Mondays\" yes it should be, but every shop needs the same hours",
         "[image 1]also add a bench and keep the sign, remove the old pot [image 2]",
+        // the mark the app writes since 12-27, no brackets
+        "📷 image 1 also add a bench and keep the sign, remove the old pot 📷 image 2",
         "ok do it tonight",
         "can you restart it?",
         "[image 1] oven cold again, warm at noon and cold now, you should check it or add a timer for that",
@@ -388,11 +390,20 @@ fn his_messages_read_as_order_question_or_statement() {
         "Right. The mixer ran, halted and didnt start again. Nothing came out. I donno why.",
         "[image 1] the front till can not reach the orders of the back till?",
         "[image 1] why are labels not available at the second shop? we also miss the stock view",
+        "📷 image 1 the front till can not reach the orders of the back till?",
         // an opinion is not a question: the rule does not hold it
         "yes, I think the cooks rush to serve and taste too little along the way",
     ] {
         assert_ne!(kind(words), Kind::Question, "{words}");
     }
+}
+
+/// The app's picture mark is not one of his words, in the old form or the new one.
+#[test]
+fn a_picture_mark_is_not_his_words() {
+    assert_eq!(bare("[image 1] go [image 12]"), "go");
+    assert_eq!(bare("📷 image 1 go 📷 image 12"), "go");
+    assert_eq!(bare("📷 image 1go\nimage 2 stays"), "go\nimage 2 stays");
 }
 
 #[test]

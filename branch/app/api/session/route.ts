@@ -16,6 +16,7 @@ import { NextResponse } from 'next/server';
 import { engineOf } from '@/lib/agents';
 import type { Runs } from '@/lib/card';
 import { chatText } from '@/lib/feel-plan';
+import { plainLine } from '@/lib/plain-marks';
 import { cleanRefs } from '@/lib/file-ref';
 import { FixError, KEY_RE, createBriefed, sweepOrphans } from '@/lib/fixit';
 import { idem } from '@/lib/idem';
@@ -168,7 +169,9 @@ async function buildList(gen: number) {
         const mine = [...msgs].reverse().find(isOwners);
         const userAt = mine?.info?.time?.created || s.time?.user || s.time?.created || 0;
         const lastRole = last?.info?.role || '';
-        const lastText = chatText(textOf(last?.parts)); // the words only: no feel plan (lib/feel-plan.ts)
+        // the words only: no feel plan (lib/feel-plan.ts), no mark in brackets (lib/plain-marks.ts)
+        const by = lastRole !== 'user' ? 'agent' : last && isOwners(last) ? 'owner' : 'machine';
+        const lastText = plainLine(chatText(textOf(last?.parts)), by);
         // mid-run detection on the RAW last message (may be a tool-only
         // step with no text): user msg last, or assistant step still
         // streaming (no completed time) — a run is in flight even when a

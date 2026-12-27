@@ -3,7 +3,7 @@ import { type Page, devices, expect, test } from '@playwright/test';
 
 /** Owner 12-16: "when I paste an image it should show in the message where the image was pasted,
  *  where the cursor was, so the agent knows where the image was referenced." A pasted picture
- *  leaves `[image N]` in the draft at the caret; the sent message carries that text unchanged and
+ *  leaves `📷 image N` in the draft at the caret; the sent message carries that text unchanged and
  *  its bubble shows each picture where its marker stands; removing a chip takes its marker.
  *  Hermetic: every API call is mocked. SHOTS=<dir> keeps pictures.
  *  Run: npx playwright test -c playwright.paste-marker.config.ts */
@@ -75,7 +75,7 @@ async function pasteImage(page: Page, n: number, caret: number | null) {
   );
 }
 
-test('paste leaves [image N] at the caret; the bubble shows the picture there', async ({ page }) => {
+test('paste leaves 📷 image N at the caret; the bubble shows the picture there', async ({ page }) => {
   const T0 = Date.now();
   const sent: { text: string; refs: { hash: string; mime: string }[] }[] = [];
   const uploads: string[] = [];
@@ -135,30 +135,30 @@ test('paste leaves [image N] at the caret; the bubble shows the picture there', 
   await box.fill('compare this with that please');
   // 1. the caret is after "compare" → the marker lands there
   await pasteImage(page, 0, 'compare'.length);
-  await expect(box).toHaveValue('compare [image 1] this with that please');
+  await expect(box).toHaveValue('compare 📷 image 1 this with that please');
   // the caret sits just after the marker, so the next word goes on from there
   expect(await box.evaluate((e) => (e as HTMLTextAreaElement).selectionStart)).toBe(
-    'compare [image 1]'.length
+    'compare 📷 image 1'.length
   );
   // 2. a second picture at the end
-  await pasteImage(page, 1, 'compare [image 1] this with that please'.length);
-  await expect(box).toHaveValue('compare [image 1] this with that please [image 2]');
+  await pasteImage(page, 1, 'compare 📷 image 1 this with that please'.length);
+  await expect(box).toHaveValue('compare 📷 image 1 this with that please 📷 image 2 ');
   await expect(page.getByTestId('attachment')).toHaveCount(2);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/paste-marker-composer.png` });
 
   // 3. removing the first chip takes its marker; the second is image 1 now
   await page.getByLabel(/remove shot0/).click();
-  await expect(box).toHaveValue('compare this with that please [image 1]');
+  await expect(box).toHaveValue('compare this with that please 📷 image 1 ');
   // put it back (a third picture, mid-text): numbering goes on from the chips that are left
   await pasteImage(page, 2, 'compare this'.length);
-  await expect(box).toHaveValue('compare this [image 2] with that please [image 1]');
+  await expect(box).toHaveValue('compare this 📷 image 2 with that please 📷 image 1 ');
   await expect(page.getByTestId('attachment')).toHaveCount(2);
   await expect(page.locator('[data-testid="attachment"][data-state="ready"]')).toHaveCount(2);
 
   // 4. sent: the text goes through unchanged, the files ride as refs in chip order
   await box.press('Enter');
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0].text).toBe('compare this [image 2] with that please [image 1]');
+  expect(sent[0].text).toBe('compare this 📷 image 2 with that please 📷 image 1');
   expect(sent[0].refs.map((r) => r.hash)).toEqual([HASHES[1], HASHES[2]]);
 
   // 5. the bubble: each picture stands where its marker was; none again at the end
@@ -169,7 +169,7 @@ test('paste leaves [image N] at the caret; the bubble shows the picture there', 
   await expect(inline.nth(1).locator('img')).toHaveAttribute('src', new RegExp(HASHES[1]));
   await expect(mine.locator('img')).toHaveCount(2);
   await expect(mine).toContainText('compare this');
-  await expect(mine).not.toContainText('[image');
+  await expect(mine).not.toContainText(/\[|📷/);
   // inline = in the text line: the first picture sits between "this" and "with"
   const order = await mine.evaluate((el) => {
     const t = el.textContent || '';
@@ -193,7 +193,7 @@ test('a message with no markers keeps the pictures at the end (old display)', as
         {
           id: 'm1',
           role: 'user',
-          text: 'what is this [image 5]',
+          text: 'what is this [image 5]', // the marker as it was stored until 12-27
           images: [`/api/file/${HASHES[0]}`],
           time: T0,
         },
@@ -206,15 +206,61 @@ test('a message with no markers keeps the pictures at the end (old display)', as
     .route('**/api/session/worker', (r) => r.fulfill(json({ id: 'ses_w', title: 'worker' })));
   await page.goto('/session/worker?id=ses_w');
   const mine = page.locator('[data-mid="m1"]');
-  await expect(mine).toContainText('what is this [image 5]'); // names no image: stays text
+  await expect(mine).toContainText('what is this image 5'); // names no image: stays words, no brackets
+  await expect(mine).not.toContainText('[');
   await expect(mine.getByTestId('msg-inline-img')).toHaveCount(0);
   await expect(mine.locator('img')).toHaveCount(1); // at the end, as before
+});
+
+/** Owner 12-26 21:46 and 12-27: no square brackets in the chat, in his bubbles or the replies. The brain stores its marks in brackets
+ *  (its own code reads them); the chat paints plain labels, in his bubble, a session's and a reply. */
+test('no machine mark reaches the chat in brackets', async ({ page }) => {
+  const T0 = Date.now() - 60_000;
+  const m = (id: string, role: string, text: string, more = {}) => ({ id, role, text, images: [], time: T0, done: true, ...more });
+  const shown: [ReturnType<typeof m>, string][] = [
+    [m('m1', 'user', '[sent again after a brain restart] why is it slow'), 'Sent again after a brain restart: why is it slow'],
+    [m('m2', 'assistant', '[trunk alert] the channel went down at 19:08'), 'Trunk alert: the channel went down at 19:08'],
+    [
+      m('m3', 'user', '[image 1] the tile is empty', {
+        images: [`/api/file/${HASHES[0]}`],
+        from: { session: 'ses_t', title: '[MAIN] thor' },
+      }),
+      'the tile is empty',
+    ],
+    [m('m4', 'user', '[inbox] Your sub-sessions reported:\n- "a" (done)', { auto: true }), 'Inbox: Your sub-sessions reported:'],
+    [
+      m('m5', 'user', '[clock 2026-12-27 16:40 CET] [gap since last user turn 2m]\n[tree] your sessions now', { auto: true }),
+      'Clock 2026-12-27 16:40 CET · gap since last user turn 2m',
+    ],
+    [m('m6', 'assistant', 'I told [MAIN]; the `[tree]` code stays.'), 'I told MAIN; the [tree] code stays.'],
+  ];
+  await page.context().route('**/api/**', (r) => r.fulfill(json({})));
+  await page.context().route(/\/api\/file\/[a-f0-9]{64}/, (r) => r.fulfill({ contentType: 'image/png', body: COLOURS[0] }));
+  await page.context().route('**/api/session/*/messages*', (r) =>
+    r.fulfill({
+      headers: { 'X-Run-State': `m6|${T0}|assistant`, 'X-Run-Live': '0', 'X-Run-Ended': String(T0) },
+      contentType: 'application/json',
+      body: JSON.stringify(shown.map(([x]) => x)),
+    })
+  );
+  await page.context().route('**/api/session/worker', (r) => r.fulfill(json({ id: 'ses_w', title: 'worker' })));
+  await page.goto('/session/worker?id=ses_w');
+  await expect(page.locator('[data-mid="m6"]')).toBeVisible();
+  for (const [x, words] of shown) {
+    const bubble = page.locator(`[data-mid="${x.id}"]`);
+    await expect.soft(bubble).toContainText(words);
+    if (x.id !== 'm6') await expect.soft(bubble, x.text).not.toContainText('[');
+  }
+  await expect.soft(page.locator('[data-mid="m5"]')).toContainText('Tree: your sessions now');
+  await expect.soft(page.locator('[data-mid="m3"]')).toContainText('← MAIN thor');
+  await expect.soft(page.locator('[data-mid="m3"]').getByTestId('msg-inline-img')).toHaveCount(1); // the picture stays at its mark
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/plain-marks.png` });
 });
 
 /** Owner 12-17: the marker must show for every way a picture reaches the composer — the paper
  *  clip, the keyboard's clipboard chip (a `beforeinput` that carries files), a drop — not only
  *  the long-press paste. One chip + one marker at the caret each, numbered in order. */
-test('every insert route leaves [image N] at the caret and a chip', async ({ page }) => {
+test('every insert route leaves 📷 image N at the caret and a chip', async ({ page }) => {
   const uploads: string[] = [];
   await page.context().route('**/api/**', (r) => r.fulfill(json({})));
   await page.context().route('**/api/file/upload', (r) => {
@@ -258,11 +304,11 @@ test('every insert route leaves [image N] at the caret and a chip', async ({ pag
     mimeType: 'image/png',
     buffer: COLOURS[0],
   });
-  await expect(box).toHaveValue('one [image 1] two three four');
+  await expect(box).toHaveValue('one 📷 image 1 two three four');
   await expect(page.getByTestId('attachment')).toHaveCount(1);
 
   // 2. the keyboard's clipboard chip: a cancelable beforeinput whose dataTransfer holds the file
-  await caretAt('one [image 1] two'.length);
+  await caretAt('one 📷 image 1 two'.length);
   await box.evaluate((el, b64) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     const dt = new DataTransfer();
@@ -276,18 +322,18 @@ test('every insert route leaves [image N] at the caret and a chip', async ({ pag
       })
     );
   }, COLOURS[1].toString('base64'));
-  await expect(box).toHaveValue('one [image 1] two [image 2] three four');
+  await expect(box).toHaveValue('one 📷 image 1 two 📷 image 2 three four');
   await expect(page.getByTestId('attachment')).toHaveCount(2);
 
   // 3. a drop on the composer, caret at the end
-  await caretAt('one [image 1] two [image 2] three four'.length);
+  await caretAt('one 📷 image 1 two 📷 image 2 three four'.length);
   await box.evaluate((el, b64) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     const dt = new DataTransfer();
     dt.items.add(new File([bytes], 'drop.png', { type: 'image/png' }));
     el.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
   }, COLOURS[2].toString('base64'));
-  await expect(box).toHaveValue('one [image 1] two [image 2] three four [image 3]');
+  await expect(box).toHaveValue('one 📷 image 1 two 📷 image 2 three four 📷 image 3 ');
   await expect(page.getByTestId('attachment')).toHaveCount(3);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/paste-marker-all-routes.png` });
 
@@ -298,10 +344,10 @@ test('every insert route leaves [image N] at the caret and a chip', async ({ pag
     buffer: Buffer.from('hi'),
   });
   await expect(page.getByTestId('attachment')).toHaveCount(4);
-  await expect(box).toHaveValue('one [image 1] two [image 2] three four [image 3]');
+  await expect(box).toHaveValue('one 📷 image 1 two 📷 image 2 three four 📷 image 3 ');
 });
 
-/** R1221-12: a draft saved with `[image N]` came back without its picture — the text was kept
+/** R1221-12: a draft saved with `📷 image N` came back without its picture — the text was kept
  *  per session (oz-draft:<slug>), the chips only in memory. Leaving and coming back (a reload,
  *  another session in between) must bring the chip back, ready, and the send must carry its REF. */
 test('a restored draft keeps its picture', async ({ page }) => {
@@ -343,12 +389,12 @@ test('a restored draft keeps its picture', async ({ page }) => {
   const box = page.getByLabel('message');
   await box.fill('what is this');
   await pasteImage(page, 0, null);
-  await expect(box).toHaveValue('what is this [image 1]');
+  await expect(box).toHaveValue('what is this 📷 image 1 ');
   await expect(page.locator('[data-testid="attachment"][data-state="ready"]')).toHaveCount(1);
 
   // 1. a reload: the text AND the picture come back, ready to go, with its thumbnail
   await page.reload();
-  await expect(box).toHaveValue('what is this [image 1]');
+  await expect(box).toHaveValue('what is this 📷 image 1 ');
   const chip = page.locator('[data-testid="attachment"][data-state="ready"]');
   await expect(chip).toHaveCount(1);
   await expect(chip).toContainText('shot0.jpg');
@@ -361,11 +407,11 @@ test('a restored draft keeps its picture', async ({ page }) => {
 
   // 3. back: still there; the send carries the picture's REF with the marker
   await page.goto('/session/worker?id=ses_worker');
-  await expect(box).toHaveValue('what is this [image 1]');
+  await expect(box).toHaveValue('what is this 📷 image 1 ');
   await expect(chip).toHaveCount(1);
   await box.press('Enter');
   await expect.poll(() => sent.length).toBe(1);
-  expect(sent[0].text).toBe('what is this [image 1]');
+  expect(sent[0].text).toBe('what is this 📷 image 1');
   expect(sent[0].refs.map((r) => r.hash)).toEqual([HASHES[0]]);
   await expect(page.getByTestId('attachment')).toHaveCount(0);
 
@@ -406,13 +452,13 @@ test('a removed picture does not come back with the draft', async ({ page }) => 
   const box = page.getByLabel('message');
   await box.fill('a b');
   await pasteImage(page, 0, 1);
-  await pasteImage(page, 1, 'a [image 1] b'.length);
-  await expect(box).toHaveValue('a [image 1] b [image 2]');
+  await pasteImage(page, 1, 'a 📷 image 1 b'.length);
+  await expect(box).toHaveValue('a 📷 image 1 b 📷 image 2 ');
   await expect(page.locator('[data-testid="attachment"][data-state="ready"]')).toHaveCount(2);
   await page.getByLabel(/remove shot0/).click();
-  await expect(box).toHaveValue('a b [image 1]');
+  await expect(box).toHaveValue('a b 📷 image 1 ');
   await page.reload();
-  await expect(box).toHaveValue('a b [image 1]');
+  await expect(box).toHaveValue('a b 📷 image 1 ');
   const chips = page.locator('[data-testid="attachment"][data-state="ready"]');
   await expect(chips).toHaveCount(1);
   await expect(chips.locator('img')).toHaveAttribute('src', new RegExp(HASHES[1]));
