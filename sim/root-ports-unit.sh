@@ -648,7 +648,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, seen = b"", 0, time.time(), 0  # seen: what stood there at the last answer is no new prompt
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -657,8 +657,8 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        if i < len(answers) and re.search(answers[i][0], txt[seen:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; seen = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -803,7 +803,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, seen = b"", 0, time.time(), 0  # seen: what stood there at the last answer is no new prompt
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -812,8 +812,8 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        if i < len(answers) and re.search(answers[i][0], txt[seen:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; seen = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -843,7 +843,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, seen = b"", 0, time.time(), 0  # seen: what stood there at the last answer is no new prompt
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -852,8 +852,8 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        if i < len(answers) and re.search(answers[i][0], txt[seen:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; seen = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -944,7 +944,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, seen = b"", 0, time.time(), 0  # seen: what stood there at the last answer is no new prompt
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -953,8 +953,8 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        if i < len(answers) and re.search(answers[i][0], txt[seen:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; seen = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -984,7 +984,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, seen = b"", 0, time.time(), 0  # seen: what stood there at the last answer is no new prompt
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -993,8 +993,8 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        if i < len(answers) and re.search(answers[i][0], txt[seen:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; seen = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
@@ -1022,7 +1022,7 @@ answers = [
 pid, fd = pty.fork()
 if pid == 0:
     os.execvpe("bash", ["bash", "-c", 'printf "" | exec bash "$1" --dir "$2" --trunk http://127.0.0.1:9 -y', "x", root_sh, d], env)
-buf, i, t0 = b"", 0, time.time()
+buf, i, t0, seen = b"", 0, time.time(), 0  # seen: what stood there at the last answer is no new prompt
 while time.time() - t0 < 120:
     r, _, _ = select.select([fd], [], [], 0.5)
     if r:
@@ -1031,8 +1031,8 @@ while time.time() - t0 < 120:
         if not chunk: break
         buf += chunk
         txt = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", buf.decode(errors="replace")).replace("\r", "")
-        if i < len(answers) and re.search(answers[i][0], txt[-300:]):
-            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1
+        if i < len(answers) and re.search(answers[i][0], txt[seen:][-300:]):
+            time.sleep(0.15); os.write(fd, answers[i][1].encode()); i += 1; seen = len(txt)
 _, st = os.waitpid(pid, 0)
 open(logp, "wb").write(buf)
 sys.exit(os.waitstatus_to_exitcode(st) if i == len(answers) else 99)
