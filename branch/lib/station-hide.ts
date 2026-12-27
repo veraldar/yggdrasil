@@ -41,6 +41,13 @@ export function isQuietReply(text: string): boolean {
   return !!m && nearQuiet(m[1]);
 }
 
+/** A roll-up: the summary a long conversation is folded into for the model, stored as an assistant message. It is
+ *  the model's memory, not a reply — the owner's chat never shows it (owner 12-27: "might be usefull for you but not
+ *  for me I guess should not have seen it"). Known by the brain's marks, never by its words. */
+export function isRollup(info?: { role?: string; summary?: unknown; mode?: unknown }): boolean {
+  return info?.role === 'assistant' && (info.summary === true || info.mode === 'compaction');
+}
+
 /** One insertion, deletion, substitution or adjacent swap away from "quiet" (root/src/main.rs `near_quiet`). */
 function nearQuiet(w: string): boolean {
   const q = 'quiet';

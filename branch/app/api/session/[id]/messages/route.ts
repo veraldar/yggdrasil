@@ -13,7 +13,7 @@ import {
   urlHash,
 } from '@/lib/file-ref';
 import { ocFetch, ocFetchH, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
-import { hideNarration, isQuietReply, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
+import { hideNarration, isQuietReply, isRollup, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
 import { isBarePost } from '@/lib/owner-turn';
 import { isSessionActivity } from '@/lib/session-activity';
 import { isMainSlug } from '@/lib/tree-first';
@@ -167,6 +167,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         autoReply: m.info?.meta?.autoReply === true ? true : undefined,
         // the line a root's MAIN said at a voice switch (C3): shown as said then, never auto-spoken
         switchLine: role === 'assistant' && m.info?.meta?.switch_line === true ? true : undefined,
+        // the conversation's roll-up: the model's memory, only the full log (?log=1) shows it
+        rollup: isRollup(m.info) ? true : undefined,
         // a run that was stopped or failed: its text is what was there when it ended (L16: a
         // held turn's partial answer is never said aloud)
         stopped: (m.info?.role || m.role) === 'assistant' && m.info?.error ? true : undefined,
@@ -179,6 +181,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
           internal:
             m.info?.meta?.internal === true ||
             m.info?.meta?.switch_line === true ||
+            isRollup(m.info) ||
             (role === 'assistant' && isQuietReply(text))
               ? true
               : undefined,
@@ -218,6 +221,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         // switch" greetings in two minutes flooded MAIN): it stays in the record — the root's model
         // knows what a "yes" answers — and only the full log (?log=1) shows it, muted
         !(!log && m.switchLine) &&
+        !(!log && m.rollup) &&
         (m.text || m.images.length || m.files.length || m.log?.length || m.error)
     );
     // run state for the busy indicator: opencode emits one assistant message

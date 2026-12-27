@@ -3,6 +3,7 @@
  *  are pure in-memory scans instead of a 50-session opencode fan-out.
  *  Each message also stores a one-time lowercased copy for search. */
 import { ocFetch } from '@/lib/oc';
+import { isRollup } from '@/lib/station-hide';
 
 export type TMsg = { role: string; text: string; time: number; low: string };
 
@@ -20,10 +21,12 @@ export async function loadTranscript(sid: string, updated = 0): Promise<TMsg[]> 
   if (c && c.updated === updated) return c.msgs;
   const raw = (await ocFetch(`/session/${sid}/message`)) as Array<{
     role?: string;
-    info?: { role?: string; time?: { created?: number } };
+    info?: { role?: string; summary?: boolean; mode?: string; time?: { created?: number } };
     parts?: Array<{ type?: string; text?: string }>;
   }>;
   const msgs: TMsg[] = raw
+    // a search never lands on a message the chat does not show
+    .filter((m) => !isRollup(m.info))
     .map((m) => ({
       role: m.info?.role || m.role || '',
       text: stripCtx(

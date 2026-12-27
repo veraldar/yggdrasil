@@ -21,6 +21,7 @@ export type RowMsg = {
   role?: string;
   info?: {
     role?: string;
+    summary?: boolean;
     time?: { created?: number; completed?: number };
     meta?: { auto?: boolean; internal?: boolean; origin?: string; switch_line?: boolean };
   };
@@ -47,6 +48,12 @@ export const isOwners = (m: RowMsg) =>
 /** the line said at a voice switch (C3) is no reply */
 export const isSwitchLine = (m: RowMsg) => m.info?.meta?.switch_line === true;
 
+/** the request for a roll-up and the roll-up itself: the model's memory, nothing anyone said (the chat hides it too) */
+const isRolling = (m: RowMsg) => m.info?.summary === true || (m.parts || []).some((p) => p.type === 'compaction');
+
+/** what a row never previews, counts as a reply or reads the run's state from */
+export const isAside = (m: RowMsg) => isSwitchLine(m) || isRolling(m);
+
 /** the newest messages of `sid` that a row needs, and how many the transcript holds */
 export async function readRow(
   fetch: Fetch,
@@ -57,8 +64,8 @@ export async function readRow(
   const r = await fetch(`${path}?last=${ROW_TAIL}`);
   const tail = r.data as RowMsg[];
   const at = Number(r.headers.get(AT_HEADER)) || 0;
-  const said = tail.some((m) => !isSwitchLine(m) && textOf(m.parts));
-  const enough = said && (!proxy || tail.some((m) => !isSwitchLine(m) && isOwners(m)));
+  const said = tail.some((m) => !isAside(m) && textOf(m.parts));
+  const enough = said && (!proxy || tail.some((m) => !isAside(m) && isOwners(m)));
   if (at === 0 || enough) return { all: tail, total: at + tail.length };
   const all = (await fetch(path)).data as RowMsg[];
   return { all, total: all.length };
