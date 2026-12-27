@@ -57,6 +57,11 @@ out=$(deploy "$b" rlive-app rlive-app-tailnet); rc=$?
 rm "$T/down"
 out=$(deploy "$b" rlive-app rlive-app-tailnet); rc=$?
 [ $rc = 0 ] && [ "$(live)" = "$b R1226-15 R1226-6" ] && ok "the same release, healthy this time: both are" || bad "second deploy: rc=$rc list='$(live)' $out"
+# R1227-16..18: the same deploys tell the brain what runs, since when, and what each release held
+told=$(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1])); r=d["releases"]
+print(d["units"] == {"app": sys.argv[3], "app-tailnet": sys.argv[3]}, [x["id"] for x in r] == sys.argv[2:4], r[-1]["branches"], len(d["commits"]))' "$T/pv/data/routes-live.json" "$a" "$b" 2>&1)
+[ "$told" = "True True ['app fix R1226-15'] 2" ] && ok "the units' release, the day's two releases and the live commits are in it" || bad "units/releases/commits: $told"
 
 [ $fail = 0 ] && echo "routes-live-deploy-e2e: all pass" || echo "routes-live-deploy-e2e: FAILED"
 exit $fail

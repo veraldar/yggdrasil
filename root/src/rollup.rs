@@ -263,8 +263,11 @@ pub fn stamped(cutoff: &str, summary: &str) -> String {
 
 /// What the brain knows now, put next to the roll-up each time the context is built (never frozen
 /// in the stored summary, which says nothing about them).
-pub fn facts_line(engine: &str, model: &str, release: &str) -> String {
-    let rel = if release.is_empty() { String::new() } else { format!("; the live release is {release}") };
+///
+/// R1227-17/18: the release is the brain's own; the other units' releases and what the last day's releases merged come
+/// from the deploy log (`shipped`). They change only with a deploy, so the cached prefix holds between two.
+pub fn facts_line(engine: &str, model: &str, release: &str, shipped: &crate::shipped::Shipped) -> String {
+    let rel = if release.is_empty() { String::new() } else { format!("; the live release is {release}") } + &shipped.facts();
     format!("[Facts known now — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
 }
 
