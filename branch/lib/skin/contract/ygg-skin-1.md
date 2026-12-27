@@ -1,10 +1,14 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.1.0 (rev 6 — 26 Dec, Vanta's second head: two optional fields, `mood.face` and `levels.shape` (§3.1, §4.2); 1.0 skins and 1.0 hosts keep working; rev 5.9.1 — 26 Dec, owner 07:47, wireframes rev 3.8.1 (5.9.1: the figure stands after the name): every session list has the MAIN bar at its foot in every set, and on MAIN, outside hands-free, a skin is only its small round figure in the header; big, and recede, only in hands-free; text only; rev 5.8.1 — 24 Dec, owner 14:39: the home session list's title is the home root's own name, not "BIFROST"; text only; rev 5.8 — 24 Dec, owner 14:37: a theme per skin, selectable for every skin; text only; rev 5.7 — 24 Dec, wireframes rev 3.1 (5cce4ba): one settings page per root (MAIN's block inside), a title-only settings header, a `skin` block, one theme rule for the host (stored id, then the device's light/dark); text only; rev 5.6 — 24 Dec, wireframes rev 3.0 (9e8f073): the app's working taps stay (session name → session settings, list title → root settings, `trunk` key → the trunk's own page); no gear; three-key session bar; skin and theme live on each root's settings page, saved on that root; text only; rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.1.0 (rev 6 — 26 Dec, Vanta's second head: three optional fields, `mood.face`, `levels.shape` and `hello.look` (§3.1, §4.2); 1.0 skins and 1.0 hosts keep working; rev 5.9.1 — 26 Dec, owner 07:47, wireframes rev 3.8.1 (5.9.1: the figure stands after the name): every session list has the MAIN bar at its foot in every set, and on MAIN, outside hands-free, a skin is only its small round figure in the header; big, and recede, only in hands-free; text only; rev 5.8.1 — 24 Dec, owner 14:39: the home session list's title is the home root's own name, not "BIFROST"; text only; rev 5.8 — 24 Dec, owner 14:37: a theme per skin, selectable for every skin; text only; rev 5.7 — 24 Dec, wireframes rev 3.1 (5cce4ba): one settings page per root (MAIN's block inside), a title-only settings header, a `skin` block, one theme rule for the host (stored id, then the device's light/dark); text only; rev 5.6 — 24 Dec, wireframes rev 3.0 (9e8f073): the app's working taps stay (session name → session settings, list title → root settings, `trunk` key → the trunk's own page); no gear; three-key session bar; skin and theme live on each root's settings page, saved on that root; text only; rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
 `skin.schema.json`, `theme.schema.json`, `messages.schema.json` (the live messages), `story.json` (the 31 s story). The version is in `VERSION`.
+
+Rev 6 (1.1) keeps every host rule of rev 5.10.
+Rev 5.10 (26 Dec, owner 17:52 and 18:30; host rules, text only): outside hands-free the figure stands in MAIN's text at the right, without a circle; in hands-free it stands in the
+messages' place and the strip keeps only stop, the voice bars and mute; `recede` has no effect any more. Where an older revision's note above says otherwise, §5 is right.
 
 ## 0. The rule
 
@@ -66,7 +70,7 @@ a file cannot be left out of the hash by forgetting to name it; and a source fil
   "preview": "preview.webp",          // optional name; the file preview.webp must exist
   "channels": ["state", "voice", "levels", "mood", "counts"],   // optional: what it reads; "text" for drawn skins only
   "poses": ["working", "delegating", "done", "error", "in", "out", "speaking", "listening"],   // optional: drawn distinctly
-  "recede": true,                     // optional, main slot only (§5)
+  "recede": true,                     // retired: accepted, without effect (§5)
   "ui": "soft",                       // optional: "plain" (default) | "soft" | "edge" — which of the app's UI sets the skin wears (§5, §6)
   "flow": "list"                      // retired: accepted and ignored (§5); the kit warns
 }
@@ -159,7 +163,7 @@ not drawn. `caps`: what this root can supply. An old brain that does not pass su
 | attribute / variable | values |
 |---|---|
 | `data-kind="drawn"` | written by the **skin** (the host refuses a drawn stage without it) |
-| `data-slot` | the slot this frame fills: `presence` · `dock` (the presence stage again, in the hands-free strip) · `home` · `main` |
+| `data-slot` | the slot this frame fills: `presence` · `dock` (the presence stage again, in hands-free) · `home` · `main` |
 | `data-look` | the look id |
 | `data-pose` | the pose (§3.1) |
 | `data-state` | the work state (`state.main`) — still `error` while the voice has the pose, for the badge (§3.2) |
@@ -242,39 +246,36 @@ the skin's `interface` range does not contain the app's contract version (not of
 
 ## 5. Slots
 Three places, each a rectangle the app owns; a stage only shows (taps pass through it to the app) and the app keeps every control above it.
-- **Small unless hands-free** (rev 5.9, a host rule for every skin). On MAIN's page, home's and every other root's, the skin is only a small round figure in the header while
-  hands-free is off: reading, typing, hold-to-talk, listen, a reply being spoken. **Nothing of the skin is above the chat or behind it**, and no scrim or page tint is left. Hands-free on:
-  the skin is big, in the dock (`presence`) or as the full page (`main`), and the figure leaves the header, so one figure at a time. Hands-free off: small again. The switch moves no message.
-  - The figure: 36 px (28 px on a phone under 350 px wide), a circle after the name, before the first key at the right. The `roots` key and the name keep
-    the x they have on the session list, and hands-free on or off does not move them. It is not a key: no tap of its own, no × in the header's edit mode, it cannot be moved. The
-    name is never cut for it (the longest root name at 320 px, in every set).
-  - It is the pack's `home` stage. **A pack with `main` and no `home`** (Vanta 1.3.1): the host shows that same live `main` frame through the circle, cropped to the face; a portrait
-    frame, so the stage keeps its composition. One frame for as long as the page wears the skin: hands-free on or off never loads it again. A pack with both shows its `home` stage in the header; its `main`
-    frame is made at the first hands-free and hidden outside it. A pack with neither: no figure, the header as without a skin.
-  - It shows the same facts as before (state, mood, mouth level). A figure that fails or is dropped for its frame rate: no figure, the header as without a skin.
-- `presence`: MAIN's figure **in the hands-free dock** (`data-slot="dock"` / `slot: 'dock'`; the stage must scale to its frame): the strip's whole area, the full width × 130 px, behind the
-  mic bars (the bars stay mounted, they feed the mic level, and are hidden only behind a stage that is ready). Rev 5.9: the 172 px place above the chat is gone; the file and the kit's sizes for it
-  are unchanged. The strip's tap (send what you said) stays the app's: the frame has `pointer-events:none`. A dock stage that fails leaves the bars as they were.
-- `home`: the skin's small round figure — a drawn or live stage, scaled to its frame (36 to 72 px square; the kit checks it at 56×56). It shows **in these places only**:
-  the skin's tile on the root list (about 54 px: MAIN's face in that root's tile), the header of MAIN's page outside hands-free (36 px, above; in hands-free too while the on-screen
-  keyboard is up), and the right end of the MAIN bar under the session list (46 px in `soft`). **Never on a session row, never beside a list's title, never in another session's
+- **In the text, or in hands-free** (rev 5.10, a host rule for every skin). On MAIN's page, home's and every other root's, the skin stands **in the text** while hands-free is off:
+  reading, typing, hold-to-talk, listen, a reply being spoken. **Nothing of the skin is in the header, above the chat or behind it**, and no scrim or page tint is left. Hands-free on:
+  the figure stands in the messages' place (`presence`) or as the full page (`main`), so one figure at a time. Hands-free off: back in the text.
+  - The figure: at the right of the message text near the top of the view, and the lines run round it. No circle, no ground, no frame line. 128 × 99 px (a drawn `presence` stage),
+    128 × 144 px (a live `main` stage), 96 × 96 px faded at its edges (a pack with only `home`), a little less on a narrow phone. It is not a key: it has no tap of its own. It never covers text:
+    beside a wide table or code block it goes to the first height where it is whole.
+  - A drawn pack shows its `presence` stage here without its ground (`data-slot="home"`, the larger drawing). **A pack with `main` and no `home`** (Vanta 1.3.1): the host shows
+    that same live `main` frame, cropped to the bust and faded out at its edges; a portrait frame, so the stage keeps its composition. One frame for as long as the page wears the skin:
+    hands-free on or off never loads it again. A pack with neither: no figure.
+  - It shows the same facts as before (state, mood, mouth level). A figure that fails or is dropped for its frame rate: no figure, and the text takes the whole width.
+- `presence`: MAIN's figure **in hands-free** (`data-slot="dock"` / `slot: 'dock'`, the names stay; the stage must scale to its frame): it stands in the messages' place, without a ground.
+  Under it is one line of the app's: what was heard, or what is being said; a tap on it while a reply is spoken opens the speech controls. The strip below has only stop, the voice bars and
+  mute. The messages stay loaded but hidden; search or the full log brings them back. The frame has `pointer-events:none`. A stage that fails leaves the messages as they were.
+- `home`: the skin's small round figure — a drawn or live stage, scaled to its frame (36 to 96 px square; the kit checks it at 56×56). It shows **in these places only**:
+  the skin's tile on the root list (about 54 px: MAIN's face in that root's tile), the header of MAIN's page in hands-free while the on-screen
+  keyboard is up (36 px), MAIN's text for a pack that has no `presence` (96 px, above), and the right end of the MAIN bar under the session list (46 px in `soft`). **Never on a session row, never beside a list's title, never in another session's
   header** (rev 2.8: the face next to the list's title read as a key, and MAIN's state already shows on that
   root's tile one step up). The stage simplifies itself (an orbit becomes a ring) and must still show working and error at that size (the kit checks both
   against idle). A skin without a `home` stage shows the app's own badge in those places. Many moving figures in a list cost frames; the app's dot already tells the state.
-- `main`: a full page behind MAIN's session page, **in hands-free only** (rev 5.9; outside it the header's circle, above) — **MAIN only**: a live frame is never in a list or on another session's page (those wear the skin's set and
+- `main`: a full page behind MAIN's session page, **in hands-free only** (rev 5.9; outside it the bust in the text, above) — **MAIN only**: a live frame is never in a list or on another session's page (those wear the skin's set and
   theme, §5 below, but carry no stage frame). Any skin may claim it (in practice a live one). The frame is fixed, full width and 100lvh high
   (the keyboard never resizes it; `kbd` / `data-kbd` tells the stage, only the host's scrim deepens), `pointer-events:none`,
   never gets text. The app keeps all its UI above it (header, chat, composer, voice) under a readable scrim, and anchors
   MAIN's message list to the bottom. Framing: a portrait stage, 360×640 to 412×915; the subject in the upper half, the
-  lower half calm and dark enough for the chat scrim (the kit checks its mean luminance). The dock
-  floats over it on its own opaque card. `hello` tells the stage `slot: 'main'` and its size; the stage sends `perf`.
+  lower half calm and dark enough for the chat scrim (the kit checks its mean luminance). In hands-free
+  the messages are hidden, so the subject is free; the app's line and strip stay above it. `hello` tells the stage `slot: 'main'` and its size; the stage sends `perf`.
   **Hidden when covered:** the host sets `visibility:hidden` on the main layer whenever something covers it (a sheet, another page), so a sealed
   frame stops rendering (and a stage that watches `document.visibilityState` stops too).
-  **Recede** (`"recede": true` in `skin.json`), **in hands-free only** (rev 5.9): while a reply is spoken the skin gets the screen — a host rule, the stage only follows the
-  feeling (`mood`) and the mouth level. The app's header, message list and composer fade away; the caption (the lit word)
-  and the deck's own controls (the `sessions` icon key, ■ stop, ⏸ pause, speed, in that order) stay. The UI comes back within 250 ms on any tap
-  on the screen, on a key, or at the end of the reply (reduced motion: a cut). **That tap never stops the voice**, and it never counts
-  as the dock's "tap = send": the first tap only brings the UI back, nothing is sent (the deck's own controls act as usual).
+  **Recede** (`"recede": true` in `skin.json`) is retired (rev 5.10): accepted, without effect. In hands-free the figure already has the messages' place, so nothing fades away
+  and every tap does what it says.
 - **The walk** (every skin; `flow` is retired). Root list → tap a root → **that root's MAIN** → the `sessions` icon key → that root's **session list** → a
   session. **Back is the phone's back**, one level at a time, as plain history: session → session list → MAIN → root list, then out of the app. The app draws **no back key on any
   page, in any set** (rev 2.8) — not in the header, not on the root list, not on a list's MAIN bar, not on the app's own pages either; the `roots` key is a place (it opens
@@ -321,10 +322,9 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
       three equal cut-corner keys across the width with a 3 px edge — but never changes what the keys do. "Different per skin" means exactly this: the skin's `ui` set picks
       the bar's look; a pack never ships CSS or script for the app's pages, and a new look is an app release (§6).
     - **`sessions` is an icon key** (a bulleted list), not the word, with the count of sessions of this root that ask for the user as its badge (on `edge` keys the
-      badge sits bottom-right inside the key, the cut corner clips the top-right). It is the way from MAIN to the list. While the skin speaks (recede) the header
-      steps back and the same icon is the first of the control row (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. The MAIN bar under the list (below) opens MAIN; it is not a back key.
+      badge sits bottom-right inside the key, the cut corner clips the top-right). It is the way from MAIN to the list. The header stays while the skin speaks. It stays when the skin falls back. The MAIN bar under the list (below) opens MAIN; it is not a back key.
     The header is app-wide, not behind the skins switch: yggdrasil's `plain` set wears it too.
-  - **Fallback** (a figure fails, §4.5): the page **keeps its set and its colours** and loses only the figure (the app's own badge takes its place on a tile; MAIN's header and the MAIN bar show none; the dock keeps its bars). A live `main` that
+  - **Fallback** (a figure fails, §4.5): the page **keeps its set and its colours** and loses only the figure (the app's own badge takes its place on a tile; MAIN's text and the MAIN bar show none; in hands-free the messages stay). A live `main` that
     fails or stalls becomes **its set's page in its colours** — for `edge`, an edge page in the skin's colours — within 1 s. Only a skin that cannot be worn at all (not
     in the library, pin mismatch, interface out of range) lands on the compiled-in `yggdrasil` in the root's last world.
   A root stores its skin; the set belongs to the skin, and a theme is stored per skin on the root (§5, root settings; §6).
