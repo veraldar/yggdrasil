@@ -206,7 +206,7 @@ map.innerHTML = `
    <text id="mDoor" x="${TR.x + TR.w + 26}" y="${TR.y + 86}" font-size="30" fill="${C.amber}">← the door</text></g>
  <g id="mPh"><rect x="${PH.x}" y="${PH.y}" width="${PH.w}" height="${PH.h}" rx="26" fill="#14141e" stroke="#fff" stroke-width="4"/>
    <rect x="${PH.x + 50}" y="${PH.y + 16}" width="40" height="6" rx="3" fill="#555"/>
-   <path d="M${PH.x + 70} ${PH.y + 200} l-28 -46 h56z" fill="none" stroke="${C.amber}" stroke-width="5"/>
+   <g transform="translate(${PH.x + 38} ${PH.y + 98})" fill="#FFFFFF" data-mark="64"><!--/mark--></g>
    <text x="${PH.x + PH.w + 30}" y="${PH.y + 120}" font-size="30" fill="#fff">your phone</text>
    <text x="${PH.x + PH.w + 30}" y="${PH.y + 160}" font-size="27" fill="${C.dim}">anywhere</text></g>
  ${PCS.map((p, i) => `<g id="mPc${i}"><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="22" fill="#12121b" stroke="${C.green}" stroke-width="4"/>
@@ -288,7 +288,7 @@ function pillsCards(t) {
 // ------------------------------------------------------------------------------------- the end card
 const endEl = document.getElementById('end');
 endEl.innerHTML = `
- <svg class="abs" id="eMark" style="left:390px;top:470px;overflow:visible" width="300" height="300" viewBox="0 0 64 64" fill="#EEF1EA" data-mark="64" data-mark-accent="on-dark"><!--/mark--></svg>
+ <svg class="abs" id="eMark" style="left:390px;top:470px;overflow:visible" width="300" height="300" viewBox="0 0 64 64" fill="#FFFFFF" data-mark="64" data-mark-accent="on-dark"><!--/mark--></svg>
  <div class="abs head" id="eWord" style="left:0;right:0;top:820px;text-align:center;font-size:150px">yggdrasil</div>
  <div class="abs sub" id="eSub" style="left:0;right:0;top:1000px;text-align:center;font-size:56px;color:#fff">your own AI</div>
  <div class="abs" id="eTags" style="left:0;right:0;top:1120px;text-align:center;font:500 34px/1 mono;letter-spacing:.12em;color:${C.dim}">FREE · OPEN SOURCE · AGPL-3.0</div>
