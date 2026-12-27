@@ -16,6 +16,17 @@ export function atBottom(b: ScrollBox, px = FOLLOW_PX): boolean {
   return b.scrollHeight - b.scrollTop - b.clientHeight < px;
 }
 
+/** After a scroll event: does a reader who sat at the end still sit there? Only moving up ends it. A box that opens under the transcript
+ *  (the first-turn hint, a taller composer) or text that grows in the frame of a scroll puts the end out of reach with nobody scrolling:
+ *  `scrollTop` is then where it was, or further down. `top` is the lowest place heard since the reader was at the end, so a slow drag up
+ *  adds up. */
+export type Follow = { stuck: boolean; top: number };
+export function follow(f: Follow, b: ScrollBox): Follow {
+  if (atBottom(b)) return { stuck: true, top: b.scrollTop };
+  if (f.stuck && b.scrollTop >= f.top - 1) return { stuck: true, top: Math.max(f.top, b.scrollTop) };
+  return { stuck: false, top: b.scrollTop };
+}
+
 type Keyed = { id?: string; time: number; role?: string; queued?: boolean };
 
 /** A message's React key: its id. An index key made a sliding window repaint every row with its

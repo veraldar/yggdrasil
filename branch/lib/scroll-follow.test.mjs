@@ -2,7 +2,7 @@
 // Run: node --test lib/scroll-follow.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FOLLOW_PX, anchorShift, atBottom, lastKey, msgKey, pickAnchor } from './scroll-follow.ts';
+import { FOLLOW_PX, anchorShift, atBottom, follow, lastKey, msgKey, pickAnchor } from './scroll-follow.ts';
 
 test('at the bottom, or within the small threshold: follow; further up: do not', () => {
   assert.equal(atBottom({ scrollHeight: 5000, scrollTop: 4220, clientHeight: 780 }), true); // 0 px
@@ -75,4 +75,21 @@ test('arrivedAtTail: a new message in a FULL window is an arrival (count stays 6
   assert.equal(arrivedAtTail(lastKey(after), after), false, 'the same poll again: nothing new');
   assert.equal(arrivedAtTail('', after), false, 'the first poll of a page is never an arrival');
   assert.equal(arrivedAtTail(lastKey(before), []), false);
+});
+
+test('follow: only the reader moving up ends "at the end", never the page changing under them', () => {
+  const at = (scrollTop, scrollHeight = 1076, clientHeight = 501) => ({ scrollTop, scrollHeight, clientHeight });
+  const end = follow({ stuck: true, top: 0 }, at(575));
+  assert.deepEqual(end, { stuck: true, top: 575 });
+  // 12-27: the first-turn hint took 196 px in the frame of the opening scroll
+  assert.equal(follow(end, at(575, 1076, 305)).stuck, true, 'a box opened under the transcript');
+  assert.equal(follow(end, at(575, 1400)).stuck, true, 'the text grew');
+  // the reader scrolls up: at once past 120 px, and pixel by pixel
+  assert.equal(follow(end, at(300)).stuck, false);
+  let f = end;
+  for (let t = 574; t >= 440; t--) f = follow(f, at(t));
+  assert.equal(f.stuck, false, 'a slow drag');
+  // away stays away until the end is reached again
+  assert.equal(follow(f, at(450)).stuck, false);
+  assert.equal(follow(f, at(560)).stuck, true);
 });
