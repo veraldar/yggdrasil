@@ -75,6 +75,15 @@ def door_headers() -> dict:
 VOICE_MODEL = os.environ.get("VOICE_MODEL", "opencode/ling-3.0-flash-fin-free")
 SPEACHES_URL = os.environ.get("SPEACHES_URL", "http://127.0.0.1:8000/v1")
 STT_MODEL = os.environ.get("STT_MODEL", "Systran/faster-whisper-small")
+# rooms with their own STT: "room=model,room=model" (e.g. "main-sigyn=cohere-2-nano"); every other room: STT_MODEL
+STT_MODEL_ROOMS = {k.strip().lower(): v.strip() for k, _, v in
+                   (p.partition("=") for p in os.environ.get("STT_MODEL_ROOMS", "").split(",")) if k.strip() and v.strip()}
+
+
+def stt_model(room: str) -> str:
+    return STT_MODEL_ROOMS.get((room or "").lower(), STT_MODEL)
+
+
 TTS_MODEL = os.environ.get("TTS_MODEL", "speaches-ai/Kokoro-82M-v1.0-ONNX")
 TTS_VOICE = os.environ.get("TTS_VOICE", "af_heart")
 # the app on loopback (http://127.0.0.1:<port>): its /api/tts/stream is the phone's TTS. Set, the
@@ -1179,7 +1188,7 @@ async def entrypoint(ctx: JobContext) -> None:
         # the keyword setup below switched to manual, so speech in the first seconds after the
         # join was auto-committed AND then committed again by its "over" — a duplicate turn
         turn_handling={"endpointing": {"min_delay": 1.5}, "turn_detection": "manual"},
-        stt=openai.STT(base_url=SPEACHES_URL, api_key=_api_key, model=STT_MODEL),
+        stt=openai.STT(base_url=SPEACHES_URL, api_key=_api_key, model=stt_model(ctx.room.name)),
         llm=(oc_llm := OpenCodeLLM(OPENCODE_URL, room_key=ctx.room.name, mode_state=mode_state)),
         # AGENT_TTS=off: the phone speaks the replies (audio_enabled=False below), so the agent
         # synthesizes nothing — a TTS that only 500s made the session close as "unrecoverable"
