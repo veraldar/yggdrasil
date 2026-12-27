@@ -17,6 +17,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { SessionsIcon } from '@/components/app/header-parts';
 import { diagEvent } from '@/lib/diag';
+import { useSiteAppOpen } from '@/lib/mods-open';
 import { type RootCaps } from '@/lib/skin/choice';
 import { STAGE_FRAME_ID, behindRelay, stageEnvelope } from '@/lib/skin/envelope';
 import { errorSignal } from '@/lib/skin/error-signal';
@@ -64,7 +65,6 @@ import {
 import { type StageGate, type StageState, stageGate } from '@/lib/skin/stage-gate';
 import { getCaption, mouthLevel, mouthShape, subscribeCaption } from '@/lib/speech';
 import { type Worn, useUiSet, useWornSkin } from './skin-provider';
-import { useSiteAppOpen } from '@/lib/mods-open';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
  *  15 s (a live stage is ~13 MB on the first visit, then cached) — spec §4.5 */
@@ -87,6 +87,8 @@ const TEXT_FIG = {
 };
 const TEXT_FIG_GAP = 8;
 const TEXT_FIG_TOP = 6;
+/** the head page's live figure: twice the one in the text */
+const HEAD_PREVIEW = { w: 'min(256px, 72vw)', h: 'calc(min(256px, 72vw) * 1.125)' };
 /** A `main` stage in the text (a pack without a `home` stage): the same frame, kept a portrait — so the stage keeps the
  *  composition it has on the whole page, head and shoulders in the upper half (contract §5) — and only its head shows. In
  *  percent of the box, so the crop is the same at every phone width; the frame is then about 192 × 257 px, a fifth of the page's
@@ -206,7 +208,9 @@ function useMood() {
       const emo = typeof d.emo === 'string' ? d.emo : null;
       const stance = typeof d.stance === 'string' && d.stance !== 'sincere' ? d.stance : null;
       const face = typeof d.face === 'string' ? d.face : null;
-      setM((p) => (p.emo === emo && p.stance === stance && p.face === face ? p : { emo, stance, face }));
+      setM((p) =>
+        p.emo === emo && p.stance === stance && p.face === face ? p : { emo, stance, face }
+      );
     };
     const end = () => setM({ emo: null, stance: null, face: null });
     window.addEventListener('ygg:mood', on);
@@ -370,7 +374,11 @@ const FILE_SLOT = (slot: Slot) => (slot === 'dock' ? 'presence' : slot);
 function SkinFrame(props: FrameProps) {
   // while an app that reads a site is open no other script runs on the page (spec §11.3): a live skin shows its picture
   const quiet = useSiteAppOpen();
-  return quiet && props.worn.manifest.kind === 'live' ? <SkinStill {...props} /> : <SkinStageFrame {...props} />;
+  return quiet && props.worn.manifest.kind === 'live' ? (
+    <SkinStill {...props} />
+  ) : (
+    <SkinStageFrame {...props} />
+  );
 }
 
 function SkinStill({ worn, slot, box, crop }: FrameProps) {
@@ -595,7 +603,8 @@ function SkinStageFrame({
     try {
       if (kind === 'drawn') {
         const doc = f.contentDocument;
-        if (doc?.documentElement) writeDrawn(doc.documentElement, onPage(snapRef.current), stage, motion);
+        if (doc?.documentElement)
+          writeDrawn(doc.documentElement, onPage(snapRef.current), stage, motion);
         if (doc && text) writeText(doc, snapRef.current, '');
       } else {
         f.contentWindow?.postMessage(liveMessage(snapRef.current), '*');
@@ -817,6 +826,71 @@ export function HeadFace({
       size={36}
       style={{ marginInline: FACE_GAP, width: FACE_SIZE, height: FACE_SIZE }}
     />
+  );
+}
+
+/** The worn head, live, on the page where heads are chosen: it stands there idle and changes with the choice (no reload: the stage
+ *  is told the look). A `main` stage is cut to head and shoulders as in MAIN's text; a pack with only a small `home` stage shows that.
+ *  The box keeps its height when a stage fails, so nothing below jumps. */
+export function HeadPreview({ worn }: { worn: Worn }) {
+  const snap = useMemo(
+    () =>
+      buildSnapshot(
+        {
+          busy: false,
+          error: false,
+          needs: 0,
+          subs: 0,
+          filesIn: 0,
+          filesOut: 0,
+          kbd: false,
+          voice: {
+            link: 'off',
+            mode: 'text',
+            turnOpen: false,
+            holding: false,
+            tone: 'idle',
+            badge: '',
+            speech: 'idle',
+          },
+          mood: { emo: null, stance: null },
+        },
+        {},
+        Date.now(),
+        0,
+        { look: worn.look }
+      ),
+    [worn.look]
+  );
+  const main = hasSlot(worn.manifest, 'main');
+  if (!main && !hasSlot(worn.manifest, 'home')) return null;
+  return (
+    <div
+      data-testid="head-preview"
+      style={{ display: 'flex', justifyContent: 'center', minHeight: main ? HEAD_PREVIEW.h : 160 }}
+    >
+      {main ? (
+        <div
+          style={{
+            position: 'relative',
+            overflow: 'hidden',
+            width: HEAD_PREVIEW.w,
+            height: HEAD_PREVIEW.h,
+            ...FADE,
+          }}
+        >
+          <SkinFrame
+            worn={worn}
+            slot="main"
+            snap={snap}
+            crop={FACE_CROP}
+            box={{ width: '100%', height: '100%' }}
+          />
+        </div>
+      ) : (
+        <SkinFigure worn={worn} snap={snap} size={160} />
+      )}
+    </div>
   );
 }
 
