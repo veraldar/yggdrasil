@@ -24,6 +24,8 @@ import uuid
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "sim"))
+import heavy  # noqa: E402  (12-25: ten of these side by side filled the machine, and the home brain was killed)
 KEY, SECRET = "fae", "faesecretfaesecretfaesecretfaesecret"
 
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker (livekit-server)")
@@ -37,6 +39,11 @@ def free_port() -> int:
 
 @pytest.fixture(scope="module")
 def stack():
+    with heavy.alone_here("test_phone_after_agent"):
+        yield from _stack()
+
+
+def _stack():
     if subprocess.run(["docker", "image", "inspect", "livekit/livekit-server:latest"], capture_output=True).returncode:
         pytest.skip("no livekit/livekit-server image")
     port, tcp, udp0, http = free_port(), free_port(), free_port(), free_port()
@@ -57,7 +64,7 @@ def stack():
                    AGENT_NAME="fae-agent", OPENCODE_URL="http://127.0.0.1:9", SPEACHES_URL="http://127.0.0.1:9/v1",
                    AGENT_HTTP_PORT=str(http), AGENT_TTS="off",
                    AGENT_LOAD="off")  # as live: on a busy box livekit calls the worker full and dispatches nothing
-        agent = subprocess.Popen([sys.executable, "agent.py", "start"], cwd=HERE, env=env, stdout=log, stderr=log)
+        agent = subprocess.Popen(heavy.capped([sys.executable, "agent.py", "start"]), cwd=HERE, env=env, stdout=log, stderr=log)
         for _ in range(120):
             if "registered worker" in open(log.name).read():
                 break

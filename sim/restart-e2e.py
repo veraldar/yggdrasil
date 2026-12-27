@@ -17,6 +17,7 @@ stop, start on the same data.
     restart-e2e.py [--bin PATH]     exit 0 = all green   (HARNESS=1: the Claude Code leg too)
 """
 import argparse, json, os, subprocess, sys, tempfile, time, urllib.request, uuid
+import heavy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YGG = os.path.join(HERE, "..", "root")
@@ -61,7 +62,7 @@ def wait(fn, secs):
 def unit(name, cmd, env):
     subprocess.run(["systemctl", "--user", "stop", name], capture_output=True)
     subprocess.run(["systemctl", "--user", "reset-failed", name], capture_output=True)
-    subprocess.run(["systemd-run", "--user", f"--unit={name}", "--collect", "-q"] + [f"--setenv={k}={v}" for k, v in env.items()] + cmd, check=True)
+    subprocess.run(["systemd-run", "--user", f"--unit={name}", "--collect", "-q", *heavy.unit_args()] + [f"--setenv={k}={v}" for k, v in env.items()] + cmd, check=True)
 
 
 def msgs(sid):
@@ -93,6 +94,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
     a = ap.parse_args()
+    heavy.alone()  # one heavy job at a time, in a memory limit
     tmp = tempfile.mkdtemp(prefix="restart-e2e-")
     os.makedirs(os.path.join(tmp, "work"))
     units = ["restart-e2e-mock", "restart-e2e-brain"]

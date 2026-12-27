@@ -60,7 +60,8 @@ RIG_SEED=${RIG_SEED-$HERE/seed-populated.mjs}
 cp -f "$BIN" "$T/bin/yggdrasil"
 echo "rig-door-token-$(date +%s)" > "$T/door-token"; chmod 600 "$T/door-token"
 NODE=$(command -v node)
-run() { local u=$1 log=$2; shift 2; systemd-run --user --unit "$u" --collect -q -p StandardOutput=append:$log -p StandardError=append:$log "$@"; }
+. "$HERE/../rig-limits.sh"
+run() { local u=$1 log=$2; shift 2; systemd-run --user "${RIG_LIMITS[@]}" --unit "$u" --collect -q -p StandardOutput=append:$log -p StandardError=append:$log "$@"; }
 BRAIN_PORT=$P_BRAIN
 # MOCK_SCRIPT: the conversation emotions.cjs plays (no such file = the mock answers as ever)
 run ${PFX}mock "$T/mock.log" -E MOCK_SCRIPT="$T/mock-script.json" python3 "$WT/root/mock/mock_upstream.py" $P_MOCK

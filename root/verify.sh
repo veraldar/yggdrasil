@@ -11,6 +11,7 @@
 #   crossing, post-roll-up turn) run in BOTH dialects, stored transcripts + client SSE compared
 #   after id/timestamp normalization; anthropic abort mid-SSE; real-upstream hook self-test.
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 cd "$(dirname "$0")"
 source ~/.cargo/env
 cargo build -q

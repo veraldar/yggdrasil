@@ -40,7 +40,17 @@
 #   hub-units.sh wg-off             the way back by hand (the newest backup of the four files)
 #   hub-units.sh rollback <id> <backup>  the way back later: releases/<id>, the brain's sessions and agents
 #                                   file restored from <backup> (the folder a deploy prints), health
+#   hub-units.sh memory             who may be killed when memory runs out: each hub unit's slice, use and limit, and the
+#                                   speech container's (exit 1: a running hub unit is still in app.slice, or speech has no limit)
+#   hub-units.sh speech-up          the speech container (deploy-speaches-1) made again from trunk/deploy/docker-compose.yml,
+#                                   with its memory limit; frees what the old one held in swap. Speech on :8000 is away ~10 s
 #   hub-units.sh status
+#
+# Memory (R1227-7/8): the desktop lets systemd-oomd kill inside app.slice only, and only what holds over 5% of the swap —
+# with every unit there, that was the brain, each time (12-25 17:05, 12-26 18:05). The hub's units live in $P.slice, beside
+# app.slice: never a candidate. In return the brain has a limit of its own (HUB_BRAIN_MEM 20G + HUB_BRAIN_SWAP 4G; the most
+# seen is 14.7G, half of it file cache): what its sessions start is killed inside it, first (root/src/oom.rs), and OOMPolicy=continue keeps the
+# brain up when that happens. A unit moves to the slice when it is next restarted.
 #
 # trunk v1 (spec §11; each refuses without a green gate file — trunk/deploy/gate-check.sh, R2):
 #   hub-units.sh switch-v1 --prepare <v1-release>
@@ -273,6 +283,8 @@ release() {
   (cd "$TREE" && git ls-files -z branch/voice | tar --null -cf - -T -) | tar -xf - -C "$r" && mv "$r/branch/voice" "$r/voice" && rmdir "$r/branch"
   # the trunk meter's reader (morning page, alerts, release check): run from the release
   install -D -m755 "$TREE/scripts/trunk-report.py" "$r/scripts/trunk-report.py"
+  # heavy jobs of any repo on this machine (board routing) run through the release's copy
+  install -D -m755 "$TREE/scripts/heavy.sh" "$r/scripts/heavy.sh"
   # a symlink copied from the build tree that resolves outside the release dangles there: a worktree
   # that borrows another worktree's node_modules (`ln -sfn ../other/branch/node_modules
   # branch/node_modules`) passes the link through Next's standalone output and `cp -a` keeps it a
@@ -323,12 +335,18 @@ render() {
   mkdir -p "$UNITS" "$LOGS"
   local bridge_binds=""
   for b in ${HUB_BRIDGE_BINDS:-}; do bridge_binds+=$'\nBindReadOnlyPaths='"$b"; done
+  # beside app.slice, not under it: systemd-oomd kills inside app.slice only (see "Memory" above)
+  cat >"$UNITS/$P.slice" <<EOF
+[Unit]
+Description=yggdrasil home root: the hub's services, out of systemd-oomd's reach (it kills in app.slice)
+EOF
   cat >"$UNITS/$P-app.service" <<EOF
 [Unit]
 Description=yggdrasil home root: the public app (ap.veraldar.org, devices mode) → brain :4101
 After=network-online.target
 
 [Service]
+Slice=$P.slice
 WorkingDirectory=$HUB/current/app
 EnvironmentFile=$CONF/app-public.env
 ExecStart=$NODE server.mjs
@@ -346,6 +364,7 @@ Description=yggdrasil home root: the bridge to the trunk (ap.veraldar.org) — a
 After=network-online.target $P-app.service
 
 [Service]$bridge_binds
+Slice=$P.slice
 ExecStart=$HUB/current/bin/trunk bridge -c $CONF/bridge-public.toml
 Restart=on-failure
 RestartSec=3
@@ -362,6 +381,7 @@ Description=yggdrasil home root: its WireGuard node (brain-to-brain calls betwee
 After=$P-bridge.service
 
 [Service]
+Slice=$P.slice
 ExecStart=$HUB/current/bin/trunk wg -c $CONF/wg-hub.toml
 Restart=on-failure
 RestartSec=3
@@ -380,6 +400,7 @@ Description=yggdrasil home root: the voice agent (hold to talk) → brain :4101
 After=network-online.target
 
 [Service]
+Slice=$P.slice
 WorkingDirectory=$HUB/current/voice
 EnvironmentFile=$CONF/voice-agent.env
 ExecStart=$HUB/state/voice-venv/bin/python agent.py start
@@ -399,6 +420,7 @@ Description=yggdrasil home root: the tailnet app (:8447 → :8101) → brain :41
 After=network-online.target
 
 [Service]
+Slice=$P.slice
 WorkingDirectory=$HUB/current/app
 EnvironmentFile=$CONF/app-tailnet.env
 ExecStart=$NODE server.mjs
@@ -418,9 +440,14 @@ Description=yggdrasil home root: the brain (root omarchy, :4101) — MAIN and th
 After=network-online.target
 
 [Service]
+Slice=$P.slice
 WorkingDirectory=%h
 EnvironmentFile=$CONF/brain.env
 ExecStart=$HUB/current/bin/yggdrasil
+OOMPolicy=continue
+OOMScoreAdjust=100
+MemoryMax=${HUB_BRAIN_MEM:-20G}
+MemorySwapMax=${HUB_BRAIN_SWAP:-4G}
 ExecStop=-/usr/bin/curl -s --connect-timeout 2 -m 70 -X POST $BRAIN/admin/drain -H 'Content-Type: application/json' -d '{"max_s": 60}'
 TimeoutStopSec=90
 Restart=always
@@ -437,6 +464,7 @@ Description=yggdrasil home root: the librarian (search and memory, :4310)
 After=$P-brain.service
 
 [Service]
+Slice=$P.slice
 ExecStart=/usr/bin/python3 $HUB/current/librarian/librarian.py --root $BRAIN --port $LIB_PORT --db $PV/librarian.db --artifacts $ART
 Restart=on-failure
 RestartSec=3
@@ -451,6 +479,7 @@ EOF
 Description=yggdrasil home root: the live helper (the owner's terminal sessions, :4320)
 
 [Service]
+Slice=$P.slice
 WorkingDirectory=%h
 Environment=HOME=%h PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/python3 $HUB/current/cc-live/cc_live.py --port $CCLIVE_PORT --token-file $SIM/cc-live.token --claude $HOME/.local/share/mise/shims/claude --live-file $PV/harness-live.json
@@ -532,7 +561,8 @@ detach() {
     local pass=() v
     for v in HUB_HOME HUB_CONF HUB_UNITS HUB_PREFIX HUB_PUBLIC_URL HUB_AP_URL HUB_RESOLVE HUB_HEALTH HUB_BACKUP HUB_SIM \
              HUB_BRIDGE_BINDS HUB_BRAIN_PORT HUB_LIBRARIAN_PORT HUB_CCLIVE_PORT HUB_TAILNET_PORT HUB_PUBLIC_PORT \
-             HUB_VOICE_PORT HUB_WG_HTTP HUB_WG_UDP HUB_WG_RELAY HUB_TRUNK_STATE HUB_PV HUB_ART YGGDRASIL_SESSION_ID; do
+             HUB_VOICE_PORT HUB_WG_HTTP HUB_WG_UDP HUB_WG_RELAY HUB_TRUNK_STATE HUB_PV HUB_ART HUB_BRAIN_MEM HUB_BRAIN_SWAP \
+             YGGDRASIL_SESSION_ID; do
       if [ -n "${!v:-}" ]; then pass+=("--setenv=$v=${!v}"); fi
     done
     systemd-run --user --unit "$P-units-$1-$(date +%s)-$$" --collect -q -p "StandardOutput=append:$LOGS/switch.log" \
@@ -1279,6 +1309,44 @@ status() {
   tail -n 3 "$LOGS/bridge.log" 2>/dev/null | sed 's/^/bridge: /' || true
 }
 
+# the speech container: compose project `deploy` whatever folder this tree is in, so its name and its volume of models stay
+SPEECH=${HUB_SPEECH:-deploy-speaches-1}
+speech_scope() { # its unit as systemd sees it: docker-<id>.scope (system.slice)
+  local id
+  id=$(docker inspect -f '{{if .State.Running}}{{.Id}}{{end}}' "$SPEECH" 2>/dev/null) || return 1
+  [ -n "$id" ] && echo "docker-$id.scope"
+}
+speech_up() {
+  docker compose -p "${SPEECH%-speaches-1}" -f "$TREE/trunk/deploy/docker-compose.yml" up -d --no-deps speaches || die "the speech container did not start"
+  local port
+  port=$(docker port "$SPEECH" 8000/tcp | head -n 1)
+  wait_http "http://$port/health" || die "$SPEECH is up but does not answer on $port (docker logs $SPEECH)"
+  { memory || true; } | grep "$SPEECH" # (its exit code is about the hub units too)
+}
+
+memory() {
+  local u v bad=0 scope Slice MemoryCurrent MemorySwapCurrent MemoryMax MemorySwapMax
+  gb() { case $1 in infinity | '[not set]' | '') echo none ;; *) awk -v b="$1" 'BEGIN{printf "%.1fG", b/1073741824}' ;; esac; }
+  line() { printf '%-18s %-13s uses %s + %s swap, limit %s + %s swap%s\n' "$1" "$2" "$(gb "$3")" "$(gb "$4")" "$(gb "$5")" "$(gb "$6")" "$7"; }
+  for u in $ALL $P-wg; do
+    systemctl --user is-active -q "$u" || continue
+    # the cgroup it RUNS in: a unit rendered into the slice stays where it is until it is restarted
+    v=$(systemctl --user show "$u" -p ControlGroup --value)
+    Slice=$(basename "$(dirname "$v")")
+    v=""
+    [ "$Slice" = "$P.slice" ] || { bad=1 v="  <- systemd-oomd may kill it: restart it"; }
+    eval "$(systemctl --user show "$u" -p MemoryCurrent,MemorySwapCurrent,MemoryMax,MemorySwapMax | sed 's/=\(.*\)/="\1"/')"
+    line "$u" "$Slice" "$MemoryCurrent" "$MemorySwapCurrent" "$MemoryMax" "$MemorySwapMax" "$v"
+  done
+  if scope=$(speech_scope); then
+    eval "$(systemctl show "$scope" -p MemoryCurrent,MemorySwapCurrent,MemoryMax,MemorySwapMax | sed 's/=\(.*\)/="\1"/')"
+    v=""
+    [ "$MemoryMax" != infinity ] || { bad=1 v="  <- no limit: hub-units.sh speech-up"; }
+    line "$SPEECH" system.slice "$MemoryCurrent" "$MemorySwapCurrent" "$MemoryMax" "$MemorySwapMax" "$v"
+  fi
+  return $bad
+}
+
 case "${1:-status}" in
   release) release ;;
   hold-check) hold_check "${2:-}" ;;
@@ -1298,6 +1366,8 @@ case "${1:-status}" in
   health) health ;;
   wg-on) shift; wg_on "$@" ;;
   wg-off) wg_off ;;
+  memory) memory ;;
+  speech-up) speech_up ;;
   status) status ;;
-  *) die "usage: hub-units.sh release|verify-app <id>|render|deploy <id>|rollback <id> <backup>|switch|stageb-back|health|public-up|public-back|tailnet-up|tailnet-back|status" ;;
+  *) die "usage: hub-units.sh release|verify-app <id>|render|deploy <id>|rollback <id> <backup>|switch|stageb-back|health|public-up|public-back|tailnet-up|tailnet-back|memory|speech-up|status" ;;
 esac

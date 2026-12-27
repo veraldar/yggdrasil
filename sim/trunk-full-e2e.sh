@@ -43,6 +43,7 @@
 # or YGG_BIN / TRUNK_BIN), branch built (npm run build), zbarimg + qrencode, playwright's
 # chromium. State + logs: TRUNK_FULL_STATE (default: a fresh mktemp dir, printed at the end).
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SCENARIO=${TRUNK_FULL_SCENARIO:-full}
 while [ $# -gt 0 ]; do

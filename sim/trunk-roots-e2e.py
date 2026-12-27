@@ -37,6 +37,7 @@ Walks the paths a deployment needs:
                  and the bench's baseline
 """
 import argparse, base64, hashlib, json, os, shutil, socket, statistics, struct, subprocess, sys, tempfile, threading, time
+import heavy
 import urllib.error, urllib.request
 from rootlink_tap import Tap, relay_parts, wg_kind
 
@@ -144,6 +145,7 @@ def main():
     ap.add_argument("--plaintext", action="store_true", help="the OLD path: switchboard http ops (plaintext_http = true)")
     ap.add_argument("--keep", action="store_true", help="keep the scratch dir")
     a = ap.parse_args()
+    heavy.alone()  # one heavy job at a time, in a memory limit
     wg = not a.plaintext
     for b, d in ((a.bin_root, YGG), (a.bin_trunk, TRUNK)):
         if not os.path.exists(b):

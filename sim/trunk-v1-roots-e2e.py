@@ -30,6 +30,7 @@ Walks:
     trunk-v1-roots-e2e.py [--bin-root PATH] [--bin-trunk PATH] [--keep]
 """
 import argparse, json, os, shutil, socket, statistics, struct, subprocess, sys, threading, time
+import heavy
 import urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -288,6 +289,7 @@ def main():
     ap.add_argument("--bin-trunk", default=os.path.join(TRUNK, "target", "release", "trunk"))
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
+    heavy.alone()  # one heavy job at a time, in a memory limit
     for b in (a.bin_root, a.bin_trunk):
         if not os.path.exists(b):
             sys.exit(f"missing {b} — cargo build --release first")

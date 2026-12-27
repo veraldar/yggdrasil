@@ -15,6 +15,7 @@
 #
 #   sim/trunk-v1-e2e.sh        exit 0 = all 15 steps PASS; exit 1 = any FAIL or MISSING
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${TRUNK_V1_NS:-}" ]; then
   exec unshare --user --map-root-user --net --mount --pid --fork --mount-proc \

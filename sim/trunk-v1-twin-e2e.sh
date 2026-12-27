@@ -27,6 +27,7 @@
 #   7. a spoken turn answered aloud (L16; real voice run only)
 #   8. device revoked mid-stream
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RUN=${1:-v1g51}
 DRY=${G51_DRY_RUN:-0}

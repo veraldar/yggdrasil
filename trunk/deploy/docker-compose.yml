@@ -15,6 +15,10 @@ services:
       WHISPER__COMPUTE_TYPE: int8
       STT_MODEL_TTL: -1
       TTS_MODEL_TTL: -1
+    # it grows as it runs: two weeks after a start it held 22 GB of swap (12-27), and the brain was killed for it. Both
+    # models loaded and speaking it needs 1.5 GB, 2.6 GB at the peak. Over the limit it is killed, and `restart` starts it again.
+    mem_limit: ${SPEACHES_MEM:-4g}
+    memswap_limit: ${SPEACHES_MEM_SWAP:-5g} # memory + swap together: at most 1 GB of swap
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

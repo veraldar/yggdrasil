@@ -17,6 +17,7 @@
 #   ~/.cache/trunk-v1/tmp/ladder · brain sims on --port-base 18700 (ports 18700-18799) · twin gates under twin.lock.
 # Exit 0 = the full file is green (or every gate of a partial run is GREEN); 1 = not; 2 = bad commit; 75 = locked.
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -m 10G -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 mkdir -p "$HOME/.cache/trunk-v1/tmp/ladder"
 export TMPDIR="$HOME/.cache/trunk-v1/tmp/ladder"
 exec python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v1_ladder.py" "$@"

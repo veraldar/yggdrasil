@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# heavy-test.sh — scripts/heavy.sh on real units: two jobs never overlap, a job over its limit is killed alone and says
+# so, a nested gate does not wait for itself, a killed wrapper gives the lock back, units a job starts are capped too.
+# Uses its own names (a copy of heavy.sh with scope/slice/lock renamed), so it never waits for, or stops, a real job.
+#   HEAVY=<file> tests another copy.  ~15 s, at most 300 MB. exit 0 = green
+set -uo pipefail
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+T=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/heavy-test.XXXXXX")
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+N=hvt$$
+H=$T/heavy.sh
+sed -e "s/app-heavy\.slice/app-$N.slice/g; s/ygg-heavy\.scope/$N.scope/g; s/ygg-heavy\.lock/$N.lock/g" "${HEAVY:-$HERE/../scripts/heavy.sh}" >"$H"; chmod +x "$H"
+unset YGG_HEAVY YGG_HEAVY_MEM YGG_HEAVY_SWAP
+trap 'systemctl --user stop "$N.scope" "app-$N.slice" 2>/dev/null; systemctl --user revert "app-$N.slice" 2>/dev/null; rm -rf "$T" "$XDG_RUNTIME_DIR/$N.lock" "$XDG_RUNTIME_DIR/$N.lock.by"' EXIT
+bad=0
+t() { if [ "$2" = 0 ]; then echo "PASS $1"; else bad=$((bad + 1)); echo "FAIL $1${3:+  [$3]}"; fi; }
+hog='import sys,time
+b=[]
+for i in range(int(sys.argv[1])): b.append(b"x"*1048576)
+print("held", len(b), flush=True)'
+
+# 1. three at once: never two together
+job='echo "start $1" >>"$0"; sleep 1; echo "end $1" >>"$0"'
+for i in 1 2 3; do "$H" -m 100M -n "job$i" -- bash -c "$job" "$T/order" $i 2>>"$T/waits" & done; wait
+t "three at once ran one after the other" "$(awk '$1=="start"{if(o)b=1;o=1} $1=="end"{o=0;n++} END{print (n==3&&!b)?0:1}' "$T/order")" "$(tr '\n' ' ' <"$T/order")"
+grep -q "waits: one heavy job at a time. Running now: job" "$T/waits"; t "the ones waiting say for whom" $?
+
+# 2. the limit is the kernel's, and the exit code is the job's
+"$H" -m 100M -s 0 -- bash -c 'cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.swap.max; exit 7' >"$T/lim"; rc=$?
+[ "$(tr '\n' ' ' <"$T/lim")" = "104857600 0 " ]; t "the job's cgroup holds memory.max 100M, swap 0" $? "$(tr '\n' ' ' <"$T/lim")"
+[ $rc = 7 ]; t "its exit code comes through" $? "$rc"
+
+# 3. over the limit: killed, said, non-zero; under it: fine (so the kill is the limit's doing)
+"$H" -m 100M -s 0 -- python3 -c "$hog" 60 >"$T/ok" 2>"$T/ok.err"; rc=$?
+[ $rc = 0 ] && grep -q "held 60" "$T/ok"; t "60 MB under a 100M limit runs" $? "rc $rc"
+"$H" -m 100M -s 0 -n greedy -- python3 -c "$hog" 300 >"$T/big" 2>"$T/big.err"; rc=$?
+[ $rc != 0 ] && ! grep -q held "$T/big"; t "300 MB under a 100M limit is killed" $? "rc $rc"
+grep -q "greedy was KILLED: it went over its memory limit" "$T/big.err"; t "…and it says why" $? "$(tail -1 "$T/big.err")"
+
+# 4. a unit the job starts in the slice counts in the same limit
+"$H" -m 100M -s 0 -- systemd-run --user --wait --pipe -q --collect --slice="app-$N.slice" python3 -c "$hog" 300 >"$T/unit" 2>&1; rc=$?
+[ $rc != 0 ] && ! grep -q held "$T/unit"; t "a unit started by the job is held by the job's limit" $? "rc $rc"
+
+# 5. nested: at once, by the env and (env cleared) by the cgroup
+timeout 10 "$H" -- "$H" -- true; t "a gate inside a gate does not wait for itself" $?
+timeout 10 "$H" -- env -i PATH="$PATH" "$H" -- true; t "…with its environment cleared too" $?
+
+# 6. a wrapper killed with -9: the next job starts, and the left-over is gone first
+"$H" -- bash -c 'echo $$ >"$0"; sleep 300' "$T/left" & w=$!
+for _ in $(seq 50); do [ -s "$T/left" ] && break; sleep 0.1; done
+kill -9 $w; wait $w 2>/dev/null
+timeout 20 "$H" -- true 2>"$T/after"; rc=$?
+[ $rc = 0 ] && grep -q "left running" "$T/after" && ! kill -0 "$(cat "$T/left")" 2>/dev/null; t "a killed wrapper gives the lock back, its left-over is stopped" $? "rc $rc"
+
+# 7. stopped from outside (a tool's timeout): the job goes too
+"$H" -- bash -c 'echo $$ >"$0"; exec sleep 300' "$T/term" & w=$!
+for _ in $(seq 50); do [ -s "$T/term" ] && break; sleep 0.1; done
+kill -TERM $w; wait $w; rc=$?
+[ $rc != 0 ] && ! kill -0 "$(cat "$T/term")" 2>/dev/null; t "SIGTERM to the wrapper ends the job" $? "rc $rc"
+
+[ $bad = 0 ] && echo "heavy-test: GREEN" || { echo "heavy-test: RED ($bad)"; exit 1; }

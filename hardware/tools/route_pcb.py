@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Route pipeline per board: export DSN -> freerouting (subprocess) -> import SES -> save."""
 import os, subprocess, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'sim'))
+import heavy
 import pcbnew
 
 BUILD = os.path.join(os.path.dirname(__file__), '..', 'build')
@@ -13,7 +15,8 @@ def route(name):
     board = pcbnew.LoadBoard(pcb)
     pcbnew.ExportSpecctraDSN(board, dsn)
     print(f'{name}: DSN exported {os.path.getsize(dsn)} bytes', flush=True)
-    r = subprocess.run(['java', '-jar', FR, '-de', dsn, '-do', ses, '-mpa', '30'],
+    # -Xmx: Java's own default heap is a quarter of the machine, per router (12-26: three of them took the brain down)
+    r = subprocess.run(['java', '-Xmx4g', '-jar', FR, '-de', dsn, '-do', ses, '-mpa', '30'],
                        capture_output=True, text=True, timeout=1200)
     tail = (r.stdout + r.stderr).strip().splitlines()
     print(f'{name}: freerouting rc={r.returncode} | ' + ' | '.join(tail[-2:])[-160:], flush=True)
@@ -33,6 +36,7 @@ def route(name):
     return n, pct
 
 if __name__ == '__main__':
+    heavy.alone()  # one heavy job at a time, in a memory limit
     for dev in ('beacon-A', 'airnode-B', 'current-C'):
         try:
             route(dev)

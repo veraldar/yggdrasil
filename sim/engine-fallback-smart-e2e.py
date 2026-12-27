@@ -20,6 +20,7 @@ the reset they print: "Resets in Ns"). Four engines in one role's list, in prior
 Usage: sim/engine-fallback-smart-e2e.py [--bin PATH] [--port-base N]     exit 0 = all green
 """
 import argparse
+import heavy
 import importlib.util
 import json
 import os
@@ -85,6 +86,7 @@ def main():
     ap.add_argument("--bin", default=os.path.join(HERE, "..", "root", "target", "release", "yggdrasil"))
     ap.add_argument("--port-base", type=int, default=18520)
     a = ap.parse_args()
+    heavy.alone()  # one heavy job at a time, in a memory limit
     brain_port, mock_port, brain2_port = a.port_base, a.port_base + 1, a.port_base + 2
     tmp = tempfile.mkdtemp(prefix="ygg-efs-e2e-")
     procs = []

@@ -7,6 +7,7 @@
 # scratch cwd (run/branch) so its .oc-live/.oc-queue/.diag/.push-subs/artifacts files are
 # the lab's own. Extra args go to `playwright test` (e.g. a spec file name).
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 LAB=$(cd "$(dirname "$0")" && pwd); PWA=$(cd "$LAB/../../branch" && pwd); RUN=$LAB/run
 if [ -z "${YGG_NETNS:-}" ]; then
   source ~/.cargo/env; (cd "$LAB" && cargo build --release -q)

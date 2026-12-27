@@ -11,6 +11,7 @@
 # Needs: branch built (npm run build), trunk/target/release/trunk, root/target/release/yggdrasil,
 # playwright's chromium. State + logs: V1_STATE (default: mktemp under $TMPDIR or ~/.cache/trunk-v1/tmp/ladder).
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${V1_NETNS:-}" ]; then
   exec unshare -rn env V1_NETNS=1 "$0" "$@"

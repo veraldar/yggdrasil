@@ -15,6 +15,7 @@
 # (YGG_BIN), zbarimg, playwright's chromium.
 # State + logs: V09_STATE (default: a fresh mktemp dir, printed at the end).
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${V09_NETNS:-}" ]; then
   exec unshare -rn env V09_NETNS=1 "$0" "$@"

@@ -20,6 +20,7 @@ throwaway state dir and free loopback ports — never the live hub's files or po
 retired device) and its refill got 409 device-revoked.
 """
 import argparse, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
+import heavy
 import urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,6 +75,7 @@ def main():
     ap.add_argument("--bin-trunk", default=os.path.expanduser("~/.local/share/yggdrasil/hub/current/bin/trunk"))
     ap.add_argument("--keep", action="store_true", help="keep the state dir and logs")
     a = ap.parse_args()
+    heavy.alone()  # one heavy job at a time, in a memory limit
     if not os.path.isfile(os.path.join(a.app, ".next", "BUILD_ID")):
         sys.exit("no `next build` in %s — run npm run build there first" % a.app)
     if not os.access(a.bin_trunk, os.X_OK):

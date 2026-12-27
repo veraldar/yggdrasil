@@ -158,6 +158,7 @@ mod stale_state_clock_tests;
 mod door_gate_tests;
 mod loopguard;
 mod news;
+mod oom;
 mod modnet;
 mod mods;
 #[cfg(test)]

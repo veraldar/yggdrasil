@@ -79,7 +79,8 @@ if [ "${SIM_HARNESS:-0}" = 1 ]; then
 fi
 systemctl --user stop "$UNIT" 2>/dev/null || true
 systemctl --user reset-failed "$UNIT" 2>/dev/null || true
-systemd-run --user --unit="$UNIT" --collect -q \
+. "$(cd "$(dirname "$0")" && pwd)/rig-limits.sh"
+systemd-run --user "${RIG_LIMITS[@]}" --unit="$UNIT" --collect -q \
   -p Restart=on-failure -p RestartSec=0.3 \
   -p ProtectHome=tmpfs -p "BindPaths=$ROOT" -p "BindReadOnlyPaths=$HOME/.cache/root-sim/_venv$RO_PROFILES" "${HARNESS_PROPS[@]}" \
   --setenv=XDG_DATA_HOME="$ROOT/xdg" \

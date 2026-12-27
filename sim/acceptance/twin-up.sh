@@ -20,6 +20,7 @@
 set -euo pipefail
 RUN=${1:?run name}; DO=${2:-}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$ROOT/sim/rig-limits.sh"
 T="$HOME/.cache/root-sim/acc-$RUN"
 BR="http://127.0.0.1:4250"
 LIBP=4251 TAPP=4252
@@ -52,7 +53,7 @@ if [ "${TWIN_TAP:-0}" = 1 ]; then
   set -a; . "$HOME/.config/yggdrasil/yggdrasil.env"; set +a
   UP=$(python3 -c 'import os;print(os.environ["YGG_UPSTREAM_BASE_URL"].rstrip("/"))')
   mkdir -p "$T/tap"
-  systemd-run --user --unit rootsim-acc-$RUN-tap --collect -q \
+  systemd-run --user "${RIG_LIMITS[@]}" --unit rootsim-acc-$RUN-tap --collect -q \
     -p StandardOutput=append:"$T/tap.log" -p StandardError=append:"$T/tap.log" \
     python3 "$ROOT/sim/voice/upstream_tap.py" --upstream "$UP" --port "$TAPP" \
       --log "$T/tap.jsonl" --bodies "$T/tap/bodies" >/dev/null
@@ -69,7 +70,7 @@ SIM_HARNESS=${TWIN_HARNESS:-1} SIM_EXTENSIONS="librarian=http://127.0.0.1:$LIBP"
 
 # 2. the librarian: its own DB beside the twin's brain
 systemctl --user stop rootsim-acc-$RUN-librarian 2>/dev/null || true; systemctl --user reset-failed rootsim-acc-$RUN-librarian 2>/dev/null || true
-systemd-run --user --unit rootsim-acc-$RUN-librarian --collect -q \
+systemd-run --user "${RIG_LIMITS[@]}" --unit rootsim-acc-$RUN-librarian --collect -q \
   -p StandardOutput=append:"$T/librarian.log" -p StandardError=append:"$T/librarian.log" \
   python3 "$ROOT/root/extensions/librarian/librarian.py" --root "$BR" --port "$LIBP" \
     --db "$T/librarian.db" --artifacts "$ART" --poll 5 >/dev/null
@@ -106,7 +107,7 @@ logging:
   level: warn
 YAML
   chmod 600 "$T/livekit.yaml"
-  systemd-run --user --unit acc-$RUN-livekit --collect -q \
+  systemd-run --user "${RIG_LIMITS[@]}" --unit acc-$RUN-livekit --collect -q \
     -p StandardOutput=append:"$T/livekit.log" -p StandardError=append:"$T/livekit.log" \
     "$LK_BIN" --config "$T/livekit.yaml" >/dev/null
   for _ in $(seq 1 40); do curl -sf -m 1 "http://127.0.0.1:$LK_PORT/" >/dev/null 2>&1 && break; sleep 0.25; done
@@ -129,7 +130,7 @@ if [ "${TWIN_VOICE_AGENT:-0}" = 1 ]; then
   systemctl --user stop acc-$RUN-agent 2>/dev/null || true
   systemctl --user reset-failed acc-$RUN-agent 2>/dev/null || true
   # AGENT_LOAD=off: the worker's availability must not follow this machine's cpu load
-  systemd-run --user --unit acc-$RUN-agent --collect -q --working-directory="$ROOT/branch/voice" \
+  systemd-run --user "${RIG_LIMITS[@]}" --unit acc-$RUN-agent --collect -q --working-directory="$ROOT/branch/voice" \
     -E HF_HUB_OFFLINE=1 -E TRANSFORMERS_OFFLINE=1 -E LIVEKIT_URL="ws://127.0.0.1:$LK_PORT" \
     -E LIVEKIT_API_KEY=devkey -E LIVEKIT_API_SECRET=secret -E OPENCODE_URL="$BR" -E YGG_DOOR_TOKEN_FILE="$T/door-token" \
     ${TWIN_SPEACHES_URL:+-E SPEACHES_URL="$TWIN_SPEACHES_URL"} -E AGENT_HTTP_PORT=$AG_PORT -E AGENT_TTS=off \
@@ -145,7 +146,7 @@ for u in acc-$RUN-app acc-$RUN-trunk; do systemctl --user stop "$u" 2>/dev/null 
 systemctl --user reset-failed acc-$RUN-app acc-$RUN-trunk 2>/dev/null || true
 NODE=$(command -v node)
 if [ "$AUTH" = tailnet ]; then
-systemd-run --user --unit acc-$RUN-app --collect -q --working-directory="$ROOT/branch" \
+systemd-run --user "${RIG_LIMITS[@]}" --unit acc-$RUN-app --collect -q --working-directory="$ROOT/branch" \
   -E NODE_ENV=production -E PORT=8250 -E HOST=127.0.0.1 -E BIFROST_AUTH=tailnet \
   -E OPENCODE_URL="$BR" -E YGG_DOOR_TOKEN_FILE="$T/door-token" -E ARTIFACTS_DIR="$ART" -E BIFROST_MAIN_TITLE='[MAIN]' \
   "${LK_ENV[@]}" \
@@ -157,7 +158,7 @@ else
   # next start: plain next start stamps no peer and fails closed under any device mode (B30).
   mkdir -p "$T/trunk"; chmod 700 "$T/trunk"
   "$NODE" --disable-warning=MODULE_TYPELESS_PACKAGE_JSON "$ROOT/sim/acceptance/trunk-seed.mjs" init "$T/trunk" --root-name "acc-$RUN" --trunk-url "http://127.0.0.1:$FRONT"
-  systemd-run --user --unit acc-$RUN-app --collect -q --working-directory="$ROOT/branch" \
+  systemd-run --user "${RIG_LIMITS[@]}" --unit acc-$RUN-app --collect -q --working-directory="$ROOT/branch" \
     -E NODE_ENV=production -E PORT=8250 -E HOST=127.0.0.1 -E BIFROST_AUTH=trunk -E BIFROST_TRUST_PROXY=1 \
     -E BIFROST_TRUNK_STATE="$T/trunk/trunk-state.json" -E BIFROST_TRUNK_URL="http://127.0.0.1:$FRONT" \
     -E BIFROST_OBS_DIR="$T/obs" \
@@ -165,7 +166,7 @@ else
     "${LK_ENV[@]}" \
     -p StandardOutput=append:"$T/app.log" -p StandardError=append:"$T/app.log" \
     "$NODE" server.mjs >/dev/null
-  systemd-run --user --unit acc-$RUN-trunk --collect -q --working-directory="$ROOT" \
+  systemd-run --user "${RIG_LIMITS[@]}" --unit acc-$RUN-trunk --collect -q --working-directory="$ROOT" \
     -p StandardOutput=append:"$T/trunk.log" -p StandardError=append:"$T/trunk.log" \
     "$NODE" --disable-warning=MODULE_TYPELESS_PACKAGE_JSON "$ROOT/sim/acceptance/trunk-seed.mjs" front "$T/trunk" --port "$FRONT" --app http://127.0.0.1:8250 \
       --client-ip "${TWIN_CLIENT_IP:-203.0.113.7}" --sign-in "${TWIN_SIGN_IN:-auto}" >/dev/null

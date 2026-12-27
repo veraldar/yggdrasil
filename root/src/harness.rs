@@ -884,6 +884,7 @@ async fn drive<W: Future<Output = ()>>(
     // killed alone left its Bash tool's `sleep 600` — a deploy's stand-in — running after a hold)
     cmd.process_group(0);
     let mut child = Proc(Some(cmd.spawn().map_err(|e| format!("{} not runnable: {e}", kind.name()))?));
+    crate::oom::first_to_go(child.child().id());
     if let Some(input) = stdin {
         let mut sin = child.child().stdin.take().ok_or("no stdin")?;
         sin.write_all(input.as_bytes()).await.map_err(|e| e.to_string())?;
@@ -1148,6 +1149,21 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         cleanup(&dir);
         assert!(was_alive, "the background task ran while the turn did");
         assert!(stopped, "dropping the turn stopped the harness and its background task");
+    }
+
+    /// R1227-8: the same for a harness and everything it starts
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_harness_is_killed_before_the_brain() {
+        let dir = tmp("oom-score");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg(format!("sleep 0.1; (cat /proc/self/oom_score_adj) > {}/score", dir.display()));
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let _ = drive(Kind::Claude, cmd, None, None, std::future::pending::<()>, |_| {}).await;
+        let score = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap().trim().parse::<i32>().unwrap();
+        let (child, brain) = (score(dir.join("score")), score("/proc/self/oom_score_adj".into()));
+        assert!(child >= brain + 200, "the harness's child has {child}, the brain {brain}");
     }
 
     /// 12-18 (a held claude lead): the harness's Bash tool child (`sleep 600`, a deploy's stand-in) is a
