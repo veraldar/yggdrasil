@@ -70,4 +70,4 @@ chk("[MAIN]'s reply to the completion is stamped autoReply (quiet law)", len(ar)
 chk("[MAIN] owner turn untouched (completed, not autoReply)", len(owner_done)==1 and owner_done[0]["info"]["time"].get("completed"))
 sys.exit(1 if fail else 0)
 PY
-RC=$?; grep -E '^async ' $D/ygg.log; exit $RC
+RC=$?; grep -E '^[0-9TZ:-]+ async ' $D/ygg.log; exit $RC

@@ -16,7 +16,7 @@ echo "A: $(curl -s 127.0.0.1:$P/session/$SID | python3 -c "import json,sys; d=js
 kill $PID; wait $PID 2>/dev/null
 run qwen4-35b-uncensored qwen4-35b-uncensored || exit 1
 echo "B: $(curl -s 127.0.0.1:$P/session/$SID | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['model'])")"
-LOG=$(grep -a "^model: " $S/brain.log)
+LOG=$(grep -aE "^[0-9TZ:-]+ model: " $S/brain.log)
 echo "$LOG"
 kill $PID; wait $PID 2>/dev/null; rm -rf "$S"
 [ -n "$LOG" ] && echo GREEN || { echo "RED: the session kept its old pin"; exit 1; }

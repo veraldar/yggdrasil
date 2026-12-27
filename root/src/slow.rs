@@ -4,9 +4,9 @@
 //! morning is read off brain.log alone:
 //!
 //! ```text
-//! SLOW 2026-12-26T07:07:12Z GET /root 200 4127ms 7070B inflight=31 +12 more
-//! SLOW 2026-12-26T07:07:11Z lock sessions held 1240ms: write ses_…, 9282 messages
-//! SLOW 2026-12-26T07:07:13Z disk 1602ms: …/session/ses_….json 41 MB
+//! 2026-12-26T07:07:12Z SLOW GET /root 200 4127ms 7070B inflight=31 +12 more
+//! 2026-12-26T07:07:11Z SLOW lock sessions held 1240ms: write ses_…, 9282 messages
+//! 2026-12-26T07:07:13Z SLOW disk 1602ms: …/session/ses_….json 41 MB
 //! ```
 //!
 //! `inflight` = requests this brain was answering when that one ended (a pile-up shows here first).
@@ -50,7 +50,7 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(Mutex::default);
 fn line(key: &str, what: impl FnOnce() -> String) {
     let Some(kept) = BOOK.lock().unwrap_or_else(|e| e.into_inner()).say(key, Instant::now()) else { return };
     let more = if kept > 0 { format!(" +{kept} more") } else { String::new() };
-    eprintln!("SLOW {} {}{more}", crate::utc_stamp((crate::now_ms() / 1000) as i64), what());
+    eprintln!("SLOW {}{more}", what());
 }
 
 /// Does this request wait on purpose?
