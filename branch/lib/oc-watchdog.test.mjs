@@ -33,6 +33,7 @@ registerHooks({
 
 const busy = {}; // what the fake brain says it is running
 const aborted = [];
+const cuts = []; // what each abort said
 const streams = [];
 let down = false; // the brain refuses its event stream
 let refused = 0;
@@ -50,7 +51,11 @@ const brain = createServer((req, res) => {
     return;
   }
   const abort = /^\/session\/(\w+)\/abort$/.exec(req.url);
-  if (abort) aborted.push(abort[1]);
+  if (abort) {
+    aborted.push(abort[1]);
+    let body = '';
+    req.on('data', (c) => (body += c)).on('end', () => cuts.push(body ? JSON.parse(body) : null));
+  }
   if (req.url === '/session/status') asked++;
   res.setHeader('content-type', 'application/json');
   res.end(JSON.stringify(req.url === '/session/status' ? busy : {}));
@@ -125,6 +130,10 @@ test('a run silent for the whole limit while the watchdog listens is still cut, 
   assert.deepEqual(aborted, ['ses_quiet'], '11 min of silence heard: wedged');
   await pass(MIN);
   assert.deepEqual(aborted, ['ses_quiet'], 'never cut again without new events');
+  // R1227-12: the brain must tell this cut from the owner's Stop, or the message is never sent again
+  await until('the abort is read whole', () => cuts.length === 1);
+  assert.equal(cuts[0]?.by, 'watchdog');
+  assert.match(cuts[0].reason, /^no events for 6\d\ds$/);
 });
 
 test('silence while the stream was down is not counted either', async () => {
