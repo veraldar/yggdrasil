@@ -2,9 +2,9 @@
  * S1 seam (v0.9 no-tailscale): the ONE middleware in front of /api/*.
  *
  * Modes (BIFROST_AUTH):
- *   tailnet (default today) → behave exactly as before: no device tokens
- *     required; the tailnet is the gate. Zero behavior change for existing
- *     deployments.
+ *   tailnet (default today) → no device tokens
+ *     required; the tailnet is the gate. Only a write from another site's page
+ *     is refused (below).
  *   devices → every /api/* request requires a live, unexpired access token
  *     issued in the request's network region (Authorization: Bearer … or the
  *     bifrost_device cookie), rate-limited per device — except the box's own
@@ -17,6 +17,9 @@
  *
  * 401 bodies say what the client must do next (`reauth`): `refresh` (expired
  * or region changed — present the refresh credential) or `pair` (scan again).
+ * Every mode, tailnet too (R1227-1): a write a browser sends from another site's page is a 403
+ * {why: origin} before anything else — lib/gate.ts fromOtherSite. Reads are not touched.
+ *
  * Revocation and the kill-switch land on the next call: devices.ts re-reads
  * the registry per request (no cache).
  *
