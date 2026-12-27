@@ -132,7 +132,44 @@ async function trunkPageGate(req: NextRequest): Promise<NextResponse> {
   return NextResponse.redirect(login, { status: 302, headers: { 'Cache-Control': 'no-store', Vary: 'Cookie' } });
 }
 
+/**
+ * A write (anything but GET / HEAD / OPTIONS) sent by a page of ANOTHER site (R1227-1). A browser on the
+ * box or on a tailnet device sends such a POST for any website it has open, with no preflight for a
+ * text/plain body — and in tailnet mode nothing else asks who it is: it landed in MAIN as the owner's
+ * own words. Refused in every mode, before any credential is read (the box's console holds none either).
+ *   Sec-Fetch-Site: the browser's own word, no page can set it: same-origin (the app) and none (the
+ *     user, no page) pass; cross-site and same-site (another port or subdomain) do not.
+ *   No Sec-Fetch-Site (plain-http LAN address, an old browser): the Origin must be the host asked for.
+ *     The proxies in front (tailscale serve, the trunk) keep it in Host or X-Forwarded-Host.
+ *   Neither header: not a browser (a terminal, a script, a joining root, the pinned channel) → passes.
+ * Reads pass: without a CORS header, which no /api answer has, the other page cannot see the reply.
+ */
+function fromOtherSite(req: NextRequest): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return false;
+  const site = req.headers.get('sec-fetch-site');
+  if (site) return site !== 'same-origin' && site !== 'none';
+  const origin = req.headers.get('origin');
+  if (!origin) return false;
+  // 'null' (a sealed frame, a file) is no site of ours
+  const from = URL.canParse(origin) ? new URL(origin).host : '';
+  const asked = [req.headers.get('host'), req.headers.get('x-forwarded-host')];
+  return !from || !asked.some((h) => h?.trim().toLowerCase() === from);
+}
+
 export async function deviceGate(req: NextRequest): Promise<NextResponse> {
+  if (fromOtherSite(req)) {
+    obsEvent('deny', {
+      src: 'app',
+      why: 'origin',
+      region: regionOfReq(req),
+      path: routeClass(req.nextUrl.pathname),
+      site: req.headers.get('sec-fetch-site') || '',
+    });
+    return NextResponse.json(
+      { error: 'refused: this request came from another site', why: 'origin' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
   if (process.env.BIFROST_AUTH === 'trunk') return trunkDeviceGate(req);
   if (process.env.BIFROST_AUTH !== 'devices') {
     return NextResponse.next();

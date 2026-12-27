@@ -113,3 +113,65 @@ test("a document pulling its pictures never starves the device's other calls (vo
   assert.equal(more.status, 429);
   assert.ok(Number(more.headers.get('retry-after')) >= 1);
 });
+
+// R1227-1: in tailnet mode the gate let every request through, so any website open in a browser on the
+// box or on a tailnet device could POST to /api/session/main/messages and MAIN read it as the owner.
+// A write from another site's page is refused in EVERY mode; the app, a terminal and every read pass.
+const HOST = 'omarchy.example.ts.net:8447';
+const from = (method, headers, p = '/api/session/main/messages') =>
+  deviceGate(req(p, { method, headers: { host: HOST, 'x-forwarded-host': HOST, ...headers } }));
+const inMode = async (mode, run) => {
+  const was = process.env.BIFROST_AUTH;
+  process.env.BIFROST_AUTH = mode;
+  try {
+    await run();
+  } finally {
+    process.env.BIFROST_AUTH = was;
+  }
+};
+const FOREIGN = [
+  ['another site', { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }],
+  ['another port of this host', { origin: 'https://omarchy.example.ts.net:8443', 'sec-fetch-site': 'same-site' }],
+  ['a sealed frame', { origin: 'null', 'sec-fetch-site': 'cross-site' }],
+  ['another site, no Sec-Fetch-*', { origin: 'http://evil.example' }],
+  ['another port, no Sec-Fetch-*', { origin: 'https://omarchy.example.ts.net:8443' }],
+  ['a sealed frame, no Sec-Fetch-*', { origin: 'null' }],
+  ['a broken Origin', { origin: 'evil' }],
+  ['no Origin, cross-site by the browser', { 'sec-fetch-site': 'cross-site' }],
+];
+
+test('a write from another site is refused, in every mode', async () => {
+  for (const mode of ['tailnet', 'devices', 'trunk'])
+    await inMode(mode, async () => {
+      for (const [name, headers] of FOREIGN)
+        for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+          const r = await from(method, headers);
+          assert.equal(r.status, 403, `${mode}: ${method} from ${name}`);
+          assert.equal((await r.json()).why, 'origin');
+        }
+      // an upload piece runs this gate by itself (the middleware skips it): the same answer
+      assert.equal((await from('PUT', FOREIGN[0][1], '/api/file/upload/u1?offset=0')).status, 403);
+    });
+});
+
+test('tailnet: the app itself, a terminal and any read still pass', async () => {
+  await inMode('tailnet', async () => {
+    for (const [name, headers] of [
+      ['the app', { origin: `https://${HOST}`, 'sec-fetch-site': 'same-origin' }],
+      ['the app, no Sec-Fetch-*', { origin: `https://${HOST}` }],
+      ['the app behind a proxy that rewrites Host', { origin: `https://${HOST}`, host: '127.0.0.1:8101' }],
+      ['the app at a name typed in capitals', { origin: 'http://box.lan', host: 'BOX.lan', 'x-forwarded-host': '' }],
+      ['the user, no page', { 'sec-fetch-site': 'none' }],
+      ['a terminal', {}],
+    ])
+      assert.ok(pass(await from('POST', headers)), `POST from ${name} must pass`);
+    for (const method of ['GET', 'HEAD', 'OPTIONS'])
+      for (const [name, headers] of FOREIGN)
+        assert.ok(pass(await from(method, headers)), `${method} from ${name} must pass`);
+  });
+});
+
+test('devices: a write from the app itself still needs its token', async () => {
+  const r = await from('POST', { origin: `https://${HOST}`, 'sec-fetch-site': 'same-origin' });
+  assert.equal(r.status, 401);
+});
