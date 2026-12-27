@@ -55,16 +55,22 @@ pub fn load(data_dir: &Path) -> Arc<Shipped> {
     s
 }
 
-/// The words of `text` that read as a commit id: 7 to 40 hex digits, a letter and a digit among them, each once.
+/// The words of `text` that can be a commit id: 7 to 40 hex digits, each once. One in 43 short ids is digits only
+/// (12-27, a gate's own commit 85409058): such a word counts only when it is a commit that runs (`reads_as_commit`).
 fn commit_words(text: &str) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
     for w in text.split(|c: char| !c.is_ascii_alphanumeric()) {
         let hex = (7..=40).contains(&w.len()) && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if hex && w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic()) && !out.contains(&w) {
+        if hex && !out.contains(&w) {
             out.push(w);
         }
     }
     out
+}
+
+/// Letters and digits both: not a date, a count or a word ("facade").
+fn reads_as_commit(w: &str) -> bool {
+    w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 impl Shipped {
@@ -81,7 +87,8 @@ impl Shipped {
             match self.commit(w) {
                 Some((since, made)) if made >= born => live.push((made, since, w)),
                 Some(_) => {}
-                None => rest.push(w),
+                None if reads_as_commit(w) => rest.push(w),
+                None => {}
             }
         }
         let (_, since, word) = live.into_iter().max()?;

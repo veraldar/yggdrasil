@@ -66,6 +66,11 @@ async fn one_live_half_never_reads_as_all_of_it() {
     deployed(&m, &[(FIX, now_ms(), now_ms() + 1_000)]);
     let l = line(&m, &main, &id);
     assert!(l.contains("(commit 5a4c6954; not seen live: 9988776b, from the deploy log)"), "{l}");
+    // digits only, and a commit that runs (one short id in 43); a count beside it is no commit and is not named
+    let id = reported(&m, &main, "Pushed @ 85409058, not live yet; 1700000 rows.");
+    deployed(&m, &[("85409058aa11bb22cc33dd44ee55ff6677889900", now_ms(), now_ms() + 1_000)]);
+    let l = line(&m, &main, &id);
+    assert!(l.contains("(commit 85409058, from the deploy log)"), "{l}");
     // a commit nobody deployed says nothing at all
     let id = reported(&m, &main, "Branch pushed @ 9988776b, facade and 1234567.");
     assert!(!line(&m, &main, &id).contains("LIVE since"));
