@@ -443,6 +443,7 @@ async function groupP() {
   await tid(page, 'app-perms-kanban').click();
   await tid(page, 'app-off').click();
   await until(async () => !('kanban' in (await rootMods(LAB))));
+  await until(async () => /\/settings$/.test(new URL(page.url()).pathname)); // the page goes back once it has heard the answer
   check(g, '“turn kanban off” turns it off and goes back to settings', !('kanban' in (await rootMods(LAB))) && /\/settings$/.test(new URL(page.url()).pathname), page.url());
   check(g, 'no page error', page.errors.length === 0, page.errors.join(' | '));
   await ctx.close();

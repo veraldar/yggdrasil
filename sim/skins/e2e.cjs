@@ -2689,6 +2689,8 @@ async function groupX(b) {
     // (r10, K3) one row per installed skin, themes as cards in the world picker's layout, each in its own colours; the row scrolls sideways
     await go(`/roots/${ROOT}/settings`, '[data-testid="skin-theme"]');
     await p.waitForTimeout(2500);
+    // the page fetches each pack's theme files after it is up: on a busy machine the last cards get their colours later than that
+    await p.waitForFunction(() => [...document.querySelectorAll('[data-testid="theme-row"] [data-testid="skin-theme"]')].filter((c) => c.dataset.skin !== 'yggdrasil' && c.dataset.themeId !== 'wear').every((c) => /--oz-bg/.test(c.getAttribute('style') || '')), null, { timeout: 20000 }).catch(() => {});
     const k3 = await p.evaluate(() => {
       const rows = [...document.querySelectorAll('[data-testid="theme-row"]')].map((r) => {
         const li = r.closest('li');
