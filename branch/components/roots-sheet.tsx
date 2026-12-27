@@ -18,6 +18,13 @@ import { TileFace, TileHost, type TileSkin } from '@/components/skin/tile-skin';
 import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
 import { HOME_ROOT_KEY } from '@/lib/home-path';
 import { countAsks } from '@/lib/needs-count';
+import {
+  type PendingJoin,
+  TRUNK_ID,
+  mayApprove,
+  pendingFromTrunk,
+  secondsLeft,
+} from '@/lib/pending-joins';
 import { rootHref } from '@/lib/root-names';
 import { readSkinChoice, skinDisplayName } from '@/lib/skin/choice';
 import { currentSkinOff } from '@/lib/skin/flag';
@@ -67,64 +74,8 @@ type Root = {
   /** it runs another build than home (an older brain too); null: never answered */
   behind?: boolean | null;
 };
-/** a pending machine join waiting for the owner's tap (from GET /api/roots `joins`) */
-export type PendingJoin = {
-  req: string;
-  name: string;
-  os: string;
-  host: string;
-  code: string;
-  wg_fp: string | null;
-  model?: 'home' | null;
-  status: string;
-  expires_at: string;
-  root_id?: string | null;
-  approve_url?: string;
-  /** v1: an enrollment pending on the trunk (pendingFromTrunk) */
-  trunk?: boolean;
-};
 export type Tree = { home: Home | null; roots: Root[]; joins?: PendingJoin[] };
 
-/**
- * v1 (trunk mode, spec §5.5, §13 C7/C8): the computers waiting to join come from the trunk
- * (GET /t/roots/pending, same origin, the device cookie rides it); "Add to my tree" opens the trunk's
- * own approval card (/auth/root?e=<id>: step-up, and the terminal code when the regions differ);
- * Refuse is POST /t/roots/enroll/<id>/refuse; hold-to-remove revokes the root on the trunk
- * (DELETE /t/roots/<trunk id>: the row's id, as GET /t/me/roots lists it). The fields read from a pending
- * enrollment, tolerant until the shape is pinned in CONTRACTS.md: id, name|hostname, os, host|hostname,
- * wg_fp|fingerprint, expires_at (RFC 3339 or unix ms).
- */
-type TrunkPending = {
-  id?: string;
-  name?: string;
-  hostname?: string;
-  host?: string;
-  os?: string;
-  wg_fp?: string | null;
-  fingerprint?: string | null;
-  expires_at?: string | number;
-};
-const TRUNK_ID = /^[A-Za-z0-9_-]{1,64}$/;
-export function pendingFromTrunk(list: unknown): PendingJoin[] {
-  if (!Array.isArray(list)) return [];
-  return (list as TrunkPending[])
-    .filter((p) => p && typeof p.id === 'string' && TRUNK_ID.test(p.id))
-    .map((p) => ({
-      req: p.id!,
-      name: String(p.name || p.hostname || p.id),
-      os: String(p.os || ''),
-      host: String(p.host || p.hostname || ''),
-      code: '',
-      wg_fp: p.wg_fp ?? p.fingerprint ?? null,
-      status: 'pending',
-      expires_at:
-        typeof p.expires_at === 'number'
-          ? new Date(p.expires_at).toISOString()
-          : String(p.expires_at || ''),
-      approve_url: `/auth/root?e=${encodeURIComponent(p.id!)}`,
-      trunk: true,
-    }));
-}
 type Row = Root & { home?: boolean };
 
 const msOf = (t?: number | null) => (!t ? 0 : t < 1e12 ? t * 1000 : t);
@@ -269,6 +220,8 @@ export function RootsSheet({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState('');
   const [joins, setJoins] = useState<PendingJoin[]>([]);
+  // trunk joins: may this device add them? (null: not known yet, so no buttons and no advice)
+  const [mayAdd, setMayAdd] = useState<boolean | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [installedSkins, setInstalledSkins] = useState<unknown>(null); // GET /api/skins → names for the skin word
   const skinsAsked = useRef('');
@@ -329,7 +282,14 @@ export function RootsSheet({
         cache: 'no-store',
         signal: AbortSignal.timeout(10_000),
       });
-      if (r.ok) setJoins(pendingFromTrunk(await r.json()));
+      if (!r.ok) return;
+      const waiting = pendingFromTrunk(await r.json());
+      setJoins(waiting);
+      if (!waiting.length) return;
+      // asked again with each list: signing in as an admin, or losing the role, shows without a reload
+      const me = await fetch('/t/me', { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
+      const may = me.ok ? mayApprove(await me.json()) : null;
+      if (may !== null) setMayAdd(may);
     } catch {
       /* transient — keep the last answer */
     }
@@ -637,9 +597,7 @@ export function RootsSheet({
             </p>
             <ul className="flex flex-col gap-1">
               {joins.map((j) => {
-                const left = Math.max(0, Math.round((Date.parse(j.expires_at) - now) / 1000));
-                const mm = Math.floor(left / 60);
-                const ss = String(left % 60).padStart(2, '0');
+                const left = secondsLeft(j, now);
                 return (
                   <li
                     key={j.req}
@@ -656,9 +614,13 @@ export function RootsSheet({
                       <span
                         className="oz-st"
                         data-testid="join-left"
-                        style={{ color: left > 0 ? undefined : 'var(--oz-danger)' }}
+                        style={{ color: left === 0 ? 'var(--oz-danger)' : undefined }}
                       >
-                        {left > 0 ? `${mm}:${ss}` : 'expired'}
+                        {left === null
+                          ? ''
+                          : left > 0
+                            ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+                            : 'expired'}
                       </span>
                     </div>
                     <div className="oz-r2">
@@ -676,31 +638,42 @@ export function RootsSheet({
                       >
                         {j.code}
                       </span>
-                      <span className="flex gap-1.5">
-                        <button
-                          type="button"
-                          className="oz-k"
-                          disabled={busy}
-                          data-testid="join-add"
-                          onClick={() => decideJoin(j, 'approve')}
-                        >
-                          Add to my tree
-                        </button>
-                        <button
-                          type="button"
-                          className="oz-k red"
-                          disabled={busy}
-                          data-testid="join-refuse"
-                          onClick={() => decideJoin(j, 'refuse')}
-                        >
-                          Refuse
-                        </button>
-                      </span>
+                      {(!j.trunk || mayAdd) && (
+                        <span className="flex gap-1.5">
+                          <button
+                            type="button"
+                            className="oz-k"
+                            disabled={busy}
+                            data-testid="join-add"
+                            onClick={() => decideJoin(j, 'approve')}
+                          >
+                            Add to my tree
+                          </button>
+                          <button
+                            type="button"
+                            className="oz-k red"
+                            disabled={busy}
+                            data-testid="join-refuse"
+                            onClick={() => decideJoin(j, 'refuse')}
+                          >
+                            Refuse
+                          </button>
+                        </span>
+                      )}
                     </div>
                   </li>
                 );
               })}
             </ul>
+            {mayAdd === false && joins.some((j) => j.trunk) && (
+              <p className="px-1 pt-1.5 text-[11px]" style={dim} data-testid="join-needs-admin">
+                Only an admin device can add or refuse a computer. To make this one an admin device,{' '}
+                <a href="/account" className="underline">
+                  sign out
+                </a>{' '}
+                and sign in with your password and 2FA, not a QR code.
+              </p>
+            )}
             {failed && (
               <p role="alert" className="px-1 pt-1.5 text-[11px] text-[var(--oz-danger)]">
                 {failed}

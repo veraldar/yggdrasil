@@ -80,12 +80,11 @@ test('C8: computers waiting to join come from the trunk; Add opens the trunk’s
   page,
 }) => {
   test.skip(!TRUNK, 'behind a v1 trunk only');
-  const exp = Date.now() + 4 * 60_000;
   await page.route('**/t/roots/pending', (r) =>
     r.fulfill({
       json: [
-        { id: 'enr_e2eA', hostname: 'debian-box', os: 'linux', wg_fp: 'AB12CD34', expires_at: exp },
-        { id: 'enr_e2eB', name: 'mac-studio', os: 'macos', fingerprint: 'EF56', expires_at: new Date(exp).toISOString() },
+        { id: 'enr_e2eA', hostname: 'debian-box', os: 'linux', wg_fp: 'AB12CD34', expires_in: 240 },
+        { id: 'enr_e2eB', name: 'mac-studio', os: 'macos', fingerprint: 'EF56', expires_in: 240 },
       ],
     })
   );

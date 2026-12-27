@@ -50,6 +50,7 @@ if [ "$RIG_AUTH" = trunk ]; then
   # v1 trunk mode: seeded trunk-state.json + stand-in trunk front (sim/acceptance/trunk-seed.mjs)
   node "$ROOT/sim/acceptance/trunk-seed.mjs" init "$STATE" --root-name home --trunk-url "http://127.0.0.1:$APP" >/dev/null
   TOKEN=$(node "$ROOT/sim/acceptance/trunk-seed.mjs" mint "$STATE" --did dev_e2e0root --ip 203.0.113.7 --role admin)
+  MEMBER=$(node "$ROOT/sim/acceptance/trunk-seed.mjs" mint "$STATE" --did dev_e2e0qr --ip 203.0.113.7 --role member)
   cat >"$STATE/me-roots.json" <<'JSON'
 [
   {"id":"rt_home","name":"home","online":true,"has_app":true,"has_voice":false,"dtls_fp":"","door":true},
@@ -170,6 +171,6 @@ fi
 # ---- the phone ----
 cd "$B"
 PW_BASE_URL="$A" PW_HOME_BRAIN="http://127.0.0.1:$HOMEP" PW_LAB_BRAIN="http://127.0.0.1:$LABP" \
-  PW_DEVICE_TOKEN="$TOKEN" PW_RIG_STATE="$STATE" PW_SHOTS="$SHOTS" E2E_OC_URL="http://127.0.0.1:$HOMEP" \
+  PW_DEVICE_TOKEN="$TOKEN" PW_MEMBER_TOKEN="${MEMBER:-}" PW_RIG_STATE="$STATE" PW_SHOTS="$SHOTS" E2E_OC_URL="http://127.0.0.1:$HOMEP" \
   PW_TRUNK_AUTH="$( [ "$RIG_AUTH" = trunk ] && echo 1 || echo 0 )" \
   npx playwright test -c playwright.roots-sheet.config.ts "$@"

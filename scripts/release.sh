@@ -404,7 +404,7 @@ chmod 755 "$STAGE/edge/get_models.sh"
 # installers and scripts: from the working tree (--no-build re-stages edited scripts), same as HEAD otherwise
 for f in "$ROOT"/root/install/*; do
   [ -f "$f" ] || continue
-  case $(basename "$f") in join-test.*|PKGBUILD) continue ;; esac
+  case $(basename "$f") in join-test.*|rootjoin-v1-test.py|PKGBUILD) continue ;; esac
   install -m "$( [ -x "$f" ] && echo 755 || echo 644 )" "$f" "$STAGE/root/install/"
 done
 mkdir -p "$STAGE/root/extensions/librarian" "$STAGE/root/cc-live"
