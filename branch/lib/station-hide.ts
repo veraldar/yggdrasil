@@ -42,8 +42,8 @@ export function isQuietReply(text: string): boolean {
 }
 
 /** A roll-up: the summary a long conversation is folded into for the model, stored as an assistant message. It is
- *  the model's memory, not a reply — the owner's chat never shows it (owner 12-27: "might be usefull for you but not
- *  for me I guess should not have seen it"). Known by the brain's marks, never by its words. */
+ *  the model's memory, not a reply — the owner's chat never shows it (owner 12-27). Known by the brain's marks, never
+ *  by its words. */
 export function isRollup(info?: { role?: string; summary?: unknown; mode?: unknown }): boolean {
   return info?.role === 'assistant' && (info.summary === true || info.mode === 'compaction');
 }
