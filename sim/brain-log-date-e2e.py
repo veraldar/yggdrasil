@@ -35,7 +35,8 @@ def run(binary, d, port):
 
 
 binary = os.path.abspath(sys.argv[1])
-with tempfile.TemporaryDirectory(prefix="brain-log-date-") as d:
+# (a command-line tool the brain asked for its models may still write into its HOME here when the brain is gone)
+with tempfile.TemporaryDirectory(prefix="brain-log-date-", ignore_cleanup_errors=True) as d:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]

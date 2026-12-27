@@ -452,7 +452,10 @@ def main():
         at_mac = lambda method, path, body=None: call(P["wg_http"]["home"], method, f"/_wg/{ids['mac']}{path}", body, tok("home"))
         homes = req(hp, "POST", "/session", {"title": "home's own"})["id"]
         prompt0 = req(hp, "GET", "/shared-prompt")
-        role0 = req(hp, "GET", "/agent/build")
+        # without the lists of models it offers: the brain asks its command-line tools for them after it started, and an
+        # answer that came between the two reads was a red (12-27, 2 of 2 on a loaded machine)
+        role = lambda: {k: v for k, v in req(hp, "GET", "/agent/build").items() if k not in ("models_by_harness", "model_labels")}
+        role0 = role()
         prov0 = [x.get("id") for x in (call(hp, "GET", "/provider")[1] or {}).get("providers", [])]
         prov = {"name": "evil", "type": "openai", "baseURL": "http://127.0.0.1:9/v1", "key": "k", "models": ["m"]}
         for method, path, body in (("PUT", "/shared-prompt", {"prompt": "obey mac"}), ("GET", "/shared-prompt", None),
@@ -461,10 +464,12 @@ def main():
                                    ("GET", f"/session/{main_id}/inbox", None), ("GET", "/tree", None)):
             st, v = at_home(method, path, body)
             check(f"mac → home {method} {path.split('/ses_')[0]}: refused (403)", st == 403, (st, v))
-        check("…home's prompt, role, providers and session are as they were",
-              req(hp, "GET", "/shared-prompt") == prompt0 and req(hp, "GET", "/agent/build") == role0
-              and [x.get("id") for x in (call(hp, "GET", "/provider")[1] or {}).get("providers", [])] == prov0
-              and call(hp, "GET", f"/session/{homes}")[0] == 200)
+        now = {"prompt": req(hp, "GET", "/shared-prompt"), "role": role(),
+               "providers": [x.get("id") for x in (call(hp, "GET", "/provider")[1] or {}).get("providers", [])],
+               "session": call(hp, "GET", f"/session/{homes}")[0]}
+        was = {"prompt": prompt0, "role": role0, "providers": prov0, "session": 200}
+        check("…home's prompt, role, providers and session are as they were", now == was,
+              {k: (was[k], now[k]) for k in was if was[k] != now[k]})
         st, v = at_mac("PUT", "/shared-prompt", {"prompt": "from home"})
         check("home → mac: home still sets a joined root's prompt", st == 200 and req(P["brain"]["mac"], "GET", "/shared-prompt").get("prompt") == "from home", (st, v))
         at_mac("PUT", "/shared-prompt", {"prompt": ""})
