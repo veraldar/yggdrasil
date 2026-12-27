@@ -1166,7 +1166,7 @@ fn app_status(running: bool, card: Option<&str>) -> &'static str {
         Some("working") => "working",
         Some("done") => "done",
         Some("failed" | "aborted") => "failed",
-        Some("blocked" | "stale" | "stalled") => "stalled",
+        Some("blocked" | "stale" | "stalled" | "unknown") => "stalled",
         _ => "idle",
     }
 }

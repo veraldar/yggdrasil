@@ -6,7 +6,7 @@
 // the list read it, and a session held for a quota reset says so instead of "working".
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SWITCH_SHOWN_MS, cardLine, modelName, modelTag, rowState } from './card.ts';
+import { CARD_ST, SWITCH_SHOWN_MS, cardLine, modelName, modelTag, rowState } from './card.ts';
 
 const NOW = Date.parse('2026-12-01T06:39:59Z');
 
@@ -102,4 +102,12 @@ test('the model tag: the exact model, and the switch for a day', () => {
   assert.deepEqual(modelTag({ runs: { engine: 'antigravity', model: 'gemini-4-neon-high' } }, NOW), { name: 'gemini-4-neon-high', was: '' });
   assert.deepEqual(modelTag({ model: { id: 'claude-sonnet-5-6' } }, NOW), { name: 'sonnet-5.6', was: '' });
   assert.equal(modelTag({ runs: { engine: null, model: null }, model: { id: 'stand-in' } }, NOW), null);
+});
+
+// R1227-25: the link to its root dropped. The brain says `unknown`; a status the app has no word for shows nothing
+test('a session whose link dropped reads unknown: not failed, not working', () => {
+  const s = rowState({ card: { status: 'unknown' } }, NOW);
+  assert.deepEqual([s.working, s.key], [false, 'unknown']);
+  assert.equal(CARD_ST[s.key]?.w, 'unknown');
+  assert.notEqual(CARD_ST[s.key]?.c, CARD_ST.failed.c);
 });

@@ -8539,8 +8539,13 @@ fn names_route_id(text: &str) -> bool {
 
 /// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
 fn rollup_owner_list(st: &AppState, id: &str) -> Option<String> {
-    let (waiting, owed, done) = ledger::rollup_lists(st, id)?;
-    Some(rollup::owner_list_note(&waiting, &owed, &done))
+    let ledger = ledger::rollup_lists(st, id).map(|(waiting, owed, done)| rollup::owner_list_note(&waiting, &owed, &done));
+    let withdrawn = door_asks::withdrawn_questions(st, id);
+    if withdrawn.is_empty() {
+        return ledger;
+    }
+    let off = rollup::withdrawn_note(&withdrawn.iter().map(|(q, title)| format!("\"{title}\": {}", tree::one_line(q, 200))).collect::<Vec<_>>());
+    Some(ledger.map_or(off.clone(), |l| format!("{l}\n{off}")))
 }
 
 /// F2 (12-17): folds the run in progress. The stored roll-up cannot fold the exchange being
@@ -10061,6 +10066,7 @@ async fn main() {
     roots::load_snapshots(&state);
     roots::ensure_main(&state);
     peers::spawn_watch(&state);
+    relay::watch_lost(&state);
     ext::spawn_watch(&state);
     tokio::spawn(run_lines::watch_artifacts(state.clone()));
     spawn_harness_models(&state);

@@ -1549,7 +1549,8 @@ pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
     const SHOWN: usize = 8;
     let held = crate::door_asks::held_questions(st, door);
     let ledger = rollup_lists(st, door);
-    if ledger.is_none() && held.is_empty() {
+    let withdrawn = crate::door_asks::withdrawn_questions(st, door);
+    if ledger.is_none() && held.is_empty() && withdrawn.is_empty() {
         return None;
     }
     let waiting = ledger.map(|(w, _, _)| w).unwrap_or_default();
@@ -1582,8 +1583,15 @@ pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
     if asks.len() > SHOWN {
         held_part.push_str(&format!("; +{} more", asks.len() - SHOWN));
     }
+    // R1227-27: named, for the lines above in the chat still hold it as asked
+    let off = if withdrawn.is_empty() {
+        String::new()
+    } else {
+        let l: Vec<String> = withdrawn.iter().take(SHOWN).map(|(q, title)| format!("\"{}\": {}", clip(title, 60), clip(q, 140))).collect();
+        format!(" Withdrawn by the session that asked, off for good (never say one waits, never ask it): {}.", l.join("; "))
+    };
     Some(format!(
-        "Owner's list now (route ledger and your sessions' cards, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}. Your sessions' questions still with the owner: {held_part} (a session's question that is not here is answered or dropped: never say it waits).",
+        "Owner's list now (route ledger and your sessions' cards, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}. Your sessions' questions still with the owner: {held_part} (a session's question that is not here is answered or dropped: never say it waits).{off}",
         list(&waiting, "nothing")
     ))
 }

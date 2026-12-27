@@ -379,6 +379,51 @@ fn put_questions(st: &AppState) -> Vec<(String, String)> {
         .collect()
 }
 
+/// How long a question its session took back is named to MAIN as withdrawn.
+const WITHDRAWN_MS: u64 = 7 * 24 * 3_600_000;
+
+/// R1227-27: the questions the sessions under `door` took back and did not ask again, the newest first, closed
+/// sessions too: (question, title).
+pub fn withdrawn_questions(st: &AppState, door: &str) -> Vec<(String, String)> {
+    let since = now_ms().saturating_sub(WITHDRAWN_MS);
+    let sessions = st.sessions.lock().unwrap();
+    let mut out: Vec<(u64, String, String)> = crate::tree::descendants(&sessions, door)
+        .into_iter()
+        .filter_map(|id| sessions.get(&id))
+        .flat_map(|s| {
+            let title = s.info["title"].as_str().unwrap_or("a session").to_string();
+            s.info["card"]["withdrawn"].as_array().into_iter().flatten().filter(|w| w["again"].is_null()).filter_map(move |w| Some((w["at"].as_u64()?, w["needs"][0].as_str()?.to_string(), title.clone())))
+        })
+        .filter(|(at, ..)| *at >= since)
+        .collect();
+    out.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
+    out.into_iter().map(|(_, q, t)| (q, t)).collect()
+}
+
+/// The files a text names (`~/setup.sh` → `setup.sh`), links left out.
+fn files_named(t: &str) -> HashSet<String> {
+    t.to_lowercase()
+        .split(|c: char| c.is_whitespace() || "()[]{}<>\"'`“”‘’,;!?*|=".contains(c))
+        .filter(|w| !w.contains("http") && !w.contains("/api/"))
+        .filter_map(|w| w.trim_end_matches(['.', ':']).rsplit('/').next())
+        .filter(|w| {
+            w.rsplit_once('.').is_some_and(|(stem, ext)| stem.len() >= 4 && stem.chars().any(char::is_alphabetic) && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.starts_with(|c: char| c.is_ascii_alphabetic()))
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// Does this line of MAIN's put a question that was taken back (`q`) to the owner as still open? It asks it, or says
+/// that something waits on them and names its file (12-26 17:16 #9514: "waiting on you: the install script is ready
+/// (`nova-root-setup.sh`, run with sudo …)"). A line that says it is off is how they hear of it.
+fn revives(line: &str, q: &str) -> bool {
+    let low = line.to_lowercase();
+    if ["withdr", "no longer", "taken back", "is off", "nothing to run", "need do nothing"].iter().any(|w| low.contains(w)) {
+        return false;
+    }
+    asks_it(line, q) || (WAITS.iter().any(|w| low.contains(w)) && !files_named(line).is_disjoint(&files_named(q)))
+}
+
 /// What MAIN writes around a question it repeats, and says nothing by it.
 const REPEAT_FRAME: &[&str] = &[
     "waiting", "waits", "wait", "still", "word", "question", "questions", "lead", "asks", "open", "blocked", "suggests", "suggestion", "suggested", "says", "settles", "side", "call", "calls",
@@ -513,6 +558,7 @@ pub fn re_asked(st: &AppState, door: &str, turn_id: &str, text: &str) -> Option<
         return None;
     }
     let put = put_questions(st);
+    let off = withdrawn_questions(st, door);
     let known = known_questions(st, door, &put);
     let fresh = crate::ledger::owner_calls(st, door, false);
     let (mut lines, mut mixed, mut left): (Vec<String>, bool, Vec<String>) = (Vec::new(), false, Vec::new());
@@ -527,7 +573,7 @@ pub fn re_asked(st: &AppState, door: &str, turn_id: &str, text: &str) -> Option<
     while i < all.len() {
         let l = all[i];
         i += 1;
-        let hit: Vec<&(String, String)> = put.iter().filter(|(q, _)| asks_it(l, q)).collect();
+        let hit: Vec<&(String, String)> = put.iter().filter(|(q, _)| asks_it(l, q)).chain(off.iter().filter(|(q, _)| revives(l, q))).collect();
         if !hit.is_empty() {
             lines.push(l.to_string());
             if other_words(l, &hit) > REPEAT_OTHER_WORDS {
@@ -590,7 +636,7 @@ pub fn re_asked(st: &AppState, door: &str, turn_id: &str, text: &str) -> Option<
 /// What the loop says, once, to a wake's reply that asks again.
 pub fn re_asked_note(lines: &[String]) -> String {
     format!(
-        "Your reply asks the user again what was already put to them (it is still with them, or they answered it): {}. Give the reply again without it — only what is new, or exactly (quiet) when nothing else is. {}",
+        "Your reply asks the user again what was already put to them (it is still with them, they answered it, or the session that asked withdrew it): {}. Give the reply again without it — only what is new, or exactly (quiet) when nothing else is. {}",
         lines.iter().map(|l| format!("\"{}\"", crate::tree::one_line(l, 200))).collect::<Vec<_>>().join("; "),
         crate::claims::NOT_FROM_USER
     )

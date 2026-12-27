@@ -1930,6 +1930,7 @@ pub(crate) mod tests {
             .route("/root/{name}/artifacts", get(get_artifacts))
             .route("/root/{name}/sessions", get(get_sessions))
             .route("/tree/report", post(crate::tree_report))
+            .route("/event/feed", post(crate::relay::feed))
             .route("/tree/placed", post(post_placed))
             .route("/root/peers/{name}", delete(delete_peer))
             .route("/root/model", get(get_model).put(put_self_model))
@@ -1946,7 +1947,7 @@ pub(crate) mod tests {
     }
 
     /// home and lab, each knowing the other, both serving; lab makes its own MAIN.
-    async fn two_roots() -> (AppState, AppState) {
+    pub(crate) async fn two_roots() -> (AppState, AppState) {
         two_roots_at("http://127.0.0.1:1").await
     }
 

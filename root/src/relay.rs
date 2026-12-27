@@ -17,8 +17,10 @@
 //!   or the async answer.
 //! - **Cancel is forwarded**: while a forwarded turn runs, the proxy sits in `running` with a
 //!   handle whose notify forwards the abort.
-//! - **A link that drops** ends the turn with "no answer from <root>" (error + idle + the card +
-//!   a failed report to the session that asked through the proxy), instead of a session that hangs.
+//! - **A link that drops** ends the turn here with "no answer from <root>" (error + idle), instead of a
+//!   session that hangs. The session itself is `unknown`, not failed (R1227-25): it may still run there. Its
+//!   card and a report to the session that asked through the proxy say so, the proxy stays followed, and
+//!   when the link is back both are corrected ([`link_back`]).
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -47,6 +49,10 @@ const REPLY_BYTES: usize = 2 << 20;
 const FEED_WAIT_S: u64 = 20;
 /// how long a proxy the phone just read stays followed
 const VIEW_MS: u64 = 60_000;
+/// how long a proxy whose link dropped stays followed, to say where it stands when the link is back
+const LOST_KEEP_MS: u64 = 24 * 3_600_000;
+/// how long a session's own report may take once the link is back (its root tries three times)
+const BACK_WAIT: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(20) };
 
 /// No answer for this long while a turn runs = the link is down (YGG_RELAY_LOST_S, default 45).
 fn lost_ms() -> u64 {
@@ -100,7 +106,7 @@ struct Watch {
     current: Option<String>,
     /// events that came before the turn they belong to was known: (turn id, kind, props)
     early: Vec<(String, String, Value)>,
-    /// the card already says the link is down
+    /// the card says `unknown`: the link dropped, and nothing said since how the session stands
     lost: bool,
 }
 
@@ -481,7 +487,7 @@ async fn resolve(st: &AppState, proxy: &str, restarted: bool) {
 }
 
 /// The card says it, the phone's page and the voice agent get an error, the proxy goes idle, and
-/// the session that asked through the proxy (MAIN, a lead) gets a failed report, once per drop.
+/// the session that asked through the proxy (MAIN, a lead) gets an `unknown` report, once per drop.
 fn link_lost(st: &AppState, root: &str) {
     let mut after = After::default();
     let mut idle = vec![];
@@ -513,7 +519,7 @@ fn link_lost(st: &AppState, root: &str) {
         eprintln!("relay: {proxy}: {why}");
         publish(st, "error", json!({ "sessionID": proxy, "error": why }));
         publish(st, "session.idle", json!({ "sessionID": proxy }));
-        card_says(st, &proxy, &why);
+        card_says(st, &proxy, "unknown", &format!("{why} — state unknown: it may still be running there"));
         // R1222-49: no report comes from a root that dropped — the asking session hears it here
         crate::tree::link_lost_report(st, &proxy, root, &why);
     }
@@ -521,18 +527,95 @@ fn link_lost(st: &AppState, root: &str) {
     tokio::spawn(async move { after.run(&st).await });
 }
 
-fn card_says(st: &AppState, proxy: &str, why: &str) {
+fn card_says(st: &AppState, proxy: &str, status: &str, why: &str) {
     let info = with_session(st, proxy, |s| {
         if !s.info["card"].is_object() {
             s.info["card"] = json!({});
         }
-        s.info["card"]["status"] = json!("failed");
+        s.info["card"]["status"] = json!(status);
         s.info["card"]["headline"] = json!(why);
         s.info["card"]["updated"] = json!(now_ms());
         s.info.clone()
     });
     if let Some(info) = info {
         publish(st, "session.updated", json!({ "info": info }));
+    }
+}
+
+/// A message or a cancel sent to `proxy`'s root got `e`. No answer: it may have arrived, so the session's state is
+/// `unknown` until that root says it (R1227-25). The root's own refusal is a failure.
+fn card_no_answer(st: &AppState, proxy: &str, root: &str, rid: &str, e: &str) {
+    if e == format!("no answer from {root}") {
+        card_says(st, proxy, "unknown", &format!("{e} — state unknown"));
+        follow_lost(st, proxy, root, rid);
+    } else {
+        card_says(st, proxy, "failed", e);
+    }
+}
+
+/// The brain started again: the proxies whose link had dropped are followed again, until their root says
+/// where they stand.
+pub fn watch_lost(st: &AppState) {
+    let lost: Vec<(String, String, String)> = {
+        let sessions = st.sessions.lock().unwrap();
+        sessions
+            .iter()
+            .filter(|(_, s)| s.info["card"]["status"] == "unknown" && !crate::tree::is_archived(s))
+            .filter_map(|(id, s)| Some((id.clone(), s.info["remote"]["root"].as_str()?.to_string(), s.info["remote"]["id"].as_str()?.to_string())))
+            .collect()
+    };
+    for (proxy, root, rid) in lost {
+        follow_lost(st, &proxy, &root, &rid);
+    }
+}
+
+fn follow_lost(st: &AppState, proxy: &str, root: &str, rid: &str) {
+    let mut ws = st.relay.watches.lock().unwrap();
+    // marked before the follower can look at it (it takes this lock first)
+    watch_locked(st, &mut ws, proxy, root, rid, false);
+    if let Some(w) = ws.get_mut(proxy) {
+        w.lost = true;
+    }
+}
+
+/// The link to `root` answers again: the sessions that were `unknown` since it dropped, (proxy, id there).
+fn back_of(ws: &mut HashMap<String, Watch>, root: &str) -> Vec<(String, String)> {
+    ws.iter_mut().filter(|(_, w)| w.root == root && w.lost).map(|(p, w)| {
+        w.lost = false;
+        (p.clone(), w.rid.clone())
+    }).collect()
+}
+
+/// R1227-25 (12-26 17:04: a build session on hub was filed as failed at a 45 s gap in the link, nothing took it
+/// back when the link returned, and MAIN started a second one beside it): the link is back, so what was told as
+/// `unknown` is corrected. Still running there: said at once. Ended meanwhile: its own report comes first when
+/// its root can still send it; else its card and last reply are read there and filed as that report.
+async fn link_back(st: AppState, proxy: String, root: String, rid: String, busy: bool) {
+    if busy {
+        crate::tree::link_back_report(&st, &proxy, &root, None);
+        return;
+    }
+    tokio::time::sleep(BACK_WAIT).await;
+    if !crate::tree::state_unknown(&st, &proxy) {
+        return;
+    }
+    let info = crate::peers::call(&st, &root, "GET", &format!("/session/{rid}"), None, 20).await;
+    let msgs = match &info {
+        Ok(_) => crate::peers::call(&st, &root, "GET", &format!("/session/{rid}/message"), None, 20).await,
+        Err(e) => Err(e.clone()),
+    };
+    match (info, msgs) {
+        (Ok(info), Ok(msgs)) => {
+            let last = msgs.as_array().into_iter().flatten().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number()).map(crate::message_text).unwrap_or_default();
+            crate::tree::link_back_report(&st, &proxy, &root, Some((&info, &last)));
+        }
+        (_, Err(e)) | (Err(e), _) => {
+            eprintln!("relay: {proxy}: the link to {root} is back, its session was not read: {e}");
+            // gone again: asked again at the next return
+            if no_answer(&root, &e) != e {
+                follow_lost(&st, &proxy, &root, &rid);
+            }
+        }
     }
 }
 
@@ -545,17 +628,27 @@ async fn follow(st: AppState, root: String, fo: Arc<Follower>) {
     // the link counts as lost `lost_ms` after the last answer, even while a call still hangs
     // (a root that froze or a tunnel that went quiet never answers at all)
     let mut lost_said = false;
+    let mut lost_since: Option<u64> = None;
     loop {
-        let rids: Vec<String> = {
+        let (rids, open): (Vec<String>, bool) = {
             let mut ws = st.relay.watches.lock().unwrap();
             let now = now_ms();
-            ws.retain(|_, w| w.root != root || !w.turns.is_empty() || w.busy.is_some() || w.view_until > now);
+            if ws.values().any(|w| w.root == root && w.lost) {
+                lost_since.get_or_insert(now);
+            }
+            let keep_lost = lost_since.is_none_or(|t| now.saturating_sub(t) < LOST_KEEP_MS);
+            ws.retain(|_, w| w.root != root || !w.turns.is_empty() || w.busy.is_some() || w.view_until > now || (w.lost && keep_lost));
+            // a turn posted since the drop was told gets the whole wait, as at a follower's start
+            if lost_said && ws.values().any(|w| w.root == root && !w.lost && (!w.turns.is_empty() || w.busy.is_some())) {
+                lost_said = false;
+                last_ok = now;
+            }
             let rids: Vec<String> = ws.values().filter(|w| w.root == root).map(|w| w.rid.clone()).collect();
             if rids.is_empty() {
                 st.relay.followers.lock().unwrap().remove(&root);
                 return;
             }
-            rids
+            (rids, ws.values().any(|w| w.root == root && (!w.turns.is_empty() || w.busy.is_some() || w.view_until > now)))
         };
         let wait = if after.is_some() { FEED_WAIT_S } else { 0 };
         let body = json!({ "after": after, "epoch": epoch, "sessions": rids, "wait": wait });
@@ -574,6 +667,7 @@ async fn follow(st: AppState, root: String, fo: Arc<Follower>) {
             Ok(v) => {
                 fails = 0;
                 lost_said = false;
+                lost_since = None;
                 last_ok = now_ms();
                 let fresh = epoch.as_deref() != v["epoch"].as_str();
                 epoch = v["epoch"].as_str().map(String::from);
@@ -597,9 +691,6 @@ async fn follow(st: AppState, root: String, fo: Arc<Follower>) {
                     let gap = v["gap"] == true || restarted;
                     let mut look = vec![];
                     for (proxy, w) in ws.iter_mut().filter(|(_, w)| w.root == root) {
-                        if w.lost {
-                            w.lost = false;
-                        }
                         // the other root's own word on busy: a turn it runs that this root did
                         // not start shows busy here too; one that ended unseen goes idle
                         if busy.contains(&w.rid) {
@@ -613,7 +704,12 @@ async fn follow(st: AppState, root: String, fo: Arc<Follower>) {
                             look.push(proxy.clone());
                         }
                     }
+                    let back = back_of(&mut ws, &root);
                     drop(ws);
+                    for (p, rid) in back {
+                        let runs = busy.contains(&rid);
+                        tokio::spawn(link_back(st.clone(), p, root.clone(), rid, runs));
+                    }
                     for p in look {
                         tokio::spawn(resolve_later(st.clone(), p, restarted));
                     }
@@ -625,6 +721,10 @@ async fn follow(st: AppState, root: String, fo: Arc<Follower>) {
                 // either — its turns are looked up every few seconds instead
                 last_ok = now_ms();
                 lost_said = false;
+                lost_since = None;
+                for (p, rid) in back_of(&mut st.relay.watches.lock().unwrap(), &root) {
+                    tokio::spawn(link_back(st.clone(), p, root.clone(), rid, false));
+                }
                 let open: Vec<String> = st.relay.watches.lock().unwrap().iter().filter(|(_, w)| w.root == root && !w.turns.is_empty()).map(|(p, _)| p.clone()).collect();
                 for p in open {
                     resolve(&st, &p, false).await;
@@ -640,7 +740,8 @@ async fn follow(st: AppState, root: String, fo: Arc<Follower>) {
                     lost_said = true;
                     link_lost(&st, &root);
                 }
-                tokio::time::sleep(Duration::from_secs(fails.min(5) as u64)).await;
+                // only sessions of unknown state left to follow: a root that is off for hours is asked less often
+                tokio::time::sleep(Duration::from_secs(fails.min(if open { 5 } else { 10 }) as u64)).await;
             }
         }
     }
@@ -774,7 +875,7 @@ pub async fn forward(st: &AppState, proxy: &str, root: &str, rid: &str, parts: V
     match out {
         Ok(turn_id) => Ok(Forwarded { turn_id, stream, done }),
         Err(e) => {
-            card_says(st, proxy, &e);
+            card_no_answer(st, proxy, root, rid, &e);
             // (a root that took the post but did not take the message: it reached it)
             Err(ForwardErr { not_sent: not_sent && r.is_err(), msg: e })
         }
@@ -808,7 +909,7 @@ async fn forward_abort(st: &AppState, proxy: &str, root: &str, rid: &str, cut: O
                 }
             }
             publish(st, "session.idle", json!({ "sessionID": proxy }));
-            card_says(st, proxy, &why);
+            card_no_answer(st, proxy, root, rid, &why);
             after.run(st).await;
         }
     }
@@ -892,10 +993,11 @@ mod tests {
 
     /// R1222-49 (eval 12-22): hub's fixer restarted hub's brain, which then crash-looped; the link
     /// dropped mid-turn and only the proxy's card changed — MAIN was never told. Now the session
-    /// that asked through the proxy gets a failed report naming the session and the root, once
-    /// per drop; a proxy with nothing in flight reports nothing.
+    /// that asked through the proxy gets a report naming the session and the root, once
+    /// per drop; a proxy with nothing in flight reports nothing. R1227-25: the report and the card
+    /// say `unknown` — they said "failed" of a session that ran on, and MAIN started a second one.
     #[tokio::test]
-    async fn a_dropped_link_reports_the_failed_session_to_its_parent() {
+    async fn a_dropped_link_reports_the_session_as_unknown_to_its_parent() {
         let st = crate::tree::tests::tree_state("link-lost-report");
         {
             let mut ss = st.sessions.lock().unwrap();
@@ -921,15 +1023,122 @@ mod tests {
         let inbox = st.sessions.lock().unwrap()["main"].inbox.clone();
         assert_eq!(inbox.len(), 1, "one report, for the proxy whose turn was in flight: {inbox:?}");
         let ev = &inbox[0];
-        assert_eq!((ev["from"].as_str(), ev["status"].as_str(), ev["delivered"].as_bool()), (Some("p_fix"), Some("failed"), Some(false)), "{ev}");
+        assert_eq!((ev["from"].as_str(), ev["status"].as_str(), ev["delivered"].as_bool()), (Some("p_fix"), Some("unknown"), Some(false)), "{ev}");
         assert_ne!(ev["relevance"], "routine", "MAIN wakes only for non-routine reports: {ev}");
         let body = ev["body"].as_str().unwrap();
         assert!(body.contains("no answer from hub") && body.contains("p_fix") && body.contains("hub fixer") && body.contains("root hub"), "{body}");
-        assert_eq!(st.sessions.lock().unwrap()["p_fix"].info["card"]["status"], "failed", "the card still says it");
+        assert!(body.contains("may still be running") && !body.to_lowercase().contains("send the work again"), "nothing offers a second start: {body}");
+        let wake = crate::tree::door_wake_text(std::slice::from_ref(ev));
+        assert!(wake.contains("(unknown)") && !wake.contains("(failed)") && wake.contains("Start nothing in its place"), "{wake}");
+        let card = st.sessions.lock().unwrap()["p_fix"].info["card"].clone();
+        assert_eq!(card["status"], "unknown", "{card}");
+        assert!(card["headline"].as_str().unwrap().contains("no answer from hub"), "{card}");
         // the same drop noticed again (the follower's second path): no second report
         link_lost(&st, "hub");
         assert_eq!(st.sessions.lock().unwrap()["main"].inbox.len(), 1, "once per drop");
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// home's MAIN has a session on lab; the link drops while it runs there; `told`: MAIN was given that report.
+    /// Returns (home, lab, MAIN, the proxy, the session there).
+    async fn dropped(told: bool) -> (AppState, AppState, String, String, String) {
+        let (home, lab) = crate::roots::tests::two_roots().await;
+        let id = |v: Value| v["id"].as_str().unwrap().to_string();
+        let rid = id(crate::new_session(&lab, "New root on the Mac", None, Some("build"), None, None));
+        let main = id(crate::new_session(&home, "[MAIN]", None, Some("coordinator"), None, None));
+        let proxy = id(crate::new_session(&home, "New root on the Mac", Some(&main), Some("build"), None, None));
+        with_session(&home, &proxy, |s| {
+            s.info["remote"] = json!({ "root": "lab", "id": rid });
+            s.info["card"] = json!({ "status": "working" });
+        });
+        lab.running.lock().unwrap().insert(rid.clone(), Arc::new(Notify::new()));
+        let turn = PendingTurn { turn_id: Some("msg_1".into()), tag: 1, sink: None, done: None };
+        home.relay.watches.lock().unwrap().insert(proxy.clone(), Watch { root: "lab".into(), rid: rid.clone(), view_until: 0, turns: vec![turn], busy: None, current: None, early: vec![], lost: false });
+        link_lost(&home, "lab");
+        if told {
+            with_session(&home, &main, |s| s.inbox.iter_mut().for_each(|e| e["delivered"] = json!(true)));
+        }
+        (home, lab, main, proxy, rid)
+    }
+
+    async fn until(what: &str, f: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never: {what}");
+    }
+
+    /// R1227-25 (12-26 17:04): the session ran on behind the gap, and its card said "failed" for good: the
+    /// return of the link only reset a flag. BASE: the card stays as the drop left it.
+    #[tokio::test]
+    async fn a_link_that_comes_back_corrects_a_session_that_ran_on() {
+        let (home, _lab, main, proxy, rid) = dropped(true).await;
+        let (card, inbox) = (|| home.sessions.lock().unwrap()[&proxy].info["card"].clone(), || home.sessions.lock().unwrap()[&main].inbox.clone());
+        view(&home, &proxy, "lab", &rid);
+        until("the card says it works", || card()["status"] == "working").await;
+        assert!(home.running.lock().unwrap().contains_key(&proxy), "and it is busy here again");
+        until("MAIN hears it", || inbox().len() == 2).await;
+        let ev = inbox().pop().unwrap();
+        assert_eq!((ev["from"].as_str(), ev["status"].as_str(), ev["relevance"].as_str()), (Some(proxy.as_str()), Some("working"), Some("worth_knowing")), "{ev}");
+        assert!(ev["headline"].as_str().unwrap().contains("the link to lab is back: it is still running there"), "{ev}");
+        // once
+        tokio::time::sleep(BACK_WAIT * 3).await;
+        assert_eq!(inbox().len(), 2, "{:?}", inbox());
+    }
+
+    /// The same, MAIN not told of the drop yet: there is nothing to correct, and nothing left to tell.
+    #[tokio::test]
+    async fn a_drop_that_was_over_before_it_was_told_is_not_told() {
+        let (home, _lab, main, proxy, rid) = dropped(false).await;
+        view(&home, &proxy, "lab", &rid);
+        until("the card says it works", || home.sessions.lock().unwrap()[&proxy].info["card"]["status"] == "working").await;
+        until("the report of the drop is gone", || home.sessions.lock().unwrap()[&main].inbox.is_empty()).await;
+    }
+
+    /// It ended while the link was down and its report got lost (a root sends it three times): MAIN gets it when
+    /// the link is back. BASE: never.
+    #[tokio::test]
+    async fn work_that_ended_behind_the_gap_is_reported_when_the_link_is_back() {
+        let (home, lab, main, proxy, rid) = dropped(true).await;
+        lab.running.lock().unwrap().remove(&rid);
+        let mut m = crate::make_message(&rid, "assistant", vec![crate::text_part("Installed. Seven checks green.\nQUESTION: May it join the tree? I suggest yes.")]);
+        m["info"]["time"]["completed"] = json!(now_ms());
+        with_session(&lab, &rid, |s| {
+            s.messages.push(m);
+            s.info["card"] = json!({ "status": "blocked", "headline": "installed, waits to join", "summary": "seven checks green", "needs": "May it join the tree? I suggest yes." });
+        });
+        view(&home, &proxy, "lab", &rid);
+        until("MAIN gets the report", || home.sessions.lock().unwrap()[&main].inbox.len() == 2).await;
+        let ev = home.sessions.lock().unwrap()[&main].inbox[1].clone();
+        assert_eq!((ev["from"].as_str(), ev["status"].as_str(), ev["needs"].as_str()), (Some(proxy.as_str()), Some("blocked"), Some("May it join the tree? I suggest yes.")), "{ev}");
+        assert!(ev["body"].as_str().unwrap().starts_with("Installed. Seven checks green."), "{ev}");
+        let card = home.sessions.lock().unwrap()[&proxy].info["card"].clone();
+        assert_eq!((card["status"].as_str(), card["needs"].as_str()), (Some("blocked"), Some("May it join the tree? I suggest yes.")), "{card}");
+    }
+
+    /// Its own report comes first: the return of the link adds nothing to it.
+    #[tokio::test]
+    async fn its_own_report_after_the_gap_is_the_only_one() {
+        let (home, lab, main, proxy, rid) = dropped(true).await;
+        lab.running.lock().unwrap().remove(&rid);
+        view(&home, &proxy, "lab", &rid);
+        assert!(crate::tree::accept_report(&home, &proxy, json!({ "id": "evt_own", "at": now_ms(), "status": "done", "headline": "installed", "summary": "", "needs": "", "relevance": "worth_knowing", "body": "Installed." })));
+        tokio::time::sleep(BACK_WAIT * 4).await;
+        let ids: Vec<Value> = home.sessions.lock().unwrap()[&main].inbox.iter().map(|e| e["status"].clone()).collect();
+        assert_eq!(ids, vec![json!("unknown"), json!("done")]);
+        assert_eq!(home.sessions.lock().unwrap()[&proxy].info["card"]["status"], "done");
+    }
+
+    /// Nobody reads the proxy: it stays followed all the same while its state is unknown, and is let go once it is not.
+    #[tokio::test]
+    async fn a_session_of_unknown_state_is_followed_until_its_root_answers() {
+        let (home, _lab, _main, proxy, _) = dropped(true).await;
+        watch_lost(&home); // as after a restart here: the card alone says it
+        until("the card says it works", || home.sessions.lock().unwrap()[&proxy].info["card"]["status"] == "working").await;
+        assert!(!home.relay.watches.lock().unwrap()[&proxy].lost);
     }
 
     /// R1223-5 (eval 12-23 #8576): the owner was talking to thor's MAIN himself (voice room) when the
@@ -948,7 +1157,7 @@ mod tests {
             let (k, mut p) = crate::tree::tests::sess("p_thor", "[MAIN] thor", Some("main"), card);
             p.info["remote"] = json!({ "root": "thor-2", "id": "ses_c084" });
             ss.insert(k, p);
-            // a work session home's MAIN placed there keeps the re-send line
+            // a work session home's MAIN placed there
             let (k, mut w) = crate::tree::tests::sess("p_work", "thor refeed", Some("main"), json!({ "status": "working" }));
             w.info["remote"] = json!({ "root": "thor-2", "id": "ses_w1" });
             ss.insert(k, w);
@@ -972,8 +1181,9 @@ mod tests {
         let date = crate::usage::short_time(said);
         assert!(wake.contains(&format!("as of {date}")), "the card summary's date rides the wake ({date}): {wake}");
         assert_eq!(peer["peer_main"], true);
-        // the other arm: work MAIN placed there still says it may be sent again
-        assert!(work["body"].as_str().unwrap().contains("send the work again"), "{work}");
+        // the other arm: work MAIN placed there is its own to follow — `unknown`, and not to be sent twice (R1227-25)
+        let body = work["body"].as_str().unwrap();
+        assert!(work["peer_main"].is_null() && work["status"] == "unknown" && body.contains("do not send it again") && !body.contains("not work of yours"), "{work}");
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
