@@ -44,11 +44,26 @@ if ! command -v systemd-run >/dev/null || ! command -v flock >/dev/null || ! sys
 fi
 
 LOCK=$XDG_RUNTIME_DIR/ygg-heavy.lock
+# who has it: the holder writes its line just after it takes the lock, so a line from a process that is gone is the last one's
+holder() {
+  local by pid
+  for _ in $(seq 30); do
+    by=$(cat "$LOCK.by" 2>/dev/null) pid=$(sed -n 's/.*pid \([0-9]*\),.*/\1/p' <<<"$by")
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "$by"; return; fi
+    sleep 0.1
+  done
+  echo "a job that left no name"
+}
 exec 9>>"$LOCK"
 if ! flock -n 9; then
   t0=$SECONDS
-  say "$NAME waits: one heavy job at a time. Running now: $(cat "$LOCK.by" 2>/dev/null || echo unknown)"
-  until flock -w 60 9; do say "$NAME still waits ($(((SECONDS - t0) / 60)) min) for: $(cat "$LOCK.by" 2>/dev/null || echo unknown)"; done
+  say "$NAME waits: one heavy job at a time. Running now: $(holder)"
+  # (the ticker's sleep outlives it: it must not hold the caller's pipe open)
+  # one blocking wait keeps this job's place in the line (a wait with a timeout goes to the back at each round)
+  (while sleep 60 </dev/null >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do say "$NAME still waits ($(((SECONDS - t0) / 60)) min) for: $(holder)"; done) 9>&- &
+  tick=$!
+  flock 9 || { say "the lock $LOCK cannot be taken"; exit 1; }
+  kill $tick 2>/dev/null; wait $tick 2>/dev/null
   say "$NAME starts after $((SECONDS - t0)) s"
 fi
 echo "$NAME, wrapper pid $$, since $(date +%H:%M:%S), from $PWD" >"$LOCK.by"
@@ -67,7 +82,7 @@ trap 'kill -TERM $job 2>/dev/null' TERM INT HUP
 wait $job; rc=$?
 while kill -0 $job 2>/dev/null; do wait $job; rc=$?; done
 if [ "$(systemctl --user show $SCOPE -p Result --value 2>/dev/null)" = oom-kill ]; then
-  say "$NAME was KILLED: it went over its memory limit ($MEM + $SWAP swap; -m or YGG_HEAVY_MEM raises it)"
+  say "$NAME was KILLED for memory: over its limit ($MEM + $SWAP swap; -m or YGG_HEAVY_MEM raises it), or the whole machine ran out (journalctl -u systemd-oomd)"
   [ $rc -ne 0 ] || rc=137
 fi
 systemctl --user stop $SCOPE 2>/dev/null

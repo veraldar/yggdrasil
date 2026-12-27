@@ -25,6 +25,15 @@ for i in 1 2 3; do "$H" -m 100M -n "job$i" -- bash -c "$job" "$T/order" $i 2>>"$
 t "three at once ran one after the other" "$(awk '$1=="start"{if(o)b=1;o=1} $1=="end"{o=0;n++} END{print (n==3&&!b)?0:1}' "$T/order")" "$(tr '\n' ' ' <"$T/order")"
 grep -q "waits: one heavy job at a time. Running now: job" "$T/waits"; t "the ones waiting say for whom" $?
 
+# 1b. first come, first served: a job that waits is not overtaken by later ones
+"$H" -- sleep 2.5 & sleep 0.4
+for i in 1 2 3 4; do "$H" -- bash -c 'echo $1 >>"$0"' "$T/line" $i 2>/dev/null & sleep 0.4; done; wait
+[ "$(tr -d '\n' <"$T/line")" = 1234 ]; t "the ones waiting go in the order they came" $? "$(tr '\n' ' ' <"$T/line")"
+
+# 1c. a job that had to wait leaves nothing holding its caller's pipe (a tool reading its output would hang)
+"$H" -- sleep 1 & sleep 0.3; t0=$SECONDS; "$H" -- true 2>&1 | cat >/dev/null; wait
+[ $((SECONDS - t0)) -lt 15 ]; t "after a wait, the caller's pipe closes with the job" $? "$((SECONDS - t0)) s"
+
 # 2. the limit is the kernel's, and the exit code is the job's
 "$H" -m 100M -s 0 -- bash -c 'cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.swap.max; exit 7' >"$T/lim"; rc=$?
 [ "$(tr '\n' ' ' <"$T/lim")" = "104857600 0 " ]; t "the job's cgroup holds memory.max 100M, swap 0" $? "$(tr '\n' ' ' <"$T/lim")"
@@ -35,7 +44,7 @@ grep -q "waits: one heavy job at a time. Running now: job" "$T/waits"; t "the on
 [ $rc = 0 ] && grep -q "held 60" "$T/ok"; t "60 MB under a 100M limit runs" $? "rc $rc"
 "$H" -m 100M -s 0 -n greedy -- python3 -c "$hog" 300 >"$T/big" 2>"$T/big.err"; rc=$?
 [ $rc != 0 ] && ! grep -q held "$T/big"; t "300 MB under a 100M limit is killed" $? "rc $rc"
-grep -q "greedy was KILLED: it went over its memory limit" "$T/big.err"; t "…and it says why" $? "$(tail -1 "$T/big.err")"
+grep -q "greedy was KILLED for memory: over its limit (100M" "$T/big.err"; t "…and it says why" $? "$(tail -1 "$T/big.err")"
 
 # 4. a unit the job starts in the slice counts in the same limit
 "$H" -m 100M -s 0 -- systemd-run --user --wait --pipe -q --collect --slice="app-$N.slice" python3 -c "$hog" 300 >"$T/unit" 2>&1; rc=$?

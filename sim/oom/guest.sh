@@ -12,7 +12,7 @@ uc() { as systemctl --user "$@"; }
 pid() { uc show "$1" -p MainPID --value; }
 mkdir -p /rig/home /rig/pv /rig/conf /rig/hub/current/{bin,librarian} /rig/hub/logs /rig/sim
 cp /vmout/stub.py /rig/hub/current/bin/yggdrasil; cp /vmout/stub.py /rig/hub/current/librarian/librarian.py; chmod +x /rig/hub/current/bin/yggdrasil
-echo HOLD_MB=120 >/rig/conf/brain.env
+echo HOLD_MB=100 >/rig/conf/brain.env
 chown -R "$U" /rig
 rm -f /run/nologin # (the boot is far enough)
 systemctl start "user@$U.service" || { echo "no user manager"; systemctl status "user@$U.service"; exit 1; }
@@ -29,7 +29,11 @@ units() { # old|new [ENV…] — the hub's unit files, written by that version o
 }
 squeeze() { # the speech container's part: a system service that takes memory until 93 % of memory and swap is used, 12 s
   systemd-run -q --unit speech --collect -p StandardOutput=file:/vmout/squeeze.log python3 /vmout/squeeze.py
-  while systemctl is-active -q speech; do sleep 0.5; done
+  while systemctl is-active -q speech; do
+    sleep 0.5
+  done
+  SWAPPED=$(($(uc show hub-brain -p MemorySwapCurrent --value | sed 's/[^0-9]//g; s/^$/0/') / 1048576))
+  echo "  the brain has $SWAPPED MB in swap (a candidate from $(($(awk '/SwapTotal/{print $2}' /proc/meminfo) / 20480)) MB on)"
   tail -n 1 /vmout/squeeze.log
 }
 after() { # empty the swap again
@@ -38,30 +42,39 @@ after() { # empty the swap again
 since() { date "+%Y-%m-%d %H:%M:%S"; }
 oomd() { journalctl --since "$1" --no-pager -o cat -u systemd-oomd | grep -E "^Killed|^Marked" | grep -oE "(Killed|Marked) [^ ]+" | sed 's|/user.slice.*/||' | sort -u | tr '\n' ';'; }
 
+ARMS=$(cat /vmout/arms 2>/dev/null)
+case "${ARMS:-1234}" in *1*)
 echo "== 1. the hub as it was: out of memory, the brain is the one that goes"
 units old; b=$(pid hub-brain); t0=$(since); squeeze; sleep 1
 echo "  oomd: $(oomd "$t0")"
-[ "$(pid hub-brain)" != "$b" ]; t "old units: systemd-oomd killed the brain (the defect)" $? "pid $b → $(pid hub-brain)"
+[ "$(pid hub-brain)" != "$b" ] && oomd "$t0" | grep -q hub-brain; t "old units: systemd-oomd killed the brain (the defect)" $? "pid $b → $(pid hub-brain)"
 after
+;; esac
 
+case "${ARMS:-1234}" in *2*)
 echo "== 2. the hub in its slice: the same squeeze"
 units new; b=$(pid hub-brain) l=$(pid hub-librarian); t0=$(since); squeeze; sleep 1
 echo "  oomd: $(oomd "$t0")"
 grep -q "held" /vmout/squeeze.log; t "the squeeze was as hard (over 90 % of memory and of swap, for 10 s and more)" $?
+[ "$SWAPPED" -ge 13 ]; t "…with the brain as deep in swap: over the 5 % that made it a candidate" $? "$SWAPPED MB"
 [ -n "$b" ] && [ "$b" != 0 ] && [ "$(pid hub-brain)" = "$b" ]; t "new units: the brain lives through it, same process" $? "pid $b → $(pid hub-brain)"
 [ "$l" != 0 ] && [ "$(pid hub-librarian)" = "$l" ]; t "…and a second hub service too" $?
 after
+;; esac
 
+case "${ARMS:-1234}" in *3*)
 echo "== 3. …with a heavy job running: the job goes, the hub stays"
 units new; b=$(pid hub-brain) l=$(pid hub-librarian); t0=$(since)
-as bash /vmout/heavy.sh -m 512M -s 400M -n gate -- python3 /vmout/stub.py hold 120 >/vmout/job.log 2>&1 & j=$!
+as bash /vmout/heavy.sh -m 512M -s 400M -n gate -- python3 /vmout/stub.py hold 100 >/vmout/job.log 2>&1 & j=$!
 for _ in $(seq 50); do grep -q holds /vmout/job.log && break; sleep 0.1; done
 squeeze; sleep 1
 echo "  oomd: $(oomd "$t0")"
-! kill -0 $j 2>/dev/null; t "systemd-oomd killed the heavy job" $?
+! kill -0 $j 2>/dev/null && oomd "$t0" | grep -q ygg-heavy.scope; t "systemd-oomd killed the heavy job" $? "$(tail -n 1 /vmout/job.log)"
 [ "$(pid hub-brain)" = "$b" ] && [ "$(pid hub-librarian)" = "$l" ]; t "the brain and the librarian: same processes" $?
 kill $j 2>/dev/null; wait $j; after
+;; esac
 
+case "${ARMS:-1234}" in *4*)
 echo "== 4. a session's command fills the brain's own limit (300 MB here)"
 child() { # what the child's oom score is raised by
   : >/rig/pv/brain.log; b=$(pid hub-brain); as sh -c "echo $1 >/rig/pv/score"; as kill -USR1 "$b"
@@ -74,5 +87,7 @@ grep -q "child ended -9" /rig/pv/brain.log && [ "$(pid hub-brain)" = "$b" ]; t "
 c=/sys/fs/cgroup$(uc show hub-brain -p ControlGroup --value)
 [ "$(cat "$c/memory.max")" = 314572800 ] && [ "$(cat "$c/memory.peak")" -le 314572800 ]; t "…and the unit held its limit" $? "max $(cat "$c/memory.max"), peak $(cat "$c/memory.peak")"
 [ "$(cat "/proc/$(pid hub-brain)/oom_score_adj")" = 100 ]; t "the brain's own oom score is 100" $? "$(cat "/proc/$(pid hub-brain)/oom_score_adj")"
+;; esac
+
 [ $bad = 0 ] && echo "GUEST GREEN" || echo "GUEST RED ($bad)"
 echo $bad >/vmout/exit
