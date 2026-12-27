@@ -207,7 +207,7 @@ def plan(body):
         core = "\n".join(lines)
         for marker in ("\n\n[roots]", "\n\n[tree]"):
             core = core.split(marker)[0]
-        if core.startswith("tool:") or re.search(r"reply (?:with exactly|verbatim|b64):", core, re.I):
+        if re.search(r"(?:^|\n)tool:", core) or re.search(r"reply (?:with exactly|verbatim|b64):", core, re.I):
             msgs[users[-1]] = dict(msgs[users[-1]], content=core)
             scripted = True
         elif NL_DELEGATE.search(core) and "session_start" in json.dumps(body.get("tools") or []):
@@ -241,7 +241,7 @@ def plan(body):
         nap = re.search(r"\bsleep (\d+)", msgs[-1]["content"])
         return {"kind": "text", "text": reply, "chunk": 8,
                 "nap": int(nap.group(1)) if nap else 0}
-    if users and msgs[users[-1]]["content"].startswith("tool:"):
+    if users and re.search(r"(?:^|\n)tool:", str(msgs[users[-1]]["content"])):
         return tool_plan(body, users[-1])
     if users and NL_TOOL.search(msgs[users[-1]]["content"]):
         cmd = NL_TOOL.search(msgs[users[-1]]["content"]).group(1)
@@ -277,7 +277,8 @@ def plan(body):
 
 def tool_plan(body, ui):
     msgs = body["messages"]
-    spec = msgs[ui]["content"][len("tool:"):].strip()
+    # (a person's words may stand above the script: sim/tree-e2e.py one_decision)
+    spec = re.split(r"(?:^|\n)tool:", msgs[ui]["content"], maxsplit=1)[1].strip()
     step = sum(1 for m in msgs[ui + 1:] if m["role"] == "assistant" and m.get("tool_calls"))
     if spec == "forever":
         calls = [["bash", {"command": "echo loop >> loop.txt"}]]

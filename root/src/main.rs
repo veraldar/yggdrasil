@@ -77,6 +77,7 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream, UnboundedReceiverStream};
 
 mod anthropic;
+mod ask_turn;
 mod asks;
 // the root-part id is computed by build.rs (it includes the same file); here only its tests run
 #[cfg(test)]
@@ -724,7 +725,7 @@ fn context_prompt(files: &[PathBuf]) -> Option<String> {
 
 /// A session's profile name: its stamped agent if known, `coordinator` for [MAIN], else the
 /// default (legacy sessions carry no agent).
-fn profile_name_of(st: &AppState, info: &Value) -> String {
+pub(crate) fn profile_name_of(st: &AppState, info: &Value) -> String {
     let agents = st.config.profiles.read().unwrap();
     if let Some(p) = info["agent"].as_str().and_then(|a| agents.get(a)) {
         return p.name.clone();
@@ -1874,6 +1875,12 @@ async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Op
         let role = agent_asked.map(profiles::Profiles::resolve).unwrap_or("build");
         ignored = caller_engine_picks(parent, role, engine, model, agent_asked);
         (engine, model, agent_asked) = (None, None, agent_asked.map(profiles::Profiles::resolve));
+        // ask_turn: a lead on a harness starts its children here — none on a question turn
+        if !ask_turn::READERS.contains(&role) {
+            if let Some(a) = ask_turn::asked(&st.sessions.lock().unwrap(), parent) {
+                return (StatusCode::CONFLICT, Json(json!({ "error": ask_turn::no_build(&a.words) }))).into_response();
+            }
+        }
     }
     // the phone starts a session on another root (the roots sheet): made there, a proxy here
     // the root by its id or by the name the owner knows it by
@@ -5913,7 +5920,14 @@ fn root_reset_offset(st: &AppState) -> i32 {
 /// (`held`, `message`). The deploy path asks it (scripts/hub-units.sh, holds.rs).
 async fn get_holds(State(st): State<AppState>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Json<Value> {
     let sessions = st.sessions.lock().unwrap();
-    Json(holds::describe(&st.data_dir, &sessions, q.get("session").map(String::as_str)))
+    let sid = q.get("session").map(String::as_str);
+    let mut out = holds::describe(&st.data_dir, &sessions, sid);
+    // a session answering a question of the owner releases and deploys nothing (ask_turn)
+    if let Some(no) = sid.filter(|_| out["held"] != true).and_then(|s| ask_turn::held(&sessions, s)) {
+        out["held"] = json!(true);
+        out["message"] = json!(no);
+    }
+    Json(out)
 }
 
 async fn get_usage(State(st): State<AppState>) -> Json<Value> {

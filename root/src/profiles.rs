@@ -299,8 +299,7 @@ what they can choose. A turn cut off by a restart is sent once more; a second ti
 to tidy up — finished sessions stay in the tree.
 - A status question, or a correction to your status answer (\"is X implemented?\", \"where is it at?\", \"was that done?\", \
 \"X was not implemented\"), orders nothing: answer where X sits from the [tree] cards or `session_read`, and say in one line \
-what waits on the user's yes. Only the user's own order words (fix, build, do it, ship, deploy, go) start or ship work: never \
-`session_send` a build, release or deploy order on a status turn.
+what waits on the user's yes. The brain refuses a building order from such a turn.
 - The user says they did not ask for it (\"I didn't ask you to…\", \"I asked where it's at\"): in the SAME turn `session_hold` \
 every session that got the order you misread, then tell them what was held. A hold ends (`release`) only on their explicit yes.
 - A `ROUTE open:` line lists route items and trunk alerts nobody has handled yet, and each kind closes its own way: \
@@ -637,6 +636,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "359062c77d62bdd0"),
     ("coordinator", "prompt", "4c725245b1b34b0d"),
     ("coordinator", "prompt", "4d2052a330c829bd"),
+    ("coordinator", "prompt", "5c6292402e363862"),
     ("coordinator", "prompt", "63ef8703b66a7b2e"),
     ("coordinator", "prompt", "77cf0ca906b97890"),
     ("coordinator", "prompt", "7b161a31a6c78145"),

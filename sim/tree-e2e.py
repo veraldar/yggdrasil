@@ -26,6 +26,7 @@ on scratch ports, sandboxed, and walks the critical paths:
 runs side by side never share a port or a unit; default: the fixed ports below, units tree-e2e-*).
 --only reach: boot, MAIN, then only the package-2 section (about 2 minutes when green).
 --only questions: boot, MAIN, then only `questions()` (a session's question reaches the owner alone; about 1 minute).
+--only decision: boot, MAIN, then only `one_decision()` (a question of the owner's starts no build; about 1 minute).
 --long: package 2 also holds a plain POST to the proxy for a turn of 130 s (past the peer link's
 120 s) and checks it still returns, once.
 --app DIR: the built app (a release-layout dir with server.mjs, or branch/ after `next build`) on
@@ -543,6 +544,35 @@ def questions(main_id, say):
     req(MOCK_PORT, "GET", "/digest?on=0")
 
 
+def one_decision(main_id, say):
+    """12-27 (root/src/ask_turn.rs): a question of the owner's gets an answer, never a build. Real turns over the real
+    brain: the same calls are refused under his question and go through under his order."""
+    print("\n--- a question starts no build", flush=True)
+    out = lambda r: [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
+    ask = lambda words, *calls: out(say(words + "\n" + tool([list(c) for c in calls])))
+    start = lambda title, agent: ["session_start", {"title": title, "agent": agent, "brief": "Reply with exactly: DECIDED"}]
+    theirs = lambda s: [m for m in req(HOME_PORT, "GET", f"/session/{tree(HOME_PORT)[s]['id']}/message?internal=1") if m["info"]["role"] == "user"]
+    held = lambda s: req(HOME_PORT, "GET", f"/holds?session={tree(HOME_PORT)[s]['id']}")
+    got = ask("I donno how to judge if this one is better or worse", start("decide build", "build"))
+    check("d1 his question starts no build", got.startswith("not started: the user asked or wondered") and "decide build" not in tree(HOME_PORT), got)
+    got = ask("where is the switch at?", start("decide pitch", "review"))
+    check("d2 …a review still starts (the pitch)", got.startswith("STARTED"), got)
+    got = ask("ok build it", start("decide build", "build"))
+    check("d3 the same start goes under his order", got.startswith("STARTED"), got)
+    wait(lambda: (tree(HOME_PORT)["decide build"].get("card") or {}).get("status") == "done", 30)
+    n = len(theirs("decide build"))
+    got = ask("The settings storyboard was not implemented.", ["session_send", {"id": "decide build", "message": "Implement it now and deploy it."}])
+    check("d4 a status correction sends no build order", got.startswith("not sent: the user asked or wondered") and len(theirs("decide build")) == n, got)
+    got = ask("where is it at?", ["session_send", {"id": "decide build", "message": "sleep 8 then Reply with exactly: WHERE-IS-IT?"}])
+    check("d5 his question itself goes on", got.startswith("SENT"), got)
+    h = wait(lambda: (lambda h: h.get("held") and h)(held("decide build")), 8, 0.2)
+    check("d6 …and the session answering it releases and deploys nothing", bool(h) and "needs their order" in h["message"], h or held("decide build"))
+    check("d7 …until that turn ends", bool(wait(lambda: held("decide build").get("held") is False, 40)), held("decide build"))
+    got = ask("ok ship it", ["session_send", {"id": "decide build", "message": "sleep 6 then Reply with exactly: SHIPPING"}])
+    time.sleep(2)
+    check("d8 a session on his order is not held", got.startswith("SENT") and held("decide build").get("held") is False, (got, held("decide build")))
+
+
 def visibility(main_id, say, app_port):
     """SESSION-VISIBILITY (owner 11-30, hands-free with MAIN: "I don't see what you write, I don't see
     if you are working"). The app over the REAL brain — the brain-side contract the fixes stand on, and
@@ -599,7 +629,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
     ap.add_argument("--port-base", type=int, default=0, help="home N, lab N+1, mock N+2, librarian N+3, helper N+4")
-    ap.add_argument("--only", choices=["reach", "visibility", "questions"], help="reach: only package 2's checks · visibility: only the app checks (needs --app) · questions: only how a session's question reaches the owner")
+    ap.add_argument("--only", choices=["reach", "visibility", "questions", "decision"], help="reach: only package 2's checks · visibility: only the app checks (needs --app) · questions: only how a session's question reaches the owner")
     ap.add_argument("--app", help="the built app dir (server.mjs): visibility checks over the home brain")
     ap.add_argument("--long", action="store_true", help="package 2: also a plain POST held for a 130 s turn")
     a = ap.parse_args()
@@ -679,6 +709,10 @@ def main():
                 check("--only visibility needs --app DIR", False)
             else:
                 visibility(main_id, say, APP_PORT)
+            print(f"\n{'GREEN' if not FAILS else 'RED'}: {len(FAILS)} failure(s) {FAILS if FAILS else ''}")
+            sys.exit(1 if FAILS else 0)  # the finally below stops the units
+        if a.only == "decision":
+            one_decision(main_id, say)
             print(f"\n{'GREEN' if not FAILS else 'RED'}: {len(FAILS)} failure(s) {FAILS if FAILS else ''}")
             sys.exit(1 if FAILS else 0)  # the finally below stops the units
         if a.only == "questions":
@@ -1261,6 +1295,7 @@ def main():
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         check("recent lists what changed, with keywords", "session(s) changed" in out and "keywords:" in out, out[:300])
         questions(main_id, say)
+        one_decision(main_id, say)
         test_traffic(main_id, APP_PORT if a.app else None)
         if a.app:
             visibility(main_id, say, APP_PORT)

@@ -1476,6 +1476,18 @@ pub fn names_call(said: &str, id: &str, text: &str) -> bool {
     mentions_id(said, id) || shares_words(&tokens(said).into_iter().collect(), text)
 }
 
+/// The New items (ideas, `is_pitch`) `brief` carries by id, or by their words; `None` when it carries none.
+/// A pitched one (`dispatched` to its review) is still an idea until the owner orders it (ask_turn).
+pub(crate) fn ideas_named(st: &AppState, door: &str, brief: &str) -> Option<String> {
+    let ids: Vec<String> = read(st, door, |d| d.items.iter().filter(|i| i.is_pitch() && (mentions_id(brief, &i.id) || quotes(brief, &i.text))).map(|i| i.id.clone()).collect());
+    (!ids.is_empty()).then(|| ids.join(", "))
+}
+
+/// Does `brief` name the id of a Broken item still to be fixed? Its report was the go (ask_turn).
+pub(crate) fn names_broken(st: &AppState, door: &str, brief: &str) -> bool {
+    read(st, door, |d| d.items.iter().any(|i| i.kind == "Broken" && (i.is_open() || i.wait_slot || i.in_work()) && mentions_id(brief, &i.id)))
+}
+
 /// Every item of the door (tests and the phone's view).
 #[allow(dead_code)]
 pub fn items(st: &AppState, door: &str) -> Vec<Item> {

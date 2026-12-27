@@ -198,7 +198,7 @@ pub(crate) fn one_line(s: &str, n: usize) -> String {
 }
 
 /// `id` may be a session id or an exact (case-insensitive) title.
-fn resolve(sessions: &HashMap<String, Session>, key: &str) -> Option<String> {
+pub(crate) fn resolve(sessions: &HashMap<String, Session>, key: &str) -> Option<String> {
     let key = key.trim();
     if sessions.contains_key(key) {
         return Some(key.to_string());
@@ -335,6 +335,10 @@ pub async fn run(st: &AppState, caller: &str, name: &str, input: &Value) -> Out 
 }
 
 async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) -> Out {
+    // one decision per message (ask_turn): a question turn starts no build, whatever the tool's path
+    if let Some(no) = crate::ask_turn::refusal(st, caller, name, input) {
+        return err(no);
+    }
     if let Some(o) = run_terminal(st, caller, name, input).await {
         return o;
     }
@@ -2063,7 +2067,7 @@ fn is_owner_question(t: &str) -> bool {
 /// A statement that ends in a short tag question ("…antropic working is it?", "…it is good, isn't it?"):
 /// an auxiliary and a pronoun last, after a statement (the message does not open as a question). R1225-10 (12-24
 /// #8784 "…need to have agents <-> user (as an agent) simulate it no?"): or one tag word last — no, right, ok, yes.
-fn ends_in_tag_question(t: &str) -> bool {
+pub(crate) fn ends_in_tag_question(t: &str) -> bool {
     const AUX: &[&str] = &[
         "is", "isnt", "are", "arent", "was", "wasnt", "were", "werent", "do", "dont", "does", "doesnt", "did", "didnt", "can", "cant", "will", "wont", "would", "wouldnt", "should", "shouldnt", "has", "hasnt", "have", "havent",
     ];
@@ -2491,8 +2495,9 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         }
     };
     let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(crate::sender_here(st, caller)), digest_hint: None };
-    if let Err(e) = crate::submit(st, &sid, turn) {
-        return err(format!("created {sid} but could not post the brief ({:?})", e.status()));
+    match crate::submit(st, &sid, turn) {
+        Ok((msg, ..)) => crate::ask_turn::mark_sent(st, caller, &sid, &msg["info"]["id"]),
+        Err(e) => return err(format!("created {sid} but could not post the brief ({:?})", e.status())),
     }
     publish(st, "tree.updated", json!({ "sessionID": sid, "parentID": caller }));
     let note = crate::ignored_line(&picks, &profile, Some(&info));
@@ -3129,7 +3134,8 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     let person = person_looking_in(st, Some(&from), false);
     let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None };
     match crate::submit(st, &target, turn) {
-        Ok(_) => {
+        Ok((msg, ..)) => {
+            crate::ask_turn::mark_sent(st, caller, &target, &msg["info"]["id"]);
             if let Some(by) = person {
                 refill_wakes(st, &target, by);
             }
@@ -6140,6 +6146,10 @@ mod word_guards_1225_tests;
 #[cfg(test)]
 #[path = "guards_1226_tests.rs"]
 mod guards_1226_tests;
+
+#[cfg(test)]
+#[path = "ask_turn_tests.rs"]
+mod ask_turn_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
