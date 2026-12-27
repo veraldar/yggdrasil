@@ -53,7 +53,8 @@
      "_doc": "the result of the runner's own `npm run build` of this worktree (same command, same tree; one build, not two)"},
     {"id": "G0.5", "title": "R2 made mechanical: gate-check refusal tests + the runner's own rules", "status": "new",
      "steps": [{"name": "refusals", "cmd": "bash sim/gate-check-test.sh", "timeout": 300, "counts": ["pass-lines"]},
-               {"name": "runner", "cmd": "python3 sim/v1-ladder-test.py", "timeout": 300, "counts": ["pass-lines"]}]},
+               {"name": "runner", "cmd": "python3 sim/v1-ladder-test.py", "timeout": 300, "counts": ["pass-lines"]},
+               {"name": "installer-words", "cmd": "python3 root/install/rootjoin-v1-test.py", "timeout": 120, "counts": ["ok-lines"]}]},
 
     {"id": "G1.1", "title": "tree-e2e: P1-P8, S1-S6 on two brains (mock upstream)", "status": "as-is", "last_green": "147 checks (NOTES-P1.md:185)",
      "steps": [{"cmd": "python3 sim/tree-e2e.py --port-base 18700", "timeout": 2400, "counts": ["ok-lines"],

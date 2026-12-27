@@ -229,6 +229,13 @@ fn enroll_approve_poll_link_relay_revoke_through_the_server() {
     assert_eq!(card["wg_fp"].as_str().unwrap().len(), 14);
     let (st, pending) = t.call("GET", "/t/roots/pending", None, Some(&member), false);
     assert_eq!((st, pending.as_array().map(Vec::len)), (200, Some(1)), "any device sees the cards");
+    // what the app's roots sheet reads (branch/lib/pending-joins.ts): the seconds left, and this device's own role
+    assert!(pending[0]["expires_in"].as_i64().is_some_and(|s| s > 1700 && s <= super::ENROLL_TTL_MS / 1000), "{pending}");
+    assert!(pending[0].get("expires_at").is_none(), "a second clock for the same end: {pending}");
+    for (token, role) in [(&admin, "admin"), (&member, "member")] {
+        let (st, me) = t.call("GET", "/t/me", None, Some(token), false);
+        assert_eq!((st, me["device"]["role"].as_str()), (200, Some(role)), "{me}");
+    }
     // who may approve: an admin, freshly stepped up, from the trunk's own pages
     let url = format!("/t/roots/enroll/{eid}/approve");
     assert_eq!(t.call("POST", &url, Some(&json!({})), Some(&admin), false).0, 403, "no Origin");

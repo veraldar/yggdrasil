@@ -58,6 +58,8 @@ report as wanted contract changes.
   wg_addr, wg_net, trunk:{url, trunk_id, trunk_key}, peer_token, directory}` **once** (sealed in
   trunk.db until then) · `410 {status:"delivered"}` after · `{status:"refused"|"expired"}`.
   Headless: show `approve_url` + `#c=<code>` as the QR.
+  Nobody at the screen (an agent's session runs the installer): name `/roots` and the time the request
+  ends (`expires_in`, 30 min), never a code.
 - Desktop card / headless approval (admin device; writes need `Origin` = the trunk):
   `GET /t/roots/enroll/:id` (card: hostname, name, os, arch, `wg_fp`, `needs_code` when the
   browser's region differs from the installer's) · `POST /t/roots/enroll/:id/approve {code?, name?}`
@@ -71,7 +73,8 @@ report as wanted contract changes.
 - `GET /t/me/roots` → `[{id,name,online,has_app,has_voice,dtls_fp,door}]` (also records `pins_seen`).
 - `PUT /t/me/door {root_id}` (a root with the app) · `GET /t/roots` (any device: hostname, os, arch,
   version, build_id, wg_addr, dtls_fp, online, since, door, enrolled_at, last_seen) ·
-  `GET /t/roots/pending` (the cards) · `PATCH /t/roots/:id {name}` (admin) ·
+  `GET /t/roots/pending` (the cards, any device; the time left is `expires_in` in seconds, there is no
+  `expires_at`; who may approve is `device.role` in `GET /t/me`) · `PATCH /t/roots/:id {name}` (admin) ·
   `DELETE /t/roots/:id` (admin): revoked for good, link cut, directory pushed (P13 ≤ 1.5 s).
 - Door: the device's `door_root` when online with the app, else the first such root (enrollment
   order), else `/offline` (page) / 503.

@@ -15,6 +15,7 @@ import { type APIRequestContext, type Locator, type Page, expect, test } from '@
 const HOME = process.env.PW_HOME_BRAIN || '';
 const LAB = process.env.PW_LAB_BRAIN || '';
 const TOKEN = process.env.PW_DEVICE_TOKEN || '';
+const MEMBER = process.env.PW_MEMBER_TOKEN || '';
 const STATE = process.env.PW_RIG_STATE || '';
 const SHOTS = process.env.PW_SHOTS || '';
 const TRUNK = process.env.PW_TRUNK_AUTH === '1';
@@ -107,6 +108,51 @@ test.describe('@desktop', () => {
       true
     );
   });
+});
+
+// R1227-22/23 (the owner's phone, 12-26): a live request read "expired" because the trunk sends `expires_in`, and a
+// phone paired by QR (a member device) was offered a button the trunk refuses with "admin only"
+test('a computer waiting to join: its time left; only an admin device gets the buttons, another reads how to become one', async ({
+  page,
+  context,
+}) => {
+  test.skip(!TRUNK, 'the trunk’s list (RIG_AUTH=trunk)');
+  const base = new URL(test.info().project.use.baseURL || 'http://127.0.0.1:18520');
+  const soft = expect.configure({ soft: true, timeout: 8000 }); // all of it told in one red run
+  // as trunk/src/v1/roots/mod.rs card() writes it
+  const card = { id: 'enr_sif01', hostname: 'mac-studio', name: 'sif', os: 'macos', arch: 'arm64', wg_fp: 'AB12CD34' };
+  const file = join(STATE, 'roots-pending.json');
+  writeFileSync(file, JSON.stringify([{ ...card, status: 'pending', created_at: Date.now(), expires_in: 1700 }]));
+  const open = async (token: string) => {
+    await context.clearCookies();
+    await context.addCookies([
+      { name: 'bifrost_device', value: token, domain: base.hostname, path: '/', httpOnly: true },
+    ]);
+    await page.goto('/roots');
+    const row = page.locator('[data-testid="join-row"][data-join="sif"]');
+    await expect(row).toBeVisible({ timeout: 20_000 });
+    return row;
+  };
+  try {
+    const admin = await open(TOKEN);
+    await soft(admin.getByTestId('join-left')).toHaveText(/^2[78]:\d\d$/);
+    await soft(admin.getByTestId('join-add')).toBeVisible();
+    await soft(admin.getByTestId('join-refuse')).toBeVisible();
+    await soft(page.getByTestId('join-needs-admin')).toHaveCount(0);
+    await shot(page, 'join-admin');
+
+    const member = await open(MEMBER);
+    const how = page.getByTestId('join-needs-admin');
+    await soft(how).toContainText(/admin device/);
+    await soft(how).toContainText(/sign out.*password.*2FA/);
+    await soft(how.getByRole('link')).toHaveAttribute('href', '/account');
+    await soft(member.getByTestId('join-left')).toHaveText(/^2[78]:\d\d$/);
+    await soft(member.getByTestId('join-add')).toHaveCount(0);
+    await soft(member.getByTestId('join-refuse')).toHaveCount(0);
+    await shot(page, 'join-member');
+  } finally {
+    writeFileSync(file, '[]');
+  }
 });
 
 test('roots sheet → a computer\'s page: its settings, theme saved on lab, sessions, MAIN, hold → remove', async ({
@@ -346,7 +392,8 @@ test('roots sheet → a computer\'s page: its settings, theme saved on lab, sess
             name: 'debian-box',
             os: 'linux',
             wg_fp: 'AB12CD34',
-            expires_at: Date.now() + 4 * 60_000,
+            status: 'pending',
+            expires_in: 240,
           },
         ])
       );

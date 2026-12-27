@@ -17,6 +17,8 @@ The trunk's enrollment API (WIRE.md):
 
 Desktop (a browser here): opens /auth/root?e=<id> and polls; headless: prints hostname,
 fingerprints, the rotating code with a countdown, and a terminal QR of approve_url#c=<code>.
+Nobody at the screen (stdout is a pipe, as when an agent's session runs it, and no --qr-png window): names the
+roots page, where the request waits its whole 30 min. A code sent on is dead in 5 (_tell_where).
 
 On approval this writes state/root.json (0600): everything root.sh needs.
 
@@ -394,6 +396,8 @@ def cmd_enroll(o):
 
     # desktop or headless
     browser = _browser()
+    if not _watched(o):
+        _tell_where(trunk, pend)
     # (the QR picture is written once the first code is known — see _show_code)
     if browser:
         url = pend["approve_url"]
@@ -404,12 +408,15 @@ def cmd_enroll(o):
         except OSError:
             say("    (could not open the browser — open it yourself: %s)" % url)
         say("    Waiting for the approval (polling every %.0f s; Ctrl-C to stop, re-run to resume)" % POLL_SECS)
+        if not _watched(o):  # the approver may be elsewhere: the code stays readable here
+            return _headless_poll(trunk, pend, url, pend_path, root_path)
     else:
-        say("")
-        say("    No browser here. On any signed-in admin device of your tree:")
-        say("      1. open  %s/add-root" % trunk)
-        say("      2. enter the code below (or scan the QR)")
-        say("")
+        if _watched(o):
+            say("")
+            say("    No browser here. On any signed-in admin device of your tree:")
+            say("      1. open  %s/add-root" % trunk)
+            say("      2. enter the code below (or scan the QR)")
+            say("")
         url_base = pend["approve_url"]
         return _headless_poll(trunk, pend, url_base, pend_path, root_path)
     return _poll(o, pend, pend_path, root_path)
@@ -439,8 +446,36 @@ def _proc_version():
         return ""
 
 
-def _show_code(code, url_base, o):
+def _watched(o):
+    """Someone looks at this output as it comes: a terminal, or the Windows installer's window (--qr-png)."""
+    return sys.stdout.isatty() or bool(getattr(o, "qr_png", None))
+
+
+def _tell_where(trunk, pend):
+    """What an agent's session passes on: the page that lists the request until its end, never a code."""
+    try:
+        has_roots = http("GET", trunk + "/t/state")[1].get("has_roots") is True
+    except NetError:
+        has_roots = False
+    # the roots page is the app's: a trunk without a root has none yet, there the approval page itself
+    page = trunk + "/roots" if has_roots else pend["approve_url"]
+    tap = 'tap "Add to my tree" on "%s"' % pend.get("name") if has_roots else 'tap "Connect root"'
+    left = max(1, round((pend["deadline"] - time.time()) / 60))
+    say("")
+    say("    To approve this computer, on an admin device (one signed in with password and 2FA, not paired by QR):")
+    say("      open  %s" % page)
+    say("      %s" % tap)
+    say("    The request waits there until %s (%d min)." % (time.strftime("%H:%M %Z", time.localtime(pend["deadline"])).strip(), left))
+    say("    Pass on that page and the time. Do not send a code: it changes every 5 minutes. Only if the page asks for")
+    say("    one (a device on another network): the newest line below, read at that moment.")
+    say("")
+
+
+def _show_code(code, url_base, o, left=0):
     """The code line + the QR; the PNG too when asked (the Windows installer's window)."""
+    if not _watched(o):
+        say("    code %s  only until %s" % (code, time.strftime("%H:%M:%S", time.localtime(time.time() + left))))
+        return
     say("    code:  %s   (checked against the code on your admin device)" % code)
     say("    scan:  %s#c=%s" % (url_base, code))
     if getattr(o, "qr_png", None):
@@ -471,7 +506,7 @@ def _headless_poll(trunk, pend, url_base, pend_path, root_path):
                     say("\r\033[K    code rotated")
                 last_code = code
                 shown = 1
-                _show_code(code, url_base, BANNER_ARGS)
+                _show_code(code, url_base, BANNER_ARGS, left)
             if sys.stdout.isatty():
                 sys.stdout.write("\r\033[K    code %s valid %3d s   enrollment valid %4d s " %
                                  (last_code, max(0, left), max(0, deadline - time.time())))

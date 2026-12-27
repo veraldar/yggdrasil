@@ -265,7 +265,12 @@ function front() {
     // the device API: a token from the cookie, as the real trunk
     const v = tokenOk(req);
     if (!v.ok) return json(res, 401, { why: v.why, reauth: ta.REAUTH[v.why] });
-    if (p === '/t/me') return json(res, 200, { account: v.claims.sub, device: v.claims.did, role: v.claims.role });
+    // the real trunk's shape (trunk/src/v1/idp/api.rs "/t/me"); the stand-in account is the owner's: an admin
+    if (p === '/t/me')
+      return json(res, 200, {
+        account: { id: v.claims.sub, email: null, role: 'admin' },
+        device: { id: v.claims.did, role: v.claims.role },
+      });
     if (p === '/t/me/roots') return json(res, 200, readJson(F.meRoots, []));
     if (p === '/t/roots/pending') return json(res, 200, readJson(F.pending, []));
     const refuse = /^\/t\/roots\/enroll\/([A-Za-z0-9_-]{1,64})\/refuse$/.exec(p);
