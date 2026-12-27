@@ -955,8 +955,13 @@ async function groupF(b) {
   // owner 12-26: outside hands-free she is a bust in the text (footer-mini.cjs has the rest); the full page is hands-free's
   const small = await rect(page, mainSel);
   check('f', 'outside hands-free: a bust at the right of the text, no scrim, the page not dressed as a full page', inText(small, 'bust') && (await page.locator('[data-testid="skin-main-scrim"], main[data-skin-main]').count()) === 0, JSON.stringify(small));
+  const t1 = Date.now();
   await send(page, 'reply with exactly: firstline');
   await page.getByText('firstline', { exact: true }).first().waitFor({ timeout: 25000 });
+  // the words are there before the page has seen the turn end (its next look at the run, up to 3 s later). Hands-free switched on
+  // in between speaks that reply when it settles, over the sentence spoken below: the turn is over first
+  const over1 = await page.waitForFunction((t) => JSON.parse(localStorage.getItem('oz-diag') || '[]').some((e) => (e.t || e.at) > t && /^clear main after/.test(e.msg)), t1, { timeout: 15000 }).then(() => true, () => false);
+  check('f', 'the first turn is over before hands-free starts', over1);
   check('f', 'hands-free on (a tap on the mic key)', await goFree(page));
   const r = await rect(page, mainSel);
   check('f', 'main slot: fixed, full width, 100lvh high (360 × 640), at the top of the screen', r && Math.round(r.x) === 0 && Math.round(r.y) === 0 && Math.round(r.w) === 360 && Math.round(r.h) === 640, JSON.stringify(r));
@@ -1012,7 +1017,7 @@ async function groupF(b) {
   const said = await lineSays('reply');
   await page.waitForTimeout(600);
   const b1 = await page.evaluate(FREEB);
-  check('f', 'a reply is spoken: its sentence is the line under her, no card, the footer and the header as they were', said && onlyThree(b1) && b1.deck === 0 && b1.head === 1 && b1.line.text.length > 5, JSON.stringify(b1));
+  check('f', 'a reply is spoken: its sentence is the line under her, no card, the footer and the header as they were', said && onlyThree(b1) && b1.deck === 0 && b1.head === 1 && /^Good news/.test(b1.line?.text || ''), JSON.stringify(b1));
   await page.touchscreen.tap(180, 200);
   await page.waitForTimeout(600);
   const b2 = await page.evaluate(FREEB);
@@ -5254,6 +5259,16 @@ async function groupZ(b) {
 
 (async () => {
   const ARGS = ['--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
+  // Chrome's own fake microphone beeps once a second: a reply that is ready within 0.4 s of a beep waits for "his voice"
+  // (lib/quiet-gate.ts) up to 15 s. Nobody speaks in these groups, so the microphone is silent (MIC=beep: Chrome's own).
+  if (process.env.MIC !== 'beep') {
+    const wav = path.join(require('os').tmpdir(), `skins-silence-${process.pid}.wav`);
+    const n = 48000 * 2 * 10, h = Buffer.alloc(44 + n);
+    h.write('RIFF', 0); h.writeUInt32LE(36 + n, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(48000, 24); h.writeUInt32LE(96000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(n, 40);
+    fs.writeFileSync(wav, h);
+    ARGS.push(`--use-file-for-fake-audio-capture=${wav}`);
+  }
   const b = await chromium.launch({ args: ARGS });
   let live = null; // the GPU browser of groups i and r
   const run = { b: groupB, c: groupC, d: groupD, e: groupE, f: groupF, g: groupG, h: groupH, j: groupJ, k: groupK, l: groupL, m: groupM, n: groupN, r: groupR, t: groupT, i: groupI, x: groupX, y: groupY, w: groupW, q: groupQ, s: groupS, z: groupZ };

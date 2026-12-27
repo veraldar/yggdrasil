@@ -695,7 +695,11 @@ def main():
         mine = [m for m in req(HOME_PORT, "GET", f"/session/{main_id}/message") if m["info"]["role"] == "user"][:1]
         check("…the user's own message names no sender", mine and "from" not in (mine[0]["info"].get("meta") or {}), mine[:1] and mine[0]["info"])
         check("child under MAIN with its profile", t.get("alpha", {}).get("parentID") == main_id and t["alpha"]["agent"] == "build", t.get("alpha"))
-        done = wait(lambda: (tree(HOME_PORT)["alpha"].get("card") or {}).get("status") == "done", 20)
+        # done with no headline for a moment: the run's end marks the card, the digest writes the headline after it
+        def alpha_done():
+            c = tree(HOME_PORT)["alpha"].get("card") or {}
+            return c.get("status") == "done" and bool(c.get("headline"))
+        done = wait(alpha_done, 20)
         check("child card done with its result", done and "ALPHA-DONE" in (tree(HOME_PORT)["alpha"]["card"].get("headline") or ""), tree(HOME_PORT)["alpha"].get("card"))
         spoke = wait(lambda: [m for m in req(HOME_PORT, "GET", f"/session/{main_id}/message") if m["info"]["role"] == "assistant"][1:], 20)
         check("door woken: MAIN spoke without being asked", bool(spoke))
