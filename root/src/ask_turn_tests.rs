@@ -4,7 +4,7 @@
 
 use super::tests::{sess, tree_state};
 use super::*;
-use crate::ask_turn::{Kind, kind, only_questions};
+use crate::ask_turn::{Kind, bare, kind, only_questions};
 
 // ── the words, reworded ──────────────────────────────────────────────────────
 

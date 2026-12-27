@@ -195,7 +195,7 @@ fn opens_as_question(w: &[String]) -> bool {
 }
 
 /// His message without what is not his own words here: links, message ids, "📷 image 1" (until 12-27 "[image 1]") and what it quotes.
-fn bare(text: &str) -> String {
+pub(crate) fn bare(text: &str) -> String {
     let mut quoted = crate::go_guard::own_words(text);
     while let Some((from, to)) = quoted.find("[image").and_then(|i| quoted[i..].find(']').map(|j| (i, i + j + 1))) {
         quoted.replace_range(from..to, " ");
