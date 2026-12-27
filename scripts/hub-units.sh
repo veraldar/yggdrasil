@@ -323,6 +323,8 @@ door_gate() {
 # are sessions, and the live units had the same: at load 70 the owner's voice agent waited 11-14 % of its time and
 # heard slower than he spoke ("VAD inference is slower than realtime"). A weight counts only when the box is full.
 # The voice first, then what carries it, then the brain (its unit also holds the sessions' own commands).
+# MemorySwapMax=0 for the voice agent (12-27): two thirds of it lay in swap (543 of 809 MB), so each room first read its
+# helper back from disk. Squeezed on a rig, the first use took 0.43 s from swap and 0.22 s without. It holds ~0.3 GB.
 render() {
   mkdir -p "$UNITS" "$LOGS"
   local bridge_binds=""
@@ -390,6 +392,7 @@ After=network-online.target
 WorkingDirectory=$HUB/current/voice
 EnvironmentFile=$CONF/voice-agent.env
 CPUWeight=1000
+MemorySwapMax=0
 ExecStart=$HUB/state/voice-venv/bin/python agent.py start
 Restart=on-failure
 RestartSec=3
