@@ -1,3 +1,4 @@
 # files with a tagged mark in them (data-mark="…" … <!--/mark-->), from the repo root
 docs/readme/hero-dark.svg
 docs/readme/hero-light.svg
+branch/public/manifest.json

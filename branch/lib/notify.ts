@@ -99,10 +99,11 @@ export async function notifyReply(slug: string): Promise<void> {
     .catch(() => null)) as { on?: boolean; notice?: { title: string; body: string } } | null;
   if (d?.on !== true) return;
   const title = d.notice?.title || slug;
-  const options: NotificationOptions & { data: { slug: string } } = {
+  const options: NotificationOptions & { badge?: string; data: { slug: string } } = {
     body: d.notice?.body || 'replied',
     tag: `oz-${slug}`,
-    icon: '/favicon.ico',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/badge-96.png',
     data: { slug },
   };
   try {

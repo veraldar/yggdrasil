@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-12-26.1';
+const SW_VERSION = '2026-12-27.1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -591,7 +591,8 @@ self.addEventListener('push', (e) => {
     self.registration.showNotification(data.title || 'bifrost', {
       body: data.body || 'replied',
       tag: data.tag || 'oz-reply',
-      icon: '/favicon.ico',
+      icon: '/icons/icon-192.png',
+      badge: '/icons/badge-96.png', // the status bar's small mark: without it Android takes the installed app's icon
       data: { slug: data.slug },
     })
   );

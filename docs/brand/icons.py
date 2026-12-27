@@ -7,7 +7,8 @@ To change the mark: write another name in MARK (fork · world · crown · ur · 
   python3 -I <this folder>/icons.py --stamp FILE put the mark into the tagged spots of one file
 
 <name>-mono.svg is one whole mark in a single colour; <name>-16-mono.svg is the same mark drawn for 24 px
-and below. The part that may take the accent colour carries data-accent. marks.json holds number, title, accents.
+and below. The part that may take an accent colour carries data-accent. marks.json holds number, title and the two
+accents (on dark, on light); null = no colour, the whole mark in one.
 A tagged spot, in any page or SVG (the drawing is on a 64 × 64 grid):
   <svg viewBox="0 0 64 64" data-mark="16" data-mark-accent="on-dark">…<!--/mark--></svg>
   data-mark: 64 or 16 (which drawing) · data-mark-accent: on-dark, on-light, a CSS colour, or absent = one colour
@@ -22,8 +23,8 @@ NAME = (HERE / "MARK").read_text().strip()
 MARKS = json.loads((HERE / "marks.json").read_text())
 if NAME not in MARKS:
     sys.exit(f"MARK says {NAME!r}; it must be one of: {', '.join(MARKS)}")
-BG, INK = "#0B0D12", "#EEF1EA"
-LIGHT, INK_L = "#FDFDFB", "#12161C"
+BG, INK = "#000000", "#FFFFFF"      # black and white, no colour (owner 12-27)
+LIGHT, INK_L = "#FFFFFF", "#000000"
 ON_DARK, ON_LIGHT = MARKS[NAME]["accent"]
 
 
@@ -35,7 +36,7 @@ def shape(size="64", accent=None):
     return s.replace(' data-accent=""', f' data-accent="" fill="{accent}"') if accent else s
 
 
-VERSION = f"{NAME}-{hashlib.sha256((shape() + shape('16') + ON_DARK).encode()).hexdigest()[:6]}"
+VERSION = f"{NAME}-{hashlib.sha256((shape() + shape('16') + f"{ON_DARK}{BG}{INK}").encode()).hexdigest()[:6]}"
 TAG = re.compile(r'(<(?:svg|g)\b[^>]*\bdata-mark="(64|16)"[^>]*>)(?:(?!<!--/mark-->).)*?<!--/mark-->', re.S)
 
 
@@ -53,6 +54,12 @@ def tile(size, share, bg=BG, ink=INK, accent=None, rx=0.0, small=False, dx=0.0):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" width="{size}" height="{size}">'
             f'<rect width="{size}" height="{size}"{r} fill="{bg}"/><g fill="{ink}" transform="translate({x:g} {y:g}) scale({k:g})">'
             f'{shape("16" if small else "64", accent or ON_DARK)}</g></svg>\n')
+
+
+def badge(size):
+    """the mark alone, white on nothing"""
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="{size}" height="{size}">'
+            f'<g fill="#FFFFFF" transform="translate(3.2 3.2) scale(0.9)">{shape("16")}</g></svg>\n')
 
 
 def png(svg, out, alpha=False):
@@ -80,6 +87,7 @@ def outputs():
         o[i / "icon-192.png"] = lambda f: png(tile(192, 0.62), f)
         o[i / "icon-512.png"] = lambda f: png(tile(512, 0.62), f)
         o[i / "icon-maskable-512.png"] = lambda f: png(tile(512, 0.54), f)    # inside Android's round safe zone
+        o[i / "badge-96.png"] = lambda f: png(badge(96), f, alpha=True)         # Android's status bar: only its alpha counts
         o[ROOT / "branch/app/apple-icon.png"] = lambda f: png(tile(180, 0.62), f)
         o[ROOT / "branch/app/favicon.ico"] = ico
         # GitHub: the organisation's and the profile's picture (GitHub takes it by hand only)
