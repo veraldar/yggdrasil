@@ -74,7 +74,8 @@ test('each root lists its own artifacts, all roots lists every one with its root
   await shot(page, 'owners-1-home');
 
   await page.getByTestId('artifacts-all-roots').click();
-  await expect.poll(() => cards(page), { timeout: 20_000 }).toEqual([...home, ...lab].sort());
+  // in the first answer, not at the next look 8 s later: the lab stood there as "off" until it was polled
+  await expect.poll(() => cards(page), { timeout: 6_000 }).toEqual([...home, ...lab].sort());
   await fits(page);
   await shot(page, 'owners-2-all');
   // as rows too

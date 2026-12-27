@@ -13,7 +13,7 @@
 //! The other roots' lists are the snapshots' (`data/roots/<name>.json`): a root that is off still has its files.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::Duration;
 
 use axum::{
@@ -185,20 +185,28 @@ pub async fn refresh(st: &AppState, root: &str) -> bool {
 }
 
 /// Asks every root for its list, waiting [`WAIT`] at most; the slow ones' answers still land in their snapshots.
-async fn refresh_all(st: &AppState) {
+/// The roots that answered in time.
+async fn refresh_all(st: &AppState) -> HashSet<String> {
     st.config.peers.artifacts_at.store(now_ms(), Ordering::Relaxed);
-    let st = st.clone();
+    let answered: Arc<Mutex<HashSet<String>>> = Arc::default();
+    let (st, out) = (st.clone(), answered.clone());
     let all = tokio::spawn(async move {
         let names = st.config.peers.names();
-        futures::future::join_all(names.iter().map(|n| refresh(&st, n))).await;
+        futures::future::join_all(names.iter().map(async |n| {
+            if refresh(&st, n).await {
+                out.lock().unwrap().insert(n.clone());
+            }
+        }))
+        .await;
     });
     let _ = tokio::time::timeout(WAIT, all).await;
+    answered.lock().unwrap().clone()
 }
 
 /// `GET /artifacts` — every root's artifacts, this root's first, each file under the one root it belongs to:
 /// `{root, roots: [{root, label, reachable, artifacts}], copies}` (`copies`: as `GET /artifacts/copies`).
 pub async fn get_all(State(st): State<AppState>) -> Response {
-    refresh_all(&st).await;
+    let answered = refresh_all(&st).await;
     let (shelves, copies) = blocking(&st, |st| {
         let (s, c) = settled(st);
         (s, copies_here(st, c))
@@ -210,7 +218,8 @@ pub async fn get_all(State(st): State<AppState>) -> Response {
     let list: Vec<Value> = shelves
         .into_iter()
         .map(|s| {
-            let reachable = s.root == p.me || health.get(&s.root) == Some(&true);
+            // the health poll may not have met a root yet that has just answered here
+            let reachable = s.root == p.me || answered.contains(&s.root) || health.get(&s.root) == Some(&true);
             json!({ "root": s.root, "label": p.label(&s.root), "reachable": reachable, "artifacts": s.rows })
         })
         .collect();
@@ -238,7 +247,7 @@ pub async fn get_copies(State(st): State<AppState>) -> Response {
         } else if ago > OLD_MS {
             p.artifacts_at.store(now, Ordering::Relaxed);
             let st = st.clone();
-            tokio::spawn(async move { refresh_all(&st).await });
+            tokio::spawn(async move { refresh_all(&st).await; });
         }
         blocking(&st, |st| {
             let c = settled(st).1;

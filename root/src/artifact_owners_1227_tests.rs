@@ -133,6 +133,8 @@ async fn each_root_lists_its_own_and_the_whole_view_names_the_root() {
     assert_eq!(roots.iter().map(|r| r["root"].as_str().unwrap()).collect::<Vec<_>>(), ["home", "lab"], "{all}");
     assert_eq!(listed(&roots[0]), ["faces.jpg", "plan.html", "tone.wav"]);
     assert_eq!(listed(&roots[1]), ["arm.html", "bench.mp4", "tone.wav"]);
+    // no health poll has run here: it has just answered, so it is not "off" (its pages stood greyed for 16 s on the rig)
+    assert_eq!(roots[1]["reachable"], true, "{all}");
 
     // the lab publishes one more, in both folders: home's list leaves it out at the first look
     home.config.peers.artifacts_at.store(now_ms() - 2 * NEW_FILE_MS, Ordering::Relaxed);
