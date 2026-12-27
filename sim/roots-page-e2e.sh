@@ -75,7 +75,7 @@ app_up() { # (re)start the app; its PID in $APP_PID
     exec env -i PATH="$PATH" HOME="$STATE/app" NODE_ENV=production \
       BIFROST_AUTH=devices BIFROST_DEVICES_FILE="$STATE/devices.json" \
       BIFROST_MAIN_TITLE='[MAIN]' OPENCODE_URL="http://127.0.0.1:$HOMEP" \
-      ARTIFACTS_DIR="$STATE/artifacts-app" ARTIFACTS_MAIN_DIR= YGG_PEER_TOKEN="$PEER" \
+      ARTIFACTS_DIR="$STATE/home/artifacts" ARTIFACTS_MAIN_DIR= YGG_PEER_TOKEN="$PEER" \
       PORT="$APP" HOST=127.0.0.1 node server.mjs
   ) >>"$STATE/app.log" 2>&1 &
   APP_PID=$!

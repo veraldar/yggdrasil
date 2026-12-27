@@ -537,12 +537,23 @@ pub(crate) fn artifact_dirs(st: &AppState, session: Option<&str>) -> Vec<PathBuf
 const ARTIFACT_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "svg", "html", "txt", "md", "json", "csv", "log",
     "xml", "yaml", "yml", "toml", "ini", "conf", "css", "js", "mjs", "ts", "tsx", "jsx",
-    "py", "sh", "rb", "go", "rs", "java", "c", "h", "cpp", "diff", "patch", "pdf", "wav", "mp3",
+    "py", "sh", "rb", "go", "rs", "java", "c", "h", "cpp", "diff", "patch", "pdf", "wav", "mp3", "mp4",
 ];
+
+/// A list another root (or the app) reads stops here. Whose file it is (artifact_owners.rs) needs both whole lists:
+/// at 200 the home root's own list ended before the files it shares with the lab.
+const LIST_CAP: usize = 2000;
 
 /// Lists artifacts on this root across `artifact_dirs(&st, None)`, newest first, one entry per name.
 pub fn local_artifacts(st: &AppState) -> Vec<Value> {
-    let mut best: std::collections::HashMap<String, (u64, u64, String)> = std::collections::HashMap::new();
+    let mut list: Vec<Value> = artifact_files(st).into_iter().map(|(_, row)| row).collect();
+    list.truncate(LIST_CAP);
+    list
+}
+
+/// Every artifact on this root with the file it is, newest first, one entry per name (the newest write wins).
+pub(crate) fn artifact_files(st: &AppState) -> Vec<(PathBuf, Value)> {
+    let mut best: std::collections::HashMap<String, (u64, u64, String, PathBuf)> = std::collections::HashMap::new();
     for dir in artifact_dirs(st, None) {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
@@ -565,24 +576,48 @@ pub fn local_artifacts(st: &AppState) -> Vec<Value> {
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
             let size = meta.len();
-            let replace = best.get(&name).is_none_or(|(prev, _, _)| mtime > *prev);
+            let replace = best.get(&name).is_none_or(|(prev, ..)| mtime > *prev);
             if replace {
-                best.insert(name, (mtime, size, ext));
+                best.insert(name, (mtime, size, ext, entry.path()));
             }
         }
     }
-    let mut list: Vec<(String, u64, u64, String)> = best.into_iter().map(|(n, (m, s, e))| (n, m, s, e)).collect();
-    list.sort_by_key(|(_, m, _, _)| std::cmp::Reverse(*m));
-    list.truncate(200);
+    let mut list: Vec<(String, (u64, u64, String, PathBuf))> = best.into_iter().collect();
+    list.sort_by_key(|(_, (m, ..))| std::cmp::Reverse(*m));
     list.into_iter()
-        .map(|(name, mtime, size, ext)| json!({ "name": name, "mtime": mtime, "size": size, "ext": ext, "type": mime_of(&name) }))
+        .map(|(name, (mtime, size, ext, path))| (path, json!({ "name": name, "mtime": mtime, "size": size, "ext": ext, "type": mime_of(&name) })))
         .collect()
 }
 
-/// `GET /file/artifacts` — artifacts on this root, newest first.
-pub async fn list_artifacts(State(st): State<AppState>) -> Response {
-    let st2 = st.clone();
-    let list = tokio::task::spawn_blocking(move || local_artifacts(&st2)).await.unwrap_or_default();
+/// Puts the `sha256` of its content on `row` (a row of [`artifact_files`]); read once per version of the file.
+pub(crate) fn add_sha(path: &Path, row: &mut Value) {
+    type Known = std::collections::HashMap<PathBuf, (u64, u64, String)>;
+    static KNOWN: std::sync::LazyLock<std::sync::Mutex<Known>> = std::sync::LazyLock::new(Default::default);
+    let (mtime, size) = (row["mtime"].as_u64().unwrap_or(0), row["size"].as_u64().unwrap_or(0));
+    let known = KNOWN.lock().unwrap().get(path).filter(|(m, s, _)| (*m, *s) == (mtime, size)).map(|(.., h)| h.clone());
+    let Some(hash) = known.or_else(|| hash_file(path).ok().map(|(h, _)| h)) else { return };
+    row["sha256"] = json!(hash);
+    KNOWN.lock().unwrap().insert(path.to_path_buf(), (mtime, size, hash));
+}
+
+/// `GET /file/artifacts` — artifacts on this root, newest first: what lies in its folders, copies of other roots'
+/// files too (whose they are is settled by the root that shows them, artifact_owners.rs). `?sum=a.html,b.png`: those
+/// rows carry the `sha256` of their content.
+pub async fn list_artifacts(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let list = tokio::task::spawn_blocking(move || {
+        let sum: std::collections::HashSet<&str> = q.get("sum").map(|s| s.split(',').collect()).unwrap_or_default();
+        let mut files = artifact_files(&st);
+        files.truncate(LIST_CAP);
+        for (path, row) in files.iter_mut().filter(|(_, r)| r["name"].as_str().is_some_and(|n| sum.contains(n))) {
+            add_sha(path, row);
+        }
+        files.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
     Json(Value::Array(list)).into_response()
 }
 

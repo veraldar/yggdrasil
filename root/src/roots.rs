@@ -1685,40 +1685,21 @@ pub async fn put_root_may_use(
     }
 }
 
-/// `GET /root/{name}/artifacts` — files made on `name` (live when reachable, else from snapshot).
+/// `GET /root/{name}/artifacts` — the files of `name` (live when reachable, else from snapshot): its own, not the
+/// copies of another root's that lie in its folder (artifact_owners.rs).
 pub async fn get_artifacts(State(st): State<AppState>, Path(name): Path<String>) -> Response {
     let name = st.config.peers.canon(&name);
-    let me = st.config.peers.me.clone();
-    if name == me {
-        let st2 = st.clone();
-        let list = tokio::task::spawn_blocking(move || crate::files::local_artifacts(&st2)).await.unwrap_or_default();
-        return Json(json!({ "root": me, "label": st.config.peers.label(&me), "reachable": true, "artifacts": list })).into_response();
-    }
-    let known = st.config.peers.url(&name).is_some()
+    let me = name == st.config.peers.me;
+    let known = me
+        || st.config.peers.url(&name).is_some()
         || has_proxies(&st, &name)
         || st.config.peers.snapshots.lock().unwrap().contains_key(&name);
     if !known {
         return err(StatusCode::NOT_FOUND, &format!("unknown root {name}"));
     }
-    match peers::call(&st, &name, "GET", "/file/artifacts", None, 8).await {
-        Ok(Value::Array(list)) => {
-            update_snapshot(&st, &name, |snap| snap["artifacts"] = json!(list));
-            Json(json!({ "root": name, "label": st.config.peers.label(&name), "reachable": true, "artifacts": list })).into_response()
-        }
-        _ => {
-            let cached = st
-                .config
-                .peers
-                .snapshots
-                .lock()
-                .unwrap()
-                .get(&name)
-                .and_then(|s| s["artifacts"].as_array())
-                .cloned()
-                .unwrap_or_default();
-            Json(json!({ "root": name, "label": st.config.peers.label(&name), "reachable": false, "artifacts": cached })).into_response()
-        }
-    }
+    let reachable = me || crate::artifact_owners::refresh(&st, &name).await;
+    let list = crate::artifact_owners::of_root(&st, &name).await;
+    Json(json!({ "root": name, "label": st.config.peers.label(&name), "reachable": reachable, "artifacts": list })).into_response()
 }
 
 fn has_proxies(st: &AppState, name: &str) -> bool {
@@ -1928,6 +1909,8 @@ pub(crate) mod tests {
             .route("/provider", get(stub_providers).put(stub_put_provider))
             .route("/provider/{name}", delete(stub_delete_provider))
             .route("/root/{name}/artifacts", get(get_artifacts))
+            .route("/artifacts", get(crate::artifact_owners::get_all))
+            .route("/artifacts/copies", get(crate::artifact_owners::get_copies))
             .route("/root/{name}/sessions", get(get_sessions))
             .route("/tree/report", post(crate::tree_report))
             .route("/tree/placed", post(post_placed))
