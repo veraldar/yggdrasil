@@ -504,7 +504,12 @@ async function story(b, pack, look, { drawn, channels = null }) {
     const blob = JSON.stringify(echoes);
     check(`b:${tag}`, 'live: no text ever reached the frame (not the card question, not the reply)', !/blue skin|green one|Good news|twin|MAIN/i.test(blob) && !/"text"|"caption"|"asks"|"title"/.test(blob));
     const lv = echoes.filter((e) => e.kind === 'levels');
-    check(`b:${tag}`, 'live: levels are {mouth, mic} numbers', lv.length > 0 && lv.every((l) => Object.keys(l).sort().join(',') === 'kind,mic,mouth,ygg' && typeof l.mouth === 'number'), `${lv.length} messages`);
+    // contract 1.1: while the reply is heard the voice's mouth shape rides along, four weights 0..1; otherwise the message is 1.0's
+    const w01 = (v) => typeof v === 'number' && v >= 0 && v <= 1;
+    const shaped = lv.filter((l) => 'shape' in l);
+    const badLv = lv.filter((l) => !['kind,mic,mouth,ygg', 'kind,mic,mouth,shape,ygg'].includes(Object.keys(l).sort().join(',')) || !w01(l.mouth) || !w01(l.mic));
+    const badShape = shaped.filter((l) => !l.shape || Object.keys(l.shape).sort().join(',') !== 'closed,open,round,wide' || !Object.values(l.shape).every(w01));
+    check(`b:${tag}`, 'live: levels are {mouth, mic} 0..1, with the mouth shape {open, wide, round, closed} while the voice is heard, and nothing else', lv.length > 0 && !badLv.length && shaped.length > 0 && !badShape.length, `${lv.length} messages, ${shaped.length} with a shape, bad ${JSON.stringify([...badLv, ...badShape].slice(0, 2))}`);
     check(`b:${tag}`, 'live: mouth moved while speaking', lv.some((l) => l.mouth > 0));
     check(`b:${tag}`, 'live: the frame saw a feeling', snaps.some((s) => s.mood.emo));
   }
@@ -1036,10 +1041,11 @@ async function groupF(b) {
   await page.getByRole('button', { name: 'resume speech' }).click();
   await page.waitForTimeout(1200);
   check('f', 'across a pause → playing dip the card stays', (await page.evaluate(FREEB)).deck === 1 && (await page.getByRole('button', { name: 'stop speaking' }).count()) === 1);
-  // addendum 6: the frame gets the reply's feeling track as `mood {emo, stance, weights}` — enums and numbers, never text
+  // addendum 6: the frame gets the reply's feeling track as `mood {emo, stance, weights}` — enums and numbers, never text;
+  // contract 1.1: with the model's own word as `face`, here the tag's own (happy, proud, curious)
   const moods = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'mood'));
   const emos = [...new Set(moods.map((m) => m.emo).filter(Boolean))];
-  check('f', 'mood messages reach the main stage while the reply is spoken (the reply tagged happy, proud, curious)', emos.length >= 1 && emos.every((e) => ['calm', 'curious', 'focused', 'determined', 'frustrated', 'proud', 'happy'].includes(e)) && moods.every((m) => Object.keys(m).every((k) => ['ygg', 'kind', 'emo', 'stance', 'weights'].includes(k)) && !JSON.stringify(m).includes('voice path')), JSON.stringify({ emos, n: moods.length, first: moods[0] }));
+  check('f', 'mood messages reach the main stage while the reply is spoken (the reply tagged happy, proud, curious)', emos.length >= 1 && emos.every((e) => ['calm', 'curious', 'focused', 'determined', 'frustrated', 'proud', 'happy'].includes(e)) && moods.every((m) => Object.keys(m).every((k) => ['ygg', 'kind', 'emo', 'stance', 'weights', 'face'].includes(k)) && !JSON.stringify(m).includes('voice path')) && moods.every((m) => (m.emo ? m.face === m.emo : !('face' in m))), JSON.stringify({ emos, n: moods.length, first: moods[0] }));
   await page.getByRole('button', { name: 'stop speaking' }).click().catch(() => {});
 
   // the next reply: the card is closed again, and the line is empty once it is over
