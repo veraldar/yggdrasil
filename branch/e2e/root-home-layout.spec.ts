@@ -326,7 +326,7 @@ test('a) by touch: roots → a computer; its name → its settings; the artifact
   await expect(page.locator('header.oz-head .oz-k.sm[data-testid="artifacts-back"]')).toHaveCount(
     0
   ); // no back key (rev 2.8)
-  await page.getByRole('button', { name: /^all/ }).tap();
+  await page.getByRole('button', { name: /^all( \d+)?$/ }).tap();
   const file = page.locator('[data-testid="artifact-row"][data-name="lab-notes.md"]');
   await expect(file).toBeVisible({ timeout: 20_000 });
   await noOverflow(page, 'lab artifacts');

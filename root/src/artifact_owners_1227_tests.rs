@@ -113,7 +113,7 @@ async fn each_root_lists_its_own_and_the_whole_view_names_the_root() {
     put(&lab, "faces.jpg", "faces", 200);
     put(&home, "tone.wav", "aaaa", 50);
     put(&lab, "tone.wav", "bbbb", 60);
-    put(&home, "plan.html", "plan", 10);
+    put(&home, "plan.html", "plan", 40);
     put(&lab, "bench.mp4", "bench", 10);
     serve(hl, home.clone()).await;
     serve(ll, lab.clone()).await;
@@ -136,12 +136,19 @@ async fn each_root_lists_its_own_and_the_whole_view_names_the_root() {
     // no health poll has run here: it has just answered, so it is not "off" (its pages stood greyed for 16 s on the rig)
     assert_eq!(roots[1]["reachable"], true, "{all}");
 
+    // a copy that kept its old time (`cp -p`): older than the last look, as every file here is
+    home.config.peers.artifacts_at.store(now_ms() - 2 * NEW_FILE_MS, Ordering::Relaxed);
+    put(&lab, "notes.md", "notes", 90_000);
+    put(&home, "notes.md", "notes", 90_000);
+    let copies = get("/artifacts/copies").await.1;
+    assert_eq!(copies["copies"], json!({ "arm.html": "lab", "notes.md": "lab" }));
+
     // the lab publishes one more, in both folders: home's list leaves it out at the first look
     home.config.peers.artifacts_at.store(now_ms() - 2 * NEW_FILE_MS, Ordering::Relaxed);
     put(&lab, "arm2.html", "two", 1);
     put(&home, "arm2.html", "two", 0);
     let copies = get("/artifacts/copies").await.1;
-    assert_eq!(copies["copies"], json!({ "arm.html": "lab", "arm2.html": "lab" }));
+    assert_eq!(copies["copies"], json!({ "arm.html": "lab", "arm2.html": "lab", "notes.md": "lab" }));
 
     // another root may ask what lies here, not for the owner's view of every root
     let peer = [("x-ygg-via", "wg"), ("x-ygg-from", "home"), ("x-ygg-peer", TOKEN)];

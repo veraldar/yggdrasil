@@ -13,6 +13,7 @@
 //! The other roots' lists are the snapshots' (`data/roots/<name>.json`): a root that is off still has its files.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::{AppState, files, now_ms, peers, roots};
 
-/// The lists are asked for again: when a file landed here since (at most this often)…
+/// The lists are asked for again: when this root's folders changed since (at most this often)…
 const NEW_FILE_MS: u64 = 5_000;
 /// …and otherwise this often.
 const OLD_MS: u64 = 120_000;
@@ -231,18 +232,28 @@ fn copies_here(st: &AppState, copies: Vec<Copy>) -> HashMap<String, String> {
     copies.into_iter().filter(|c| c.at == st.config.peers.me).map(|c| (c.name, c.owner)).collect()
 }
 
+/// Changes with any file of this root's folders: a copy may keep an old time (`cp -p`), so the newest one says nothing.
+fn folder_mark(st: &AppState) -> u64 {
+    let mut rows: Vec<String> = files::artifact_files(st).into_iter().map(|(_, r)| r.to_string()).collect();
+    rows.sort();
+    let mut h = std::hash::DefaultHasher::new();
+    rows.hash(&mut h);
+    h.finish()
+}
+
 /// `GET /artifacts/copies` — `{root, label, copies: {file: root}}`: what lies in this root's folders and is another
-/// root's. The app lists this root's folder itself and leaves these out. Answered from what is known; a file that
-/// landed here since the roots were last asked is asked about first, so a copy does not show for a moment.
+/// root's. The app lists this root's folder itself and leaves these out. Answered from what is known; when the folder
+/// changed, the roots are asked first, so a copy does not show for a moment.
 pub async fn get_copies(State(st): State<AppState>) -> Response {
     let p = &st.config.peers;
     let copies = if p.names().is_empty() {
         HashMap::new()
     } else {
-        let newest = blocking(&st, |st| files::artifact_files(st).first().and_then(|(_, r)| r["mtime"].as_u64()).unwrap_or(0)).await;
-        let (last, now) = (p.artifacts_at.load(Ordering::Relaxed), now_ms());
-        let ago = now.saturating_sub(last);
-        if newest >= last && ago > NEW_FILE_MS {
+        let mine = blocking(&st, folder_mark).await;
+        let now = now_ms();
+        let ago = now.saturating_sub(p.artifacts_at.load(Ordering::Relaxed));
+        if mine != p.artifacts_mark.load(Ordering::Relaxed) && ago > NEW_FILE_MS {
+            p.artifacts_mark.store(mine, Ordering::Relaxed);
             refresh_all(&st).await;
         } else if ago > OLD_MS {
             p.artifacts_at.store(now, Ordering::Relaxed);
