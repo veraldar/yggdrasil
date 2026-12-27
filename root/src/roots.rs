@@ -1893,6 +1893,7 @@ pub(crate) mod tests {
             .route("/skins/registry", get(crate::skins::get_registry))
             .route("/skins/install", post(crate::skins::post_install))
             .route("/skin/{sha}/{*path}", get(crate::skins::get_skin_file))
+            .merge(crate::mods_routes())
             .route("/root/{name}/settings", get(get_settings))
             .route("/root/{name}/agent/{agent}", get(get_root_agent).put(put_root_agent))
             .route("/root/{name}/engine/{engine}", axum::routing::put(put_root_engine))
@@ -2529,7 +2530,7 @@ pub(crate) mod tests {
     /// `switch::perform`): it performs every call against the brain behind it, marked
     /// `x-ygg-via: wg` and `x-ygg-from: <whose tunnel it came in>`. On a joined node the hub's
     /// tunnel is its pinned peer `local` (wg.toml, written by join.sh).
-    async fn door(brain: String, from: &'static str) -> String {
+    pub(crate) async fn door(brain: String, from: &'static str) -> String {
         use axum::response::IntoResponse;
         let (l, url) = bind().await;
         let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
@@ -2538,7 +2539,10 @@ pub(crate) mod tests {
                 let (parts, body) = req.into_parts();
                 let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
                 let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes()).unwrap();
-                let mut r = reqwest::Client::new().request(method, format!("{brain}{}", parts.uri));
+                // a joined node calls home as `…/local/<path>`: the switch takes that segment off
+                let path = parts.uri.to_string();
+                let path = path.strip_prefix("/local").filter(|p| p.starts_with('/')).unwrap_or(&path);
+                let mut r = reqwest::Client::new().request(method, format!("{brain}{path}"));
                 for k in ["x-ygg-peer", "content-type"] {
                     if let Some(v) = parts.headers.get(k).and_then(|v| v.to_str().ok()) {
                         r = r.header(k, v);

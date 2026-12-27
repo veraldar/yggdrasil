@@ -744,6 +744,7 @@ function RootHome({ rootId }: { rootId: string }) {
             <HomeHead
               title={label}
               newHead={newHead}
+              appsRoot={rootId}
               settingsHref={`/roots/${hs}/settings`}
               artifactsHref={`/roots/${hs}/artifacts`}
               unseen={unseenArts}
@@ -766,6 +767,7 @@ function RootHome({ rootId }: { rootId: string }) {
           <ListHead
             ui={ui}
             title={label}
+            appsRoot={rootId}
             sub={listSub(
               topSessions.length,
               displaySessions.filter((x) => !!(x.card?.needs || '').trim()).length

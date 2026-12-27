@@ -423,8 +423,10 @@ function skinLoop(): void {
   if (typeof requestAnimationFrame === 'function') skinRaf = requestAnimationFrame(skinLoop);
 }
 
+/** The first look is taken at once, before the page hears "playing": a frame later the figure would already
+ *  speak, with a calm face, and only then put on the feeling the reply opens with. */
 function startSkin(): void {
-  if (!skinRaf && typeof requestAnimationFrame === 'function') skinRaf = requestAnimationFrame(skinLoop);
+  if (!skinRaf && typeof requestAnimationFrame === 'function') skinLoop();
 }
 
 /** the cues' places, again, from the marks — the same map the caption uses, so the feeling changes on
@@ -433,8 +435,15 @@ function startSkin(): void {
  *  character-share guess made at the start stands. */
 function placeMoods(): void {
   if (!cues.length || !marks || (!framed && !streamDone)) return;
+  // the feeling a reply opens with is there from its first moment, not from its first sound (a tenth of a second or more later)
+  const opens = marks.words[0]?.start ?? 0;
   moodQueue.replaceUnfired(
-    marks.cueSamples(cues).map((m) => ({ at_media_seconds: m.sample / SAMPLE_RATE, emo: m.cue.emo, stance: m.cue.stance, face: m.cue.face }))
+    marks.cueSamples(cues).map((m) => ({
+      at_media_seconds: m.cue.charStart <= opens ? 0 : m.sample / SAMPLE_RATE,
+      emo: m.cue.emo,
+      stance: m.cue.stance,
+      face: m.cue.face,
+    }))
   );
 }
 

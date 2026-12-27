@@ -3,8 +3,10 @@
  *  A header has two rows of keys: row 1 is the header row (the title sits in it, fixed), row 2 is the ⋮ bar.
  *  The layout is `{v:1,row1:[ids],row2:[ids]}`, one per skin and per header kind (`list` | `session`), kept on
  *  this device under `ygg.hdr.<skinId>.<kind>`. Ids are OPEN-ENDED strings: a stored id this build does not know
- *  (a later `mod:<id>`) is never rendered, never counted, and survives load → edit → save in its place.
- *  A key that does not apply on the page (e.g. `sessions` off MAIN) is skipped at render, not deleted. */
+ *  is never rendered, never counted, and survives load → edit → save in its place.
+ *  A key that does not apply on the page (e.g. `sessions` off MAIN) is skipped at render, not deleted.
+ *  An app's key is `mod:<id>`: it applies while that app is on for the page's root (`avail` says so), so an app that is off,
+ *  removed or unknown is skipped and kept, and turning it on again brings its key back where it was. */
 
 import { HEADER_DEFAULT, LIST_DEFAULT } from './header-default';
 
@@ -20,6 +22,11 @@ export const KEY_IDS = [
 ] as const;
 export type KeyId = (typeof KEY_IDS)[number];
 export type HeadKind = 'list' | 'session';
+/** an app's key in a layout */
+export type ModKey = `mod:${string}`;
+export type HeadKeyId = KeyId | ModKey;
+export const isModKey = (id: unknown): id is ModKey => typeof id === 'string' && /^mod:[a-z0-9-]{1,40}$/.test(id);
+export const modKey = (appId: string): ModKey => `mod:${appId}`;
 export type Layout = { v: 1; row1: string[]; row2: string[] };
 
 /** the title is beside row 1's keys, never one of them */
@@ -86,14 +93,17 @@ export const sameLayout = (a: Layout, b: Layout): boolean =>
   JSON.stringify(a.row1) === JSON.stringify(b.row1) &&
   JSON.stringify(a.row2) === JSON.stringify(b.row2);
 
+/** an id this build can draw: one of its own keys, or an app's */
+const isKey = (id: unknown): id is HeadKeyId => isKeyId(id) || isModKey(id);
+
 /** what a row shows: known ids that apply here, each once, the first `max` of them */
-export type Shown = { row1: KeyId[]; row2: KeyId[] };
+export type Shown = { row1: HeadKeyId[]; row2: HeadKeyId[] };
 export function shown(l: Layout, avail: ReadonlySet<string>): Shown {
   const seen = new Set<string>();
-  const pick = (a: string[], max: number): KeyId[] => {
-    const out: KeyId[] = [];
+  const pick = (a: string[], max: number): HeadKeyId[] => {
+    const out: HeadKeyId[] = [];
     for (const id of a) {
-      if (!isKeyId(id) || !avail.has(id) || seen.has(id)) continue;
+      if (!isKey(id) || !avail.has(id) || seen.has(id)) continue;
       if (out.length >= max) continue;
       seen.add(id);
       out.push(id);
@@ -105,11 +115,11 @@ export function shown(l: Layout, avail: ReadonlySet<string>): Shown {
   return { row1, row2 };
 }
 
-/** the keys the "+" tray offers: they apply on this page and no row shows them (KEY_IDS order) */
-export function trayKeys(l: Layout, avail: ReadonlySet<string>): KeyId[] {
+/** the keys the "+" tray offers: they apply on this page and no row shows them (KEY_IDS order, then this root's apps) */
+export function trayKeys(l: Layout, avail: ReadonlySet<string>): HeadKeyId[] {
   const s = shown(l, avail);
   const on = new Set<string>([...s.row1, ...s.row2]);
-  return KEY_IDS.filter((id) => avail.has(id) && !on.has(id));
+  return [...KEY_IDS, ...[...avail].filter(isModKey)].filter((id) => avail.has(id) && !on.has(id));
 }
 
 export type Change =
@@ -130,10 +140,10 @@ function storageIndex(
   at: number
 ): number {
   let n = 0;
-  const seen = new Set<string>(other.filter(isKeyId));
+  const seen = new Set<string>(other.filter(isKey));
   for (let i = 0; i < row.length; i++) {
     const id = row[i];
-    if (!isKeyId(id) || !avail.has(id) || seen.has(id)) continue;
+    if (!isKey(id) || !avail.has(id) || seen.has(id)) continue;
     if (n === at) return i;
     n++;
   }
@@ -148,7 +158,7 @@ export function moveKey(
   toRow: 1 | 2,
   at: number
 ): Change {
-  if (!isKeyId(id) || !avail.has(id)) return { layout: l, ok: false, why: 'unknown' };
+  if (!isKey(id) || !avail.has(id)) return { layout: l, ok: false, why: 'unknown' };
   const rest = without(l, id);
   const s = shown(rest, avail);
   const target = toRow === 1 ? s.row1 : s.row2;
@@ -159,15 +169,16 @@ export function moveKey(
   return { layout: toRow === 1 ? { ...rest, row1: row } : { ...rest, row2: row }, ok: true };
 }
 
-/** the key goes to the tray (every copy is removed); the title cannot be removed (it is not a key id) */
-export function removeKey(l: Layout, id: string): Change {
-  if (!isKeyId(id)) return { layout: l, ok: false, why: 'unknown' };
+/** the key goes to the tray (every copy is removed); the title cannot be removed (it is not a key id). An app's key only
+ *  where the page draws it (`avail`): a stored one this page does not know is left alone */
+export function removeKey(l: Layout, id: string, avail?: ReadonlySet<string>): Change {
+  if (!isKeyId(id) && !(isModKey(id) && avail?.has(id))) return { layout: l, ok: false, why: 'unknown' };
   return { layout: without(l, id), ok: true };
 }
 
 /** a tray key lands at the end of the row; refused when the row is full or the key is not offered here */
 export function addKey(l: Layout, avail: ReadonlySet<string>, id: string, toRow: 1 | 2): Change {
-  if (!isKeyId(id) || !avail.has(id)) return { layout: l, ok: false, why: 'unknown' };
+  if (!isKey(id) || !avail.has(id)) return { layout: l, ok: false, why: 'unknown' };
   const s = shown(l, avail);
   if ([...s.row1, ...s.row2].includes(id)) return { layout: l, ok: false, why: 'unknown' };
   return moveKey(l, avail, id, toRow, (toRow === 1 ? s.row1 : s.row2).length);

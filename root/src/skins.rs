@@ -18,78 +18,35 @@
 use std::{
     collections::BTreeMap,
     path::{Path as FsPath, PathBuf},
-    sync::Mutex,
 };
 
 use axum::{
     Json,
     extract::{ConnectInfo, Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{AppState, door, now_ms, peers, publish};
 
 /// What this brain can do for skins and the signals a skin reads (`GET /root` → `caps`). An old
 /// brain has no `caps` at all, and a skin is then told `delegating: false` etc. by the app.
 pub fn caps() -> Value {
-    json!({ "skins": 1, "delegating": true, "error": true, "fileIn": true, "fileOut": true, "voice": 1 })
+    json!({ "skins": 1, "delegating": true, "error": true, "fileIn": true, "fileOut": true, "voice": 1, "mods": 1 })
 }
 
 pub const MAX_DRAWN: usize = 300 * 1024;
-pub const MAX_LIVE: usize = 16 * 1024 * 1024;
+pub const MAX_LIVE: usize = packs::MAX_FILE;
 pub const MAX_PREVIEW: usize = 200 * 1024;
-const MAX_SMALL_JSON: usize = 256 * 1024;
-const MAX_PACK: usize = 40 * 1024 * 1024;
-const MAX_FILES: usize = 200;
+use crate::packs::MAX_SMALL_JSON;
 
-fn err(code: StatusCode, msg: &str) -> Response {
-    (code, Json(json!({ "error": msg }))).into_response()
-}
+// the half shared with apps (packs.rs): ids, sums, safe paths, the pinned fetch, the store
+#[cfg_attr(not(test), allow(unused_imports))] // the tests and the kit's vectors read them here
+pub use crate::packs::{check_sums, pack_id, pack_sums, safe_rel_path, sha_hex, sums_paths, valid_sha};
+use crate::packs::{self, Pack, Refusal, atomic_write, err, git, git_url, semver_like, unprocessable, valid_commit, valid_repo};
 
-// ── hash ─────────────────────────────────────────────────────────────────────
-
-pub fn sha_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-/// The canonical `PACK.sha256` of `files` (paths relative to `pack/`): `<sha256 hex>  <path>\n`
-/// per file, sorted bytewise by path (a `BTreeMap<String, _>` iterates in that order).
-pub fn pack_sums(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
-    let mut text = String::new();
-    for (path, bytes) in files {
-        text.push_str(&sha_hex(bytes));
-        text.push_str("  ");
-        text.push_str(path);
-        text.push('\n');
-    }
-    text.into_bytes()
-}
-
-/// The pack id: sha256 of the bytes of `PACK.sha256`.
-pub fn pack_id(sums: &[u8]) -> String {
-    sha_hex(sums)
-}
-
-/// The paths a `PACK.sha256` lists (any line that is not `<64 hex>  <path>` makes it None).
-pub fn sums_paths(sums: &[u8]) -> Option<Vec<String>> {
-    let text = std::str::from_utf8(sums).ok()?;
-    let mut out = Vec::new();
-    for line in text.strip_suffix('\n')?.split('\n') {
-        let (hex, path) = line.split_once("  ")?;
-        if !valid_sha(hex) || path.is_empty() {
-            return None;
-        }
-        out.push(path.to_string());
-    }
-    Some(out)
-}
-
-pub fn valid_sha(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+const SKINS: packs::Kind = packs::Kind { dir: "skins", noun: "skin" };
 
 /// `[a-z][a-z0-9-]{1,30}` — a skin id (§2.1).
 pub fn valid_skin_id(s: &str) -> bool {
@@ -101,15 +58,6 @@ pub fn valid_skin_id(s: &str) -> bool {
 pub fn valid_look_id(s: &str) -> bool {
     let b = s.as_bytes();
     (1..=31).contains(&b.len()) && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
-}
-
-/// A path inside a pack: relative, `/`-separated, no `.`/`..`/empty/hidden segments, plain characters.
-pub fn safe_rel_path(p: &str) -> bool {
-    !p.is_empty()
-        && p.len() <= 200
-        && p.split('/').all(|seg| {
-            !seg.is_empty() && !seg.starts_with('.') && seg.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
-        })
 }
 
 // ── the manifest ─────────────────────────────────────────────────────────────
@@ -136,12 +84,6 @@ pub struct Manifest {
 }
 
 pub const SLOTS: &[&str] = &["presence", "home", "main"];
-
-fn semver_like(v: &str) -> bool {
-    let core = v.split(['-', '+']).next().unwrap_or("");
-    let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-}
 
 /// The stage file of `slot` for a skin of `kind` (spec §2, addendum 7 ruling 3).
 pub fn stage_path(kind: &str, slot: &str) -> String {
@@ -385,6 +327,11 @@ fn bad_css_url(lc: &[u8]) -> bool {
     false
 }
 
+/// Any `on*=` handler attribute on any tag.
+pub fn has_handlers(html: &[u8]) -> bool {
+    tags(html).iter().any(|t| t.attrs.iter().any(|(n, _)| n.len() > 2 && n.starts_with("on") && n[2..].bytes().all(|c| c.is_ascii_lowercase())))
+}
+
 /// A drawn stage (§1, §8.1): no script, no handlers, no external reference, ready at `load`.
 pub fn check_drawn(path: &str, bytes: &[u8], limit: usize) -> Vec<String> {
     let mut bad = Vec::new();
@@ -397,7 +344,7 @@ pub fn check_drawn(path: &str, bytes: &[u8], limit: usize) -> Vec<String> {
             bad.push(format!("{path}: drawn stages may not have {what}"));
         }
     }
-    if tags(bytes).iter().any(|t| t.attrs.iter().any(|(n, _)| n.len() > 2 && n.starts_with("on") && n[2..].bytes().all(|c| c.is_ascii_lowercase()))) {
+    if has_handlers(bytes) {
         bad.push(format!("{path}: drawn stages may not have on*= handler attributes"));
     }
     if bad_css_url(&lc) {
@@ -572,58 +519,14 @@ pub fn check_pack(m: &Manifest, files: &BTreeMap<String, Vec<u8>>) -> Vec<String
     bad
 }
 
-/// `PACK.sha256` must be the canonical list of exactly the files (§2.2, addendum 7 ruling 1).
-pub fn check_sums(files: &BTreeMap<String, Vec<u8>>, sums: &[u8]) -> Vec<String> {
-    let want = pack_sums(files);
-    if want == sums {
-        return Vec::new();
-    }
-    let Some(listed) = sums_paths(sums) else {
-        return vec!["PACK.sha256 is not `<sha256>  <path>` lines (two spaces, LF)".into()];
-    };
-    let mut bad = Vec::new();
-    for p in files.keys() {
-        if !listed.contains(p) {
-            bad.push(format!("{p}: in pack/ but not in PACK.sha256"));
-        }
-    }
-    for p in &listed {
-        if !files.contains_key(p) {
-            bad.push(format!("{p}: in PACK.sha256 but not in pack/"));
-        }
-    }
-    if bad.is_empty() {
-        bad.push("PACK.sha256 is not the canonical list (sorted bytewise by path, hashes of the bytes in pack/)".into());
-    }
-    bad
-}
-
 // ── the library ──────────────────────────────────────────────────────────────
 
-/// The stored `PACK.sha256` of an installed pack (hidden: no pack path starts with a dot).
-const SUMS_FILE: &str = ".pack.sha256";
-
 fn skins_dir(st: &AppState) -> PathBuf {
-    st.data_dir.join("skins")
+    packs::lib_dir(st, SKINS)
 }
-
-fn index_file(st: &AppState) -> PathBuf {
-    skins_dir(st).join("index.json")
-}
-
-static INDEX_LOCK: Mutex<()> = Mutex::new(());
 
 fn read_index(st: &AppState) -> serde_json::Map<String, Value> {
-    std::fs::read(index_file(st)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
-}
-
-fn atomic_write(path: &FsPath, body: &[u8]) -> std::io::Result<()> {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-    std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    packs::read_index(st, SKINS)
 }
 
 /// The stored pack `sha`'s manifest (None: not installed, or damaged).
@@ -664,224 +567,23 @@ pub async fn get_skins(State(st): State<AppState>) -> Response {
     Json(Value::Array(out)).into_response()
 }
 
-fn content_type(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("") {
-        "html" => "text/html; charset=utf-8",
-        "json" => "application/json",
-        "webp" => "image/webp",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        "css" => "text/css; charset=utf-8",
-        "md" | "txt" | "sha256" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    }
-}
-
 /// `GET /skin/{pack id}/{path}` → one file of an installed pack (only files its `PACK.sha256` lists).
 pub async fn get_skin_file(State(st): State<AppState>, Path((sha, path)): Path<(String, String)>, headers: HeaderMap) -> Response {
-    if !valid_sha(&sha) || !safe_rel_path(&path) {
-        return err(StatusCode::NOT_FOUND, "no such skin file");
-    }
-    let Some(listed) = std::fs::read(skins_dir(&st).join(&sha).join(SUMS_FILE)).ok().and_then(|b| sums_paths(&b)) else {
-        return err(StatusCode::NOT_FOUND, "no such skin");
-    };
-    // `PACK.sha256` itself: the exact bytes whose sha256 is the pack id (contract §7.1), so a client
-    // can verify the pack. It is not a file of pack/, and no pack may have one of that name.
-    let sums = path == "PACK.sha256";
-    if !sums && !listed.contains(&path) {
-        return err(StatusCode::NOT_FOUND, "no such skin file");
-    }
-    let etag = format!("\"{sha}\"");
-    let cache = [(header::CACHE_CONTROL, "private, max-age=31536000, immutable"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")];
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim().trim_start_matches("W/") == etag)) {
-        let mut r = (StatusCode::NOT_MODIFIED, cache).into_response();
-        r.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
-        return r;
-    }
-    let file = skins_dir(&st).join(&sha).join(if sums { SUMS_FILE } else { path.as_str() });
-    // a symlink in the store would be a way out of the pack: never followed
-    match tokio::fs::symlink_metadata(&file).await {
-        Ok(md) if md.is_file() => {}
-        _ => return err(StatusCode::NOT_FOUND, "no such skin file"),
-    }
-    match tokio::fs::read(&file).await {
-        Ok(bytes) => {
-            let mut r = (StatusCode::OK, cache, bytes).into_response();
-            r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(&path)));
-            r.headers_mut().insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
-            r
-        }
-        Err(_) => err(StatusCode::NOT_FOUND, "no such skin file"),
-    }
+    packs::serve_file(&st, SKINS, &sha, &path, &headers, true).await
 }
 
 // ── install ──────────────────────────────────────────────────────────────────
 
-/// What an install refused: HTTP code, words, and the problems found.
-struct Refusal(StatusCode, String, Vec<String>);
-
-impl Refusal {
-    fn new(code: StatusCode, msg: impl Into<String>) -> Self {
-        Refusal(code, msg.into(), vec![])
-    }
-    fn into_response(self) -> Response {
-        let mut body = json!({ "ok": false, "error": self.1 });
-        if !self.2.is_empty() {
-            body["problems"] = json!(self.2);
-        }
-        (self.0, Json(body)).into_response()
-    }
-}
-
-fn valid_repo(r: &str) -> bool {
-    let Some((owner, name)) = r.split_once('/') else { return false };
-    let ok = |s: &str, dots: bool| !s.is_empty() && s.len() <= 100 && !s.starts_with(['.', '-']) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || (dots && c == b'.'));
-    ok(owner, false) && ok(name, true) && !name.ends_with(".git") && name != ".." && !name.contains("..")
-}
-
-fn valid_commit(c: &str) -> bool {
-    c.len() == 40 && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Where `https://github.com/<repo>.git` points; `YGG_SKIN_GIT_BASE` (an operator's setting, e.g. a
-/// `file://` directory of repos in a rig) replaces `https://github.com`.
-fn git_url(repo: &str) -> (String, bool) {
-    match std::env::var("YGG_SKIN_GIT_BASE").ok().filter(|b| !b.trim().is_empty()) {
-        Some(b) => (format!("{}/{repo}.git", b.trim_end_matches('/')), true),
-        None => (format!("https://github.com/{repo}.git"), false),
-    }
-}
-
-async fn git(dir: &FsPath, args: &[&str], allow_file: bool) -> Result<Vec<u8>, String> {
-    let mut c = tokio::process::Command::new("git");
-    c.arg("-C").arg(dir).args(args).kill_on_drop(true);
-    c.env("GIT_TERMINAL_PROMPT", "0").env("GIT_ALLOW_PROTOCOL", if allow_file { "file:https" } else { "https" });
-    c.stdin(std::process::Stdio::null());
-    let out = tokio::time::timeout(std::time::Duration::from_secs(120), c.output())
-        .await
-        .map_err(|_| "git did not answer in 120 s".to_string())?
-        .map_err(|e| format!("git could not run: {e}"))?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        let e = String::from_utf8_lossy(&out.stderr);
-        Err(format!("git {}: {}", args.first().unwrap_or(&""), e.lines().last().unwrap_or("failed").chars().take(200).collect::<String>()))
-    }
-}
-
-/// A pack as it sits in a skin repo: the files of `pack/` (paths relative to it) and the bytes of
-/// `PACK.sha256` beside it.
-struct Pack {
-    files: BTreeMap<String, Vec<u8>>,
-    sums: Vec<u8>,
-}
-
-fn unprocessable(msg: impl Into<String>, problems: Vec<String>) -> Refusal {
-    Refusal(StatusCode::UNPROCESSABLE_ENTITY, msg.into(), problems)
-}
-
-/// The pack of a pinned commit: fetched into a throwaway repo, `pack/` + `PACK.sha256` read from the
-/// object store (no checkout: no hooks; a symlink or a submodule in pack/ is refused).
-async fn read_git_pack(tmp: &FsPath, repo: &str, commit: &str) -> Result<Pack, Refusal> {
-    let (url, allow_file) = git_url(repo);
-    std::fs::create_dir_all(tmp).map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("no scratch dir: {e}")))?;
-    let fail = |e: String| Refusal::new(StatusCode::BAD_GATEWAY, e);
-    git(tmp, &["init", "-q"], allow_file).await.map_err(fail)?;
-    git(tmp, &["fetch", "-q", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--", &url, commit], allow_file).await.map_err(fail)?;
-    let head = String::from_utf8_lossy(&git(tmp, &["rev-parse", "FETCH_HEAD"], allow_file).await.map_err(fail)?).trim().to_string();
-    if head != commit {
-        return Err(unprocessable(format!("fetched {head}, not the pinned commit"), vec![]));
-    }
-    // path → (oid, size)
-    let tree = git(tmp, &["ls-tree", "-r", "-l", "-z", "FETCH_HEAD", "--", "pack", "PACK.sha256"], allow_file).await.map_err(fail)?;
-    let mut entries: BTreeMap<String, (String, usize)> = BTreeMap::new();
-    let mut odd = Vec::new();
-    for rec in tree.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let s = String::from_utf8_lossy(rec);
-        let Some((meta, path)) = s.split_once('\t') else { continue };
-        let mut f = meta.split_whitespace();
-        let (mode, kind, oid, size) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or("0"));
-        if kind == "blob" && (mode == "100644" || mode == "100755") {
-            entries.insert(path.to_string(), (oid.to_string(), size.parse().unwrap_or(usize::MAX)));
-        } else {
-            odd.push(format!("{path}: not a regular file (mode {mode})"));
-        }
-    }
-    if !odd.is_empty() {
-        return Err(unprocessable("pack/ holds something that is not a regular file", odd));
-    }
-    let Some((sums_oid, sums_size)) = entries.remove("PACK.sha256") else { return Err(unprocessable("no PACK.sha256 at the root of the repo", vec![])) };
-    if sums_size > MAX_SMALL_JSON {
-        return Err(unprocessable("PACK.sha256 is too big", vec![]));
-    }
-    if entries.len() > MAX_FILES {
-        return Err(unprocessable("too many files in pack/", vec![]));
-    }
-    let mut total = 0usize;
-    for (path, (_, size)) in &entries {
-        total = total.saturating_add(*size);
-        if *size > MAX_LIVE || total > MAX_PACK {
-            return Err(unprocessable(format!("{path}: the pack is too big"), vec![]));
-        }
-    }
-    let sums = git(tmp, &["cat-file", "blob", &sums_oid], allow_file).await.map_err(fail)?;
-    let mut files = BTreeMap::new();
-    for (path, (oid, _)) in entries {
-        let Some(rel) = path.strip_prefix("pack/").map(String::from) else { continue };
-        files.insert(rel, git(tmp, &["cat-file", "blob", &oid], allow_file).await.map_err(fail)?);
-    }
-    Ok(Pack { files, sums })
-}
-
-/// The pack of a directory (tests, rigs): `<dir>/pack/**` + `<dir>/PACK.sha256`, regular files only.
-fn read_dir_pack(dir: &FsPath) -> Result<Pack, Refusal> {
-    let regular = |p: &FsPath| std::fs::symlink_metadata(p).ok().filter(|m| m.is_file());
-    let sums_path = dir.join("PACK.sha256");
-    let md = regular(&sums_path).ok_or_else(|| unprocessable("no PACK.sha256 in the directory", vec![]))?;
-    if md.len() as usize > MAX_SMALL_JSON {
-        return Err(unprocessable("PACK.sha256 is too big", vec![]));
-    }
-    let sums = std::fs::read(&sums_path).map_err(|e| unprocessable(format!("PACK.sha256: {e}"), vec![]))?;
-    let mut files = BTreeMap::new();
-    let mut total = 0usize;
-    let mut stack = vec![(dir.join("pack"), String::new())];
-    if std::fs::symlink_metadata(dir.join("pack")).ok().is_none_or(|m| !m.is_dir()) {
-        return Err(unprocessable("no pack/ directory", vec![]));
-    }
-    while let Some((d, prefix)) = stack.pop() {
-        let rd = std::fs::read_dir(&d).map_err(|e| unprocessable(format!("{prefix}: {e}"), vec![]))?;
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            let rel = format!("{prefix}{name}");
-            let md = std::fs::symlink_metadata(e.path()).map_err(|e| unprocessable(format!("{rel}: {e}"), vec![]))?;
-            if md.is_dir() {
-                stack.push((e.path(), format!("{rel}/")));
-            } else if md.is_file() {
-                total = total.saturating_add(md.len() as usize);
-                if md.len() as usize > MAX_LIVE || total > MAX_PACK || files.len() >= MAX_FILES {
-                    return Err(unprocessable(format!("{rel}: the pack is too big"), vec![]));
-                }
-                files.insert(rel.clone(), std::fs::read(e.path()).map_err(|e| unprocessable(format!("{rel}: {e}"), vec![]))?);
-            } else {
-                return Err(unprocessable(format!("{rel}: pack/ holds something that is not a regular file"), vec![]));
-            }
-        }
-    }
-    Ok(Pack { files, sums })
-}
-
 /// Id, check, store. Returns the pack's listing row and whether it was already there.
 fn finish_install(st: &AppState, pack: Pack, expect_sha: Option<&str>, expect_id: Option<&str>, expect_kind: Option<&str>, source: Value) -> Result<(Value, bool), Refusal> {
-    let Pack { files, sums } = pack;
-    let sha = pack_id(&sums);
+    let (files, sums) = (&pack.files, &pack.sums);
+    let sha = pack_id(sums);
     if let Some(want) = expect_sha {
         if want != sha {
             return Err(unprocessable(format!("pack id mismatch: the registry line says {want}, PACK.sha256 of the commit hashes to {sha}"), vec![]));
         }
     }
-    let problems = check_sums(&files, &sums);
+    let problems = check_sums(files, sums);
     if !problems.is_empty() {
         return Err(unprocessable("PACK.sha256 does not describe pack/", problems));
     }
@@ -892,49 +594,23 @@ fn finish_install(st: &AppState, pack: Pack, expect_sha: Option<&str>, expect_id
     if expect_kind.is_some_and(|k| k != m.kind) {
         return Err(unprocessable(format!("the pack's kind is {:?}, the line says {:?}", m.kind, expect_kind.unwrap_or_default()), vec![]));
     }
-    let problems = check_pack(&m, &files);
+    let problems = check_pack(&m, files);
     if !problems.is_empty() {
         return Err(unprocessable("the pack fails the static checks", problems));
     }
-    let dir = skins_dir(st);
-    let target = dir.join(&sha);
-    let _g = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = packs::lock();
     let io = |e: std::io::Error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("could not store the pack: {e}"));
-    let already = target.join(SUMS_FILE).is_file();
-    if !already {
-        let scratch = dir.join(format!(".store-{}", uuid::Uuid::new_v4().simple()));
-        let write = || -> std::io::Result<()> {
-            for (path, bytes) in &files {
-                let p = scratch.join(path);
-                if let Some(parent) = p.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&p, bytes)?;
-            }
-            std::fs::write(scratch.join(SUMS_FILE), &sums)?;
-            let _ = std::fs::remove_dir_all(&target);
-            std::fs::rename(&scratch, &target)
-        };
-        if let Err(e) = write() {
-            let _ = std::fs::remove_dir_all(&scratch);
-            return Err(io(e));
-        }
-    }
+    let already = packs::store(st, SKINS, &sha, &pack).map_err(io)?;
     let mut index = read_index(st);
     let meta = index.get(&sha).cloned().filter(|_| already).unwrap_or_else(|| json!({ "installed": now_ms(), "source": source }));
     index.insert(sha.clone(), meta.clone());
-    atomic_write(&index_file(st), &serde_json::to_vec_pretty(&Value::Object(index)).unwrap_or_default()).map_err(io)?;
+    packs::write_index(st, SKINS, index).map_err(io)?;
     Ok((listing(&m, &sha, &meta), already))
 }
 
 #[cfg(test)]
 pub fn read_dir_pack_for_test(dir: &FsPath) -> Result<(BTreeMap<String, Vec<u8>>, Vec<u8>), String> {
-    read_dir_pack(dir).map(|p| (p.files, p.sums)).map_err(|r| format!("{} {:?}", r.1, r.2))
-}
-
-/// Whether `{dir}` installs are open: tests, and a rig that sets `YGG_SKIN_ALLOW_DIR=1`.
-fn dir_installs_allowed() -> bool {
-    cfg!(test) || std::env::var("YGG_SKIN_ALLOW_DIR").is_ok_and(|v| v.trim() == "1")
+    packs::read_dir_pack(dir).map(|p| (p.files, p.sums)).map_err(|r| format!("{} {:?}", r.1, r.2))
 }
 
 /// `POST /skins/install {line: {id, repo, commit, sha256, kind?}}` (a registry line, spec §7; its
@@ -970,13 +646,13 @@ async fn install(st: &AppState, body: &Value) -> Result<(Value, bool), Refusal> 
     }
     let expect_kind = line["kind"].as_str().map(String::from);
     if let Some(dir) = body["dir"].as_str() {
-        if !dir_installs_allowed() {
+        if !packs::dir_installs_allowed() {
             return Err(Refusal::new(StatusCode::FORBIDDEN, "installing from a directory is off on this root"));
         }
         let dir = PathBuf::from(dir);
         let pack = tokio::task::spawn_blocking({
             let dir = dir.clone();
-            move || read_dir_pack(&dir)
+            move || packs::read_dir_pack(&dir)
         })
         .await
         .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "reading the directory failed"))??;
@@ -994,9 +670,7 @@ async fn install(st: &AppState, body: &Value) -> Result<(Value, bool), Refusal> 
     if expect_sha.is_none() {
         return Err(bad("sha256 (the pack id) is required"));
     }
-    let tmp = skins_dir(st).join(format!(".fetch-{}", uuid::Uuid::new_v4().simple()));
-    let pack = read_git_pack(&tmp, repo, commit).await;
-    let _ = std::fs::remove_dir_all(&tmp);
+    let pack = packs::fetch(st, SKINS, repo, commit).await;
     let source = json!({ "repo": repo, "commit": commit });
     finish_blocking(st, pack?, expect_sha, expect_id, expect_kind, source).await
 }

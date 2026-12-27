@@ -93,11 +93,12 @@ export async function ocFetchH(path: string, init?: RequestInit) {
  *  bytes and the brain's error text on as they are. Throws only when the brain is unreachable. */
 export async function ocRaw(
   path: string,
-  init?: { method?: string; body?: Uint8Array | string; headers?: Record<string, string> }
+  init?: { method?: string; body?: Uint8Array | string; headers?: Record<string, string>; signal?: AbortSignal }
 ) {
   const r = await undiciFetch(`${OC}${path}`, {
     method: init?.method,
     body: init?.body,
+    signal: init?.signal,
     headers: { ...doorHeaders(), ...(init?.headers || {}) },
     dispatcher: ocAgent,
   } as Parameters<typeof undiciFetch>[1]);

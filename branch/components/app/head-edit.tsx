@@ -12,11 +12,14 @@
  *  saved on this device at every change (`ygg.hdr.<skin>.<kind>`). */
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MoreKey, SESSION_BAR_ID } from '@/components/app/header-parts';
+import { AppHost } from '@/components/apps/app-host';
+import { AppIcon } from '@/components/apps/app-icon';
 import { LineIcon, type LineIconName } from '@/components/line-icon';
 import { useSkinSettled, useWornSkin } from '@/components/skin/skin-provider';
 import { currentSkinOff } from '@/lib/skin/flag';
 import { paintedSkin, unmarkHeader } from '@/lib/skin/paint';
 import {
+  type HeadKeyId,
   type HeadKind,
   KEY_LABEL,
   type KeyId,
@@ -24,7 +27,9 @@ import {
   addKey,
   defaultLayout,
   dropIndex,
+  isModKey,
   maxOf,
+  modKey,
   moveKey,
   parseLayout,
   removeKey,
@@ -35,6 +40,9 @@ import {
   storeKey,
   trayKeys,
 } from '@/lib/skin/header-layout';
+import type { RootApp } from '@/lib/mods';
+import { useRootApps } from '@/lib/mods-client';
+import { closeApp, openApp, useOpenApp } from '@/lib/mods-open';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -112,7 +120,7 @@ function useStoredLayout(kind: HeadKind, enabled: boolean) {
 }
 
 /** `still`: over its own place, where the key's empty old place IS the gap */
-type Drag = { id: KeyId; dx: number; dy: number; row: 1 | 2; at: number; ok: boolean; still: boolean };
+type Drag = { id: HeadKeyId; dx: number; dy: number; row: 1 | 2; at: number; ok: boolean; still: boolean };
 /** what a drag keeps from its first move, before the drop slot has moved anything: the dragged wrapper, its place and size,
  *  the row and index it came from, and the centres of the other keys of each row */
 type Grip = {
@@ -136,6 +144,8 @@ export function HeadRows({
   title,
   mid,
   extra,
+  appsRoot = '',
+  appsLabel,
 }: {
   kind: HeadKind;
   /** the keys this page has: a missing id does not apply here (skipped, never deleted from storage) */
@@ -152,6 +162,11 @@ export function HeadRows({
   mid?: ReactNode;
   /** the page's own control at the end of the ⋮ bar, not one of the keys that can be arranged (hands-free: classic | new) */
   extra?: ReactNode;
+  /** the root this page belongs to: the apps on for it are keys too (`mod:<id>`), and their page opens under the header.
+   *  '' = not known yet */
+  appsRoot?: string;
+  /** that root's name, for the words (its id is what the brain is asked by) */
+  appsLabel?: string;
 }) {
   // the device's off switch: unknown until the client has looked, so the server HTML and the first paint carry no edit handler
   const [on, setOn] = useState(false);
@@ -161,10 +176,20 @@ export function HeadRows({
     if (off) unmarkHeader(); // the script marked nothing for such a device; should they ever disagree, the keys show
   }, []);
   const { layout, commit, reset, base } = useStoredLayout(kind, on);
+  // the apps on for this root (none = nothing here differs from a page without apps)
+  const { apps, loaded: appsLoaded } = useRootApps(on ? appsRoot : '');
+  const appOf = useMemo(() => new Map<string, RootApp>(apps.map((a) => [modKey(a.id), a])), [apps]);
   const avail = useMemo(
-    () => new Set<string>(Object.keys(keys).filter((k) => keys[k as KeyId])),
-    [keys]
+    () => new Set<string>([...Object.keys(keys).filter((k) => keys[k as KeyId]), ...appOf.keys()]),
+    [keys, appOf]
   );
+  const openState = useOpenApp();
+  const openOne = openState && openState.root === appsRoot ? (appOf.get(modKey(openState.id)) ?? null) : null;
+  // turned off under the page, or the page left: the app closes
+  useEffect(() => {
+    if (openState && openState.root === appsRoot && appsLoaded && !appOf.has(modKey(openState.id))) closeApp();
+  }, [openState, appsRoot, appsLoaded, appOf]);
+  useEffect(() => () => closeApp(), []);
   const s = shown(layout, avail);
   const more = showsMore(s) || !!extra;
 
@@ -226,6 +251,7 @@ export function HeadRows({
   );
   /** the press has been held: edit mode (the release that follows is not a tap) */
   const fire = () => {
+    closeApp();
     cancelHold();
     fired.current = true;
     clearTimeout(firedT.current);
@@ -315,13 +341,13 @@ export function HeadRows({
 
   // ── arranging ──
   const dragRef = useRef<{
-    id: KeyId;
+    id: HeadKeyId;
     pid: number;
     x0: number;
     y0: number;
     grip: Grip | null;
   } | null>(null);
-  const gripOf = (el: HTMLElement, id: KeyId): Grip => {
+  const gripOf = (el: HTMLElement, id: HeadKeyId): Grip => {
     const centres = (row: HTMLElement | null) =>
       [...(row?.querySelectorAll<HTMLElement>('.oz-hkw') ?? [])]
         .filter((w) => w.dataset.hkey !== id)
@@ -364,7 +390,7 @@ export function HeadRows({
       grip.el.style.removeProperty('--hy');
     };
   }, [drag]);
-  const wrapProps = (id: KeyId) => ({
+  const wrapProps = (id: HeadKeyId) => ({
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if ((e.target as Element).closest('.oz-hx')) return;
@@ -408,10 +434,35 @@ export function HeadRows({
     },
   });
 
-  const drawKey = (id: KeyId, where: KeyWhere): ReactNode => keys[id]?.(where, closeBar) ?? null;
+  const nameOf = (id: HeadKeyId) => (isModKey(id) ? `${appOf.get(id)?.name ?? id.slice(4)} · app` : KEY_LABEL[id]);
+  const drawKey = (id: HeadKeyId, where: KeyWhere): ReactNode => {
+    if (!isModKey(id)) return keys[id]?.(where, closeBar) ?? null;
+    const app = appOf.get(id);
+    if (!app) return null;
+    // its key is lit while its page is open, and the bar stays (D7); a second tap closes the page
+    const lit = openOne?.id === app.id;
+    return (
+      <button
+        type="button"
+        className={`oz-k sm oz-app-key ${lit ? 'on' : ''}`}
+        aria-label={nameOf(id)}
+        aria-pressed={lit}
+        data-testid={`app-key-${app.id}`}
+        onClick={() => (lit ? closeApp() : openApp(appsRoot, app.id, app.sites.length > 0))}
+      >
+        <AppIcon src={app.icon} />
+      </button>
+    );
+  };
+  /** a key that acts on the page under an open app puts the app away first */
+  const pageKey = (e: React.MouseEvent) => {
+    const k = (e.target as Element).closest('.oz-k');
+    if (k && !edit && openOne && k.tagName !== 'A' && !k.matches('.oz-app-key, [data-testid="more-key"]')) closeApp();
+  };
+  const appProps = openOne ? { onClick: pageKey } : {};
   /** edit mode: a key in its wrapper (× badge, drag). `order` is its place in the row's flex container, so the drop slot can sit anywhere
    *  without a DOM node being moved — a captured pointer is lost when its node is re-inserted. */
-  const wrapped = (id: KeyId, where: KeyWhere, order: number): ReactNode => {
+  const wrapped = (id: HeadKeyId, where: KeyWhere, order: number): ReactNode => {
     const dragging = drag?.id === id;
     return (
       <span
@@ -426,10 +477,10 @@ export function HeadRows({
         <button
           type="button"
           className="oz-hx"
-          aria-label={`remove ${KEY_LABEL[id]}`}
+          aria-label={`remove ${nameOf(id)}`}
           data-testid={`hx-${id}`}
           onClick={() => {
-            const c = removeKey(layout, id);
+            const c = removeKey(layout, id, avail);
             if (c.ok) commit(c.layout);
           }}
         >
@@ -439,7 +490,7 @@ export function HeadRows({
     );
   };
   /** the key the dragged one would land before: the `at`-th key of the row but the dragged one (null: at the end) */
-  const dropBefore = (all: KeyId[]): KeyId | null => {
+  const dropBefore = (all: HeadKeyId[]): HeadKeyId | null => {
     if (!drag) return null;
     let n = 0;
     for (const id of all) {
@@ -451,7 +502,7 @@ export function HeadRows({
   };
   /** one flex container's keys (`ids`, of the row's `all`): drawn as today outside edit mode; in edit mode wrapped, with the live drop slot
    *  as the container's LAST child placed by `order` (`last`: this container is where an end-of-row drop shows) */
-  const part = (ids: KeyId[], all: KeyId[], row: 1 | 2, where: KeyWhere, last: boolean): ReactNode[] => {
+  const part = (ids: HeadKeyId[], all: HeadKeyId[], row: 1 | 2, where: KeyWhere, last: boolean): ReactNode[] => {
     if (!edit) return ids.map((id) => <KeyFrag key={id}>{drawKey(id, where)}</KeyFrag>);
     const out: ReactNode[] = ids.map((id, i) => wrapped(id, where, 2 * i));
     // addendum 22 C7: a drop the row refuses (full) opens no gap; the key goes back to where it came from
@@ -505,6 +556,7 @@ export function HeadRows({
         {...headerProps}
         {...(edit ? { 'data-hedit': '1', 'data-hzone': '' } : {})}
         {...holdProps}
+        {...appProps}
       >
         <div className={leftClass}>{left}</div>
         {title}
@@ -537,10 +589,24 @@ export function HeadRows({
           data-testid="session-bar"
           {...(edit ? { 'data-hedit': '1', 'data-hzone': '' } : {})}
           {...holdProps}
+          {...appProps}
         >
           {barItems}
           {edit ? plusFor(2) : extra}
         </nav>
+      )}
+      {openOne && (
+        <AppHost
+          key={`${appsRoot} ${openOne.id} ${openOne.sha}`}
+          root={appsRoot}
+          label={appsLabel || appsRoot}
+          app={openOne}
+          onRemoveKey={() => {
+            const c = removeKey(layout, modKey(openOne.id), avail);
+            if (c.ok) commit(c.layout);
+            closeApp();
+          }}
+        />
       )}
       {edit && tray != null && (
         <div
@@ -572,9 +638,16 @@ export function HeadRows({
                 }}
               >
                 <span className="oz-htray-ic">
-                  <LineIcon name={TRAY_ICON[id]} size={15} />
+                  {isModKey(id) ? <AppIcon src={appOf.get(id)?.icon ?? ''} /> : <LineIcon name={TRAY_ICON[id]} size={15} />}
                 </span>
-                <span>{KEY_LABEL[id]}</span>
+                {isModKey(id) ? (
+                  <>
+                    <span>{appOf.get(id)?.name}</span>
+                    <span className="oz-app-tag">app</span>
+                  </>
+                ) : (
+                  <span>{KEY_LABEL[id]}</span>
+                )}
               </button>
             ))}
           </div>

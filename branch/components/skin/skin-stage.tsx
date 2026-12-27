@@ -64,6 +64,7 @@ import {
 import { type StageGate, type StageState, stageGate } from '@/lib/skin/stage-gate';
 import { getCaption, mouthLevel, mouthShape, subscribeCaption } from '@/lib/speech';
 import { type Worn, useUiSet, useWornSkin } from './skin-provider';
+import { useSiteAppOpen } from '@/lib/mods-open';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
  *  15 s (a live stage is ~13 MB on the first visit, then cached) — spec §4.5 */
@@ -116,6 +117,8 @@ export type PageSignals = Pick<Signals, 'busy' | 'error' | 'filesIn' | 'voice'> 
   title?: string;
   /** which error the page shows (one banner = one key): an error the run started under is not that run's (lib/skin/error-signal.ts) */
   errorKey?: string;
+  /** the owner's turn that failed without a banner (a spoken one): its message id, else '' */
+  failedRun?: string;
 };
 
 /** the caps the snapshot reports: what the root's brain says it sends, plus what the app can still poll for
@@ -269,9 +272,12 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
         : 0;
   const needs = run.treeLive ? run.needs : brainSays ? (start?.needs ?? 0) : tree.needs;
   const errSig = useRef(errorSignal());
+  const failSig = useRef(errorSignal());
+  const failed = page.failedRun ?? '';
+  const spokenFail = failSig.current(page.busy, !!failed, failed);
   const sig: Signals = {
     ...page,
-    error: errSig.current(page.busy, page.error, page.errorKey ?? ''),
+    error: errSig.current(page.busy, page.error, page.errorKey ?? '') || spokenFail,
     filesIn: page.filesIn + run.filesIn,
     subs,
     needs,
@@ -361,17 +367,35 @@ const FILE_SLOT = (slot: Slot) => (slot === 'dock' ? 'presence' : slot);
 /** The frame of one slot: the stage file, its readiness and fallbacks, and its feed. `box` is the wrapper's
  *  style (each slot has its own place); the wrapper carries the test hooks. Renders nothing for a slot the
  *  pack does not claim, and nothing once the stage has failed. */
-function SkinFrame({
-  worn,
-  slot,
-  snap,
-  box,
-  size,
-  crop,
-  covered = false,
-  stage = slot,
-  bare = false,
-}: {
+function SkinFrame(props: FrameProps) {
+  // while an app that reads a site is open no other script runs on the page (spec §11.3): a live skin shows its picture
+  const quiet = useSiteAppOpen();
+  return quiet && props.worn.manifest.kind === 'live' ? <SkinStill {...props} /> : <SkinStageFrame {...props} />;
+}
+
+function SkinStill({ worn, slot, box, crop }: FrameProps) {
+  return (
+    <div
+      className="oz-skin-stage"
+      data-testid={`skin-${slot}`}
+      data-skin={worn.id}
+      data-look={worn.look}
+      data-slot={slot}
+      data-state="still"
+      aria-hidden="true"
+      style={{ pointerEvents: 'none', ...box }}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={`/api/skin/${worn.sha}/preview.webp`}
+        alt=""
+        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', ...crop }}
+      />
+    </div>
+  );
+}
+
+type FrameProps = {
   worn: Worn;
   slot: Slot;
   snap: Snapshot | null;
@@ -385,7 +409,19 @@ function SkinFrame({
   stage?: Slot;
   /** a drawn stage without its ground: it stands on the page */
   bare?: boolean;
-}) {
+};
+
+function SkinStageFrame({
+  worn,
+  slot,
+  snap,
+  box,
+  size,
+  crop,
+  covered = false,
+  stage = slot,
+  bare = false,
+}: FrameProps) {
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const kind = worn.manifest.kind;
@@ -480,12 +516,19 @@ function SkinFrame({
     themed?.observe(document.documentElement, {
       attributeFilter: ['style', 'class', 'data-theme'],
     });
-    // a `main` stage that sends no perf for 10 s is dropped too (spec §4.5)
+    // a `main` stage that sends no perf for 10 s is dropped too (spec §4.5). It draws nothing, and says nothing, while the page is hidden
+    // (another app, the screen off), and a page that stood still itself has not read what the stage said: neither is the stage's silence
+    let lastTick = Date.now();
     const watch =
       kind === 'live' && slot === 'main'
         ? setInterval(() => {
+            const late = Date.now() - lastTick > 3000;
+            lastTick = Date.now();
             if (gate.state !== 'ready') return;
-            if (!lastPerf || coveredRef.current) lastPerf = Date.now(); // a hidden frame is not judged
+            if (!lastPerf || coveredRef.current || document.hidden || late) {
+              lastPerf = Date.now(); // not judged
+              lowSince = null;
+            }
             if (Date.now() - lastPerf >= FPS_WINDOW_MS) gate.fail('no perf for 10 s');
           }, 1000)
         : null;

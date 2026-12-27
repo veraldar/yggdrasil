@@ -62,7 +62,8 @@ echo "rig-door-token-$(date +%s)" > "$T/door-token"; chmod 600 "$T/door-token"
 NODE=$(command -v node)
 run() { local u=$1 log=$2; shift 2; systemd-run --user --unit "$u" --collect -q -p StandardOutput=append:$log -p StandardError=append:$log "$@"; }
 BRAIN_PORT=$P_BRAIN
-run ${PFX}mock "$T/mock.log" python3 "$WT/root/mock/mock_upstream.py" $P_MOCK
+# MOCK_SCRIPT: the conversation emotions.cjs plays (no such file = the mock answers as ever)
+run ${PFX}mock "$T/mock.log" -E MOCK_SCRIPT="$T/mock-script.json" python3 "$WT/root/mock/mock_upstream.py" $P_MOCK
 # a real LiveKit server (the docker image, host network, loopback) so hands-free can connect and the dock exists; no voice
 # agent joins: a tap on the dock that would send finds none and the app logs `tap-to-send: no voice agent` (how e2e sees it)
 cat > "$T/livekit.yaml" <<LK

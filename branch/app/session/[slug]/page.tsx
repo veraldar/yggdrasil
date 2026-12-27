@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -30,6 +31,8 @@ import { headKeys, useNewHeader } from '@/lib/skin/header';
 import { countUnseen, forRoot, seenInit } from '@/lib/artifact-read';
 import { ContextSheet } from '@/components/context-sheet';
 import { type Msg, SessionMessage, senderName, userProse } from '@/components/session-message';
+import { OfferCard, useOffers } from '@/components/apps/offer-cards';
+import { offerSlot } from '@/lib/mods';
 import { MessageHistory } from '@/components/message-history';
 import { useSwipeX } from '@/lib/use-swipe-x';
 import { useLocatorToast } from '@/lib/locator-toast';
@@ -184,7 +187,7 @@ import {
 import { voiceRoom } from '@/lib/voice-tts';
 import { HOME_ROOT_KEY, type Tree as RootsTree } from '@/components/roots-sheet';
 import { homePathOf, ROOTS_PATH } from '@/lib/home-path-of';
-import { type NamedRoot, rootHref, rowsOfTree } from '@/lib/root-names';
+import { type NamedRoot, rootHref, rootLabel, rowsOfTree } from '@/lib/root-names';
 import { proxySlug } from '@/lib/root-switch';
 import { ColdSeed } from '@/components/cold-seed';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
@@ -620,6 +623,10 @@ export default function SessionView({
   // wedge guards abort, its arrival path pauses the hands-free mic). Owner 11-30: "I don't
   // see if you are working" during a 5-minute inbox-woken turn that showed nothing.
   const [brainBusy, setBrainBusy] = useState(false);
+  // the owner's turn that failed while this page was open (X-Run-Failed): a spoken one raises no error of its own here
+  const [failedRun, setFailedRun] = useState('');
+  const failedBefore = useRef<string | null>(null); // the failure the page opened on is an old one
+  const failedSeen = useRef(''); // the last poll's
   const [brainSecs, setBrainSecs] = useState(0);
   const brainBusyRef = useRef(false);
   const brainSinceRef = useRef(0);
@@ -1156,6 +1163,9 @@ export default function SessionView({
       setBusy(false);
       brainBusyRef.current = false;
       setBrainBusy(false);
+      failedBefore.current = null;
+      failedSeen.current = '';
+      setFailedRun('');
       setError('');
       setPeerOfflineMs(null);
       runStateRef.current = '';
@@ -1299,6 +1309,14 @@ export default function SessionView({
   // rev 3.0 (item 7): a MAIN page's header names its root (home's MAIN: home's name; another root's MAIN, `main-<root>`: that root);
   // every other session keeps its slug. The name is still the link to this page's own session settings.
   const mainPage = onMain || remoteMain || (!!sessionRoot && slug === proxySlug(sessionRoot));
+  // apps offered to this MAIN's root: bifrost's own cards, drawn from the brain's record (never from a message)
+  const offerRoot = mainPage ? (onMain ? homeRoot : (keyRoot ?? '')) : '';
+  const { offers, reload: reloadOffers } = useOffers(offerRoot, msgs.length);
+  // a card that arrives under the newest message stays in view, as a message would
+  useLayoutEffect(() => {
+    const sc = scrollRef.current;
+    if (sc && offers.length && stickRef.current) sc.scrollTop = sc.scrollHeight;
+  }, [offers.length]);
   // (a root's name is drawn in caps by CSS, addendum 22 C2; a session's own title as it was typed)
   const rootName = onMain
     ? homeRoot
@@ -1487,6 +1505,15 @@ export default function SessionView({
             diagEvent('busy', `${slug} brain run ${brainNow ? 'seen' : 'over'} (page busy=${busyRef.current ? 'yes' : 'no'})`);
             setBrainBusy(brainNow);
           }
+          const failed = r.headers.get('X-Run-Failed') || '';
+          failedBefore.current ??= failed;
+          setFailedRun(failed === failedBefore.current ? '' : failed);
+          // its message is not in the list (it has no words), so nothing below would see this run end: "working" would stay
+          if (failed && failed !== failedSeen.current && failed !== failedBefore.current && busyRef.current) {
+            diagEvent('busy', `clear ${slug}: the run failed`);
+            setBusy(false);
+          }
+          failedSeen.current = failed;
           const liveSinceMs = Number(r.headers.get('X-Run-Live-Since') || 0);
           runEndedRef.current = Number(r.headers.get('X-Run-Ended') || 0);
           runLastEventRef.current = Number(r.headers.get('X-Run-Last-Event') || 0);
@@ -1554,6 +1581,7 @@ export default function SessionView({
           if (
             modeRef.current === 'free' &&
             !busyRef.current &&
+            !failed && // over already, without an answer
             arrived &&
             lastFresh?.role === 'user'
           ) {
@@ -5212,6 +5240,18 @@ export default function SessionView({
   const cards = !figPage || cardUp;
   const lineMsg = figPage ? (shownMsgs.findLast((m) => m.time > freeFrom && !!m.text.trim()) ?? null) : null;
 
+  // each card at its own place among the messages; with no offer the rows are today's, untouched
+  const withOffers = (rows: ReactNode[]): ReactNode[] => {
+    if (!offers.length) return rows;
+    const out = [...rows];
+    offers
+      .map((o) => ({ o, at: offerSlot(msgs, o.at) }))
+      .sort((a, b) => b.at - a.at || b.o.at - a.o.at)
+      .forEach(({ o, at }) =>
+        out.splice(at, 0, <OfferCard key={`offer-${o.oid}`} offer={o} label={(r) => rootLabel(r, rootRows)} onDone={reloadOffers} />)
+      );
+    return out;
+  };
   return (
     <main
       className={[
@@ -5241,6 +5281,9 @@ export default function SessionView({
           kind="session"
           keys={headKeyDraws}
           extra={figOn ? convChip : null}
+          // the apps of the root this session is on; not known until its card says (another root's session is not home's)
+          appsRoot={onMain ? homeRoot : (keyRoot ?? (me ? homeRoot : ''))}
+          appsLabel={!onMain && keyRoot ? rootLabel(keyRoot, rootRows) : homeRoot}
           headerClass="oz-head oz-head2"
           headerProps={{ 'data-testid': 'session-head' }}
           rightClass="oz-hk"
@@ -5517,6 +5560,7 @@ export default function SessionView({
             busy: busy || brainBusy,
             error: !!errorDetail || error.startsWith('no reply'),
             errorKey: String(errKeyNow.n),
+            failedRun,
             filesIn: attachments.length,
             title: 'MAIN',
             voice: {
@@ -5578,7 +5622,7 @@ export default function SessionView({
         )}
         {logOn &&
           logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} raw />)}
-        {!(logOn && logMsgs) && msgs.map((m, i) => (whoOn !== 'all' && writers.keys[i] !== whoOn) || (hideActivity && isSessionActivity(m)) ? null : (
+        {!(logOn && logMsgs) && withOffers(msgs.map((m, i) => (whoOn !== 'all' && writers.keys[i] !== whoOn) || (hideActivity && isSessionActivity(m)) ? null : (
           <SessionMessage
             key={msgKey(m, i)}
             m={m}
@@ -5613,7 +5657,7 @@ export default function SessionView({
             }
             sessionHref={locatorHref}
           />
-        ))}
+        )))}
         {/* the cancel only when NO deck is up (req 09-30 live pass): while
             speech plays, the deck's red corner ■ already stops work + audio —
             one stop, not two */}
