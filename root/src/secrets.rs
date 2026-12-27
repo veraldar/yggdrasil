@@ -13,6 +13,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
+/// The key that signs every release (`scripts/release.sh`; R1227-4, security review 12-26 finding 6).
+/// Nothing a session does needs to open it: `release.sh` reads it itself, and never names it in the
+/// command that starts it.
+pub const RELEASE_KEY_DIR: &str = ".config/yggdrasil-release";
+
 /// Folders under HOME that hold credentials, whole.
 const HOME_DIRS: &[&str] = &[
     ".ssh",
@@ -23,6 +28,7 @@ const HOME_DIRS: &[&str] = &[
     ".password-store",
     ".config/gh",
     ".config/yggdrasil",
+    RELEASE_KEY_DIR,
     ".local/share/yggdrasil/hub/state",
     // RU (eval 12-07): the desktop keyring (Antigravity's and the browsers' secrets) and Firefox's
     // profiles; the Chromium family is matched by `browser_profile`
@@ -183,6 +189,15 @@ pub fn denied_in(p: &Path, home: Option<&Path>) -> Option<String> {
 pub fn denied(p: &Path) -> Option<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| !h.as_os_str().is_empty());
     denied_in(p, home.as_deref())
+}
+
+/// Why the `bash` tool and the Claude Code hook (killguard.rs) refuse `cmd`: it names the release
+/// key's folder. The mask below hides a key that is printed as it is, not one that is copied or
+/// encoded (`cp`, `base64`). This stops a session that opens the folder; it is no wall against a
+/// script that hides the name — the same user owns the file, and only a passphrase closes that.
+pub fn names_release_key(cmd: &str) -> Option<String> {
+    let named = cmd.match_indices(RELEASE_KEY_DIR).any(|(i, m)| !cmd[i + m.len()..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')));
+    named.then(|| format!("refused: ~/{RELEASE_KEY_DIR} holds the release signing key — no session opens it. To sign a release run scripts/release.sh; it finds the key by itself. If you only mention the folder (a search, a commit message), leave out `.config/`."))
 }
 
 /// The refusal a file tool answers with.
@@ -492,6 +507,22 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_names_the_release_key_folder_is_refused() {
+        for no in [
+            "cat ~/.config/yggdrasil-release/release_ed25519",
+            "base64 \"$HOME/.config/yggdrasil-release/release_ed25519\"",
+            "cp -r /home/u/.config/yggdrasil-release /tmp/x",
+            "cd ~/.config/yggdrasil-release && ls",
+            "ls ~/.config/yggdrasil-release",
+        ] {
+            assert!(names_release_key(no).is_some_and(|w| w.starts_with("refused:")), "{no}");
+        }
+        for ok in ["scripts/release.sh 1.2.3", "ls ~/.cache/yggdrasil-release", "ls ~/.config/yggdrasil-release-notes", "ls ~/.config"] {
+            assert_eq!(names_release_key(ok), None, "{ok}");
+        }
+    }
+
+    #[test]
     fn credential_paths_are_denied_after_links_and_dots() {
         let root = std::env::temp_dir().join(format!("ygg-secrets-paths-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -551,6 +582,9 @@ mod tests {
             ".local/share/opencode/auth.json.backup",
             ".config/opencode/opencode.json",
             ".config/opencode/opencode.json.tui-migration.bak",
+            ".config/yggdrasil-release",
+            ".config/yggdrasil-release/release_ed25519",
+            ".config/yggdrasil-release/release_ed25519.pub",
             ".local/share/keyrings/Default_keyring.keyring",
             ".local/share/keyrings/login.keyring",
             ".config/google-chrome/Default/Login Data",

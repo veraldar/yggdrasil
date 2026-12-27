@@ -242,6 +242,10 @@ async fn bash(env: &ToolEnv, input: &Value, session: Option<&str>) -> Result<(St
     if let Some(why) = crate::killguard::kill_by_name(command) {
         return Err(why);
     }
+    // R1227-4: nor does a shell command open the release signing key's folder
+    if let Some(why) = crate::secrets::names_release_key(command) {
+        return Err(why);
+    }
     let timeout = input["timeout"]
         .as_u64()
         .map(|ms| Duration::from_millis(ms.min(600_000)))
@@ -769,6 +773,51 @@ mod tests {
         assert!(err.contains("refused:"), "{err}");
         let err = read(&env, &json!({ "filePath": "~/.config/opencode/opencode.json" })).await.unwrap_err();
         assert!(err.contains("refused:"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// R1227-4 (security review 12-26, finding 6): the key that signs every release lies in
+    /// `~/.config/yggdrasil-release`, which `~/.config/yggdrasil` on the list does not cover (a
+    /// folder matches whole). Every file tool refuses it, by its path and through a link.
+    #[tokio::test]
+    async fn no_file_tool_opens_the_release_key_folder() {
+        let root = std::env::temp_dir().join(format!("ygg-relkey-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, work) = (root.join("home"), root.join("work"));
+        let keys = home.join(".config/yggdrasil-release");
+        for d in [&keys, &work, &home.join(".config/other")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(keys.join("release_ed25519"), "FAKE-RELEASE-KEY\n").unwrap();
+        std::fs::write(home.join(".config/other/notes.txt"), "FAKE-RELEASE-KEY is not here\n").unwrap();
+        std::os::unix::fs::symlink(&keys, work.join("dist")).unwrap();
+        let env = ToolEnv { home: Some(home.clone()), ..env_at(&work) };
+        for f in ["~/.config/yggdrasil-release/release_ed25519", "dist/release_ed25519", "../home/.config/yggdrasil-release/release_ed25519"] {
+            for (tool, res) in [
+                ("read", read(&env, &json!({ "filePath": f })).await),
+                ("write", write(&env, &json!({ "filePath": f, "content": "x" })).await),
+                ("edit", edit(&env, &json!({ "filePath": f, "oldString": "FAKE", "newString": "x" })).await),
+            ] {
+                let err = res.expect_err(&format!("{tool} {f}"));
+                assert!(err.starts_with("refused:"), "{tool} {f}: {err}");
+            }
+        }
+        for d in ["~/.config/yggdrasil-release", "dist"] {
+            assert!(glob(&env, &json!({ "pattern": "*", "path": d })).await.unwrap_err().starts_with("refused:"), "glob {d}");
+            assert!(grep(&env, &json!({ "pattern": "FAKE", "path": d })).await.unwrap_err().starts_with("refused:"), "grep {d}");
+        }
+        let err = bash(&env, &json!({ "command": format!("base64 {}/release_ed25519", keys.display()) }), None).await.unwrap_err();
+        assert!(err.starts_with("refused:"), "bash: {err}");
+        // the signing script itself still reads its key (release.sh finds it by its own default)
+        std::fs::write(work.join("sign.sh"), format!("test -s {}/release_ed25519 && echo SIGNED", keys.display())).unwrap();
+        let (out, _) = bash(&env, &json!({ "command": "bash sign.sh" }), None).await.unwrap();
+        assert_eq!(out.trim(), "SIGNED");
+        // searched from above: the neighbour is found, the key is neither listed nor quoted
+        let (out, _) = grep(&env, &json!({ "pattern": "FAKE-RELEASE-KEY", "path": "~/.config" })).await.unwrap();
+        assert!(out.contains("notes.txt") && !out.contains("release_ed25519"), "{out}");
+        let (out, _) = glob(&env, &json!({ "pattern": "**/*", "path": "~/.config" })).await.unwrap();
+        assert!(out.contains("notes.txt") && !out.contains("release_ed25519"), "{out}");
+        assert_eq!(std::fs::read_to_string(keys.join("release_ed25519")).unwrap(), "FAKE-RELEASE-KEY\n", "untouched");
         let _ = std::fs::remove_dir_all(&root);
     }
 
