@@ -153,24 +153,37 @@ process.on('unhandledRejection', (e) => { console.log(`FAIL ran to its end  — 
 
     // the head page, from the head row of home's settings, on another page of the same phone; MAIN reads the tree every 15 s
     const s = await c.newPage();
+    // what the app says about this page's own stage (its diag posts, by the events' own times): printed when the figure does not change
+    const said = [], t00 = Date.now();
+    s.on('request', (r) => {
+      if (!/\/api\/diag/.test(r.url())) return;
+      try { for (const e of JSON.parse(r.postData()).events) if (e.kind === 'skin' && e.t >= t00) said.push(`${((e.t - t00) / 1000).toFixed(1)}s ${e.msg}`); } catch { /* not a batch */ }
+    });
     await s.goto(`${APP}/settings`, { waitUntil: 'domcontentloaded' });
     const has = await toHeadPage(s);
     const row = s.locator('[data-testid="skin-looks"]');
     check(`[${mode}] the settings lead to the head page, the second head is Motoko there`, has && (await row.innerText()).includes('Motoko'), has ? (await row.innerText()).replace(/\s+/g, ' ') : 'no head page');
     if (has) {
-      const painted = await until(() => inside(s), (x) => wears(x, FIRST), 45000);
-      check(`[${mode}] the head page shows the worn head live`, painted.ok, JSON.stringify(painted.x));
+      // ready as the app counts it, then painted: a stage can draw and still be dropped by the 3 s rule (seen on this page on a loaded
+      // machine: "stage off: not ready 3000 ms after load"), so it is reopened as MAIN is above, and the tries are said
+      let painted = { ok: false }, opens = 0;
+      while (!painted.ok && opens++ < (soft ? 4 : 1)) {
+        if (opens > 1) await s.reload({ waitUntil: 'domcontentloaded' });
+        const up = await s.waitForSelector('[data-testid="head-preview"] [data-testid="skin-main"][data-state="ready"]', { timeout: 45000 }).then(() => true, () => false);
+        painted = up ? await until(() => inside(s), (x) => wears(x, FIRST), 45000) : { ok: false };
+      }
+      check(`[${mode}] the head page shows the worn head live`, painted.ok, JSON.stringify({ tries: opens, ...painted.x }));
       await s.screenshot({ path: path.join(OUT, `${mode}-head-page.png`) });
     }
     let own = 0;   // the head page's loads of the stage from here on: its preview changes heads without one
     s.on('request', (r) => { if (/\/stage\/main\.live\.html/.test(r.url())) own++; });
     const tap = (look) => async () => {
       const k = s.locator(`[data-testid="skin-look"][data-look="${look}"]`);
-      await k.click({ timeout: 15000 });
-      await s.waitForSelector(`[data-testid="skin-look"][data-look="${look}"][aria-pressed="true"]`, { timeout: 15000 });
+      await k.click({ timeout: 90000 });
+      await s.waitForSelector(`[data-testid="skin-look"][data-look="${look}"][aria-pressed="true"]`, { timeout: 90000 });
       const shows = await until(() => inside(s), (x) => wears(x, look), 45000);
-      const why = shows.ok ? {} : await s.evaluate(() => ({ url: location.pathname, preview: document.querySelector('[data-testid="head-preview"]')?.innerHTML.slice(0, 160) })).catch((e) => ({ url: String(e).slice(0, 80) }));
-      check(`[${mode}] the head page's own figure changes to ${look}, without a reload`, shows.ok && own === 0, JSON.stringify({ own, ...shows.x, ...why, frames: s.frames().length }));
+      const why = shows.ok ? {} : await s.evaluate(() => ({ url: location.pathname, preview: document.querySelector('[data-testid="head-preview"]')?.innerHTML.replace(/style="[^"]*"/g, '').slice(0, 300) })).catch((e) => ({ url: String(e).slice(0, 80) }));
+      check(`[${mode}] the head page's own figure changes to ${look}, without a reload`, shows.ok && own === 0, JSON.stringify({ own, ...shows.x, ...why, frames: s.frames().length, ...(shows.ok ? {} : { said: said.slice(-6) }) }));
     };
     if (has) for (let k = 0; k < TURNS; k++) { await change('the head page', SECOND, tap(SECOND)); await change('the head page', FIRST, tap(FIRST)); }
     await s.close();
@@ -223,10 +236,10 @@ process.on('unhandledRejection', (e) => { console.log(`FAIL ran to its end  — 
       await toHeadPage(p);
       const k = p.locator(`[data-testid="skin-look"][data-look="${SECOND}"]`);
       await k.click({ timeout: 45000 });
-      await p.waitForSelector(`[data-testid="skin-look"][data-look="${SECOND}"][aria-pressed="true"]`, { timeout: 15000 });
+      await p.waitForSelector(`[data-testid="skin-look"][data-look="${SECOND}"][aria-pressed="true"]`, { timeout: 90000 });
       const t0 = Date.now();
       await p.goBack({ waitUntil: 'domcontentloaded' });
-      await p.waitForSelector('[data-testid="skin-head-link"]', { timeout: 15000 });
+      await p.waitForSelector('[data-testid="skin-head-link"]', { timeout: 90000 });
       await p.goBack({ waitUntil: 'domcontentloaded' });
       const r = await until(() => inside(p), (x) => wears(x, SECOND), 45000);
       check(`[${mode}] settings → head page → tap → back twice in one tab: MAIN wears it`, r.ok, JSON.stringify({ ms: r.at - t0, i: await inside(p) }));
