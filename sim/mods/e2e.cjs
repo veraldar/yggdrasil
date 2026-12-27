@@ -940,6 +940,8 @@ async function groupD() {
       await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('ygg.hdr.')).forEach((k) => localStorage.removeItem(k)));
       await go(page, MAIN());
       await editHeader(page);
+      // four apps fill the bar: it has a + again once a key is out
+      for (const id of ['leads', 'usage']) await tid(page, `hx-mod:${id}`).click();
       await tid(page, 'hplus-2').click();
       await tid(page, 'hedit-tray').waitFor();
     });
