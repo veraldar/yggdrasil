@@ -1,6 +1,6 @@
 # ygg-skin/1 — the skin contract
 
-Status: 1.0.0 (rev 5.8.1 — 24 Dec, owner 14:39: the home session list's title is the home root's own name, not "BIFROST"; text only; rev 5.8 — 24 Dec, owner 14:37: a theme per skin, selectable for every skin; text only; rev 5.7 — 24 Dec, wireframes rev 3.1 (5cce4ba): one settings page per root (MAIN's block inside), a title-only settings header, a `skin` block, one theme rule for the host (stored id, then the device's light/dark); text only; rev 5.6 — 24 Dec, wireframes rev 3.0 (9e8f073): the app's working taps stay (session name → session settings, list title → root settings, `trunk` key → the trunk's own page); no gear; three-key session bar; skin and theme live on each root's settings page, saved on that root; text only; rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
+Status: 1.1.0 (rev 6 — 26 Dec, Vanta's second head: two optional fields, `mood.face` and `levels.shape` (§3.1, §4.2); 1.0 skins and 1.0 hosts keep working; rev 5.9.1 — 26 Dec, owner 07:47, wireframes rev 3.8.1 (5.9.1: the figure stands after the name): every session list has the MAIN bar at its foot in every set, and on MAIN, outside hands-free, a skin is only its small round figure in the header; big, and recede, only in hands-free; text only; rev 5.8.1 — 24 Dec, owner 14:39: the home session list's title is the home root's own name, not "BIFROST"; text only; rev 5.8 — 24 Dec, owner 14:37: a theme per skin, selectable for every skin; text only; rev 5.7 — 24 Dec, wireframes rev 3.1 (5cce4ba): one settings page per root (MAIN's block inside), a title-only settings header, a `skin` block, one theme rule for the host (stored id, then the device's light/dark); text only; rev 5.6 — 24 Dec, wireframes rev 3.0 (9e8f073): the app's working taps stay (session name → session settings, list title → root settings, `trunk` key → the trunk's own page); no gear; three-key session bar; skin and theme live on each root's settings page, saved on that root; text only; rev 5.5 — 23 Dec, wireframes 21abaee: no page title is a link, settings reached by the gear and by the session bar's settings key only, MAIN's session settings via a row; text only; rev 5.4 — 23 Dec, wireframes rev 2.9 part 2: the look page = a root's settings, first block; app settings by a gear key, first block look · per root; text only; rev 5.3 — 23 Dec, wireframes rev 2.9: ⋮ opens the session bar (four icon keys, drawn by the set) instead of a text dropdown; text only; rev 5.2 — 23 Dec, wireframes rev 2.8: no back key anywhere (the phone's back walks the history), square root tiles two per row in every set, `home` no longer on the session list; text only; rev 5.1 — 23 Dec, wireframes rev 2.7: the app's one header row, ⋮ menu, `sessions` as an icon; text only; rev 5 — 21 Dec, wireframes rev 2.6: one walk for every skin, `ui` sets, `flow` retired, `home` uses, fallback keeps the set; rev 4 — 20 Dec: `sessions` key, dock 130, no portrait slot; rev 3: the repo architecture of 20 Dec — `pack/` + `PACK.sha256`, kinds plain / drawn / live, themes as data, the state rule as code), 2026-12-20.
 This file is the truth for the app host, the kit and every skin pack. This folder, `contract/`, is the contract: the app copies it at a pin
 (`ygg-skin` commit + hash), nothing is generated from the app. Where a schema or `snapshot.ts` here and this text disagree, fix one of them in
 the same commit. `contract/` = `ygg-skin-1.md` (this text), `snapshot.ts` (the types and the state rule, as code, with its tests),
@@ -117,7 +117,7 @@ type Snapshot = {
   voice: { link: 'off'|'connecting'|'ready'; mode: string; turnOpen: boolean; holding: boolean;
            tone: 'idle'|'heard'|'working'|'speaking'|'drop'; badge: string;
            speech: 'idle'|'loading'|'playing'|'paused'; speaking: boolean; listening: boolean };
-  mood: { emo: Emo | null; stance: 'sarcastic' | 'deadpan' | null };
+  mood: { emo: Emo | null; stance: 'sarcastic' | 'deadpan' | null; face?: string };   // face: 1.1, optional (below)
   counts: { subs: number; needs: number };       // counts.needs = cards waiting (also while the overlay waits)
   caps: { delegating: boolean; error: boolean; fileIn: boolean; fileOut: boolean; levels: boolean; mood: boolean };
   text?: { caption?: string; asks?: string[]; title?: string };   // drawn skins only
@@ -186,14 +186,28 @@ The host writes nothing else into a drawn document except §4.4 text. Selectors 
 ### 4.2 Live: messages
 Host → stage (`frame.contentWindow.postMessage(msg, '*')`):
 ```js
-{ ygg: 'skin/1', kind: 'hello', slot, w, h, motion }   // after load (and again if `motion` changes); the stage answers 'ready'
+{ ygg: 'skin/1', kind: 'hello', slot, w, h, motion, look? }  // after load (and again if `motion` changes); the stage answers 'ready'
+                                                       //   look (1.1): the worn look, so a stage with several draws the right one first
                                                        //   slot: 'presence'|'dock'|'home'|'main'; w,h: the frame's CSS px; motion: 'reduce'|'full'
 { ygg: 'skin/1', kind: 'snap', look, state, since, pose, needs, kbd,   // on every change
-  voice: { speaking, listening, link }, mood: { emo, stance }, counts: { subs, needs } }
-{ ygg: 'skin/1', kind: 'mood', emo, stance, weights }  // on every change of feeling; weights: { <emo>: 0..1 } over the 7 feelings
+  voice: { speaking, listening, link }, mood: { emo, stance, face? }, counts: { subs, needs } }
+{ ygg: 'skin/1', kind: 'mood', emo, stance, weights, face? }  // on every change of feeling; weights: { <emo>: 0..1 } over the 7 feelings
                                                        //   stance: 'sarcastic' | 'deadpan' | null (the app's "sincere" is null)
-{ ygg: 'skin/1', kind: 'levels', mouth, mic }          // at least every 40 ms while either is non-zero, one zero after
+{ ygg: 'skin/1', kind: 'levels', mouth, mic, shape? }  // at least every 40 ms while either is non-zero, one zero after
 ```
+**The optional fields (1.1).** `mood.face`, `levels.shape` and `hello.look` (a stage that does not read the last takes the look
+from `snap`). A host that does not send them is a 1.0 host; a stage that does not read them is a 1.0 stage. Both
+sides keep working: a stage MUST draw correctly without them.
+- `mood.face` — the field `face` of the `mood` message and of the `snap`'s `mood` object: the feeling word as the model wrote it for the
+  words being said, one lowercase word (`^[a-z]{1,24}$`). `emo` stays one of the seven (it drives the colours); `face` is finer, for a
+  stage that has more faces. Words a stage may want to draw: `neutral calm happy determined focused surprised curious skeptical angry
+  frustrated sad smug sarcastic exhausted tired proud sly greed shy jealous envy suspicious eager furious bored deadpan`. The host passes
+  the word on as it is, so others arrive too: **a stage ignores a word it does not know** and draws `emo`.
+- `levels.shape` — the field `shape` of the `levels` message: `{ open, wide, round, closed }`, each 0..1, the mouth the assistant's voice
+  is making right now: jaw open (a), lips spread (ee), lips rounded (oo), lips together (m b p, and silence). Four weights of their own
+  (they need not add up to 1); `mouth` stays the loudness. Sent while the voice plays; absent otherwise (a stage then uses `mouth` alone).
+
+Drawn stages get neither (no new attribute or variable).
 **Render rate (guidance for live stages).** A live stage should render at ≤ 30 fps while nothing moves fast (idle, working, delegating, done, needs),
 and at full rate only while speaking or listening and during the 250 ms cross-fades; it stops rendering while `document.visibilityState` is `hidden`.
 (A sealed frame cannot be measured by the host, so the stage keeps its own cost down; `perf { fps }` reports what it achieves.)
@@ -228,31 +242,38 @@ the skin's `interface` range does not contain the app's contract version (not of
 
 ## 5. Slots
 Three places, each a rectangle the app owns; a stage only shows (taps pass through it to the app) and the app keeps every control above it.
-- `presence`: MAIN's figure, above the chat on MAIN's session page (height 172 px at 360 px width) and in the
-  hands-free dock (same file, smaller frame, `data-slot="dock"` / `slot: 'dock'`; the stage must scale to its frame). **Host rule:**
-  one frame at a time. While hands-free is on, the presence moves into the dock — the strip's whole area, the full width × 130 px, behind the
-  mic bars (the bars stay mounted, they feed the mic level, and are hidden only behind a stage that is ready) — and the slot above the chat is
-  not shown; leaving hands-free puts it back (the stage loads again from the cache). The strip's tap (send what you said) stays the app's: the
-  frame has `pointer-events:none`. A dock stage that fails leaves the bars as they were.
+- **Small unless hands-free** (rev 5.9, a host rule for every skin). On MAIN's page, home's and every other root's, the skin is only a small round figure in the header while
+  hands-free is off: reading, typing, hold-to-talk, listen, a reply being spoken. **Nothing of the skin is above the chat or behind it**, and no scrim or page tint is left. Hands-free on:
+  the skin is big, in the dock (`presence`) or as the full page (`main`), and the figure leaves the header, so one figure at a time. Hands-free off: small again. The switch moves no message.
+  - The figure: 36 px (28 px on a phone under 350 px wide), a circle after the name, before the first key at the right. The `roots` key and the name keep
+    the x they have on the session list, and hands-free on or off does not move them. It is not a key: no tap of its own, no × in the header's edit mode, it cannot be moved. The
+    name is never cut for it (the longest root name at 320 px, in every set).
+  - It is the pack's `home` stage. **A pack with `main` and no `home`** (Vanta 1.3.1): the host shows that same live `main` frame through the circle, cropped to the face; a portrait
+    frame, so the stage keeps its composition. One frame for as long as the page wears the skin: hands-free on or off never loads it again. A pack with both shows its `home` stage in the header; its `main`
+    frame is made at the first hands-free and hidden outside it. A pack with neither: no figure, the header as without a skin.
+  - It shows the same facts as before (state, mood, mouth level). A figure that fails or is dropped for its frame rate: no figure, the header as without a skin.
+- `presence`: MAIN's figure **in the hands-free dock** (`data-slot="dock"` / `slot: 'dock'`; the stage must scale to its frame): the strip's whole area, the full width × 130 px, behind the
+  mic bars (the bars stay mounted, they feed the mic level, and are hidden only behind a stage that is ready). Rev 5.9: the 172 px place above the chat is gone; the file and the kit's sizes for it
+  are unchanged. The strip's tap (send what you said) stays the app's: the frame has `pointer-events:none`. A dock stage that fails leaves the bars as they were.
 - `home`: the skin's small round figure — a drawn or live stage, scaled to its frame (36 to 72 px square; the kit checks it at 56×56). It shows **in these places only**:
-  the skin's tile on the root list (about 54 px: MAIN's face in that root's tile), the header of MAIN's page while the on-screen keyboard is up (36 px, the stage above the
-  chat folds into it), and — through the `dock` frame of `presence` — the hands-free strip. (The `presence` stage is MAIN's stage above the chat.) **Never on the session
-  list, never on a session row, never in another session's header** (rev 2.8: the face next to the list's title read as a key, and MAIN's state already shows on that
+  the skin's tile on the root list (about 54 px: MAIN's face in that root's tile), the header of MAIN's page outside hands-free (36 px, above; in hands-free too while the on-screen
+  keyboard is up), and the right end of the MAIN bar under the session list (46 px in `soft`). **Never on a session row, never beside a list's title, never in another session's
+  header** (rev 2.8: the face next to the list's title read as a key, and MAIN's state already shows on that
   root's tile one step up). The stage simplifies itself (an orbit becomes a ring) and must still show working and error at that size (the kit checks both
   against idle). A skin without a `home` stage shows the app's own badge in those places. Many moving figures in a list cost frames; the app's dot already tells the state.
-- `main`: a full page behind MAIN's session page — **MAIN only**: a live frame is never in a list or on another session's page (those wear the skin's set and
+- `main`: a full page behind MAIN's session page, **in hands-free only** (rev 5.9; outside it the header's circle, above) — **MAIN only**: a live frame is never in a list or on another session's page (those wear the skin's set and
   theme, §5 below, but carry no stage frame). Any skin may claim it (in practice a live one). The frame is fixed, full width and 100lvh high
   (the keyboard never resizes it; `kbd` / `data-kbd` tells the stage, only the host's scrim deepens), `pointer-events:none`,
   never gets text. The app keeps all its UI above it (header, chat, composer, voice) under a readable scrim, and anchors
   MAIN's message list to the bottom. Framing: a portrait stage, 360×640 to 412×915; the subject in the upper half, the
-  lower half calm and dark enough for the chat scrim (the kit checks its mean luminance). Hands-free: it stays, the dock
+  lower half calm and dark enough for the chat scrim (the kit checks its mean luminance). The dock
   floats over it on its own opaque card. `hello` tells the stage `slot: 'main'` and its size; the stage sends `perf`.
   **Hidden when covered:** the host sets `visibility:hidden` on the main layer whenever something covers it (a sheet, another page), so a sealed
   frame stops rendering (and a stage that watches `document.visibilityState` stops too).
-  **Recede** (`"recede": true` in `skin.json`): while a reply is spoken the skin gets the screen — a host rule, the stage only follows the
+  **Recede** (`"recede": true` in `skin.json`), **in hands-free only** (rev 5.9): while a reply is spoken the skin gets the screen — a host rule, the stage only follows the
   feeling (`mood`) and the mouth level. The app's header, message list and composer fade away; the caption (the lit word)
   and the deck's own controls (the `sessions` icon key, ■ stop, ⏸ pause, speed, in that order) stay. The UI comes back within 250 ms on any tap
-  on the screen, on a key, or at the end of the reply (reduced motion: a cut). **That tap never stops the voice**, and in hands-free it never counts
+  on the screen, on a key, or at the end of the reply (reduced motion: a cut). **That tap never stops the voice**, and it never counts
   as the dock's "tap = send": the first tap only brings the UI back, nothing is sent (the deck's own controls act as usual).
 - **The walk** (every skin; `flow` is retired). Root list → tap a root → **that root's MAIN** → the `sessions` icon key → that root's **session list** → a
   session. **Back is the phone's back**, one level at a time, as plain history: session → session list → MAIN → root list, then out of the app. The app draws **no back key on any
@@ -271,6 +292,11 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
     shrinks instead. No portrait, live frame, still, glow or scan line in any list.
   - **Session rows are plain in every skin**: the role first (`MAI LEA BUI FIX REV RES TRM`; a word chip in `soft`, a `[ROLE]` code in `edge`), then the row. No figure
     per row.
+  - **The MAIN bar: at the foot of every session list, in every set** (rev 5.9; it replaces rev 2.8, where `soft` and `edge` had none), on home's list and on every other root's. It is the app's bar and
+    behaves as in `plain`: on **home's** list a tap opens MAIN and a hold talks to it; on **another root's** list a tap opens that root's MAIN and a hold does nothing; a root that is off says so in it.
+    The set dresses it, without the tree's roots (they are `plain`'s drawing): `soft` a round card 60 px high that floats 12 px from the sides, with the skin's `home` figure at its right end; `edge` a dark
+    full-width bar 60 px high with a 16 px cut corner and the 3 px state edge, no figure unless the pack has a `home` stage, and never an image of a `main` skin. The new-session key sits above the bar; the
+    bar covers no row, key or toast, with the phone's safe area.
   - **The header is the app's, the same in every UI set and under any skin** (a pack ships no header and cannot change it). **The app's working taps stay** (rev 3.0): the
     session name, the list title and the `trunk` key are links today and remain links. **There is no back key** (rev 2.8): back is the phone's back. Keys are drawn in the
     shape of the set (plain, soft, edge); a key that would lead where another key on the same page leads is left out. No page has a gear.
@@ -296,10 +322,9 @@ Three places, each a rectangle the app owns; a stage only shows (taps pass throu
       the bar's look; a pack never ships CSS or script for the app's pages, and a new look is an app release (§6).
     - **`sessions` is an icon key** (a bulleted list), not the word, with the count of sessions of this root that ask for the user as its badge (on `edge` keys the
       badge sits bottom-right inside the key, the cut corner clips the top-right). It is the way from MAIN to the list. While the skin speaks (recede) the header
-      steps back and the same icon is the first of the control row (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. The list's own MAIN
-      bar (MAIN's hold-to-talk bar) stays and opens MAIN; it is not a back key.
+      steps back and the same icon is the first of the control row (`sessions · ■ · ⏸ · speed`). It stays when the skin falls back. The MAIN bar under the list (below) opens MAIN; it is not a back key.
     The header is app-wide, not behind the skins switch: yggdrasil's `plain` set wears it too.
-  - **Fallback** (a figure fails, §4.5): the page **keeps its set and its colours** and loses only the figure (the app's own badge takes its place). A live `main` that
+  - **Fallback** (a figure fails, §4.5): the page **keeps its set and its colours** and loses only the figure (the app's own badge takes its place on a tile; MAIN's header and the MAIN bar show none; the dock keeps its bars). A live `main` that
     fails or stalls becomes **its set's page in its colours** — for `edge`, an edge page in the skin's colours — within 1 s. Only a skin that cannot be worn at all (not
     in the library, pin mismatch, interface out of range) lands on the compiled-in `yggdrasil` in the root's last world.
   A root stores its skin; the set belongs to the skin, and a theme is stored per skin on the root (§5, root settings; §6).
@@ -395,7 +420,7 @@ page that finds no `caps` keeps polling the home's tree and artifacts every 3 s,
 `release <repo>` (the gate before a registry line). It has no dependencies of its own; the run checks need Playwright and Chromium,
 found through `YGG_SKIN_PLAYWRIGHT` (kit/README.md). A *repo* is checked with its `PACK.sha256`; a bare pack dir is checked without it.
 ### 8.1 Static checks
-`skin.json` valid against `skin.schema.json`, `interface` range contains 1.0, ids consistent (`default` is a theme, `voice` keys are looks,
+`skin.json` valid against `skin.schema.json`, `interface` range contains 1.1 (the kit's version; `>=1.0 <2` does), ids consistent (`default` is a theme, `voice` keys are looks,
 `recede` only with `main`); `PACK.sha256` matches the files of `pack/` (no symlinks, safe paths); every named file exists (a stage for each slot by
 the naming convention, `themes/<id>.json`, `words`, `preview.webp`); budgets (§1: stage files summed ≤ `budget.bytes` ≤ the kind's maximum; the whole
 pack by kind); drawn stages: no `<script`, no `on*=` attributes, no `javascript:`, no `url(` other than `data:` or `#id`, no `<link`, no `<iframe`,
@@ -424,11 +449,12 @@ For every stage slot the manifest names (presence: 360×172 and 412×260; main: 
 idle 0–3 s · working 3–7 (needs overlay on from 5) · delegating 7–11 (needs waits) · done 11–14.2 (overlay on) · idle 14.2–15 (overlay on) ·
 in 15–17.5 · out 17.5–21.5 · error 21.5–24.5 (held until the next run; the voice listens 22.5–23.5 under it: pose `listening`, `state.main`
 `error`) · working 24.5–26 (overlay on) · listening 26–28 (mic track) · speaking 28–31 (mouth track; four moments of one reply:
-calm → curious → proud → calm with the sarcastic stance, each with its `mood` weights). `kit/feeder/feed.js` plays it into a framed stage of either kind
+calm → curious → proud → calm with the sarcastic stance, each with its `mood` weights, a `face` word, and the mouth `shapes` of 1.1).
+The kit's pose and mouth checks send neither `face` nor `shape` (a 1.0 host); the story sends both. `kit/feeder/feed.js` plays it into a framed stage of either kind
 (drawn: attributes + variables; live: messages, `hello` with slot/size/motion, `snap`, `mood`, `levels` every 40 ms, and it collects the stage's `perf`);
 the kit, the template's preview and the host's skin block all use it.
 ### 8.4 Output
 `kit/ygg-skin check <repo>` prints one line per check and writes `<repo>/conformance.json`:
-`{ interface: "1.0", kit: "<kit version>", sha256: "<pack id>", at: "<ISO>", pass: bool, checks: [...] }`.
+`{ interface: "1.1", kit: "<kit version>", sha256: "<pack id>", at: "<ISO>", pass: bool, checks: [...] }`.
 `release` adds: `pack/` and `PACK.sha256` committed, no home-directory path, tailnet host, key or token in `pack/`, a full run (not partial, not `--fast`),
 then prints the registry line (§2.3) for `HEAD` and the tag to cut (`v<version>`).

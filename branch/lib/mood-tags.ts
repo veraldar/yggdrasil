@@ -13,6 +13,9 @@
  *                              word of the vocabulary right after the colon ("mood:" takes any word —
  *                              glm's own key), or after one space at a sentence start with a lowercase
  *                              key — "My mood: happy", "Set emotion=happy", "emotion:joy" stay prose.
+ *  Besides the emotion (one of the seven: colours, state, voice) a tag keeps its FACE: the word as written
+ *  ("sad", "smug"), which a skin with more faces than seven draws (contract 1.1 `mood.face`).
+ *
  *  A bare [word] is a tag only when every word maps to the vocabulary — [1], [sic], [x] stay; so do
  *  links ([happy](url), [happy][ref]) and anything inside code (fenced or inline). Pure module: no DOM, no
  *  imports — the chat renderer, the speech deck and the tests all use the same parse.
@@ -108,6 +111,20 @@ export const EMO_SYNONYMS: Readonly<Record<string, Emo>> = {
   sombre: 'calm',
   solemn: 'calm',
   sorrowful: 'calm',
+  // the faces a skin draws beyond the seven (Vanta's second head): each is read as one of the seven
+  tired: 'calm',
+  exhausted: 'calm',
+  bored: 'calm',
+  shy: 'calm',
+  skeptical: 'curious',
+  suspicious: 'curious',
+  smug: 'proud',
+  pride: 'proud',
+  sly: 'determined',
+  greed: 'determined',
+  furious: 'frustrated',
+  jealous: 'frustrated',
+  envy: 'frustrated',
 };
 export const STANCE_SYNONYMS: Readonly<Record<string, Stance>> = { ironic: 'sarcastic', dry: 'deadpan' };
 
@@ -136,6 +153,12 @@ export function emoOf(word: unknown): Emo | null {
   const k = word.toLowerCase();
   if (own(MOOD_OF, k)) return k as Emo;
   return own(EMO_SYNONYMS, k) ? EMO_SYNONYMS[k] : null;
+}
+
+/** the face a tag or a plan line asks of a skin: the emotion word as written, lowercased; with none, a stance that is more
+ *  than sincere ("sarcastic", "deadpan": faces of their own); else nothing */
+export function faceOf(emoWord: string | null, stance: Stance | null): string | undefined {
+  return emoWord?.toLowerCase() ?? (stance && stance !== 'sincere' ? stance : undefined);
 }
 
 /** the stance a word names (sincere, sarcastic, deadpan, or a synonym), any case; else null */
@@ -180,8 +203,8 @@ function codeRanges(s: string): [number, number][] {
 }
 
 /** a tag in the text: [start, end), what it says (emo and/or stance; both null = an unknown keyed tag),
- *  and its words that mean nothing (named in the deck's log) */
-export type TagHit = { start: number; end: number; emo: Emo | null; stance: Stance | null; unknown: string[] };
+ *  and its words that mean nothing (named in the deck's log); `face` = faceOf what it says */
+export type TagHit = { start: number; end: number; emo: Emo | null; stance: Stance | null; face?: string; unknown: string[] };
 
 const KEYED = /^\s*(?:mood|emotion|feel)\s*[:=]\s*([\s\S]*)$/i;
 const BRACKET = /\[([^[\]\n]{1,60})\]/g;
@@ -189,18 +212,20 @@ const BRACKET = /\[([^[\]\n]{1,60})\]/g;
 const BARE_KEYED = /(?<![\p{L}\p{N}_/.:=@#-])(mood|emotion|feel):([ \t]?)([A-Za-z]+)(?:(,?[ \t])([A-Za-z]+))?/giu;
 
 /** what the words of a tag say: the first emotion, the first stance, the rest unknown */
-function readWords(words: string[]): { emo: Emo | null; stance: Stance | null; unknown: string[] } {
+function readWords(words: string[]): { emo: Emo | null; stance: Stance | null; face?: string; unknown: string[] } {
   let emo: Emo | null = null;
+  let emoWord: string | null = null;
   let stance: Stance | null = null;
   const unknown: string[] = [];
   for (const w of words) {
     const e = emoOf(w);
     const st = stanceOf(w);
-    if (e && !emo) emo = e;
+    if (e && !emo) [emo, emoWord] = [e, w];
     else if (st && !stance) stance = st;
     else unknown.push(w);
   }
-  return { emo, stance, unknown };
+  const face = faceOf(emoWord, stance);
+  return { emo, stance, ...(face ? { face } : {}), unknown };
 }
 
 /** what a bracket's inside says as a tag; null = not a tag (stays text) */
@@ -264,7 +289,8 @@ function findTags(s: string): TagHit[] {
       end += (sep || '').length + second.length;
     }
     if (inCode(at) || hits.some((h) => at < h.end && end > h.start)) continue;
-    hits.push({ start: at, end, emo: e, stance, unknown: e || st ? [] : [word] });
+    const face = faceOf(e ? word : null, stance);
+    hits.push({ start: at, end, emo: e, stance, ...(face ? { face } : {}), unknown: e || st ? [] : [word] });
   }
   return hits.sort((a, b) => a.start - b.start);
 }

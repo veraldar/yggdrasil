@@ -12,15 +12,16 @@
  *  words that mean one of them (EMO_SYNONYMS: "playful" is happy); any other line, or a quote that is not
  *  in the reply, is dropped and reported. A cue lasts until the next.
  *  Pure module: the chat (strip), the speech deck (parse + place) and the tests share it. */
-import { type Emo, type Mood, type Stance, codeSpans, emoOf, moodOf, stanceOf, stripMoodTags } from '@/lib/mood-tags';
+import { type Emo, type Mood, type Stance, codeSpans, emoOf, faceOf, moodOf, stanceOf, stripMoodTags } from '@/lib/mood-tags';
 
 export { STANCES, type Stance } from '@/lib/mood-tags';
-/** a cue on the spoken text: from `charStart` (UTF-16 index into the speech text) on, until the next */
-export type Cue = { charStart: number; emo: Emo; mood: Mood; stance: Stance };
+/** a cue on the spoken text: from `charStart` (UTF-16 index into the speech text) on, until the next.
+ *  `face`: the model's own feeling word ("sad"), for a skin's face; `emo` is what colours and the voice go by */
+export type Cue = { charStart: number; emo: Emo; mood: Mood; stance: Stance; face?: string };
 /** emo null = a stance change only: the feeling keeps the previous cue's emotion. `then`: the later
  *  feelings of an in-line chain (`"words": calm → proud`), shared out over the quoted words */
-export type PlanLine = { quote: string | null; emo: Emo | null; stance: Stance; then?: Feeling[]; end?: true };
-type Feeling = { emo: Emo | null; stance: Stance };
+export type PlanLine = { quote: string | null; emo: Emo | null; stance: Stance; face?: string; then?: Feeling[]; end?: true };
+type Feeling = { emo: Emo | null; stance: Stance; face?: string };
 
 // an arrow stands wherever ":" does (thor writes `"words" → calm`), and chains feelings (`calm → proud`)
 const ARROW = /\s*(?:→|->|=>|⇒|⟶)\s*/;
@@ -179,15 +180,17 @@ export function parseFeelBlock(body: string): { lines: PlanLine[]; dropped: stri
     for (const part of text.split(ARROW)) {
       const words = part.toLowerCase().replace(/[,;.]+/g, ' ').split(/\s+/).filter(Boolean);
       let emo: Emo | null = null;
+      let emoWord: string | null = null;
       let stance: Stance | null = null;
       for (const w of words) {
         const e = emoOf(w);
         const st = stanceOf(w);
-        if (e && !emo) emo = e;
+        if (e && !emo) [emo, emoWord] = [e, w];
         else if (st && !stance) stance = st;
         else dropped.push(`word "${w}"`);
       }
-      if (emo || stance) feelings.push({ emo, stance: stance ?? 'sincere' });
+      const face = faceOf(emoWord, stance);
+      if (emo || stance) feelings.push({ emo, stance: stance ?? 'sincere', ...(face ? { face } : {}) });
     }
     if (!feelings.length || (q && !quote)) {
       dropped.push(line);
@@ -332,6 +335,7 @@ export function placeCues(speech: string, lines: PlanLine[]): { cues: Cue[]; dro
   const dropped: string[] = [];
   let from = 0;
   let lastEmo: Emo | null = null;
+  let lastFace: string | undefined; // the face of the last feeling that named one of its own
   const put = (at: number, f: Feeling, where: string) => {
     // a stance alone changes how the words are meant, not the emotion (none before it: nothing to keep)
     const emo: Emo | null = f.emo ?? lastEmo;
@@ -339,8 +343,10 @@ export function placeCues(speech: string, lines: PlanLine[]): { cues: Cue[]; dro
       dropped.push(`${where}: a stance with no emotion before it`);
       return;
     }
-    cues.push({ charStart: at, emo, mood: moodOf(emo)!, stance: f.stance });
+    const face = f.face ?? lastFace;
+    cues.push({ charStart: at, emo, mood: moodOf(emo)!, stance: f.stance, ...(face ? { face } : {}) });
     lastEmo = emo;
+    if (f.emo) lastFace = f.face;
   };
   for (const l of lines) {
     const where = l.quote === null ? (cues.length ? 'a line without quotes' : 'the start') : `"${l.quote}"`;
@@ -375,7 +381,7 @@ export function placeCues(speech: string, lines: PlanLine[]): { cues: Cue[]; dro
   // every quote missed and no line named the start: the plan's first feeling opens the reply (never a blank card)
   if (!cues.length && speech) {
     const f = lines.find((l) => l.emo);
-    if (f) put(0, { emo: f.emo, stance: f.stance }, 'the start');
+    if (f) put(0, { emo: f.emo, stance: f.stance, face: f.face }, 'the start');
   }
   return { cues: dedupe(cues), dropped };
 }
@@ -388,7 +394,7 @@ export function placePlan(speech: string, bodies: string[]): { cues: Cue[]; drop
   const plans = bodies.map(parseFeelBlock);
   const lines = plans.flatMap((p) => p.lines);
   const anchored = lines.some((l) => l.quote !== null);
-  const feelings = lines.flatMap((l) => [{ emo: l.emo, stance: l.stance } as Feeling, ...(l.then || [])]);
+  const feelings = lines.flatMap((l) => [{ emo: l.emo, stance: l.stance, face: l.face } as Feeling, ...(l.then || [])]);
   if (anchored || feelings.length < 2) {
     const last = plans[plans.length - 1] ?? { lines: [], dropped: [] };
     const placed = placeCues(speech, last.lines);

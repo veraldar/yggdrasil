@@ -28,6 +28,8 @@
 #   FV_VOICE_MAX_WORDS  the brain's spoken-reply word cap (YGG_VOICE_MAX_WORDS; live: 60; default the brain's 300)
 #   FV_BRAIN_OLD=1 (tags, voice turn) BIN is a brain before fix/mood-tag-forms: it stores "mood:happy …" (the
 #                  brackets taken off) — the phone must hide and read those too
+#   FV_MODE=face   contract 1.1 (e2e/skin-face.spec.ts): a plan of sad / angry / smug / tired reaches a live stage as
+#                  mood.face beside the seven, levels carry the mouth shape; the settings' head row sends the look id
 #   FV_MODE=before capture the look of a brain WITHOUT the fix (bubble + the card's colours over the reply),
 #                  no assertions: the "before" picture (pass the release's brain as BIN); FV_REPLY_FILE=<f>
 #                  answers with that text instead (a live reply as stored, to show it as the owner saw it)

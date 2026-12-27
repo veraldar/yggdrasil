@@ -15,6 +15,8 @@ registerHooks({
 });
 const { looseQuoteSpan, placeCues, parseFeelBlock, chatText } = await import('./feel-plan.ts');
 const { buildSpeechRequest } = await import('./speech-request.ts');
+/** what a plan line means (emotion, stance, quote): its `face` word has its own tests (lib/skin/face-shape.test.mjs) */
+const meaning = (lines) => lines.map(({ face: _, ...l }) => l);
 
 // MAIN's stored reply of 12-09 15:48 (msg_d95a8cd1…, omlx/qwen4-35b-uncensored, a voice turn), verbatim
 const WORDS =
@@ -78,7 +80,7 @@ test('a feeling in quotes with nothing after it is that feeling (qwen4: `"determ
     ['She hi', 'curious', 'deadpan'], // the model's own typo, read loosely; a stance alone keeps the emotion
     ['loves ', 'happy', 'sincere'], // word for word — then "determined" has no sentence left: dropped
   ]);
-  assert.deepEqual(parseFeelBlock('"determined"').lines, [{ quote: null, emo: 'determined', stance: 'sincere' }]);
+  assert.deepEqual(meaning(parseFeelBlock('"determined"').lines), [{ quote: null, emo: 'determined', stance: 'sincere' }]);
   // a quote that is a sentence, not a feeling word, still needs its feeling
   assert.deepEqual(parseFeelBlock('"the build"').lines, []);
 });

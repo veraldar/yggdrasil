@@ -72,6 +72,7 @@ export function buildSpeechRequest(textNoMarkers: string): SpeechRequest {
     // nothing known is only taken out (and named)
     const placed: Cue[] = [];
     let lastEmo: Emo | null = null;
+    let lastFace: string | undefined;
     hits.forEach((h, k) => {
       for (const w of h.unknown) dropped.push(`tag word "${w}"`);
       const emo = h.emo ?? lastEmo;
@@ -82,8 +83,10 @@ export function buildSpeechRequest(textNoMarkers: string): SpeechRequest {
       }
       let at = Math.max(0, tagAt[k] - lead);
       while (at < text.length && text[at] === ' ') at++; // the tag's word
-      placed.push({ charStart: at, emo, mood: moodOf(emo)!, stance: h.stance ?? 'sincere' });
+      const face = h.face ?? lastFace;
+      placed.push({ charStart: at, emo, mood: moodOf(emo)!, stance: h.stance ?? 'sincere', ...(face ? { face } : {}) });
       lastEmo = emo;
+      if (h.emo) lastFace = h.face;
     });
     cues = dedupe(placed);
   }

@@ -19,16 +19,17 @@ import { EMOS, type Emo, type Mood, moodOf } from '../mood-tags';
 /** stance (voice cursor spec rev 4): how the words are meant — sincere (default), sarcastic, deadpan */
 export type Stance = 'sincere' | 'sarcastic' | 'deadpan';
 const STANCES: readonly string[] = ['sincere', 'sarcastic', 'deadpan'];
-export type QueueItem = { at_media_seconds: number; emo: string; ms?: number; stance?: string };
+/** `face`: the model's own feeling word (contract 1.1 `mood.face`): carried beside `emo`, never read by the queue */
+export type QueueItem = { at_media_seconds: number; emo: string; ms?: number; stance?: string; face?: string };
 export type Weights = Record<Emo, number>;
-export type Fired = { emo: Emo; mood: Mood; stance: Stance; t: number; ms: number };
+export type Fired = { emo: Emo; mood: Mood; stance: Stance; t: number; ms: number; face?: string };
 export type Tick = { weights: Weights; active: Emo | null; lastFired: Fired | null; mouth: number };
 /** what the skin root receives when an item becomes active (default: window event + CSS properties) */
 export type Sink = { fire(e: Fired): void; end(): void };
 
 export const DEFAULT_MS = 250;
 
-type Entry = { at: number; emo: Emo; mood: Mood; stance: Stance; ms: number; fired: boolean };
+type Entry = { at: number; emo: Emo; mood: Mood; stance: Stance; face?: string; ms: number; fired: boolean };
 
 const neutral = (): Weights => {
   const w = {} as Weights;
@@ -46,7 +47,7 @@ export const domSink: Sink = {
       document.documentElement.style.setProperty('--mood', e.mood);
       document.documentElement.style.setProperty('--stance', e.stance);
       window.dispatchEvent(
-        new CustomEvent('ygg:mood', { detail: { emo: e.emo, mood: e.mood, stance: e.stance, source: 'tag', t: e.t, ms: e.ms } })
+        new CustomEvent('ygg:mood', { detail: { emo: e.emo, mood: e.mood, stance: e.stance, face: e.face ?? null, source: 'tag', t: e.t, ms: e.ms } })
       );
     } catch {
       /* a skin never breaks the voice */
@@ -89,7 +90,8 @@ export class MoodQueue {
     const ms = Number(i.ms);
     const st = typeof i.stance === 'string' ? i.stance.toLowerCase() : '';
     const stance = (STANCES.includes(st) ? st : 'sincere') as Stance;
-    return { at, emo: (i.emo as string).toLowerCase() as Emo, mood, stance, ms: Number.isFinite(ms) && ms >= 0 ? ms : DEFAULT_MS, fired: false };
+    const face = typeof i.face === 'string' && i.face ? { face: i.face.toLowerCase() } : {};
+    return { at, emo: (i.emo as string).toLowerCase() as Emo, mood, stance, ...face, ms: Number.isFinite(ms) && ms >= 0 ? ms : DEFAULT_MS, fired: false };
   }
 
   enqueue(items: QueueItem[]): void {
@@ -142,7 +144,7 @@ export class MoodQueue {
     for (const k of EMOS) this.to[k] = k === e.emo ? 1 : 0;
     this.fadeAt = e.at;
     this.fadeMs = e.ms;
-    this.last = { emo: e.emo, mood: e.mood, stance: e.stance, t: e.at, ms: e.ms };
+    this.last = { emo: e.emo, mood: e.mood, stance: e.stance, ...(e.face ? { face: e.face } : {}), t: e.at, ms: e.ms };
     if (emit) this.sink?.fire(this.last);
   }
 
