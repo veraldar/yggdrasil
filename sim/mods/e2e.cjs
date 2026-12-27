@@ -2,7 +2,9 @@
 //   node sim/mods/e2e.cjs <groups|all> [outdir]      env: PW (playwright path) SLOT RIG APPS_DIR SKINS_DIR
 //   a  no app anywhere: every page's <main> and its pixels equal those of the app from before apps (rig BASE_APP)
 //   c  the offer card and the turn-on sheet: their words, "not now", a message that copies the card draws nothing (G11)
-//   k  header keys: the + tray, add, off → skipped and kept in the stored layout, on again → back in its place (G4)
+//   h  turned on = there: the key is in the ⋮ bar of MAIN and of a root's list with no header edit, the settings name what it
+//      still has to ask for, one tap opens it and asks; × keeps it out, off and on again brings it back (12-27)
+//   k  header keys: ×, the + tray, add, off → skipped and kept in the stored layout, on again → back in its place (G4)
 //   p  the app page: first use (no / once / always), data, settings revoke → "allow again" (G2, G3), back and reload
 //   s  settings: the apps block, the permissions page, the library, "ask" keeps a draft, a root that needs an update
 //   x  the seal from inside (G7), with its red arm: the same attempts in the sealed page without the envelope
@@ -106,7 +108,7 @@ const phone = async (extra = {}, from = browser) => {
   return { ctx, page };
 };
 const MAIN = () => `${APP}/session/main?id=${SID}`;
-// another root's MAIN as the phone opens it (its header is where that root's app keys live; the plain list header has no ⋮)
+// another root's MAIN as the phone opens it (its header is where that root's app keys live)
 const goLab = async (page) => {
   const t = (await api('/api/roots')).body;
   await go(page, `${APP}/session/main-${LAB}?id=${encodeURIComponent(t.roots.find((r) => r.name === LAB).main_proxy)}`);
@@ -116,22 +118,37 @@ const go = async (page, url) => {
   await page.locator('main').first().waitFor({ timeout: 30000 });
 };
 const tid = (page, id) => page.getByTestId(id);
+/** the ⋮ bar, open: a tap before the page is live is lost, so tap until it is there */
+const openBar = async (page) => {
+  await tid(page, 'more-key').waitFor({ timeout: 20000 });
+  const open = await until(async () => {
+    if (await tid(page, 'session-bar').count()) return true;
+    await tid(page, 'more-key').click();
+    await page.waitForTimeout(500);
+    return (await tid(page, 'session-bar').count()) > 0;
+  });
+  if (!open) throw new Error('the ⋮ bar never opened');
+};
 /** a long press on the header's ⋮: the header's edit mode */
 const editHeader = async (page) => {
   const k = tid(page, 'more-key');
   await k.waitFor({ timeout: 20000 });
-  const b = await k.boundingBox();
-  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(800);
-  await page.mouse.up();
-  await tid(page, 'hedit-done').waitFor({ timeout: 5000 });
+  // the server's HTML has the key before the page is live, and a press before that is lost: press until edit mode is on
+  const on = await until(async () => {
+    const b = await k.boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(800);
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    return (await tid(page, 'hedit-done').count()) > 0;
+  });
+  if (!on) throw new Error('a long press on ⋮ did not open the header’s edit mode');
   await page.waitForTimeout(1000);
 };
 /** put an app's key in row 2 through the + tray, unless it is in the header already */
 const addKey = async (page, id) => {
-  await tid(page, 'more-key').waitFor({ timeout: 20000 });
-  if (!(await tid(page, 'session-bar').count())) await tid(page, 'more-key').click();
+  await openBar(page);
   if (await tid(page, `app-key-${id}`).count()) return;
   await editHeader(page);
   await tid(page, 'hplus-2').click();
@@ -277,6 +294,69 @@ async function groupC() {
   await ctx.close();
 }
 
+// ── h: an app that was turned on is on the root's pages ──
+async function groupH() {
+  const g = 'h';
+  await offEverything();
+  await on(HOME, 'weather');
+  await on(LAB, 'weather');
+  await api('/api/mods/weather/call', 'POST', { root: HOME, call: 'store.put', args: { value: { city: { name: 'Oslo', lat: 59.91, lon: 10.75 } } } });
+  const { ctx, page } = await phone();
+  const key = tid(page, 'app-key-weather');
+  /** the ⋮ bar of this page, opened: is the key in it? (no ⋮ in time = no) */
+  const inBar = async () => {
+    await tid(page, 'more-key').waitFor({ timeout: 15000 }).catch(() => {});
+    if (!(await tid(page, 'more-key').count())) return false;
+    await openBar(page);
+    return key.waitFor({ timeout: 6000 }).then(() => true, () => false);
+  };
+  await go(page, `${APP}/roots/${LAB}`);
+  check(g, 'a root’s list: a ⋮ with the app’s key, no header edit', await inBar());
+  await go(page, `${APP}/roots/${HOME}/settings`);
+  const row = tid(page, 'app-row-weather');
+  await row.waitFor();
+  check(g, 'settings: the site it still has to ask for is named', (await text(row)) === 'weather 0.1.0 not allowed yet: api.open-meteo.com', await text(row));
+  await go(page, `${APP}/roots/${HOME}/apps/weather`);
+  const wait = tid(page, 'wait-net.read:api.open-meteo.com');
+  await wait.waitFor({ timeout: 6000 }).catch(() => {});
+  check(g, 'its permissions page names it too', (await wait.count()) === 1 && (await text(wait)) === 'read from api.open-meteo.com not allowed yet · open weather to allow it', (await wait.count()) ? await text(wait) : await text(tid(page, 'app-perms')));
+  await go(page, MAIN());
+  if (!check(g, 'MAIN: the key is in the ⋮ bar, no header edit', await inBar())) return ctx.close();
+  await page.waitForTimeout(1000);
+  await page.screenshot({ path: path.join(OUT, 'h-main.png') });
+  const dots = await painted(page, key.locator('.oz-app-ic'));
+  check(g, 'its icon is painted', dots > 20, `${dots} pixels`);
+  await key.click();
+  const ask = tid(page, 'app-ask');
+  await ask.waitFor({ timeout: 20000 });
+  check(g, 'one tap opens it and bifrost asks for the site', /read from api\.open-meteo\.com/.test(await text(ask)), await text(ask));
+  await tid(page, 'ask-always').click();
+  await until(async () => 'net.read:api.open-meteo.com' in (await rootMods(HOME)).weather.grants);
+  await go(page, `${APP}/roots/${HOME}/settings`);
+  await row.waitFor();
+  check(g, 'allowed: the row says what it reads', (await text(row)) === 'weather 0.1.0 api.open-meteo.com', await text(row));
+  // taken out by the owner's own ×: it stays out
+  await go(page, MAIN());
+  await inBar();
+  await editHeader(page);
+  await tid(page, 'hx-mod:weather').click();
+  await tid(page, 'hedit-done').click();
+  await go(page, MAIN());
+  await page.waitForTimeout(2500);
+  check(g, '× keeps the key out after a reload', !(await inBar()));
+  // off and on again at the switch: there
+  await go(page, `${APP}/roots/${HOME}/settings`);
+  const sw = tid(page, 'app-switch-weather');
+  await sw.click();
+  await until(async () => (await sw.getAttribute('aria-checked')) === 'false');
+  await sw.click();
+  await until(async () => (await sw.getAttribute('aria-checked')) === 'true');
+  await go(page, MAIN());
+  check(g, 'off and on again: the key is back', await inBar());
+  check(g, 'no page error', page.errors.length === 0, page.errors.join(' | '));
+  await ctx.close();
+}
+
 // ── k: the app's key in the header (G4) ──
 async function groupK() {
   const g = 'k';
@@ -285,7 +365,10 @@ async function groupK() {
   await on(HOME, 'usage');
   const { ctx, page } = await phone();
   await go(page, MAIN());
+  await until(async () => (await tid(page, 'more-key').count()) === 1);
   await editHeader(page);
+  // turned on, they stand in the bar (group h); × puts them in the tray
+  for (const id of ['leads', 'usage']) await tid(page, `hx-mod:${id}`).click();
   await tid(page, 'hplus-2').click();
   const row = tid(page, 'htray-mod:leads');
   await row.waitFor();
@@ -323,7 +406,7 @@ async function groupK() {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await tid(page, 'more-key').waitFor();
   await page.waitForTimeout(2000);
-  await tid(page, 'more-key').click();
+  await openBar(page);
   check(g, 'G4: unknown and removed ids are skipped, the header draws', (await tid(page, 'session-bar').count()) === 1 && (await page.locator('[data-testid^="app-key-"]').count()) === 0 && page.errors.length === 0, page.errors.join('|'));
   const kept = await stored();
   check(g, 'G4: the stored layout keeps them', kept.includes('mod:nope') && kept.includes('mod:leads'), kept);
@@ -331,7 +414,7 @@ async function groupK() {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await tid(page, 'more-key').waitFor();
   await page.waitForTimeout(1500);
-  await tid(page, 'more-key').click();
+  await openBar(page);
   await key.waitFor({ timeout: 10000 });
   check(g, 'G4: on again, its key is back in its place', JSON.stringify(await rowKeys()) === JSON.stringify(order), JSON.stringify(await rowKeys()));
   await ctx.close();
@@ -465,7 +548,7 @@ async function groupS() {
   await block.waitFor();
   const rowW = tid(page, 'app-row-weather');
   check(g, 'D2: a row of an app that is off', (await text(rowW)) === 'weather 0.1.0 off here · reads one site', await text(rowW));
-  check(g, 'D2: a row of an app that is on, nothing allowed yet', (await text(tid(page, 'app-row-kanban'))) === 'kanban 0.1.0 nothing allowed yet', await text(tid(page, 'app-row-kanban')));
+  check(g, 'D2: a row of an app that is on names what it is not allowed yet', (await text(tid(page, 'app-row-kanban'))) === 'kanban 0.1.0 not allowed yet: read sessions', await text(tid(page, 'app-row-kanban')));
   const sw = tid(page, 'app-switch-weather');
   check(g, 'the switch is a switch', (await sw.getAttribute('role')) === 'switch' && (await sw.getAttribute('aria-checked')) === 'false' && (await sw.getAttribute('type')) === 'button');
   await sw.click();
@@ -857,6 +940,8 @@ async function groupD() {
       await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('ygg.hdr.')).forEach((k) => localStorage.removeItem(k)));
       await go(page, MAIN());
       await editHeader(page);
+      // four apps fill the bar: it has a + again once a key is out
+      for (const id of ['leads', 'usage']) await tid(page, `hx-mod:${id}`).click();
       await tid(page, 'hplus-2').click();
       await tid(page, 'hedit-tray').waitFor();
     });
@@ -867,7 +952,7 @@ async function groupD() {
   await wear('plain', LAB);
 }
 
-const GROUPS = { a: groupA, c: groupC, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, d: groupD };
+const GROUPS = { a: groupA, c: groupC, h: groupH, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, d: groupD };
 (async () => {
   browser = await chromium.launch();
   const list = WHAT === 'all' ? Object.keys(GROUPS) : [...WHAT];

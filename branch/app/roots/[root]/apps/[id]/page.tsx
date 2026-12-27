@@ -7,7 +7,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useRootIdentity } from '@/components/root-identity';
 import { useSkinScope } from '@/components/skin/skin-provider';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
-import { permRow, since } from '@/lib/mods';
+import { notYet, packOn, permRow, since } from '@/lib/mods';
 import { type RootAnswer, getRootMods, putRootMods, rememberGranted, useLibrary } from '@/lib/mods-client';
 
 export default function RootAppPage() {
@@ -36,6 +36,9 @@ export default function RootAppPage() {
   const m = lib?.mods.find((x) => x.id === id);
   const on = mine?.ok ? (mine.data.mods[id] ?? null) : null;
   const name = on?.name || m?.name || id;
+  // what it asks for and does not have yet, in the version that is on here
+  const pack = on && m ? packOn(m, on.sha256) : null;
+  const wait = on && pack ? notYet(pack, on) : [];
 
   async function change(op: { op: 'revoke'; id: string; perm: string } | { op: 'off'; id: string }) {
     setBusy(true);
@@ -72,7 +75,7 @@ export default function RootAppPage() {
             {name}
             {on ? ` · ${on.version}` : ''}
           </h2>
-          {on && Object.keys(on.grants).length > 0 ? (
+          {on && Object.keys(on.grants).length + wait.length > 0 ? (
             <ul className="oz-app-list">
               {Object.entries(on.grants).map(([perm, g]) => (
                 <li key={perm} className="oz-app-row">
@@ -92,9 +95,17 @@ export default function RootAppPage() {
                   </button>
                 </li>
               ))}
+              {wait.map((perm) => (
+                <li key={perm} className="oz-app-row" data-testid={`wait-${perm}`}>
+                  <span className="nm">
+                    {permRow(perm)}
+                    <small>not allowed yet · open {name} to allow it</small>
+                  </span>
+                </li>
+              ))}
             </ul>
           ) : (
-            <p className="note">{on ? 'nothing allowed yet' : `${name} is off on ${ident.label}`}</p>
+            <p className="note">{!on ? `${name} is off on ${ident.label}` : pack ? 'reads nothing of yours' : 'nothing allowed yet'}</p>
           )}
           {on && (
             <>

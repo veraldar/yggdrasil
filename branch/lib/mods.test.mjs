@@ -57,8 +57,20 @@ test('D2: the line under an app in a root’s apps block', () => {
   assert.equal(M.blockLine(lib({ wants: ['sessions.read.all'] }), null), 'off here · reads sessions on every root');
   assert.equal(M.blockLine(lib({ wants: [] }), null), 'off here');
   assert.equal(M.blockLine(lib({}), { grants: { 'sessions.read': { at: 1 } } }), 'read sessions');
-  assert.equal(M.blockLine(lib({}), { grants: {} }), 'nothing allowed yet');
+  assert.equal(M.blockLine(lib({}), { grants: {} }), 'not allowed yet: read sessions');
+  assert.equal(M.blockLine(weather, { grants: {} }), 'not allowed yet: api.open-meteo.com', 'on, never opened: the site it will ask for is named');
+  assert.equal(M.blockLine(weather, { grants: { 'net.read:api.open-meteo.com': { at: 1 } } }), 'api.open-meteo.com');
+  assert.equal(M.blockLine(lib({ wants: ['sessions.read', 'usage.read'] }), { grants: { 'sessions.read': { at: 1 } } }), 'read sessions · not allowed yet: read harness usage');
   assert.equal(M.blockLine(lib({ wants: [] }), { grants: {} }), 'reads nothing of yours');
+});
+
+test('what an app still has to ask for is read off the version that root has on, never another one', () => {
+  const m = lib({ sha256: 'b'.repeat(64), version: '0.2.0', wants: ['sessions.read', 'usage.read'], update: { sha256: 'c'.repeat(64), version: '0.3.0', wants: [], sites: [] } });
+  assert.equal(M.packOn(m, 'b'.repeat(64)), m);
+  assert.equal(M.packOn(m, 'c'.repeat(64)), m.update);
+  assert.equal(M.packOn(m, 'a'.repeat(64)), null, 'that root is on 0.1.0: its words are not in the library any more');
+  assert.equal(M.blockLine(null, { grants: { 'sessions.read': { at: 1 } } }), 'read sessions');
+  assert.equal(M.blockLine(null, { grants: {} }), 'nothing allowed yet');
 });
 
 test('D1A: the ask writes a draft and keeps one that is there', () => {

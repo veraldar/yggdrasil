@@ -39,6 +39,7 @@ import {
   showsMore,
   storeKey,
   trayKeys,
+  withApps,
 } from '@/lib/skin/header-layout';
 import type { RootApp } from '@/lib/mods';
 import { useRootApps } from '@/lib/mods-client';
@@ -175,7 +176,7 @@ export function HeadRows({
     setOn(!off);
     if (off) unmarkHeader(); // the script marked nothing for such a device; should they ever disagree, the keys show
   }, []);
-  const { layout, commit, reset, base } = useStoredLayout(kind, on);
+  const { layout: stored, commit, reset, base } = useStoredLayout(kind, on);
   // the apps on for this root (none = nothing here differs from a page without apps)
   const { apps, loaded: appsLoaded } = useRootApps(on ? appsRoot : '');
   const appOf = useMemo(() => new Map<string, RootApp>(apps.map((a) => [modKey(a.id), a])), [apps]);
@@ -183,6 +184,8 @@ export function HeadRows({
     () => new Set<string>([...Object.keys(keys).filter((k) => keys[k as KeyId]), ...appOf.keys()]),
     [keys, appOf]
   );
+  // turned on = in the header: an app no row names yet stands at the end of the ⋮ bar
+  const layout = useMemo(() => withApps(stored, avail), [stored, avail]);
   const openState = useOpenApp();
   const openOne = openState && openState.root === appsRoot ? (appOf.get(modKey(openState.id)) ?? null) : null;
   // turned off under the page, or the page left: the app closes
@@ -655,7 +658,7 @@ export function HeadRows({
             type="button"
             className="oz-htray-reset"
             data-testid="htray-reset"
-            disabled={sameLayout(layout, base) && JSON.stringify(layout) === serializeLayout(base)}
+            disabled={sameLayout(stored, base) && JSON.stringify(stored) === serializeLayout(base)}
             onClick={() => {
               reset();
               setTray(null);

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { type ModInfo, type Offer, type RootApp, type RootMods, appsOn } from './mods';
 import type { BrainAnswer } from './mod-broker';
+import { forgetOff, modKey, parseLayout, serializeLayout } from './skin/header-layout';
 
 const CHANGED = 'ygg:apps';
 /** something turned on, off or was granted: every list on screen reads again */
@@ -54,7 +55,10 @@ export type RootOp =
 export async function putRootMods(root: string, op: RootOp): Promise<RootAnswer> {
   const a = await rootAnswer(root, 'PUT', op);
   if (a.ok) {
-    if (op.op === 'off') forgetGranted(root, op.id);
+    if (op.op === 'off') {
+      forgetGranted(root, op.id);
+      forgetTakenOut(op.id);
+    }
     if (op.op === 'grant') rememberGranted(root, op.id, [op.perm]);
     appsChanged();
   }
@@ -118,6 +122,20 @@ export function forgetGranted(root: string, id: string) {
   const all = read<Seen>(GRANTED, {});
   delete all[`${root} ${id}`];
   write(GRANTED, all);
+}
+
+/** turned off: a key the owner once took out of a header (×) shows again when the app is turned on again */
+function forgetTakenOut(id: string) {
+  try {
+    for (const k of Object.keys(localStorage)) {
+      if (!k.startsWith('ygg.hdr.')) continue;
+      const raw = localStorage.getItem(k);
+      const l = parseLayout(raw, { v: 1, row1: [], row2: [] });
+      if (l.off?.includes(modKey(id))) localStorage.setItem(k, serializeLayout(forgetOff(l, modKey(id))));
+    }
+  } catch {
+    /* private mode */
+  }
 }
 
 // ── the apps of a root's pages ──

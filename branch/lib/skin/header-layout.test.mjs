@@ -229,3 +229,40 @@ test('only a well-formed app id is a key', () => {
   const odd = new Set([...MAIN, 'mod:../x']);
   assert.deepEqual(shown(mk(['roots', 'mod:../x'], []), odd).row1, ['roots']);
 });
+
+// 12-27: the owner turned weather on and saw it nowhere: its key was only in the + tray
+test('an app that is on and named nowhere stands at the end of the ⋮ bar, on a session and on a list', () => {
+  const { withApps } = L;
+  assert.deepEqual(shown(withApps(defaultLayout('session'), APPS), APPS).row2, ['log', 'context', 'mod:kanban', 'mod:leads']);
+  const list = new Set([...LIST, 'mod:kanban']);
+  const s = shown(withApps(defaultLayout('list'), list), list);
+  assert.deepEqual(s.row2, ['mod:kanban']);
+  assert.equal(showsMore(s), true, 'the list gets its ⋮');
+  // no app on: the very same layout
+  const d = defaultLayout('session');
+  assert.equal(withApps(d, MAIN), d);
+  // one the owner has placed stays where it is
+  assert.deepEqual(shown(withApps(mk(['mod:leads', 'roots'], ['log', 'mod:kanban']), APPS), APPS), { row1: ['mod:leads', 'roots'], row2: ['log', 'mod:kanban'] });
+  // a full bar takes no more; the rest are in the tray
+  const full = mk([], ['log', 'context', 'search', 'refresh', 'requests']);
+  assert.deepEqual(shown(withApps(full, APPS), APPS).row2.slice(-1), ['mod:kanban']);
+  assert.ok(trayKeys(withApps(full, APPS), APPS).includes('mod:leads'));
+});
+
+test('an app key taken out with × stays out, until it is added from the tray or the app is turned off', () => {
+  const { withApps, forgetOff } = L;
+  const read = (l) => parseLayout(serializeLayout(l), defaultLayout('session'));
+  const out = read(removeKey(withApps(defaultLayout('session'), APPS), 'mod:kanban', APPS).layout);
+  assert.deepEqual(out.off, ['mod:kanban']);
+  assert.deepEqual(shown(withApps(out, APPS), APPS).row2, ['log', 'context', 'mod:leads']);
+  assert.ok(trayKeys(withApps(out, APPS), APPS).includes('mod:kanban'));
+  // moving another key does not bring it back
+  assert.deepEqual(moveKey(out, APPS, 'log', 2, 1).layout.off, ['mod:kanban']);
+  const back = addKey(out, APPS, 'mod:kanban', 2).layout;
+  assert.equal('off' in back, false);
+  assert.ok(back.row2.includes('mod:kanban'));
+  assert.ok(withApps(forgetOff(out, 'mod:kanban'), APPS).row2.includes('mod:kanban'));
+  // one of today's keys taken out is not remembered: the stored form is unchanged
+  assert.equal(serializeLayout(removeKey(defaultLayout('session'), 'log').layout), '{"v":1,"row1":["roots","artifacts","search","sessions"],"row2":["context"]}');
+  assert.equal('off' in parseLayout('{"v":1,"row1":[],"row2":[],"off":["log",7,"mod:../x"]}', out), false);
+});
