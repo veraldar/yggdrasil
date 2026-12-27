@@ -57,7 +57,10 @@ test('D2: the line under an app in a root’s apps block', () => {
   assert.equal(M.blockLine(lib({ wants: ['sessions.read.all'] }), null), 'off here · reads sessions on every root');
   assert.equal(M.blockLine(lib({ wants: [] }), null), 'off here');
   assert.equal(M.blockLine(lib({}), { grants: { 'sessions.read': { at: 1 } } }), 'read sessions');
-  assert.equal(M.blockLine(lib({}), { grants: {} }), 'nothing allowed yet');
+  assert.equal(M.blockLine(lib({}), { grants: {} }), 'not allowed yet: read sessions');
+  assert.equal(M.blockLine(weather, { grants: {} }), 'not allowed yet: api.open-meteo.com', 'on, never opened: the site it will ask for is named');
+  assert.equal(M.blockLine(weather, { grants: { 'net.read:api.open-meteo.com': { at: 1 } } }), 'api.open-meteo.com');
+  assert.equal(M.blockLine(lib({ wants: ['sessions.read', 'usage.read'] }), { grants: { 'sessions.read': { at: 1 } } }), 'read sessions · not allowed yet: read harness usage');
   assert.equal(M.blockLine(lib({ wants: [] }), { grants: {} }), 'reads nothing of yours');
 });
 

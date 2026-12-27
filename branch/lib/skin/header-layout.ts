@@ -6,7 +6,9 @@
  *  is never rendered, never counted, and survives load → edit → save in its place.
  *  A key that does not apply on the page (e.g. `sessions` off MAIN) is skipped at render, not deleted.
  *  An app's key is `mod:<id>`: it applies while that app is on for the page's root (`avail` says so), so an app that is off,
- *  removed or unknown is skipped and kept, and turning it on again brings its key back where it was. */
+ *  removed or unknown is skipped and kept, and turning it on again brings its key back where it was.
+ *  An app that is on and that no row names stands at the end of row 2 (`withApps`): turning it on is enough to see it. Only the
+ *  owner's own × keeps it out; `off` remembers that, until the app is added from the tray or turned off. */
 
 import { HEADER_DEFAULT, LIST_DEFAULT } from './header-default';
 
@@ -27,7 +29,7 @@ export type ModKey = `mod:${string}`;
 export type HeadKeyId = KeyId | ModKey;
 export const isModKey = (id: unknown): id is ModKey => typeof id === 'string' && /^mod:[a-z0-9-]{1,40}$/.test(id);
 export const modKey = (appId: string): ModKey => `mod:${appId}`;
-export type Layout = { v: 1; row1: string[]; row2: string[] };
+export type Layout = { v: 1; row1: string[]; row2: string[]; /** app keys the owner took out with × (absent: none) */ off?: ModKey[] };
 
 /** the title is beside row 1's keys, never one of them */
 export const MAX_ROW1 = 4;
@@ -83,11 +85,15 @@ export function parseLayout(raw: string | null | undefined, fallback: Layout): L
   };
   const row1 = clean(r.row1);
   const row2 = clean(r.row2);
-  return { v: 1, row1, row2 };
+  const off = Array.isArray(r.off) ? clean(r.off).filter(isModKey) : [];
+  return layoutOf(row1, row2, off);
 }
 
-export const serializeLayout = (l: Layout): string =>
-  JSON.stringify({ v: 1, row1: l.row1, row2: l.row2 });
+/** `off` is only there when it says something: a layout without one reads and writes as it always did */
+const layoutOf = (row1: string[], row2: string[], off: ModKey[] = []): Layout =>
+  off.length ? { v: 1, row1, row2, off } : { v: 1, row1, row2 };
+
+export const serializeLayout = (l: Layout): string => JSON.stringify(layoutOf(l.row1, l.row2, l.off));
 
 export const sameLayout = (a: Layout, b: Layout): boolean =>
   JSON.stringify(a.row1) === JSON.stringify(b.row1) &&
@@ -115,6 +121,19 @@ export function shown(l: Layout, avail: ReadonlySet<string>): Shown {
   return { row1, row2 };
 }
 
+/** the layout as the page draws it: an app that is on here and that the layout does not name gets the end of row 2, while there is
+ *  room (past that it waits in the tray). Nothing to add → the same object. */
+export function withApps(l: Layout, avail: ReadonlySet<string>): Layout {
+  const named = new Set<string>([...l.row1, ...l.row2, ...(l.off ?? [])]);
+  const room = Math.max(0, MAX_ROW2 - shown(l, avail).row2.length);
+  const add = [...avail].filter((id) => isModKey(id) && !named.has(id)).slice(0, room);
+  return add.length ? { ...l, row2: [...l.row2, ...add] } : l;
+}
+
+/** the app was turned off: that the owner once took its key out no longer counts, so turning it on again shows it */
+export const forgetOff = (l: Layout, id: string): Layout =>
+  layoutOf(l.row1, l.row2, (l.off ?? []).filter((x) => x !== id));
+
 /** the keys the "+" tray offers: they apply on this page and no row shows them (KEY_IDS order, then this root's apps) */
 export function trayKeys(l: Layout, avail: ReadonlySet<string>): HeadKeyId[] {
   const s = shown(l, avail);
@@ -126,11 +145,8 @@ export type Change =
   { layout: Layout; ok: true } | { layout: Layout; ok: false; why: 'full' | 'unknown' };
 
 /** take `id` out of both rows (every copy) */
-const without = (l: Layout, id: string): Layout => ({
-  v: 1,
-  row1: l.row1.filter((x) => x !== id),
-  row2: l.row2.filter((x) => x !== id),
-});
+const without = (l: Layout, id: string): Layout =>
+  forgetOff({ ...l, row1: l.row1.filter((x) => x !== id), row2: l.row2.filter((x) => x !== id) }, id);
 
 /** the storage index in `row` that sits right before the `at`-th SHOWN key of that row (so unknown ids keep their places); the end when `at` is past the last */
 function storageIndex(
@@ -173,7 +189,8 @@ export function moveKey(
  *  where the page draws it (`avail`): a stored one this page does not know is left alone */
 export function removeKey(l: Layout, id: string, avail?: ReadonlySet<string>): Change {
   if (!isKeyId(id) && !(isModKey(id) && avail?.has(id))) return { layout: l, ok: false, why: 'unknown' };
-  return { layout: without(l, id), ok: true };
+  const rest = without(l, id);
+  return { layout: isModKey(id) ? layoutOf(rest.row1, rest.row2, [...(rest.off ?? []), id]) : rest, ok: true };
 }
 
 /** a tray key lands at the end of the row; refused when the row is full or the key is not offered here */

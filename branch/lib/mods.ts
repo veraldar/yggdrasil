@@ -134,12 +134,17 @@ export function askWords(app: string, perm: string, root: string): { what: strin
   };
 }
 
+/** what the app asks for and does not have: asked when it opens */
+export const notYet = (m: { wants: string[]; sites: string[] }, on: { grants: Grants }): string[] =>
+  permsOf(m).filter((p) => !(p in on.grants));
+
 /** D2: the line under an app's name in a root's apps block. `on` = that root's record, null = off there */
 export function blockLine(m: { wants: string[]; sites: string[] }, on: { grants: Grants } | null): string {
   if (on) {
-    const have = Object.keys(on.grants);
-    if (have.length) return have.map(permShort).join(' · ');
-    return permsOf(m).length ? 'nothing allowed yet' : 'reads nothing of yours';
+    const wait = notYet(m, on);
+    const parts = Object.keys(on.grants).map(permShort);
+    if (wait.length) parts.push(`not allowed yet: ${wait.map(permShort).join(', ')}`);
+    return parts.join(' · ') || 'reads nothing of yours';
   }
   const reads = m.sites.length
     ? m.sites.length === 1
