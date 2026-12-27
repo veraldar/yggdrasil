@@ -3,7 +3,7 @@
 
     python3 scripts/routes-live-test.py
 """
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAILS = []
@@ -18,6 +18,7 @@ def check(name, got, want):
 with tempfile.TemporaryDirectory() as t:
     tree, hub, out = f"{t}/tree", f"{t}/hub", f"{t}/routes-live.json"
     os.makedirs(f"{hub}/logs")
+    clock = [int(time.time() * 1000)]  # each deploy is up a second after the one before
 
     def git(*a):
         return subprocess.run(["git", "-C", tree, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout.strip()
@@ -32,7 +33,12 @@ with tempfile.TemporaryDirectory() as t:
     def deploy(units, ok=True):
         what = f"deploy: {units}" if ok else f"deploy failed, back to x: {units}"
         with open(f"{hub}/logs/deploys.jsonl", "a") as f:
-            f.write(json.dumps({"id": "20261226-0000-" + git("rev-parse", "--short=8", "HEAD"), "ok": ok, "what": what}) + "\n")
+            clock[0] += 1000
+            f.write(json.dumps({"id": "20261226-0000-" + git("rev-parse", "--short=8", "HEAD"), "up_ms": clock[0], "ok": ok, "what": what}) + "\n")
+
+    def told():
+        with open(out) as f:
+            return json.load(f)
 
     def live():
         subprocess.run([sys.executable, f"{HERE}/routes-live.py", hub, tree, out], check=True, capture_output=True)
@@ -65,6 +71,43 @@ with tempfile.TemporaryDirectory() as t:
     commit("root/src/a.rs", "what the owner said stays (R1227-2..4), R1227-9/11, R1227-20..R1227-21. R1227-30.")
     deploy("hub-brain hub-app hub-app-tailnet")
     check("a range and a list name each of their items", [r for r in live() if r.startswith("R1227")], ["R1227-11", "R1227-2", "R1227-20", "R1227-21", "R1227-3", "R1227-30", "R1227-4", "R1227-9"])
+
+    # R1227-16/17/18: what else the brain is told by the same deploys
+    git("checkout", "-qb", "fix/one")
+    commit("root/src/c.rs", "a brain fix")
+    fix = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "release-1227: merge fix/one: a brain fix (%s)" % fix[:8], "fix/one")
+    git("checkout", "-qb", "fix/two")
+    commit("branch/lib/b.ts", "an app fix")
+    app = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "Merge branch 'fix/two'", "fix/two")
+    live()
+    check("a commit no deploy carries has no live time", [c in told()["commits"] for c in (fix, app)], [False, False])
+    before = told()["units"]["brain"]
+    deploy("hub-app hub-app-tailnet")
+    first = clock[0]
+    live()
+    t = told()
+    check("after an app-only deploy the brain keeps its own release", [t["units"][u] for u in ("app", "app-tailnet", "brain")], [t["release"], t["release"], before])
+    check("the app fix is live since that deploy, the brain fix is not", [t["commits"].get(app, [0])[0], fix in t["commits"]], [first, False])
+    check("the release says what it merged", t["releases"][-1]["branches"], ["fix/two", "fix/one: a brain fix (%s)" % fix[:8]])
+    deploy("hub-brain")
+    second = clock[0]
+    deploy("hub-brain")
+    live()
+    t = told()
+    check("the brain fix is live since the FIRST brain deploy that carries it", [t["commits"][c][0] for c in (fix, app)], [second, first])
+    check("one release deployed in steps is one entry with all its units", [(r["units"], len(r["branches"])) for r in t["releases"]][-1], (["app", "app-tailnet", "brain"], 2))
+    commit("root/src/c.rs", "never deployed")
+    commit("root/src/c.rs", "a direct commit")
+    deploy("hub-brain", ok=False)
+    live()
+    check("a failed deploy changes no unit and is no release", [told()["units"], len(told()["releases"])], [t["units"], len(t["releases"])])
+    deploy("hub-brain")
+    live()
+    check("a release with no merge says its own commits", told()["releases"][-1]["branches"], ["a direct commit", "never deployed"])
 
 print("routes-live-test: " + ("FAILED: " + ", ".join(FAILS) if FAILS else "all pass"))
 sys.exit(1 if FAILS else 0)

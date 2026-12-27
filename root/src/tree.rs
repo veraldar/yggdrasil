@@ -2305,9 +2305,11 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
     };
     let ran = ran_off_home(&s.info).map(|r| format!(" — ran on {r}")).unwrap_or_default();
     let held = crate::holds::on(&st.data_dir, id).map(|h| format!(" {}", h.message())).unwrap_or_default();
+    // R1227-16: a deploy writes no card; the deploy log says it beside the session's own words
+    let live = crate::shipped::note(st, s).map(|l| format!(" — {l}")).unwrap_or_default();
     let updated = s.info["time"]["updated"].as_u64().unwrap_or(0);
     format!(
-        "{}- \"{}\" [{}{on}, {}, {}] {}{}{ran}{held} (id={id})",
+        "{}- \"{}\" [{}{on}, {}, {}] {}{live}{}{ran}{held} (id={id})",
         "  ".repeat(indent),
         title_of(s),
         who,
@@ -3194,6 +3196,10 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         card["summary"].as_str().filter(|x| !x.is_empty()).and(summary_at(card)).map(|t| format!(" (as of {}, {} old)", crate::usage::short_time(t), ago(t))).unwrap_or_default(),
         clip(card["summary"].as_str().unwrap_or("-"), 600),
     );
+    // R1227-16
+    if let Some(l) = crate::shipped::note(st, s) {
+        out.push_str(&format!("{l}\n"));
+    }
     if let Some(n) = card["needs"].as_str().filter(|n| !n.is_empty()) {
         out.push_str(&format!("needs: {n}\n"));
     }

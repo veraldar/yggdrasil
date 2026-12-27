@@ -191,6 +191,10 @@ mod skins_tests;
 mod secrets;
 mod sender;
 mod settings_v2;
+mod shipped;
+#[cfg(test)]
+#[path = "shipped_1227_tests.rs"]
+mod shipped_1227_tests;
 mod switch;
 mod tools;
 mod transcript_pull;
@@ -8153,7 +8157,7 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
     // sit next to the roll-up, never in what the summarizer wrote
     if messages.get(compacted).is_some_and(is_compaction) {
         let (model, _, _) = session_upstream(st, id);
-        rollup::add_facts(&mut convo, &rollup::facts_line("root", &model, &rollup::live_release_id()));
+        rollup::add_facts(&mut convo, &rollup::facts_line("root", &model, &rollup::live_release_id(), &shipped::load(&st.data_dir)));
     }
     // static system block (cache law, all three are constant for the session's life):
     // preamble · the AGENTS.md chain (OG-ctx) · the profile's role. The 10-04 brain-wide voice
