@@ -81,6 +81,24 @@ const prov = (id, name, type, dialect, baseURL, extra = {}) => ({
   ...extra,
 });
 
+// GET /root/models (root/src/models.rs): the Mac's oMLX, a hosted service, a server that is off
+const G = 2 ** 30;
+const MAC = {
+  kind: 'omlx', host: '192.168.50.1:8000', place: 'lan', names: ['upstream', 'Mac oMLX'], default: true, error: null,
+  memory: { used: 34 * G, max: 78 * G },
+  speed: { read_tps: 912.4, write_tps: 43.2, requests: 120, since_s: 7200, loads: 3 },
+  busy: { active: 1, waiting: 0 },
+  models: [
+    { id: 'mlx-community--qwen4-35b-a3b-uncensored-heretic-4bit-dwq', alias: 'qwen4-35b-uncensored', loaded: true, used: true, size: 21 * G, type: 'llm', context: 262144, load_s: 10.2, fits: null },
+    { id: 'Kokoro-82M-bf16', loaded: true, used: false, size: 0.3 * G, type: 'tts', load_s: 0.2, fits: null },
+    { id: '0x36--elephant-1-9B-MLX-4bit', loaded: false, used: false, size: 6 * G, type: 'llm', context: 131072, load_s: 3.1, fits: 'now' },
+    { id: 'mlx-community--a-model-with-a-very-long-name-that-must-not-push-the-page-wide-60B-8bit', loaded: false, size: 60 * G, type: 'llm', load_s: 31, fits: 'room' },
+    { id: 'big-120b', loaded: false, size: 90 * G, type: 'llm', load_s: 46, fits: 'no' },
+  ],
+};
+const HOSTED = { kind: 'hosted', host: 'api.z.ai', place: 'remote', names: ['z.ai'], error: null, models: [{ id: 'glm-5.3-flash', used: true, loaded: null, listed: false }] };
+const OFF = { kind: null, host: '10.0.0.9:11434', place: 'lan', names: ['old box'], error: 'is not answering', models: [{ id: 'qwen3.8:27b', used: true, loaded: null, listed: false }] };
+
 export function makeState() {
   const roots = {
     omarchy: mkRoot('omarchy', {
@@ -294,6 +312,10 @@ export function startBrain(port) {
             .map(([h, mm]) => ({ name: h, label: mm.label, model: root.harness[h].model, models: mm.models })),
         ],
       });
+    }
+    if (rest === 'models' && method === 'GET') {
+      if (root.old) return oldPeer();
+      return json(res, 200, { root: name, model: 'qwen4-35b-uncensored', servers: name === 'hub' ? [HOSTED] : [MAC, HOSTED, OFF] });
     }
     if (rest === 'harness' && method === 'GET') {
       if (root.old) return oldPeer();

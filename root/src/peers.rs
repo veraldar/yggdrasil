@@ -290,18 +290,38 @@ impl Peers {
         self.home.as_deref().is_some_and(|h| from == h || from == HUB_DOOR_NAME)
     }
 
+    /// Home's id, as far as this joined root knows it: the one it was told (`YGG_HOME_ROOT`), else the one peer that
+    /// says so in its `GET /root` (`is_home`): a v1 join is told nothing. None: this root is home, or nobody said so
+    /// yet, or two did.
+    pub fn home_id(&self) -> Option<String> {
+        if self.home.is_some() || self.is_home_root() {
+            return self.home.clone();
+        }
+        let names = self.names();
+        let seen = self.seen.lock().unwrap();
+        let mut say_so = names.into_iter().filter(|n| seen.get(n).is_some_and(|(_, r)| r["is_home"] == true));
+        say_so.next().filter(|_| say_so.next().is_none())
+    }
+
     /// Who this call comes from. On the home root every other root is a `Root`. A joined root knows home by its
-    /// tunnel when it was told which root is home (`YGG_HOME_ROOT`, or a v0.9 node's `local`). A v1 join is told
-    /// neither: its doors name home by its id like any sibling, so there a named root counts as home, as it always
-    /// did — else home could not set its own joined roots. So does a call of the days before the doors (static
-    /// YGG_PEERS, one shared token), which names no tunnel at all.
+    /// tunnel (a v0.9 node's `local`) or by its id ([`Self::home_id`]). While it knows no id (a v1 join before home's
+    /// first answer, or a home from before `is_home`) a named root counts as home unless it said it is not — else
+    /// home could not set its own joined roots. So does a call of the days before the doors (static YGG_PEERS, one
+    /// shared token), which names no tunnel at all.
     pub fn caller(&self, headers: &axum::http::HeaderMap) -> Caller {
         if !from_peer(headers) {
             return Caller::Here;
         }
         let joined = !self.is_home_root();
+        let homes = |f: &str| {
+            f == HUB_DOOR_NAME
+                || match self.home_id() {
+                    Some(h) => h == f,
+                    None => self.seen.lock().unwrap().get(f).is_none_or(|(_, r)| r["is_home"] != false),
+                }
+        };
         match headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
-            Some(f) if joined && (f == HUB_DOOR_NAME || self.home.is_none() || self.is_home(f)) => Caller::Home,
+            Some(f) if joined && homes(f) => Caller::Home,
             Some(f) => Caller::Root(Some(f.to_string())),
             None if joined && !headers.contains_key("x-ygg-via") => Caller::Home,
             None => Caller::Root(None),
@@ -615,7 +635,15 @@ pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: 
     Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
+/// This computer's memory in GB (0 = unknown). A Mac has no /proc: it read 0 there (hub and thor, 12-27).
 fn mem_gb() -> u64 {
+    if cfg!(target_os = "macos") {
+        static MAC: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        return *MAC.get_or_init(|| {
+            let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok();
+            out.and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()).map_or(0, |b| b >> 30)
+        });
+    }
     std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|m| m.lines().find(|l| l.starts_with("MemTotal:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|k| k.parse::<u64>().ok()))
@@ -664,6 +692,8 @@ pub fn describe(st: &AppState) -> Value {
         // the whole tree (p3): this root's own MAIN, the home root, each peer's health
         "main": crate::roots::local_main(st),
         "home": st.config.peers.home,
+        // is this root the home root? A v1 join is not told which one is: its roots learn it here (`Peers::home_id`)
+        "is_home": st.config.peers.is_home_root(),
         "roots": crate::roots::health(st),
     })
 }

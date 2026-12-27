@@ -277,3 +277,33 @@ async fn a_peer_reports_and_renames_only_its_own() {
     assert_eq!(st.sessions.lock().unwrap()[&own].info["title"], "lab work");
     assert_eq!(patch(own.clone(), "lab work, part two").await, 200);
 }
+
+/// A v1 join names no home, so the root learns it: every root says in `GET /root` whether it is the home root. One
+/// that says no is a sibling and gets the peers' short list; home stays home, seen or not, and after a restart.
+#[tokio::test]
+async fn a_v1_join_learns_which_root_is_home() {
+    let _none = crate::NoEngines::here();
+    let (l, url) = bind().await;
+    let mut p = peers_of("lab", "home=http://127.0.0.1:1,thor=http://127.0.0.1:1", Some(TOKEN));
+    p.own_main = true;
+    let st = state("learns-home", p);
+    serve(l, st.clone()).await;
+    let theme = |from: &'static str| { let url = format!("{url}/root/theme"); async move { req("PUT", &url, &wg(from), Some(json!({ "theme": "terminus" }))).await.0 } };
+    assert_eq!(theme("home").await, 200, "before anyone answered");
+    let root = |name: &str, joined: bool| {
+        let mut p = peers_of(name, "", None);
+        p.own_main = joined;
+        crate::peers::describe(&state(&format!("learns-{name}"), p))
+    };
+    crate::roots::record_peer_root(&st, "thor", crate::now_ms(), &root("thor", true));
+    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "thor said it is not home");
+    crate::roots::record_peer_root(&st, "home", crate::now_ms(), &root("home", false));
+    assert_eq!((theme("home").await, theme("thor").await, theme("moss").await), (200, 403, 403), "home said it is, so moss is not");
+    // the same after a restart, before the first answer
+    st.config.peers.seen.lock().unwrap().clear();
+    crate::roots::load_snapshots(&st);
+    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "from the snapshots");
+    // two roots that say so settle nothing: neither is shut out
+    crate::roots::record_peer_root(&st, "thor", crate::now_ms(), &root("thor", false));
+    assert_eq!((theme("home").await, theme("thor").await), (200, 200));
+}

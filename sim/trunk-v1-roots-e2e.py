@@ -30,6 +30,8 @@ Walks:
   * what a joined root may ask of home (R1227-2/3): mac, with its own token through its own tunnel,
     rewrites home's prompt, role, provider, deletes, drains → 403 and nothing changed, while home
     sets mac's; mac's message as "[MAIN]" is stored under mac's name, its "the owner said yes" refused
+  * a joined root's apps, model and theme: home sets them, mac never sets lab's; an app offered on mac
+    reaches home
 
     trunk-v1-roots-e2e.py [--bin-root PATH] [--bin-trunk PATH] [--keep] [--only authority]
     --only authority: up to and with that last point (about 20 s)
@@ -466,6 +468,27 @@ def main():
         st, v = at_mac("PUT", "/shared-prompt", {"prompt": "from home"})
         check("home → mac: home still sets a joined root's prompt", st == 200 and req(P["brain"]["mac"], "GET", "/shared-prompt").get("prompt") == "from home", (st, v))
         at_mac("PUT", "/shared-prompt", {"prompt": ""})
+
+        # ---- a joined root's apps and model are home's to set, never a sibling's (12-27: hub and sigyn refused home) ----
+        lab_from_mac = lambda method, path, body=None: call(P["wg_http"]["mac"], method, f"/_wg/{ids['lab']}{path}", body, tok("mac"))
+        off = {"op": "off", "id": "kanban"}
+        st, v = at_mac("PUT", "/root/mods", off)
+        check("home → mac PUT /root/mods: home changes a joined root's apps (its node calls home by its id)", st == 200, (st, v))
+        st, v = at_mac("PUT", "/root/model", {"model": "m"})
+        check("home → mac PUT /root/model: past the guard (400: no address in it, nothing written)", st == 400, (st, v))
+        knows = wait(lambda: lab_from_mac("PUT", "/root/theme", {"theme": "terminus"})[0] == 403, 40)
+        check("mac → lab PUT /root/theme: refused (403) once lab has read who is home", knows)
+        for method, path, body in (("PUT", "/root/mods", off), ("PUT", "/root/model", {"model": "m"}), ("GET", "/root/models", None)):
+            st, v = lab_from_mac(method, path, body)
+            check(f"mac → lab {method} {path}: refused (403)", st == 403, (st, v))
+        st, v = call(P["wg_http"]["home"], "PUT", f"/_wg/{ids['lab']}/root/theme", {"theme": "terminus"}, tok("home"))
+        check("…and home still sets lab's", st == 200, (st, v))
+        def offered():  # an app no library has: home's own 404, not "this root cannot reach home"
+            st, v = call(P["brain"]["mac"], "POST", "/mods/offer", {"id": "nothere"})
+            return st == 404 and "in the library" in str(v)
+        check("a session on mac offers an app: the offer reaches home", wait(offered, 40), call(P["brain"]["mac"], "POST", "/mods/offer", {"id": "nothere"}))
+        st, v = call(hp, "GET", f"/root/{ids['mac']}/models")
+        check("home reads mac's models (GET /root/{mac}/models)", st == 200 and isinstance(v, dict) and v.get("root") == ids["mac"] and isinstance(v.get("servers"), list), (st, v))
 
         def users(sid):
             return [m for m in req(hp, "GET", f"/session/{sid}/message?internal=1") if m["info"]["role"] == "user"]
