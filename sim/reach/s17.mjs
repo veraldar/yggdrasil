@@ -231,7 +231,7 @@ try {
     must(turn, 'needs S17.4');
     const logOf = () => (existsSync(join(LABST, 'brain.log')) ? readFileSync(join(LABST, 'brain.log'), 'utf8') : '').split('\n');
     const pulled = await poll(() => logOf().find((l) => l.includes(`files: pulled ${pdf.sha256}`) && /from home/.test(l)), 90_000,
-      `lab's brain never logged pulling it from home (${logOf().filter((l) => l.startsWith('files:')).slice(-2).join(' | ')})`);
+      `lab's brain never logged pulling it from home (${logOf().filter((l) => l.includes(' files: ')).slice(-2).join(' | ')})`);
     // lab's way to home is its own tunnel door: /_wg/local = the hub, inside WireGuard
     const door = `http://127.0.0.1:${env('PW_LAB_WG')}/_wg/local`;
     // a call from another root carries the peer token (L8, every route): the probe too

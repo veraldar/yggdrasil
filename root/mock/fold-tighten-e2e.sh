@@ -36,7 +36,7 @@ def chk(name, ok):
 def body(tag, k): return json.load(open(f"{D}/{tag}/last.{k}.json"))["messages"]
 def txt(m): return m["content"] if isinstance(m["content"], str) else json.dumps(m["content"])
 def lat(tag):
-    rows = [l for l in open(f"{D}/{tag}/ygg.log") if l.startswith("LAT phase=")]
+    rows = [l for l in open(f"{D}/{tag}/ygg.log") if "LAT phase=" in l]
     return [int(re.search(r"ttfb_ms=(\d+)", r).group(1)) for r in rows]
 t = [txt(m) for m in body("new", 16)]
 verb = lambda w: any(w + "\nfiller filler" in x for x in t)

@@ -76,6 +76,9 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream, UnboundedReceiverStream};
 
+// first: its `eprintln!` is the one every module below writes brain.log with
+#[macro_use]
+mod logline;
 mod anthropic;
 mod ask_turn;
 mod asks;
@@ -9614,6 +9617,7 @@ async fn main() {
         }
         std::process::exit(code);
     }
+    logline::start();
     for k in ["YGG_CLOCK_EPOCH_MS", "YGG_CLOCK_SHIFT_SECS"] {
         if std::env::var_os(k).is_some() {
             eprintln!("WARNING: {k} is set — TEST/SIM ONLY; it writes synthetic times into stored message `created`. Unset it in production.");
