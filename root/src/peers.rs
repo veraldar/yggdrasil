@@ -290,6 +290,24 @@ impl Peers {
         self.home.as_deref().is_some_and(|h| from == h || from == HUB_DOOR_NAME)
     }
 
+    /// Who this call comes from. On the home root every other root is a `Root`. A joined root knows home by its
+    /// tunnel when it was told which root is home (`YGG_HOME_ROOT`, or a v0.9 node's `local`). A v1 join is told
+    /// neither: its doors name home by its id like any sibling, so there a named root counts as home, as it always
+    /// did — else home could not set its own joined roots. So does a call of the days before the doors (static
+    /// YGG_PEERS, one shared token), which names no tunnel at all.
+    pub fn caller(&self, headers: &axum::http::HeaderMap) -> Caller {
+        if !from_peer(headers) {
+            return Caller::Here;
+        }
+        let joined = !self.is_home_root();
+        match headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
+            Some(f) if joined && (f == HUB_DOOR_NAME || self.home.is_none() || self.is_home(f)) => Caller::Home,
+            Some(f) => Caller::Root(Some(f.to_string())),
+            None if joined && !headers.contains_key("x-ygg-via") => Caller::Home,
+            None => Caller::Root(None),
+        }
+    }
+
     /// This root is the home root — the one the phone enters through and the owner's MAIN lives on:
     /// it runs the app (no `YGG_ROOT_MAIN=1`) and names no other root as home.
     pub fn is_home_root(&self) -> bool {
@@ -377,6 +395,59 @@ pub fn from_peer(headers: &axum::http::HeaderMap) -> bool {
     headers.contains_key("x-ygg-via") || headers.contains_key("x-ygg-peer")
 }
 
+/// Who a call comes from ([`Peers::caller`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Caller {
+    /// this computer: the app, a tool, a script
+    Here,
+    /// the home root, at a root that joined it (or a root it cannot tell from home): the owner's app speaks through it
+    Home,
+    /// any other root, by the name of the tunnel it came in (None: the call names none)
+    Root(Option<String>),
+}
+
+/// What another root (not home) may ask here — R1227-2.
+#[derive(Clone, Debug, PartialEq)]
+enum May {
+    Yes,
+    /// its own work here only (`report_to`)
+    Own(String),
+    /// its own work, or this root's MAIN
+    Message(String),
+    No,
+}
+
+/// R1227-2 (security review 12-26, finding 4): the peer token opened every route, so any joined root could rewrite
+/// home's prompts, roles and model provider, delete its sessions, drain it. The whole of what one root asks of
+/// another is this list — looking, files, its own work, reports, a word to MAIN; a route not named here is this
+/// root's own and its home's. A new route a root's brain calls on a peer (`call`) belongs here.
+fn may_ask(method: &str, path: &str) -> May {
+    let segs: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    match (method, segs.as_slice()) {
+        ("GET", ["root"] | ["root", "model"] | ["session"] | ["session", "status"] | ["file", "artifacts"]) => May::Yes,
+        ("GET", ["session", _] | ["session", _, "message" | "context"] | ["file", _] | ["file", _, "info"]) => May::Yes,
+        ("POST", ["session"] | ["event", "feed"] | ["tree", "report" | "placed"] | ["file", "artifact"] | ["ext", _, "call"] | ["mods", "offer"]) => May::Yes,
+        ("POST", ["session", id, "message"]) => May::Message(id.to_string()),
+        ("PATCH", ["session", id]) | ("POST", ["session", id, "close" | "abort"] | ["api", "session", id, "model" | "agent" | "engine"]) => May::Own(id.to_string()),
+        _ => May::No,
+    }
+}
+
+/// [`may_ask`] on this root's sessions: the reason when `name` may not. A session that is not here is the route's 404.
+fn peer_refusal(st: &AppState, name: Option<&str>, method: &str, path: &str) -> Option<&'static str> {
+    let own = |s: &crate::Session| s.info["report_to"]["root"].as_str().is_some_and(|r| name.is_none_or(|n| n == r));
+    let sessions = st.sessions.lock().unwrap();
+    match may_ask(method, path) {
+        May::Yes => None,
+        May::No => Some("another root may not ask this here"),
+        May::Own(id) => sessions.get(&id).is_some_and(|s| !own(s)).then_some("another root changes only its own work here"),
+        May::Message(id) => sessions
+            .get(&id)
+            .is_some_and(|s| !own(s) && (s.info["remote"].is_object() || !crate::is_main_title(s.info["title"].as_str().unwrap_or_default())))
+            .then_some("another root writes only to its own work here, or to this root's MAIN"),
+    }
+}
+
 /// L8: a call from another root must carry this root's peer token — on every route. A call that
 /// is not from a peer (the app, a tool on this box) passes untouched.
 pub async fn gate(
@@ -402,6 +473,12 @@ pub async fn gate(
         let why = if st.config.peers.token.is_none() { "this root takes no calls from other roots (no peer token)" } else { "peer token" };
         eprintln!("peers: refused {} {} from another root: {why}", req.method(), req.uri().path());
         return (axum::http::StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": why }))).into_response();
+    }
+    if let Caller::Root(name) = p.caller(h) {
+        if let Some(why) = peer_refusal(&st, name.as_deref(), req.method().as_str(), req.uri().path()) {
+            eprintln!("peers: refused {} {} from {}: {why}", req.method(), req.uri().path(), name.as_deref().unwrap_or("another root"));
+            return (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({ "error": why }))).into_response();
+        }
     }
     next.run(req).await
 }

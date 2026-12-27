@@ -274,6 +274,8 @@ def main():
                 open(fp, "w").write(content)
             r["env"] = dict(env, YGG_ROOT_NAME=r["name"], YGG_PEER_TOKEN=token, YGG_ROOT_NOTE=r["note"],
                             YGG_PEERS=",".join(f"{o['name']}=http://127.0.0.1:{o['port']}" for o in roots if o is not r))
+            if r is not roots[0]:
+                r["env"]["YGG_ROOT_MAIN"] = "1"  # a peer joined home, as root.sh writes it
         env = roots[0]["env"]
         for r in roots[1:]:
             upp = subprocess.run([f"{HERE}/brain-up.sh", r["sim"], str(r["port"])], env=r["env"], capture_output=True, text=True)

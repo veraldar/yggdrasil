@@ -913,10 +913,12 @@ async fn a_v1_joined_root_wears_a_pack_only_home_holds() {
 async fn a_root_that_asks_for_the_bytes_needs_an_update_and_is_not_too_old() {
     let ((hl, hurl), (ll, lurl)) = (bind().await, bind().await);
     let home = state("skin-asks-home", peers_of("home", &format!("lab={lurl}"), Some(TOKEN)));
-    // no YGG_ROOT_MAIN either: this brain answers for its own library, as every v1 root did
+    // no YGG_ROOT_MAIN either: this brain answers for its own library, as every v1 root did (a brain of then: it
+    // took the call from any root — today's gate would refuse it before the library, R1227-2)
     let lab = state("skin-asks-lab", peers_of("lab", "", Some(TOKEN)));
     serve(hl, home.clone()).await;
-    serve(ll, lab.clone()).await;
+    let old = axum::Router::new().route("/root", axum::routing::get(crate::get_root)).route("/root/skin", axum::routing::put(crate::skins::put_self_skin)).with_state(lab.clone());
+    tokio::spawn(async move { axum::serve(ll, old).await.unwrap() });
     let sha = install_dir(&hurl, &pack_dir("asks", "hearth", DRAWN)).await;
     let r = req("PUT", &format!("{hurl}/roots/lab/skin"), &[], Some(json!({ "id": "hearth", "sha256": sha, "look": "deep" }))).await;
     assert_eq!((r.0, r.1["needs_update"].clone(), r.1["too_old"].clone()), (409, json!(true), Value::Null), "{:?}", r.1);

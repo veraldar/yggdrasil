@@ -61,7 +61,7 @@ def up():
     subprocess.run(["bash", os.path.join(REPO, "sim/brain-up.sh"), "p2-s17-home", str(HOME), BIN], check=True,
                    env=dict(env, YGG_ROOT_NAME="home", YGG_PEERS=f"lab=http://127.0.0.1:{LAB}", SIM_UPSTREAM_BASE_URL=f"http://127.0.0.1:{MOCK}"))
     subprocess.run(["bash", os.path.join(REPO, "sim/brain-up.sh"), "p2-s17-lab", str(LAB), BIN], check=True,
-                   env=dict(env, YGG_ROOT_NAME="lab", YGG_PEERS=f"home=http://127.0.0.1:{HOME}", SIM_HARNESS="1"))
+                   env=dict(env, YGG_ROOT_NAME="lab", YGG_ROOT_MAIN="1", YGG_PEERS=f"home=http://127.0.0.1:{HOME}", SIM_HARNESS="1"))
     wait(lambda: all(req(p, "GET", "/root") for p in (HOME, LAB)), 30, 1)
 
 def down():

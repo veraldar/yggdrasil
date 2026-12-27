@@ -248,12 +248,13 @@ def main():
         else:
             peers = {"home": f"mac=http://127.0.0.1:{br_p}/_root/mac", "mac": f"home=http://127.0.0.1:{peer_p}/local"}
             learn = {}
+        JOINED = {"YGG_ROOT_MAIN": "1", "YGG_HOME_ROOT": "home"}  # what rootjoin.py writes on a joined root
         for name, port in (("home", home_p), ("mac", mac_p)):
             d = os.path.join(tmp, name)
             os.makedirs(os.path.join(d, "work"))
             spawn(name, [a.bin_root], dict(base, YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"),
                                            YGG_PROFILES=os.path.join(d, "agents.json"), YGG_PROJECT_DIR=os.path.join(d, "work"),
-                                           YGG_ROOT_NAME=name, YGG_PEERS=peers[name], **learn.get(name, {})))
+                                           YGG_ROOT_NAME=name, YGG_PEERS=peers[name], **learn.get(name, {}), **(JOINED if name != "home" else {})))
         check("brains up", wait(lambda: req(home_p, "GET", "/root") and req(mac_p, "GET", "/root"), 15))
 
         # ---- the hub box: bridge (root-link + relay) dialing OUT to the ap; the hub's own node ----
@@ -355,10 +356,12 @@ rootlink = "127.0.0.1:{tap.port}"
         check("proxy on home, real session on mac", (t.get("on mac", {}).get("card") or {}).get("root") == "mac" and "on mac" in mac_tree,
               (t.get("on mac"), list(mac_tree)))
         proxy = t["on mac"]["id"]
-        done = wait(lambda: ({x["title"]: x for x in req(home_p, "GET", "/tree")}["on mac"].get("card") or {}).get("status") == "done", 45)
+        # done WITH the result: mac's session.idle can overtake its report (tree.rs peer_turn_idle) and mark the card
+        # done with no headline for a moment (as in trunk-v1-roots-e2e)
+        done = wait(lambda: "MAC-DONE" in (({x["title"]: x for x in req(home_p, "GET", "/tree")}["on mac"].get("card") or {}).get("headline") or ""), 45)
         card = {x["title"]: x for x in req(home_p, "GET", "/tree")}["on mac"].get("card") or {}
         check("home's GET /tree: the proxy on root mac is done with the mac brain's result",
-              done and card.get("root") == "mac" and "MAC-DONE" in (card.get("headline") or ""), card)
+              done and card.get("root") == "mac" and card.get("status") == "done", card)
         inbox = wait(lambda: [e for e in req(home_p, "GET", f"/session/{main_id}/inbox") if e.get("from") == proxy], 20)
         check("MAIN's inbox has the report from root mac", bool(inbox), req(home_p, "GET", f"/session/{main_id}/inbox"))
         msgs = req(home_p, "GET", f"/session/{proxy}/message")
@@ -406,7 +409,7 @@ rootlink = "127.0.0.1:{tap.port}"
                                             YGG_PROFILES=os.path.join(d, "agents.json"), YGG_PROJECT_DIR=os.path.join(d, "work"),
                                             YGG_ROOT_NAME="lab", YGG_PEERS=f"home=http://127.0.0.1:{lab_wg}/_wg/local",
                                             YGG_PEERS_FROM=f"http://127.0.0.1:{lab_wg}/_wg/_roots",
-                                            YGG_PEERS_VIA=f"http://127.0.0.1:{lab_wg}/_wg/{{id}}"))
+                                            YGG_PEERS_VIA=f"http://127.0.0.1:{lab_wg}/_wg/{{id}}", **JOINED))
             node("lab", lab_udp, lab_pipe, lab_wg, lab_p, address=f"{NET}.3", hub_pub=hub_k["public_key"])
             n0 = len(tap.frames)
             dialer("dial-lab", "lab", "dev_phone", ["--brain", f"http://127.0.0.1:{lab_p}", "--wg-udp", f"127.0.0.1:{lab_pipe}",
@@ -422,14 +425,20 @@ rootlink = "127.0.0.1:{tap.port}"
             st2, v2 = call(lab_wg, "GET", "/_wg/mac/root")
             check("mac → lab and lab → mac: brain calls through the hub's relay, inside WireGuard",
                   st == 200 and v.get("name") == "lab" and st2 == 200 and v2.get("name") == "mac", (st, v, st2, v2))
-            mac_main = req(mac_p, "POST", "/session", {"title": "[MAIN]"})["id"]
+            mac_main = req(mac_p, "GET", "/root")["main"]  # made by its brain at the start
             r = req(mac_p, "POST", f"/session/{mac_main}/message", {"parts": [{"type": "text", "text": tool(
                 [["session_start", {"title": "on lab", "agent": "build", "brief": "Reply with exactly: LAB-DONE", "root": "lab"}]])}]}, 90)
             out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
-            done = wait(lambda: ({x["title"]: x for x in req(mac_p, "GET", "/tree")}.get("on lab", {}).get("card") or {}).get("status") == "done", 45)
+            # mac joined home: its MAIN reads other roots, it starts nothing there (R1222-51)
+            check("MAIN on mac's session_start on lab is refused (a read-only peer), nothing made on lab",
+                  out.startswith("refused") and "read-only peer" in out and "on lab" not in [x["title"] for x in req(lab_p, "GET", "/tree")], out)
+            # …while a session mac's own user starts on lab runs there, and its result comes back
+            st, made = call(mac_p, "POST", "/session", {"title": "on lab", "agent": "build", "root": "lab"})
+            call(mac_p, "POST", f"/session/{(made or {}).get('id')}/message?async=1", {"parts": [{"type": "text", "text": "Reply with exactly: LAB-DONE"}]})
+            done = wait(lambda: "LAB-DONE" in (({x["title"]: x for x in req(mac_p, "GET", "/tree")}.get("on lab", {}).get("card") or {}).get("headline") or ""), 45)
             card = {x["title"]: x for x in req(mac_p, "GET", "/tree")}.get("on lab", {}).get("card") or {}
-            check("MAIN on mac ran a session on lab; lab's report came back to mac (done, LAB-DONE)",
-                  out.startswith("STARTED") and done and "LAB-DONE" in (card.get("headline") or ""), (out, card))
+            check("mac ran a session on lab; lab's report came back to mac (done, LAB-DONE)",
+                  st == 200 and done and card.get("status") == "done", (st, made, card))
             with tap.lock:
                 pair = [(c, d, op, p) for c, d, op, p in tap.frames[n0:] if tap.roots.get(c) in ("mac", "lab")]
             between = [(tap.roots[c], d, relay_parts(p)) for c, d, op, p in pair if op == 2 and relay_parts(p)[0] in ("mac", "lab")]
@@ -480,17 +489,20 @@ rootlink = "127.0.0.1:{tap.port}"
                   gone, ids(mac_wg))
 
             # ---- a replayed and a tampered datagram, injected on the relay path ----
+            # (a big call a joined root may make: a report, for a proxy that is not there. Home's prompt is not mac's to set, R1227-2)
+            st, v = call(mac_wg, "PUT", "/_wg/local/shared-prompt", {"prompt": "from mac"})
+            check("mac → home: PUT /shared-prompt refused (403), home's prompt unchanged",
+                  st == 403 and "from mac" not in json.dumps(req(home_p, "GET", "/shared-prompt")), (st, v))
             before = req(hub_wg, "GET", "/_wg/_node")["dropped"]
             ok = True
             for mode in ("replay", "tamper"):
                 tap.inject = mode
-                st, v = call(mac_wg, "PUT", "/_wg/local/shared-prompt", {"prompt": "y" * 200_000}, timeout=60)
-                ok = ok and st == 200
+                st, v = call(mac_wg, "POST", "/_wg/local/tree/report", {"proxy": "nope", "event": {"text": "y" * 200_000}}, timeout=60)
+                ok = ok and st == 404
             after = req(hub_wg, "GET", "/_wg/_node")["dropped"]
             check(f"replayed + tampered datagrams dropped by the hub's node ({tap.injected}), the calls still answered",
                   ok and tap.injected == ["replay", "tamper"] and after["replay"] > before["replay"] and after["auth_fail"] > before["auth_fail"],
                   (tap.injected, before, after))
-            call(mac_wg, "PUT", "/_wg/local/shared-prompt", {"prompt": ""})
 
         # ---- the bench: hub → mac ----
         b = bench(hub_wg, "/_wg/mac") if wg else bench(br_p, "/_root/mac")

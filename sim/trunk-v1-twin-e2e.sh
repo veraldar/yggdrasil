@@ -294,7 +294,7 @@ env -i PATH="$PATH" HOME="$STATE/mac" \
   YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock YGG_UPSTREAM_MODEL=mock \
   YGG_PROVIDERS="$STATE/mac/none.json" YGG_PROFILES="$STATE/mac/agents.json" \
   YGG_ARTIFACTS_DIR="$STATE/mac/artifacts" YGG_DATA_DIR="$STATE/mac/data" YGG_PROJECT_DIR="$STATE/mac/work" \
-  YGG_LISTEN="127.0.0.1:$MAC_BRAIN" YGG_ROOT_NAME="$MAC_ID" YGG_PEER_TOKEN="$MAC_PT" \
+  YGG_LISTEN="127.0.0.1:$MAC_BRAIN" YGG_ROOT_NAME="$MAC_ID" YGG_ROOT_MAIN=1 YGG_PEER_TOKEN="$MAC_PT" \
   YGG_PEERS_FROM="http://127.0.0.1:$MAC_WG_HTTP/_wg/_roots" YGG_PEERS_VIA="http://127.0.0.1:$MAC_WG_HTTP/_wg/{id}" \
   "$YGG_BIN" >"$STATE/brain-mac.log" 2>&1 &
 pids+=($!)

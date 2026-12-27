@@ -147,6 +147,8 @@ def up(name, roots, port=4170, brain_env=None, peers_net=True, auth="tailnet"):
         if len(roots) > 1 and peers_net:
             env.update(YGG_ROOT_NAME=r["name"], YGG_PEER_TOKEN=token, YGG_ROOT_NOTE=r.get("note", ""),
                        YGG_PEERS=",".join(f"{o['name']}=http://127.0.0.1:{port + j}" for j, o in enumerate(roots) if o is not r))
+            if i:
+                env["YGG_ROOT_MAIN"] = "1"  # the first root is home; the others joined it, as root.sh writes it
         extra = {k: v for k, v in env.items() if os.environ.get(k) != v}  # what this root's brain got on top
         upb = subprocess.run([os.path.join(SIM, "brain-up.sh"), sim, str(bport), bbin], env=env, capture_output=True, text=True)
         if upb.returncode:

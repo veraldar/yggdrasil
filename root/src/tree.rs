@@ -1190,6 +1190,11 @@ const SPOKE_WORDS: &[&str] = &[
 /// owner and say he spoke ("the owner's standing verdict (\"…\")", "the user said \"…\"", "his answer: \"…\""),
 /// or a `> ` line under such a line.
 fn owner_attributed_spans(message: &str) -> Vec<String> {
+    owner_attributed_spans_of(message, 3)
+}
+
+/// The same, for spans of `min` words and more.
+fn owner_attributed_spans_of(message: &str, min: usize) -> Vec<String> {
     let owned = |ctx: &str| {
         let c = ctx.to_lowercase().replace('’', "'");
         OWNER_WORDS.iter().any(|w| c.contains(w)) && SPOKE_WORDS.iter().any(|w| c.split(|ch: char| !ch.is_alphanumeric()).any(|x| x == *w))
@@ -1206,7 +1211,7 @@ fn owner_attributed_spans(message: &str) -> Vec<String> {
             let before = &message[..start];
             let ctx: String = before.chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
             let ctx = ctx.rsplit(['\n', '.', '!', '?']).next().unwrap_or_default().to_string();
-            if span.split_whitespace().count() >= 3 && owned(&ctx) {
+            if span.split_whitespace().count() >= min && owned(&ctx) {
                 out.push(span.to_string());
             }
             from = after + j + close.len_utf8();
@@ -1216,7 +1221,7 @@ fn owner_attributed_spans(message: &str) -> Vec<String> {
     for (k, l) in lines.iter().enumerate() {
         if let Some(q) = l.trim_start().strip_prefix('>') {
             let ctx = lines[..k].iter().rev().find(|x| !x.trim().is_empty() && !x.trim_start().starts_with('>')).copied().unwrap_or_default();
-            if q.split_whitespace().count() >= 3 && owned(ctx) {
+            if q.split_whitespace().count() >= min && owned(ctx) {
                 out.push(q.trim().to_string());
             }
         }
@@ -2979,6 +2984,36 @@ pub(crate) fn relays_approval_from_peer(m: &str) -> bool {
     grants(&low)
         || (labels_a_grant(&low) && !["\"", "“", "«"].iter().any(|q| m.contains(q)) && !m.lines().any(|l| l.trim_start().starts_with('>')))
         || crate::go_guard::unquoted_interpretive_from_peer(m)
+}
+
+/// R1227-3 — A RELAYED YES IS NO APPROVAL. The check on a message from a root that is not home: nobody there checked
+/// its quotes against the owner's messages, so they are checked here, against this root's MAIN (where he writes).
+/// Refused: a grant phrase or label (`relays_approval`) his words here do not back, words put on him that he
+/// never wrote here, and any yes put on him, quoted or not — a yes counts only where he gives it, even when
+/// the same words of his stand in the record about something else. Returns the refusal.
+pub(crate) fn peer_approval_refusal(st: &AppState, m: &str) -> Option<String> {
+    let main = {
+        let sessions = st.sessions.lock().unwrap();
+        sessions
+            .iter()
+            .filter(|(_, s)| crate::is_main_title(s.info["title"].as_str().unwrap_or_default()) && !s.info["remote"].is_object())
+            .max_by_key(|(_, s)| s.info["time"]["updated"].as_u64().unwrap_or(0))
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default()
+    };
+    if relays_unquoted_approval(st, &main, m) {
+        return Some(relay_refusal(m));
+    }
+    let spans = owner_attributed_spans_of(m, 1);
+    let theirs = {
+        let sessions = st.sessions.lock().unwrap();
+        let door = sessions.get(&main).map(|s| s.messages.as_slice()).unwrap_or_default();
+        spans.into_iter().find(|sp| crate::go_guard::says_go(sp) || !owner_wrote(door, &format!("\"{}\"", sp.replace('"', "")), 0))
+    };
+    // (a sentence that puts words on him and holds a yes: "The owner answered: yes, deploy it", "… said go ahead with it")
+    let put_on_him = |l: &&str| credits_owner(l) || !owner_claims(l).is_empty();
+    let said = theirs.or_else(|| m.split(['.', '!', '?', ';', '\n']).filter(put_on_him).find(|l| crate::go_guard::says_go(l) || crate::go_guard::own_yes(l).is_some()).map(|l| l.trim().to_string()))?;
+    Some(format!("{RELAY_REFUSED} (matched: \u{201c}{}\u{201d}) — another root's word for it does not count here: the user says it on this root himself. Send the work news without it.", clip(&said, 120)))
 }
 
 /// 12-17 (#7560): a send to an archived lead un-archived only the lead; the sub-sessions closed with

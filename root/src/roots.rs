@@ -59,6 +59,12 @@ fn proxy_in(sessions: &HashMap<String, Session>, root: &str, rid: &str) -> Optio
     sessions.iter().find(|(_, s)| s.info["remote"]["root"] == root && s.info["remote"]["id"] == rid).map(|(id, _)| id.clone())
 }
 
+/// Is the work behind `proxy` run by `root`, or placed by it on a third one (`placed`)? An unknown proxy: yes (the
+/// report's own 404 says it).
+pub fn runs_or_placed(st: &AppState, proxy: &str, root: &str) -> bool {
+    st.sessions.lock().unwrap().get(proxy).is_none_or(|s| s.info["remote"]["root"] == root || s.info["card"]["placed_by"]["root"] == root)
+}
+
 /// The local proxy of `root`'s MAIN.
 fn main_proxy_in(sessions: &HashMap<String, Session>, root: &str) -> Option<String> {
     sessions.iter().find(|(_, s)| s.info["remote"]["root"] == root && s.info["card"]["kind"] == "root-main").map(|(id, _)| id.clone())
@@ -1737,6 +1743,11 @@ pub async fn post_placed(State(st): State<AppState>, headers: HeaderMap, Json(bo
     if !st.config.peers.authorized(&headers) {
         return err(StatusCode::UNAUTHORIZED, "peer token");
     }
+    let mut body = body;
+    // R1227-2: who placed it is the tunnel's word
+    if let peers::Caller::Root(Some(n)) = st.config.peers.caller(&headers) {
+        body["by"]["root"] = json!(n);
+    }
     match placed(&st, &body) {
         Ok(p) => Json(json!({ "proxy": p })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, &e),
@@ -1873,7 +1884,7 @@ pub(crate) mod tests {
         let app = axum::Router::new()
             .route("/session", get(crate::list_sessions).post(crate::create_session))
             .route("/session/status", get(crate::session_status))
-            .route("/session/{id}", get(crate::get_session))
+            .route("/session/{id}", get(crate::get_session).patch(crate::patch_session))
             .route("/session/{id}/message", get(crate::list_messages).post(crate::post_message))
             .route("/session/{id}/switch-line", post(crate::switch::switch_line))
             .route("/agent", get(crate::list_agents))
@@ -2243,7 +2254,8 @@ pub(crate) mod tests {
         // the arms differ: lab's MAIN messaging home's MAIN, and a lab session that is not MAIN, pass
         let r = req("POST", &format!("{hurl}/session/{home_main}/message?async=1"), &peer, Some(brief("status: ready", from_main))).await;
         assert_ne!(r.0, 403, "{:?}", r.1);
-        let other = crate::new_session(&home, "other", None, Some("build"), None, None)["id"].as_str().unwrap().to_string();
+        // (R1227-2: its own work here — a session of home's own is not lab's to drive)
+        let other = info(&lab, &work)["remote"]["id"].as_str().unwrap().to_string();
         let from_lead = json!({ "session": lead, "title": "lead", "root": "lab" });
         let r = req("POST", &format!("{hurl}/session/{other}/message?async=1"), &peer, Some(brief("go on", from_lead))).await;
         assert_ne!(r.0, 403, "{:?}", r.1);
@@ -2269,6 +2281,7 @@ pub(crate) mod tests {
         let mut r = match method {
             "POST" => c.post(url),
             "PUT" => c.put(url),
+            "PATCH" => c.patch(url),
             "DELETE" => c.delete(url),
             _ => c.get(url),
         };
@@ -2296,8 +2309,9 @@ pub(crate) mod tests {
         assert_eq!(req("POST", &format!("{url}/session/ses_x/message"), &[("x-ygg-peer", "nope")], Some(json!({ "parts": [] }))).await.0, 401);
         assert_eq!(req("POST", &format!("{url}/tree/placed"), &[("x-ygg-via", "trunk")], Some(json!({ "root": "a", "id": "b" }))).await.0, 401);
         assert!(st.sessions.lock().unwrap().is_empty(), "nothing was made");
-        // the right token passes; a local call (the app) carries none and passes
-        assert_eq!(req("POST", &format!("{url}/session"), &[("x-ygg-via", "trunk"), ("x-ygg-peer", TOKEN)], body()).await.0, 200);
+        // the right token passes (with what `peers::open` sends: work that reports back); a local call (the app) carries none and passes
+        let placed = json!({ "title": "x", "report_to": { "root": "home", "session": "ses_p" } });
+        assert_eq!(req("POST", &format!("{url}/session"), &[("x-ygg-via", "trunk"), ("x-ygg-peer", TOKEN)], Some(placed)).await.0, 200);
         assert_eq!(req("POST", &format!("{url}/session"), &[], body()).await.0, 200);
         // another root never makes a [MAIN] here, and an approval never arrives second-hand
         let peer = [("x-ygg-via", "trunk"), ("x-ygg-peer", TOKEN)];

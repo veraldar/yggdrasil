@@ -636,7 +636,7 @@ def main():
                     json.dump({"agent": SIM_ROLES_LAB}, f)
             # home reads Claude Code's sessions from a scratch config dir (one fake terminal session)
             extra = {"YGG_EXTENSIONS": f"librarian=http://127.0.0.1:{LIB_PORT}", "CLAUDE_CONFIG_DIR": os.path.join(tmp, "claude"),
-                     "YGG_HARNESS_HELPER": f"http://127.0.0.1:{HELPER_PORT}", "YGG_HARNESS_HELPER_TOKEN": "helper-token"} if name == "home" else {}
+                     "YGG_HARNESS_HELPER": f"http://127.0.0.1:{HELPER_PORT}", "YGG_HARNESS_HELPER_TOKEN": "helper-token"} if name == "home" else {"YGG_ROOT_MAIN": "1"}  # lab joined home, as root.sh writes it: a root that is not told so is a home of its own, and takes no orders from another (R1227-2)
             unit(f"{pre}-{name}", [a.bin], dict(base, PATH=FAKE_BIN + ":" + os.environ["PATH"], E2E_BRAIN_API=f"http://127.0.0.1:{port}", YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"), YGG_PROFILES=os.path.join(d, "agents.json"),
                  YGG_PROJECT_DIR=os.path.join(d, "work"), YGG_ROOT_NAME=name, YGG_PEERS=f"{other}=http://127.0.0.1:{oport}", **extra))
         check("brains up", wait(lambda: req(HOME_PORT, "GET", "/root") and req(LAB_PORT, "GET", "/root"), 10))
@@ -1188,7 +1188,7 @@ def main():
         check("…the lab's copy of the brief says who sent it: MAIN on root home", f and f.get("session") == main_id and f.get("root") == "home" and f.get("title") == "[MAIN]", f)
         # 7b. the lab's own door hands that session more work (voice-fixes 11-14: the lab's request
         # went into the home root's session and its answer went home): the answer is the lab's
-        lab_main = req(LAB_PORT, "POST", "/session", {"title": "[MAIN]"})["id"]
+        lab_main = req(LAB_PORT, "GET", "/root")["main"]  # made by its brain at the start (YGG_ROOT_MAIN=1)
         r = req(LAB_PORT, "POST", f"/session/{lab_main}/message", {"parts": [{"type": "text", "text": tool([["session_send", {"id": "gamma", "message": "Reply with exactly: GAMMA-FOR-LAB"}]])}]}, 60)
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
         check("the lab's door can send work to a session home started there", out.startswith("SENT"), out)
