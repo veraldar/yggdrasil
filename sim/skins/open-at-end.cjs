@@ -20,9 +20,10 @@ const j = async (u, o) => (await fetch(u, { headers: { 'content-type': 'applicat
   const ofRig = (f) => require('fs').readFileSync(`${process.env.RIG}/${f}`, 'utf8').trim();
   const sid = ofRig('main-id');
   const headers = { 'content-type': 'application/json', origin: APP, 'x-ygg-door': ofRig('door-token') };
+  const RUN = Date.now().toString(36) // the brain takes a key once; a second round needs its own
   for (let i = 0; i < 14; i++) {
     const said = `line ${i} of a long chat, said twice so that it takes its room on a small screen, line ${i} of a long chat`;
-    const a = await j(`${BRAIN}/session/${sid}/message`, { method: 'POST', headers, body: JSON.stringify({ meta: { key: `open-at-end-${i}` }, parts: [{ type: 'text', text: `reply b64: ${Buffer.from(said).toString('base64')}` }] }) });
+    const a = await j(`${BRAIN}/session/${sid}/message`, { method: 'POST', headers, body: JSON.stringify({ meta: { key: `open-at-end-${RUN}-${i}` }, parts: [{ type: 'text', text: `reply b64: ${Buffer.from(said).toString('base64')}` }] }) });
     if (!JSON.stringify(a).includes('of a long chat') || a.info?.meta?.internal) throw new Error(`the rig did not answer line ${i}: ${JSON.stringify(a).slice(0, 200)}`);
   }
   const b = await chromium.launch();
