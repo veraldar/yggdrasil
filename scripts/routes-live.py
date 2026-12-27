@@ -16,6 +16,9 @@ The same file tells the brain (root/src/shipped.rs), by the same rule and from t
   deploys   {when it went live, ms: its release} of the last week: "live since" names the release too
   commits   {commit: [live since, committed]}, ms, of the last week: a session's card that names one says
             "live since" by itself, whatever the session last wrote (R1227-16)
+  route_release  {route id: the release that brought the last of its fix} — its own, not the newest one (R1227-31)
+  heads     {commit of a merged branch: the release that brought the last of that branch}, of the last two weeks: a
+            branch whose commits name no route id ends its item too, by the head its session reported (R1227-31)
 """
 import json, os, re, subprocess, sys, time
 
@@ -32,6 +35,7 @@ UNITS = [
 COMMIT_DAYS = 7  # how old a commit a session's card may still name
 RELEASES_MS = 3 * 24 * 3600 * 1000
 BRANCHES = 8  # named per release; the rest are counted
+HEAD_DAYS = 14  # how old a merge may be whose branch a session's report still names
 DAYS = 60  # how far back a commit may name an item that is still open
 
 
@@ -76,35 +80,87 @@ def deploys(hub, tree):
     return out
 
 
+class History:
+    """The last DAYS of commits under `shas`, read in one git call: what each holds is one number, a bit per commit."""
+
+    def __init__(self, tree, shas):
+        lines = git(tree, "rev-list", "--topo-order", "--reverse", "--parents", f"--since={DAYS}.days", *shas).split("\n")
+        self.commits = [line.split() for line in lines if line]  # [commit, its parents…], parents first
+        self.place = {c[0]: k for k, c in enumerate(self.commits)}
+        self.bits = []
+        for k, (_, *parents) in enumerate(self.commits):
+            self.bits.append(1 << k)
+            for p in parents:
+                self.bits[k] |= self.under(p)
+
+    def under(self, sha):
+        """`sha` and all it holds."""
+        return self.bits[self.place[sha]] if sha in self.place else 0
+
+    def of(self, bits):
+        """The commits of a set, each with its parents."""
+        while bits:
+            k = bits.bit_length() - 1
+            yield self.commits[k]
+            bits ^= 1 << k
+
+
+def went_live(history, done):
+    """{unit: {commit: the first deploy (its place in `done`) that ran it there}}; the unit None = in any deploy."""
+    first, seen = {}, {}
+    for n, d in enumerate(done):
+        for u in [None, *d["units"]]:
+            new = history.under(d["sha"]) & ~seen.get(u, 0)
+            first.setdefault(u, {}).update((c[0], n) for c in history.of(new))
+            seen[u] = seen.get(u, 0) | new
+    return first
+
+
 def live(tree, done):
-    """The route ids whose fix runs, and {commit: [live since, committed]} of the last COMMIT_DAYS."""
+    """What runs now: {route id: its release}, {commit: [live since, committed]} of the last COMMIT_DAYS, and
+    {commit of a merged branch: its release}."""
     at, last = {}, done[-1]["sha"]
     for d in done:
         for u in d["units"]:
             at[u] = d["sha"]
     since = f"--since={DAYS}.days"
     recent = time.time() - COMMIT_DAYS * 86400
-    # a commit of the last week can only have gone live in a deploy of the last week
-    week = [d for d in done if d["at"] >= recent * 1000]
-    have = {sha: set(git(tree, "rev-list", since, sha).split()) for sha in {*at.values(), last, *(d["sha"] for d in week)}}
+    history = History(tree, sorted({d["sha"] for d in done}))
+    have = {sha: {c[0] for c in history.of(history.under(sha))} for sha in {*at.values(), last}}
+    first = went_live(history, done)
     fmt = "--format=%x01%H%x02%ct%x02%B%x02"
-    waits, seen, commits = set(), set(), {}
+    waits, routes, commits, runs = set(), {}, {}, {}
     for entry in git(tree, "log", since, "--diff-merges=first-parent", "--name-only", fmt, *{*at.values(), last}).split("\x01")[1:]:
         sha, made, message, paths = entry.split("\x02")
         ids = ids_of(message)
-        if not ids and int(made) < recent:
-            continue
-        seen |= ids
         # a unit this root does not run (no deploy ever named it) holds nothing back
         units = {u for p in paths.split("\n") if p for u in units_of(p) if u in at}
         if any(sha not in have[at[u]] for u in units) or (not units and sha not in have[last]):
             waits |= ids
+            runs[sha] = None
             continue
-        if int(made) >= recent:
-            first = [next((d["at"] for d in week if (u is None or u in d["units"]) and sha in have[d["sha"]]), 0) for u in units or [None]]
-            if all(first):
-                commits[sha] = [max(first), int(made) * 1000]
-    return sorted(seen - waits), commits
+        # the deploy that brought the last of its units
+        n = runs[sha] = max(first.get(u, {}).get(sha, 0) for u in units or [None])
+        for i in ids:
+            routes[i] = max(n, routes.get(i, 0))
+        if int(made) >= recent and done[n]["at"]:
+            commits[sha] = [done[n]["at"], int(made) * 1000]
+    return {i: done[n]["id"] for i, n in sorted(routes.items()) if i not in waits}, commits, heads(tree, history, done, runs, last)
+
+
+def heads(tree, history, done, runs, last):
+    """{commit of a merged branch: the release that brought the last of the branch}, when all of the branch runs."""
+    new = set(git(tree, "rev-list", f"--since={HEAD_DAYS}.days", "--merges", last).split())
+    ranges = [list(history.of(history.under(tip) & ~history.under(into))) for c, into, *tips in (x for x in history.commits if x[0] in new) for tip in tips]
+    out = {}
+    # a branch inside a release branch: its own merge says when it went live, not the bigger one around it
+    for own in sorted(ranges, key=len):
+        # a merge the branch took in ("Merge tree-next") holds work of others: its own commits count
+        when = [runs.get(c[0]) for c in own if len(c) == 2]
+        if when and None not in when:
+            for c in own:
+                out.setdefault(c[0], done[max(when)]["id"])
+    return out
 
 
 def merged(tree, old, new):
@@ -153,13 +209,13 @@ def main():
     done = deploys(hub, tree)
     if not done:
         sys.exit("routes-live: no good deploy on record")
-    routes, commits = live(tree, done)
+    routes, commits, tips = live(tree, done)
     units = {u: d["id"] for d in done for u in d["units"]}
     week = done[-1]["at"] - COMMIT_DAYS * 86400 * 1000
     deployed = {str(d["at"]): d["id"] for d in done if d["at"] >= week}
     tmp = out + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"release": done[-1]["id"], "at": int(time.time() * 1000), "routes": routes, "units": units, "releases": releases(tree, done), "deploys": deployed, "commits": commits}, f)
+        json.dump({"release": done[-1]["id"], "at": int(time.time() * 1000), "routes": sorted(routes), "route_release": routes, "heads": tips, "units": units, "releases": releases(tree, done), "deploys": deployed, "commits": commits}, f)
     os.replace(tmp, out)
     print(f"-- route items whose fix is live: {len(routes)}")
 

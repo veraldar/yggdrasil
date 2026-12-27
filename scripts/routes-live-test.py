@@ -110,5 +110,30 @@ with tempfile.TemporaryDirectory() as t:
     live()
     check("a release with no merge says its own commits", told()["releases"][-1]["branches"], ["a direct commit", "never deployed"])
 
+    # R1227-31: each route item and each merged branch has the release that brought it, not the newest one
+    was = {k: told()[k] for k in ("route_release", "heads")}
+    check("a route item keeps the release that brought it, also after later ones", [was["route_release"][i] == told()["release"] for i in ("R1226-7", "R1227-30")], [False, False])
+    check("a merged branch has the release of its last unit: the app branch the app deploy, the brain branch the brain deploy", [was["heads"].get(c) for c in (app, fix)], [t["deploys"][str(first)], t["deploys"][str(second)]])
+    git("checkout", "-qb", "fix/two-halves")
+    commit("root/src/d.rs", "the brain half")
+    half = git("rev-parse", "HEAD")
+    commit("branch/lib/d.ts", "the app half")
+    whole = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "release-x", "main")
+    git("merge", "-q", "--no-ff", "-m", "Merge fix/two-halves", "fix/two-halves")
+    commit("trunk/x.go", "more of the release")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "Merge release-x", "release-x")
+    deploy("hub-app hub-app-tailnet")
+    live()
+    check("half of a branch running is no live branch", [c in told()["heads"] for c in (half, whole)], [False, False])
+    deploy("hub-brain")
+    live()
+    both = told()["release"]
+    commit("root/src/d.rs", "later")
+    deploy("hub-brain hub-app hub-app-tailnet")
+    live()
+    check("all of it running: its release, whatever came later", [told()["heads"].get(whole) == both, told()["release"] == both], [True, False])
+
 print("routes-live-test: " + ("FAILED: " + ", ".join(FAILS) if FAILS else "all pass"))
 sys.exit(1 if FAILS else 0)

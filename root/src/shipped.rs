@@ -84,7 +84,7 @@ impl Release {
 
 /// The words of `text` that can be a commit id: 7 to 40 hex digits, each once. One in 43 short ids is digits only
 /// (12-27, a gate's own commit 85409058): such a word counts only when it is a commit that runs (`reads_as_commit`).
-fn commit_words(text: &str) -> Vec<&str> {
+pub(crate) fn commit_words(text: &str) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
     for w in text.split(|c: char| !c.is_ascii_alphanumeric()) {
         let hex = (7..=40).contains(&w.len()) && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
@@ -96,7 +96,7 @@ fn commit_words(text: &str) -> Vec<&str> {
 }
 
 /// Letters and digits both: not a date, a count or a word ("facade").
-fn reads_as_commit(w: &str) -> bool {
+pub(crate) fn reads_as_commit(w: &str) -> bool {
     w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
@@ -183,11 +183,17 @@ pub fn note(st: &AppState, s: &Session) -> Option<String> {
     if shipped.commits.is_empty() {
         return None;
     }
+    let text = last_words(s);
+    shipped.live_since(&text, s.info["time"]["created"].as_u64().unwrap_or(0))
+}
+
+/// What a session last said of its work: its card and its last answer.
+pub(crate) fn last_words(s: &Session) -> String {
     let card = &s.info["card"];
     let mut text: String = ["headline", "summary", "needs"].iter().filter_map(|k| card[*k].as_str()).collect::<Vec<_>>().join("\n");
     if let Some(m) = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number()) {
         text.push('\n');
         text.push_str(&crate::message_text(m));
     }
-    shipped.live_since(&text, s.info["time"]["created"].as_u64().unwrap_or(0))
+    text
 }

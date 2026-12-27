@@ -187,6 +187,10 @@ pub async fn call(st: &AppState, caller: &str, name: &str, input: &Value) -> Too
         if let Some(why) = crate::tree::remember_open_asks_refusal(st, caller, input) {
             return ToolResult { ok: false, title: name.to_string(), output: why, metadata: json!({ "open_asks": true }) };
         }
+        // R1227-29: nor one that says "told" of an item the ledger still has open
+        if let Some(why) = crate::ledger::told_fact_refusal(st, caller, input) {
+            return ToolResult { ok: false, title: name.to_string(), output: why, metadata: json!({ "not_told": true }) };
+        }
     }
     let Some(f) = st.config.ext.find(name) else {
         return ToolResult { ok: false, title: name.to_string(), output: format!("no extension tool {name}"), metadata: json!({}) };
