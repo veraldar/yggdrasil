@@ -13,6 +13,7 @@ const BRAIN: &str = "20261226-0911-b2b78df4";
 fn deployed(m: &Scripted, live: &[(&str, u64, u64)]) {
     let commits: serde_json::Map<String, Value> = live.iter().map(|(c, since, made)| (c.to_string(), json!([since, made]))).collect();
     let f = json!({ "release": APP, "at": now_ms(), "routes": [], "commits": commits,
+        "deploys": live.iter().map(|(_, since, _)| (since.to_string(), json!(APP))).collect::<serde_json::Map<String, Value>>(),
         "units": { "app": APP, "app-tailnet": APP, "brain": BRAIN, "bridge": "20261225-2147-e67092ad" },
         "releases": [
             { "id": BRAIN, "at": 1_798_272_660_000u64, "units": ["brain", "app"], "branches": ["fix/roots-slow (7e382763)"], "more": 0 },
@@ -51,10 +52,10 @@ async fn a_card_says_live_since_once_a_deploy_carries_its_commit() {
     // the deploy that carries it: the card's own words are the session's and stay, the log's stand beside them
     deployed(&m, &[(BASE, since, born - 5_000), (FIX, since, born + 1_000)]);
     let l = line(&m, &main, &id);
-    assert!(l.contains("not live yet") && l.contains(&format!("LIVE since {when} (commit 5a4c6954, from the deploy log)")), "{l}");
+    assert!(l.contains("not live yet") && l.contains(&format!("LIVE since {when} in {APP} (commit 5a4c6954, from the deploy log)")), "{l}");
     let read = tree::read(&m.st, &main, &json!({ "id": id }));
     let read = read.output;
-    assert!(read.contains(&format!("LIVE since {when} (commit 5a4c6954")), "{read}");
+    assert!(read.contains(&format!("LIVE since {when} in {APP} (commit 5a4c6954")), "{read}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
@@ -104,6 +105,12 @@ async fn the_facts_beside_a_roll_up_name_each_units_release_and_what_the_day_mer
     assert!(c.contains(&format!("{BRAIN} (brain, app): fix/roots-slow (7e382763)\n")), "{c}");
     assert!(c.contains(&format!("{APP} (app, app-tailnet): feat/plan-comments (5a4c6954) · +2 more\n")), "{c}");
     assert_eq!(c, context(), "the same bytes until the next deploy (the cached prefix)");
+    // R1227-18: the same units in the [tree], with or without a roll-up; a root without a deploy log says nothing
+    let units = |m: &Scripted| tree::snapshot(&m.st, &main).lines().find(|l| l.starts_with("LIVE NOW")).map(String::from);
+    let l = units(&m).expect("the units' line");
+    assert!(l.ends_with(&format!("brain runs {}; app, app-tailnet run {APP}; bridge runs 20261225-2147-e67092ad", rollup::live_release_id())), "{l}");
+    std::fs::remove_file(m.st.data_dir.join("routes-live.json")).unwrap();
+    assert_eq!(units(&m), None);
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
@@ -148,9 +155,79 @@ async fn a_deploy_reaches_the_card_and_the_roll_up_facts() {
     with_session(&m.st, &id, |s| s.info["time"]["created"] = json!(now_ms() - 60_000));
     assert!(!line(&m, &main, &id).contains("LIVE since"), "merged is not deployed");
     let app = deploy("hub-app");
-    assert!(line(&m, &main, &id).contains(&format!("(commit {fix}, from the deploy log)")), "{}", line(&m, &main, &id));
-    let facts = rollup::facts_line("root", "m", &before, &shipped::load(&m.st.data_dir));
+    assert!(line(&m, &main, &id).contains(&format!(" in {app} (commit {fix}, from the deploy log)")), "{}", line(&m, &main, &id));
+    let facts = rollup::facts_line("root", "m", &before, &shipped::load(&m.st.data_dir), "");
     assert!(facts.contains(&format!("the live release is {before} (that is the brain's; app runs {app})")), "{facts}");
     assert!(facts.contains(&format!("{app} (app): feat/plan-comments\n")), "{facts}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+fn three_days(m: &Scripted, newest: &str) {
+    const H: u64 = 3_600_000;
+    let t = 1_798_272_660_000u64;
+    let r = |id: &str, at: u64, pieces: &[&str]| json!({ "id": id, "at": at, "units": ["brain"], "branches": pieces, "more": 0 });
+    let mut all = vec![r("20261224-0900-aaaaaaa1", t - 48 * H, &["fix/a", "fix/b", "fix/c"]), r("20261226-0900-aaaaaaa2", t - H, &["fix/d", "fix/e", "fix/f"])];
+    if !newest.is_empty() {
+        all.push(r(newest, t, &["fix/new"]));
+    }
+    std::fs::write(m.st.data_dir.join("routes-live.json"), json!({ "releases": all, "units": { "brain": "x", "app": "y" } }).to_string()).unwrap();
+}
+
+/// R1227-17: the summarizer answers with a summary that names no release at all. The stored roll-up has them, the next
+/// one has them once, and the summarizer is never given the old list to rewrite.
+#[tokio::test]
+async fn a_stored_roll_up_keeps_each_release_and_its_pieces() {
+    let mut m = scripted().await;
+    {
+        let c = std::sync::Arc::get_mut(&mut m.st.config).expect("the test's own config");
+        c.rollup_tokens = 200;
+        c.rollup_keep_tokens = 20;
+    }
+    let main = m.session("[MAIN]", "coordinator", None);
+    three_days(&m, "");
+    let talk = |n: usize| {
+        with_session(&m.st, &main, |s| {
+            for i in 0..n {
+                s.messages.push(make_message(&main, "user", vec![text_part(&format!("question {i} {}", "word ".repeat(80)))]));
+                let mut a = make_message(&main, "assistant", vec![text_part(&format!("answer {i}"))]);
+                a["info"]["time"]["completed"] = json!(now_ms());
+                s.messages.push(a);
+            }
+        })
+    };
+    let summaries = || -> Vec<String> { m.st.sessions.lock().unwrap()[&main].messages.iter().filter(|x| x["info"]["summary"] == true).map(message_text).collect() };
+    let (tx, _rx) = mpsc::channel(64);
+    let full = "20261226-0900-aaaaaaa2 (brain): fix/d · fix/e · fix/f";
+    let old = "20261224-0900-aaaaaaa1 (brain): fix/a · fix/b · +1 more";
+    talk(4);
+    rollup_after_reply(&m.st, &main, &tx).await;
+    let s = summaries();
+    assert_eq!(s.len(), 1, "one roll-up was written");
+    assert!(s[0].contains(full) && s[0].contains(old), "{}", s[0]);
+    // a deploy after it: the facts beside the roll-up add that one, and repeat none the roll-up lists
+    three_days(&m, "20261226-1000-aaaaaaa3");
+    let msgs = m.st.sessions.lock().unwrap()[&main].messages.clone();
+    let (convo, _) = assemble(&m.st, &main, &msgs, Mode::Live);
+    let c = convo.iter().filter_map(|c| c["content"].as_str()).find(|c| c.contains("Facts known now")).unwrap();
+    assert_eq!((c.matches("aaaaaaa1").count(), c.matches("aaaaaaa2").count(), c.matches("20261226-1000-aaaaaaa3 (brain): fix/new").count()), (1, 1, 1), "{c}");
+    talk(4);
+    rollup_after_reply(&m.st, &main, &tx).await;
+    let s = summaries();
+    let last = s.last().unwrap();
+    assert_eq!(s.len(), 2);
+    assert!(last.contains(full) && last.contains(old) && last.contains("20261226-1000-aaaaaaa3 (brain): fix/new"), "{last}");
+    assert_eq!(last.matches("aaaaaaa2").count(), 1, "{last}");
+    let asked = rollup::entries(&[json!({ "role": "user", "content": rollup::COMPACTION_ASK }), json!({ "role": "assistant", "content": s[0] })]).concat();
+    assert!(asked.starts_with("EARLIER ROLL-UP: ") && !asked.contains("aaaaaaa"), "{asked}");
+    // a working session's roll-up is about its own work
+    let kid = m.session("a fix", "junior", Some(&main));
+    with_session(&m.st, &kid, |s| {
+        for i in 0..4 {
+            s.messages.push(make_message(&kid, "user", vec![text_part(&format!("step {i} {}", "word ".repeat(80)))]));
+        }
+    });
+    rollup_after_reply(&m.st, &kid, &tx).await;
+    let k: Vec<String> = m.st.sessions.lock().unwrap()[&kid].messages.iter().filter(|x| x["info"]["summary"] == true).map(message_text).collect();
+    assert!(k.len() == 1 && !k[0].contains("aaaaaaa"), "{k:?}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }

@@ -191,6 +191,7 @@ import { type NamedRoot, rootHref, rootLabel, rowsOfTree } from '@/lib/root-name
 import { proxySlug } from '@/lib/root-switch';
 import { ColdSeed } from '@/components/cold-seed';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
+import { MSG_PARAM, isMsgId, want, wantedFor } from '@/lib/msg-link';
 import { clearListFromMain, wasOpenedAsMain } from '@/lib/skin/nav';
 import {
   type WorldId,
@@ -463,7 +464,7 @@ export default function SessionView({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ id?: string; q?: string }>;
+  searchParams: Promise<{ id?: string; q?: string; msg?: string }>;
 }) {
   const router = useRouter();
   const [slug, setSlug] = useState('');
@@ -612,6 +613,9 @@ export default function SessionView({
   const [input, setInput] = useState('');
   // swipe-history browser: index of the message on screen, null = closed
   const [histIdx, setHistIdx] = useState<number | null>(null);
+  // a link to one message (?msg=): that message and its neighbours, in the same card
+  const [linked, setLinked] = useState<{ msgs: Msg[]; at: number } | null>(null);
+  const [linkedNote, setLinkedNote] = useState('');
   // a tap on a message copied its locator — the one line of feedback (the halo
   // is the message's own; the toast names what the clipboard holds)
   const { copy: locatorCopy, show: showLocator } = useLocatorToast();
@@ -1335,6 +1339,12 @@ export default function SessionView({
   useOverlayEntry(headOpen, () => setHeadOpen(false));
   useOverlayEntry(searchOpen, () => setSearchOpen(false));
   useOverlayEntry(ctxOpen, () => setCtxOpen(false));
+  useOverlayEntry(!!linked, () => setLinked(null));
+  useEffect(() => {
+    if (!linkedNote) return;
+    const t = setTimeout(() => setLinkedNote(''), 6000);
+    return () => clearTimeout(t);
+  }, [linkedNote]);
   const asks = useRootAsks(keyRoot, newHead);
   const asksN = asks ?? skinSnap?.counts.needs ?? 0;
   // the skin this page wears is its root's: home's for MAIN and home's sessions; before the tree has
@@ -1434,6 +1444,47 @@ export default function SessionView({
       setQuery(q);
     });
   }, [searchParams]);
+
+  // a link to one message (R1227-19): /session/<slug>?id=…&msg=… opens that message on top of the chat, however old it
+  // is. The param leaves the address at once (a reload opens the chat, a second tap on the link opens the message
+  // again); that re-keys the page, so the message waits outside it (lib/msg-link.ts)
+  useEffect(() => {
+    let live = true;
+    void Promise.all([params, searchParams]).then(([p, sp]) => {
+      if (!live) return;
+      if (isMsgId(sp.msg)) {
+        want({ slug: p.slug, pin: sp.id || '', msg: sp.msg });
+        const q = new URLSearchParams(window.location.search);
+        q.delete(MSG_PARAM);
+        const rest = q.toString();
+        window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}`);
+      }
+      const w = wantedFor(p.slug);
+      if (!w) return;
+      const failed = (why: string) => {
+        if (!live) return;
+        want(null);
+        setLinkedNote(why);
+      };
+      fetch(`/api/session/${p.slug}/messages?around=${w.msg}`, {
+        cache: 'no-store',
+        headers: w.pin ? { 'X-Session-Pin': w.pin } : {},
+        signal: AbortSignal.timeout(20_000),
+      })
+        .then(async (r) => {
+          const d = await r.json().catch(() => null);
+          if (!live) return;
+          const at = Array.isArray(d) ? d.findIndex((m: Msg) => m.id === w.msg) : -1;
+          if (at < 0) return failed(r.status === 404 ? 'that message is not in this session' : 'could not open that message');
+          want(null);
+          setLinked({ msgs: d, at });
+        })
+        .catch(() => failed('could not open that message'));
+    });
+    return () => {
+      live = false;
+    };
+  }, [params, searchParams]);
 
   const fetchMsgs = useCallback(
     async (lim?: number) => {
@@ -5758,6 +5809,20 @@ export default function SessionView({
           onIndex={setHistIdx}
           onClose={() => setHistIdx(null)}
         />
+      )}
+
+      {linked && (
+        <MessageHistory
+          msgs={linked.msgs}
+          index={linked.at}
+          onIndex={(at) => setLinked((l) => l && { ...l, at })}
+          onClose={() => setLinked(null)}
+        />
+      )}
+      {linkedNote && (
+        <div data-testid="linked-note" role="status" className="oz-locator oz-fade">
+          <div className="row">{linkedNote}</div>
+        </div>
       )}
 
       {/* the one line of feedback for a tapped message: what the clipboard now

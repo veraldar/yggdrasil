@@ -194,12 +194,15 @@ mod slow;
 #[path = "skins_tests.rs"]
 mod skins_tests;
 mod secrets;
+mod linked;
 mod sender;
 mod settings_v2;
 mod shipped;
 #[cfg(test)]
 #[path = "shipped_1227_tests.rs"]
 mod shipped_1227_tests;
+#[cfg(test)]
+mod linked_1227_tests;
 mod switch;
 mod tools;
 mod transcript_pull;
@@ -4644,6 +4647,14 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
             user_msg["info"]["meta"]["inbox_marked"] = json!(true);
         }
     }
+    // R1227-19: a link to one message, in his words or in a report: that message stands in front of the turn (never for
+    // another root's session, which could have one of ours read out to it)
+    if !from_peer {
+        let lines: Vec<String> = user_msg["info"]["meta"]["inbox_lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect();
+        if let Some(b) = linked::block(st, id, speaker_of(&user_msg) == "OWNER", &message_text(&user_msg), &lines) {
+            user_msg["info"]["meta"]["linked"] = json!(b);
+        }
+    }
     let stored = with_session(st, id, |s| {
         // Freeze the meanwhile lines at creation (same moment as `created`).
         let prev = s
@@ -5063,13 +5074,20 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
             // the bytes of the frozen inbox block in front of an owner turn: the sessions' lines, not the owner's
             let mut inbox_len = 0usize;
             if role == "user" && !compaction {
-                if let Some(lines) = m["info"]["meta"]["inbox_lines"].as_array().filter(|l| !l.is_empty()) {
-                    // frozen at creation (tree::owner_inbox_lines): byte-stable every turn
-                    let mut pre = String::from("[inbox since your last turn]\n");
-                    for l in lines.iter().filter_map(|l| l.as_str()) {
-                        pre.push_str(&format!("- {l}\n"));
+                let lines = m["info"]["meta"]["inbox_lines"].as_array().filter(|l| !l.is_empty());
+                let linked = linked::of(m);
+                if lines.is_some() || linked.is_some() {
+                    // frozen at creation (tree::owner_inbox_lines, linked::block): byte-stable every turn
+                    let mut pre = String::new();
+                    if let Some(lines) = lines {
+                        pre.push_str("[inbox since your last turn]\n");
+                        for l in lines.iter().filter_map(|l| l.as_str()) {
+                            pre.push_str(&format!("- {l}\n"));
+                        }
                     }
-                    if m["info"]["meta"]["inbox_marked"] == true {
+                    if let Some(l) = linked {
+                        pre.push_str(&l);
+                    } else if m["info"]["meta"]["inbox_marked"] == true {
                         pre.push_str(USER_MESSAGE_LINE);
                         pre.push('\n');
                     }
@@ -7184,6 +7202,10 @@ fn harness_prompt(history: &[Value], turn_id: &str, auto: bool) -> String {
             Some(f) => format!("[from session {f}]\n{text}"),
             None => text,
         };
+        let text = match linked::of(&history[at]) {
+            Some(l) => format!("{l}{text}"),
+            None => text,
+        };
         // C3: the line(s) said at a switch since its last turn — stored by the brain, never read by
         // the harness — so a bare "yes" lands with what it answers (hidden: the prompt only)
         return match switch::harness_note(&switch::said_before(history, at)) {
@@ -7192,7 +7214,8 @@ fn harness_prompt(history: &[Value], turn_id: &str, auto: bool) -> String {
         };
     }
     let reports: Vec<String> =
-        history[at..].iter().filter(user).filter(|m| m["info"]["meta"]["auto"] == true).map(message_text).filter(|t| !t.trim().is_empty()).collect();
+        history[at..].iter().filter(user).filter(|m| m["info"]["meta"]["auto"] == true && !message_text(m).trim().is_empty())
+            .map(|m| linked::of(m).unwrap_or_default() + &message_text(m)).collect();
     reports.join("\n\n")
 }
 
@@ -8175,7 +8198,7 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
     // sit next to the roll-up, never in what the summarizer wrote
     if messages.get(compacted).is_some_and(is_compaction) {
         let (model, _, _) = session_upstream(st, id);
-        rollup::add_facts(&mut convo, &rollup::facts_line("root", &model, &rollup::live_release_id(), &shipped::load(&st.data_dir)));
+        rollup::add_facts(&mut convo, |summary| rollup::facts_line("root", &model, &rollup::live_release_id(), &shipped::load(&st.data_dir), summary));
     }
     // static system block (cache law, all three are constant for the session's life):
     // preamble · the AGENTS.md chain (OG-ctx) · the profile's role. The 10-04 brain-wide voice
@@ -8311,7 +8334,9 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
         }
     };
     let ask = make_message(id, "user", vec![json!({ "type": "compaction", "auto": true })]);
-    let mut sum = make_message(id, "assistant", vec![text_part(&rollup::stamped(&cutoff, &summary))]);
+    // R1227-17: what shipped is written into MAIN's roll-up by the brain, never left to the summary
+    let shipped = if session_profile(st, id).name == "coordinator" { shipped::load(&st.data_dir).kept() } else { String::new() };
+    let mut sum = make_message(id, "assistant", vec![text_part(&(rollup::stamped(&cutoff, &summary) + &shipped))]);
     sum["info"]["summary"] = json!(true);
     sum["info"]["mode"] = json!("compaction");
     sum["info"]["time"]["completed"] = json!(now_ms());

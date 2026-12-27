@@ -96,10 +96,14 @@ export function useSwipeX<T extends HTMLElement = HTMLElement>(opts: {
       g.mode = '';
       g.x0 = e.clientX;
       g.y0 = e.clientY;
-      el.setPointerCapture(e.pointerId);
     };
     const onMouseMove = (e: PointerEvent) => {
-      if (g.on) move(e.clientX, e.clientY);
+      if (!g.on) return;
+      if (e.pointerType !== 'mouse') return void move(e.clientX, e.clientY);
+      if (!(e.buttons & 1)) return reset(); // let go outside the element
+      // captured once it IS a swipe: captured from the press, every click landed on the element itself and a link
+      // inside a message was dead under a mouse (R1227-19)
+      if (move(e.clientX, e.clientY) && !el.hasPointerCapture(e.pointerId)) el.setPointerCapture(e.pointerId);
     };
     const onMouseUp = (e: PointerEvent) => {
       if (g.on) end(e.clientX);

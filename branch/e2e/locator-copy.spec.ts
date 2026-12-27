@@ -2,7 +2,8 @@ import { type Page, devices, expect, test } from '@playwright/test';
 
 /** Tap a message → its locator lands on the clipboard (wireframe 12-13): the
  *  session URL in the router's real shape — /session/<slug>?id=<pinned session
- *  id> — plus the message's own `msg_…` id, then one copied confirmation (a
+ *  id> — with the message's own `msg_…` id in it (&msg=, R1227-19: the link opens
+ *  that message), then one copied confirmation (a
  *  halo on the tapped bubble, a bare toast naming session + message). Nothing
  *  else moves: no hint, no tip, no key. Fully hermetic: every /api call the
  *  page makes is mocked here.
@@ -106,10 +107,10 @@ test('a tapped message puts the locator on the clipboard and says so once', asyn
   expect(Math.abs(h1 - h0)).toBeLessThan(1);
   await page.screenshot({ path: 'test-results/locator-copy/1-copied.png' });
 
-  // the clipboard holds "session-url msg-id"
+  // the clipboard holds one address: the session with the message in it
   const clip = await page.evaluate(() => navigator.clipboard.readText());
   expect(clip).toBe(
-    `http://127.0.0.1:${process.env.LOCATOR_APP_PORT || 8292}/session/deploy-night?id=${SID} ${REPLY.id}`
+    `http://127.0.0.1:${process.env.LOCATOR_APP_PORT || 8292}/session/deploy-night?id=${SID}&msg=${REPLY.id}`
   );
 
   // one copied line, then it goes: the chip cools, the toast leaves
@@ -146,7 +147,7 @@ test('the user bubble copies its locator too; the history card copies nothing', 
   await row(page, ASK).getByTestId('copy-locator').tap();
   await expect(page.getByTestId('locator-toast')).toContainText(ASK.id, { timeout: 5_000 });
   await expect(page.evaluate(() => navigator.clipboard.readText())).resolves.toContain(
-    ` ${ASK.id}`
+    `&msg=${ASK.id}`
   );
 
   // swipe the agent's message right → the history browser; its card has no locator tap
@@ -180,6 +181,74 @@ test('opened without ?id=, the locator still carries the pinned session id', asy
   await expect(toast).toContainText('/session/deploy-night?id=' + SID, { timeout: 5_000 });
   await expect(toast).toContainText(REPLY.id);
   await expect(page.evaluate(() => navigator.clipboard.readText())).resolves.toBe(
-    `http://127.0.0.1:${process.env.LOCATOR_APP_PORT || 8292}/session/deploy-night?id=${SID} ${REPLY.id}`
+    `http://127.0.0.1:${process.env.LOCATOR_APP_PORT || 8292}/session/deploy-night?id=${SID}&msg=${REPLY.id}`
   );
+});
+
+/** 300 messages, the page lists the newest 60: the linked one is far above what is loaded. */
+const LONG = Array.from({ length: 300 }, (_, i) => turn(i % 2 ? 'assistant' : 'user', `line number ${i}`));
+const OLD = LONG[41];
+
+async function longSession(page: Page, last?: T) {
+  const list = () => (last ? [...LONG, last] : LONG);
+  await mockApp(page, () => list().slice(-60));
+  const asked: string[] = [];
+  await page.context().route('**/api/session/*/messages?around=*', (route) => {
+    const id = new URL(route.request().url()).searchParams.get('around')!;
+    asked.push(`${id} ${route.request().headers()['x-session-pin'] || ''}`);
+    const l = list();
+    const at = l.findIndex((m) => m.id === id);
+    return at < 0
+      ? route.fulfill({ ...json({ error: 'no such message', code: 'no_message' }), status: 404 })
+      : route.fulfill(json(l.slice(Math.max(0, at - 20), at + 21)));
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('bifrost-door', 'v2');
+    localStorage.setItem('bifrost-first-turn', '1');
+  });
+  return asked;
+}
+
+test('a link to one message opens that message, not the session', async ({ page }) => {
+  const asked = await longSession(page);
+  await page.goto(`/session/deploy-night?id=${SID}&msg=${OLD.id}`);
+  const card = page.getByTestId('hist-card');
+  await expect(card).toContainText(OLD.text, { timeout: 20_000 });
+  await expect(card.locator('[data-mid]')).toHaveAttribute('data-mid', OLD.id);
+  expect(asked.at(-1)).toBe(`${OLD.id} ${SID}`);
+  // the chat is behind it, at its end, and the address is the session's again
+  await expect(row(page, LONG[299])).toBeAttached();
+  await expect(page).toHaveURL(new RegExp(`/session/deploy-night\\?id=${SID}$`));
+  await page.screenshot({ path: 'test-results/locator-copy/2-linked.png' });
+  // the phone's back closes the card and stays in the chat
+  await page.goBack();
+  await expect(card).toHaveCount(0);
+  await expect(row(page, LONG[299])).toBeVisible();
+  // a reload opens the chat, not the message again
+  await page.reload();
+  await expect(row(page, LONG[299])).toBeVisible({ timeout: 20_000 });
+  await expect(card).toHaveCount(0);
+});
+
+test('a link in a reply opens the message in place, by finger and by mouse, and again on a second tap', async ({ page, baseURL }) => {
+  const link = `/session/deploy-night?id=${SID}&msg=${OLD.id}`;
+  const report = turn('assistant', `As I said [there](${link}) and [here](${baseURL}${link}).`);
+  await longSession(page, report);
+  await page.goto(`/session/deploy-night?id=${SID}`);
+  const card = page.getByTestId('hist-card');
+  for (const [word, how] of [['there', 'tap'], ['there', 'tap'], ['here', 'tap'], ['there', 'click'], ['here', 'click']] as const) {
+    await row(page, report).getByRole('link', { name: word, exact: true })[how]({ timeout: 20_000 });
+    await expect(card).toContainText(OLD.text, { timeout: 20_000 });
+    await page.getByLabel('close history').click();
+    await expect(card).toHaveCount(0);
+  }
+  expect(page.context().pages()).toHaveLength(1);
+});
+
+test('a link to a message that is not there says so and leaves the chat', async ({ page }) => {
+  await longSession(page);
+  await page.goto(`/session/deploy-night?id=${SID}&msg=msg_9999`);
+  await expect(page.getByTestId('linked-note')).toHaveText('that message is not in this session', { timeout: 20_000 });
+  await expect(page.getByTestId('hist-card')).toHaveCount(0);
+  await expect(row(page, LONG[299])).toBeVisible();
 });

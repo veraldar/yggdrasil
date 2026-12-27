@@ -147,7 +147,7 @@ pub fn is_test(s: &Session) -> bool {
     s.info["test"] == true
 }
 
-fn title_of(s: &Session) -> String {
+pub(crate) fn title_of(s: &Session) -> String {
     s.info["title"].as_str().unwrap_or("untitled").to_string()
 }
 
@@ -286,6 +286,11 @@ fn in_scope(st: &AppState, sessions: &HashMap<String, Session>, caller: &str, ta
 fn sees_whole_tree(st: &AppState, sessions: &HashMap<String, Session>, caller: &str) -> bool {
     let p = crate::profile_of(st, sessions.get(caller).map(|s| &s.info).unwrap_or(&Value::Null));
     p.name == "coordinator" || (!p.sessions && p.reads_tree())
+}
+
+/// May `reader` read session `target`: itself, or one in its scope (`linked.rs`).
+pub(crate) fn may_read(st: &AppState, sessions: &HashMap<String, Session>, reader: &str, target: &str) -> bool {
+    target == reader || in_scope(st, sessions, reader, target)
 }
 
 /// The session a tool call names (`id` = id or exact title) — if the caller may act on it.
@@ -3577,6 +3582,11 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     }
     // eval 12-17: what a report's ROUTE or a trunk alert still owes stays in front of MAIN, every turn
     if door {
+        // R1227-18: the units can run different releases; an app-only deploy is seen the turn after it
+        if let Some(l) = crate::shipped::load(&st.data_dir).units_line(&crate::rollup::live_release_id()) {
+            out.push_str(&l);
+            out.push('\n');
+        }
         // R1222-56: an item skipped at the cap is back once a slot is free
         crate::ledger::reopen_for_slots(st, caller, st.config.tree.max_children.saturating_sub(counted.len()));
         if let Some(l) = crate::ledger::open_line(st, caller) {
