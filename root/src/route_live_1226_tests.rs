@@ -112,10 +112,11 @@ async fn a_skip_of_an_item_in_work_must_say_it_is_live() {
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
-/// Unchanged: a New item is done when its pitch is handed to a review; an item handed off before this rule
-/// (it has its "dispatched" end in the file) is not dug up; a second session on an item in work is noted.
+/// Unchanged: a New item is done when its pitch is handed to a review; a second session on an item in work is noted.
+/// Changed on purpose by R1227-31: an item handed off before this rule (it has its "dispatched" end in the file) was
+/// left closed; it waits for its release like any other.
 #[tokio::test]
-async fn only_new_broken_hand_offs_wait_for_a_release() {
+async fn every_broken_hand_off_waits_for_a_release() {
     let m = scripted().await;
     let (main, a, b, pitch) = filed(&m);
     ledger::after_tool(&m.st, &main, "session_start", &json!({ "title": "Pitch", "agent": "review", "brief": format!("{pitch}: write the pitch") }), "STARTED \"Pitch\" (id=ses_r)");
@@ -132,6 +133,6 @@ async fn only_new_broken_hand_offs_wait_for_a_release() {
     hand(&m, &main, &a, "ses_two");
     let view = tree::snapshot(&m.st, &main);
     let work = line_with(&view, "ROUTE in work");
-    assert!(work.contains("ses_one") && work.contains("ses_two") && !work.contains(&b) && !work.contains(&pitch), "{view}");
+    assert!(work.contains("ses_one") && work.contains("ses_two") && work.contains(&b) && !work.contains(&pitch), "{view}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }

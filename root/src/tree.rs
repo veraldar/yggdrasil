@@ -2067,6 +2067,20 @@ fn edit_pieces(span: &str) -> Vec<String> {
     pieces.iter().map(|p| plain_words(p)).filter(|p| !p.is_empty()).collect()
 }
 
+/// R1227-28: are these words his, from the first to the last (each piece between `…` marks), in one message of his after
+/// `since` — and in a sentence that states? One that asks answers nothing ("should I move it to Ethernet?").
+pub(crate) fn owner_said_exactly(door_messages: &[Value], quote: &str, since: u64) -> bool {
+    let pad = |t: &str| format!(" {} ", plain_words(t));
+    let pieces: Vec<String> = edit_pieces(&strip_links(quote)).iter().map(|p| pad(p)).filter(|p| !p.trim().is_empty()).collect();
+    !pieces.is_empty()
+        && door_messages.iter().filter(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since).any(|m| {
+            let text = strip_links(&message_text(m));
+            let whole = pad(&text);
+            let asks = |s: &str| s.trim_end().ends_with('?') && s.split_whitespace().count() > 3 && !ends_in_tag_question(s);
+            pieces.iter().all(|p| whole.contains(p.as_str())) && !text.split_inclusive(['.', '!', '?', '\n']).filter(|s| asks(s)).map(pad).any(|s| pieces.iter().all(|p| s.contains(p.as_str())))
+        })
+}
+
 /// Is a run of `n` consecutive words of `piece` in `owner` (both `plain_words`)?
 fn has_word_run(piece: &str, owner: &str, n: usize) -> bool {
     let w: Vec<&str> = piece.split_whitespace().collect();
@@ -2819,6 +2833,17 @@ fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>,
         }
         open.is_empty()
     });
+    // R1227-30: nor one that session_close refuses because its unreleased fix has no branch on record
+    let mut unsaved: Vec<String> = Vec::new();
+    idle.retain(|(id, s)| {
+        let mut fam = below(sessions, kids, id);
+        fam.push(id.to_string());
+        let lost = crate::ledger::unsaved(st, caller, sessions, &fam);
+        if !lost.is_empty() {
+            unsaved.push(format!("\"{}\" (id={id}) on {}", title_of(s), lost.join(", ")));
+        }
+        lost.is_empty()
+    });
     let rank = |id: &str, s: &Session| match s.info["card"]["status"].as_str() {
         _ if is_stalled(s, running.contains_key(id), now) => 2,
         Some("done" | "failed") => 0,
@@ -2859,6 +2884,9 @@ fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>,
             "\nNot offered, its ROUTE items are still open (session_close refuses it until each is dispatched or route_skip'd): {}.",
             owes.join("; ")
         ));
+    }
+    if !unsaved.is_empty() {
+        out.push_str(&format!("\nNot offered, its fix is not live and no branch of it is on record (ask it for branch and commit first): {}.", unsaved.join("; ")));
     }
     out.push_str("\nNever put this new work into an existing session to get around the limit: session_send is only for continuing that session's own deliverable.");
     if !idle.is_empty() {
@@ -3363,6 +3391,21 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
             owed.join(", ")
         ));
     }
+    // R1227-30: nor is one whose fix is in no release yet, while nobody has its branch on record: it would go with it
+    let fixes = {
+        let sessions = st.sessions.lock().unwrap();
+        let mut fam = descendants(&sessions, &target);
+        drop(sessions);
+        fam.push(target.clone());
+        crate::ledger::unreleased(st, caller, &fam)
+    };
+    let lost: Vec<&str> = fixes.iter().filter(|(_, b)| b.is_none()).map(|(id, _)| id.as_str()).collect();
+    if !lost.is_empty() && input["cancel"] != true {
+        return err(format!(
+            "not closed: \"{title}\" works on {}, not live yet, and no branch of it is on record: closing it would lose the fix. Ask it for its branch and commit (session_send), or, when there is nothing to keep, route_skip the item (\"live on …\" / \"nothing to fix: …\"); cancel=true closes it anyway, and the item stays in work for another session.",
+            lost.join(", ")
+        ));
+    }
     // a running family is cancelled only on purpose (sim switch-cancel 11-12: the door closed a
     // session mid-run "to tidy the tree", aborting the work it then called done)
     let busy = {
@@ -3412,7 +3455,7 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
         } else {
             ""
         }
-    ))
+    ) + &fixes.iter().map(|(id, b)| format!("\n{id} is not live yet and stays in work: {}", b.as_ref().map_or("no branch on record, another session has to make the fix".into(), |b| format!("branch {b} — the integrator has to have it"))) ).collect::<String>())
 }
 
 // RE (eval 12-05): a close is final for what was queued before it. MAIN's own second
@@ -4561,6 +4604,8 @@ pub fn deliver(st: &AppState, parent: &str, mut ev: Value) {
         // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or
         // skipped. R1223-8: the route MAIN reads carries each line's id ("8. [R1223-8] Broken — …")
         let ids = crate::ledger::on_report(st, parent, &ev);
+        // R1227-31: the branch a fix session reports stays on its items until a release carries it
+        crate::ledger::on_branch(st, parent, &ev);
         if let Some(b) = ev["body"].as_str().filter(|_| !ids.is_empty()) {
             ev["body"] = json!(crate::ledger::tag_route(b, &ids));
         }

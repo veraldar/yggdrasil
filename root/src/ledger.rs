@@ -22,9 +22,10 @@
 //! open again once a slot is free (R1222-56, `reopen_for_slots`).
 //! While anything is open every MAIN turn shows one `ROUTE open:` line (`open_line`, appended to
 //! the live `[tree]` view, so history keeps its bytes), and a session whose items are open is not
-//! closed (`open_ids_for`).
+//! closed (`open_ids_for`). R1227-30/31: an item in work keeps the branch its session reported (`Branch`); a session
+//! whose branch nobody has on record is not closed (`unreleased`), and the release that carries the branch ends the item.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -33,7 +34,7 @@ use serde_json::Value;
 use crate::{AppState, now_ms};
 
 /// How a done wake of a report that carries a ROUTE ends (instead of `tree::OUTCOME_ASK`).
-pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken → one session_start per item with its id in the brief (an item that names N sessions needs N); New → one `review` session_start with its id in the brief writes the pitch (only the owner's yes builds it, only his quoted no drops it — never a skip); Owner's call → put the question to the user in this reply, on a line of its own that opens `Waiting on you — `, in the item's own words with its suggestion; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message; an item that says \"tell the owner\": say it in this reply — only the reply's words close it); or route_skip it with a reason. Then tell the user.";
+pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken → one session_start per item with its id in the brief (an item that names N sessions needs N); New → one `review` session_start with its id in the brief writes the pitch (only the owner's yes builds it, only his quoted no drops it — never a skip); Owner's call → put the question to the user in this reply, on a line of its own that opens `Waiting on you — `, in the item's own words with its suggestion; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message; an item that says \"tell the owner\": say it in this reply in the item's own words, its numbers too — only that closes it); or route_skip it with a reason. Then tell the user.";
 
 /// What the `ROUTE open:` line may grow to; the rest is counted.
 const LINE_CHARS: usize = 1100;
@@ -58,6 +59,20 @@ pub struct ClosedBy {
     pub at: u64,
 }
 
+/// R1227-30/31: a branch a session made for an item, as its report named it ("branch `fix/x`, sha `1a2b3c4d`").
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Branch {
+    pub name: String,
+    pub head: String,
+    pub session: String,
+    /// its session said "done", named the item's id and no other branch: the release that carries it carries the fix
+    #[serde(default)]
+    pub whole: bool,
+    /// the release that carries this head — its own, not the newest one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Item {
     pub id: String,
@@ -75,6 +90,9 @@ pub struct Item {
     /// the sessions that were dispatched for it (distinct)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<String>,
+    /// R1227-31: the branches its sessions reported, while it is in work
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<Branch>,
     /// the session whose report held it (`external` for an alert)
     pub source: String,
     #[serde(default)]
@@ -83,7 +101,7 @@ pub struct Item {
     #[serde(default)]
     pub event: String,
     pub opened_at: u64,
-    /// `open` | `dispatched` (a Broken item with no `closed_by` is still in work, `in_work`) | `skipped` | `closed`
+    /// `open` | `dispatched` (a Broken item is still in work, `in_work`) | `skipped` | `closed`
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_by: Option<ClosedBy>,
@@ -117,10 +135,11 @@ impl Item {
     }
     /// R1226-21: a Broken item its sessions have, whose fix is not live yet. A started session closed it for good, so
     /// `fix/word-guards-r1225` (R1225-4..14) was made, never released, and gone from MAIN's view. It is not `open`
-    /// (nothing to hand off, the turn owes nothing) and not over. An item handed off before this rule has its
-    /// `closed_by` and stays closed.
+    /// (nothing to hand off, the turn owes nothing) and not over. R1227-31: an item handed off before that rule carries
+    /// a "dispatched" end, which hid it: 11 of 125 such items were still in no release on 12-27, R1226-20 ("…was never
+    /// released") among them. A hand-off is no end, whenever it was made.
     fn in_work(&self) -> bool {
-        self.kind == "Broken" && self.state == "dispatched" && self.closed_by.is_none()
+        self.kind == "Broken" && self.state == "dispatched" && self.closed_by.as_ref().is_none_or(|c| c.how == "dispatched")
     }
     /// R1225-15: a New line is a pitch. It closes only when a `review` (or an `architect`) is started with
     /// its id in the brief, or on the owner's own "no", quoted — never on a skip's reason, never by a build
@@ -191,16 +210,110 @@ impl Item {
 /// How a tell-the-owner item starts ("MAIN itself — tell the owner: …").
 const TELL: [&str; 2] = ["tell the owner", "tell the user"];
 
-/// R1223-9: a reply tells what a tell-the-owner item says: at least half of its content words (two at
-/// least) are in it — naming the id is no telling. #8486 said "`/login` on the Mac for the claude lanes"
-/// and "hub brain.env restore": 4 of the thor login's 9 words, not told.
-fn tells(have: &HashSet<String>, words: &str) -> bool {
-    let w = content_words(words);
-    let hit = w.iter().filter(|x| have.contains(*x)).count();
-    if w.len() < 2 {
-        return hit == w.len() && hit > 0;
+/// R1223-9: does a reply tell what a tell-the-owner item says? Naming the id is no telling.
+///
+/// R1227-28: it was "half of its words, anywhere in the reply". R1226-1 (the listen button) closed on a reply about the
+/// slow roots page and a release, R1227-49 (the brackets) on one about brain.log dates, R1226-5 (two releases "flagged
+/// slower") on "only flagged \"no worse\"". Each thing the item says (`tell_parts`) must now stand together, in one
+/// sentence of the reply or two in a row: three quarters of its words, every number and time, and a "not" where it has one.
+fn tells(reply: &str, words: &str) -> bool {
+    let said: Vec<String> = sentences(reply).into_iter().map(|(s, _)| s).filter(|s| !s.trim().is_empty()).collect();
+    let spots: Vec<TellPart> = (0..said.len()).map(|k| TellPart::of(&said[k..said.len().min(k + 2)].concat())).collect();
+    let parts = tell_parts(words);
+    !parts.is_empty() && parts.iter().all(|p| spots.iter().any(|s| p.is_in(s)))
+}
+
+/// One thing a tell-the-owner item says, or one spot of a reply: its content words (stemmed), its numbers, a negation.
+struct TellPart {
+    words: HashSet<String>,
+    numbers: HashSet<String>,
+    not: bool,
+}
+
+impl TellPart {
+    fn of(text: &str) -> TellPart {
+        const NOT: &[&str] = &[
+            "not", "no", "never", "none", "neither", "nor", "nothing", "nobody", "without", "cannot", "cant", "couldnt", "didnt", "doesnt", "dont", "hadnt", "hasnt", "havent", "isnt", "arent", "wasnt", "werent", "wont", "wouldnt",
+        ];
+        TellPart {
+            words: content_words(text).iter().filter(|w| !w.bytes().all(|b| b.is_ascii_digit())).map(|w| crate::tree::stem(w)).collect(),
+            numbers: numbers(text),
+            not: crate::tree::plain_words(text).split_whitespace().any(|w| NOT.contains(&w)),
+        }
     }
-    hit >= 2 && hit * 2 >= w.len()
+    fn size(&self) -> usize {
+        self.words.len() + self.numbers.len()
+    }
+    fn is_in(&self, spot: &TellPart) -> bool {
+        let hit = self.words.intersection(&spot.words).count();
+        hit * 4 >= self.words.len() * 3 && self.numbers.is_subset(&spot.numbers) && (spot.not || !self.not)
+    }
+}
+
+/// The things a tell-the-owner item says, one per `;` or sentence. Left out, as the owner need not hear them: what is in
+/// brackets, the wrong half of a correction (", not 20"), the route's own "line 21", and a rest of one word.
+fn tell_parts(words: &str) -> Vec<TellPart> {
+    let parts = |text: &str| -> Vec<TellPart> {
+        sentences(text)
+            .iter()
+            .map(|(s, _)| {
+                let kept: Vec<&str> = s.split(',').enumerate().filter(|(k, p)| *k == 0 || !p.trim_start().starts_with("not ") || p.trim_start().starts_with("not yet")).map(|(_, p)| p).collect();
+                let mut w: Vec<&str> = Vec::new();
+                let kept = kept.join(",");
+                for x in kept.split_whitespace() {
+                    let bare = x.trim_matches(|c: char| !c.is_alphanumeric());
+                    if !bare.is_empty() && bare.bytes().all(|b| b.is_ascii_digit()) && matches!(w.last(), Some(&"line" | &"lines")) {
+                        w.pop();
+                    } else {
+                        w.push(x);
+                    }
+                }
+                TellPart::of(&w.join(" "))
+            })
+            .filter(|p| p.size() > 0)
+            .collect()
+    };
+    let mut bare = String::new();
+    let mut depth = 0usize;
+    for c in words.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            c if depth == 0 => bare.push(c),
+            _ => {}
+        }
+    }
+    let mut all = parts(&bare);
+    if all.is_empty() {
+        all = parts(words);
+    }
+    if all.iter().any(|p| p.size() > 1) {
+        all.retain(|p| p.size() > 1);
+    }
+    all
+}
+
+/// The numbers and times of a text: `18:18`, `45`, `13.4` (`08:26` = `8:26`, a range is its two ends). A date (`12-25`)
+/// is none — the reply may say "yesterday" — nor is a number inside a name (`qwen4`, `R1227-5`).
+fn numbers(text: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut before = ' ';
+    let mut run = String::new();
+    for c in text.chars().chain([' ']) {
+        if c.is_ascii_digit() || (!run.is_empty() && matches!(c, ':' | '.' | '-')) {
+            run.push(c);
+            continue;
+        }
+        let r = run.trim_end_matches([':', '.', '-']);
+        let ends: Vec<&str> = r.split('-').collect();
+        let date = matches!(ends[..], [m, d] if m.len() == 2 && d.len() == 2 && m <= "12" && d <= "31") || matches!(ends[..], [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2);
+        if !r.is_empty() && !before.is_alphanumeric() && !date {
+            out.extend(ends.iter().filter(|e| !e.is_empty()).map(|e| if e.len() > 1 { e.trim_start_matches('0') } else { e }.to_string()));
+        }
+        run.clear();
+        before = c;
+    }
+    out
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -239,7 +352,7 @@ fn edit<R>(st: &AppState, door: &str, f: impl FnOnce(&mut Door) -> (R, bool)) ->
     let (out, changed) = f(d);
     if changed {
         let cut = now_ms().saturating_sub(KEEP_CLOSED_MS);
-        d.items.retain(|i| i.is_open() || i.wait_slot || i.is_asked() || i.closed_by.as_ref().is_none_or(|c| c.at >= cut));
+        d.items.retain(|i| i.is_open() || i.wait_slot || i.is_asked() || i.in_work() || i.closed_by.as_ref().is_none_or(|c| c.at >= cut));
         save(st, &book);
     }
     out
@@ -903,14 +1016,13 @@ pub fn alerts_told(st: &AppState, door: &str, event_ids: &[String], msg_id: &str
 pub fn turn_ended(st: &AppState, door: &str, turn_id: &str, reply: &str) {
     let visible = !(reply.trim().is_empty() || crate::is_quiet(reply));
     let now = now_ms();
-    let have: HashSet<String> = tokens(reply).into_iter().collect();
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut() {
             // R1223-9: a tell-the-owner item closes from the reply's own words; one skipped in this turn
             // that the reply does not say is open again (the skip's "told in this reply" is no telling)
             if i.asks_tell() && (i.tell_check || (i.is_open() && i.carried_by.as_deref() == Some(turn_id))) {
-                if visible && tells(&have, &i.tell_words()) {
+                if visible && tells(reply, &i.tell_words()) {
                     let reason = if i.tell_check { i.closed_by.as_ref().and_then(|c| c.reason.clone()) } else { None };
                     i.state = "closed".into();
                     i.closed_by = Some(ClosedBy { how: "told".into(), reason, at: now, ..Default::default() });
@@ -993,10 +1105,11 @@ pub fn answered(st: &AppState, door: &str, id: &str, quote: &str) -> Result<Stri
             return (Err(format!("{} is already {how} — nothing to record", i.id)), false);
         };
         let q = quote.replace('"', "'");
-        if !crate::tree::owner_wrote(&his, &format!("\"{q}\""), since) {
+        // R1227-28: `owner_wrote` takes any five of his words in a row as his; an answer is his from its first word to its last
+        if !crate::tree::owner_wrote(&his, &format!("\"{q}\""), since) || !crate::tree::owner_said_exactly(&his, &q, since) {
             return (
                 Err(format!(
-                    "not recorded: \"{}\" is not the owner's own words from a message he wrote after {} ({}). route_answered needs a quote, word for word (three words or more, or a whole short message), of the owner himself — never a session's report, a relay or your paraphrase. If he has not answered, it keeps waiting: never ask it again.",
+                    "not recorded: \"{}\" is not the owner's own words from a message he wrote after {} ({}). route_answered needs a quote, word for word (three words or more, or a whole short message), of the owner himself, from a sentence that answers — never one that asks, a session's report, a relay or your paraphrase. If he has not answered, it keeps waiting: never ask it again.",
                     clip(quote, 120),
                     if i.is_asked() { "it was put to him" } else { "it was opened" },
                     crate::usage::short_time(since)
@@ -1075,13 +1188,21 @@ fn asks_call(reply: &str, id: &str, text: &str) -> bool {
 /// names ONE of the options the call offered ("move omarchy to Ethernet" for "…move omarchy to Ethernet, or
 /// the router's 5 GHz to channels 36–48?"), so a third of the call's words do, three at least (all when it
 /// has fewer), and it needs no `?`. "yes … deploy … new work" answers nothing.
+///
+/// R1227-28: a third of its words, strewn, closed R1221-10 (thor's login) on his order for a new root, which
+/// happened to speak of a login, claude and the mac. The sentence must also carry the call word for word: three of its words in a row, one of
+/// them a word that tells it from another call. A question of his answers nothing.
 fn answers_call(said: &str, id: &str, text: &str) -> bool {
     let words: Vec<String> = content_words(text).into_iter().filter(|w| !GENERIC.contains(&w.as_str())).collect();
+    let call = format!(" {} ", norm(text));
+    // a link in front of his words is the app's ("https://ap.veraldar.org/…" named the VPS call's machine)
     mentions_id(said, id)
-        || sentences(said).iter().any(|(s, _)| {
-            let have: HashSet<String> = tokens(s).into_iter().collect();
+        || sentences(&crate::tree::strip_links(said)).iter().any(|(s, asks)| {
+            let said = tokens(s);
+            let have: HashSet<&String> = said.iter().collect();
             let hit = words.iter().filter(|w| have.contains(*w)).count();
-            hit >= 2 && hit >= words.len().min(3) && hit * 3 >= words.len()
+            let run = said.windows(3).any(|r| r.iter().any(|w| words.contains(w)) && call.contains(&format!(" {} ", r.join(" "))));
+            !asks && run && hit >= 2 && hit >= words.len().min(3) && hit * 3 >= words.len()
         })
 }
 
@@ -1160,22 +1281,151 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
 struct RoutesLive {
     release: String,
     routes: HashSet<String>,
+    /// R1227-31: a route id → the release that brought its fix; a commit of a merged branch → the release that brought
+    /// the last of that branch (a file from before has neither)
+    #[serde(default)]
+    route_release: BTreeMap<String, String>,
+    #[serde(default)]
+    heads: BTreeMap<String, String>,
+}
+
+impl RoutesLive {
+    fn of_head(&self, head: &str) -> Option<&String> {
+        self.heads.range(head.to_string()..).next().filter(|(c, _)| c.starts_with(head)).map(|(_, r)| r)
+    }
 }
 
 /// R1226-21: the items in work whose fix a deployed release carries are over. Called where the door's [tree] view is
 /// built, every turn (`tree::snapshot`): a deploy that restarts only the app is seen too.
+///
+/// R1227-31: over, too, when a release carries every branch its sessions reported for it (`Branch::whole`, one for each
+/// session the item takes), whatever the commits say. Each item and each branch names the release that brought it.
 pub fn settle_live(st: &AppState, door: &str) {
     let Some(live) = std::fs::read_to_string(st.data_dir.join("routes-live.json")).ok().and_then(|t| serde_json::from_str::<RoutesLive>(&t).ok()) else { return };
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| i.in_work() && live.routes.contains(&i.id)) {
+        for i in d.items.iter_mut().filter(|i| i.in_work()) {
+            for b in i.branches.iter_mut().filter(|b| b.release.is_none()) {
+                b.release = live.of_head(&b.head).cloned();
+                any |= b.release.is_some();
+            }
+            let done: HashSet<&String> = i.branches.iter().filter(|b| b.whole).map(|b| &b.session).collect();
+            let reason = if live.routes.contains(&i.id) {
+                format!("in release {}", live.route_release.get(&i.id).unwrap_or(&live.release))
+            } else if done.len() as u32 >= i.need.max(1) && i.branches.iter().all(|b| b.release.is_some()) {
+                i.branches.iter().map(|b| format!("{} @ {} in release {}", b.name, short(&b.head), b.release.as_deref().unwrap_or_default())).collect::<Vec<_>>().join("; ")
+            } else {
+                continue;
+            };
             i.state = "closed".into();
-            i.closed_by = Some(ClosedBy { how: "live".into(), reason: Some(format!("in release {}", live.release)), at: now, ..Default::default() });
+            i.closed_by = Some(ClosedBy { how: "live".into(), reason: Some(reason), at: now, ..Default::default() });
             any = true;
         }
         ((), any)
     });
+}
+
+fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(8)]
+}
+
+/// The branches a report names with their commit: "branch `fix/x`, sha `1a2b3c4d`", "`fix/x` @ 1a2b3c4d", "`fix/x`
+/// (`1a2b3c4d`)" — the last commit said for each.
+fn branches_in(text: &str) -> Vec<(String, String)> {
+    const KINDS: &[&str] = &["fix", "feat", "feature", "build", "chore", "hotfix", "release", "test", "docs"];
+    const BETWEEN: &[&str] = &["sha", "commit", "at", "head", "now", "tip", "is"];
+    let w: Vec<&str> = text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))).map(|x| x.trim_matches(['.', '/', '-'])).filter(|x| !x.is_empty()).collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (k, x) in w.iter().enumerate() {
+        let name = x.strip_prefix("origin/").unwrap_or(x);
+        let kind = name.split_once('/').is_some_and(|(a, b)| KINDS.contains(&a) && !b.is_empty());
+        let called = k > 0 && w[k - 1].eq_ignore_ascii_case("branch") && name.contains(['-', '/']) && name != "tree-next";
+        if !(kind || called) {
+            continue;
+        }
+        let next = w[k + 1..].iter().take(4).find(|x| !BETWEEN.contains(&x.to_lowercase().as_str()));
+        let Some(head) = next.filter(|x| crate::shipped::commit_words(x).len() == 1 && crate::shipped::reads_as_commit(x)) else { continue };
+        out.retain(|(n, _)| n != name);
+        out.push((name.to_string(), head.to_string()));
+    }
+    out
+}
+
+/// R1227-30/31: a session of an item in work reported: the branch it names is kept on the item — the items its words
+/// name, or all of its items when they name none (kept, but no proof of a fix: it may be other work). A lead's report names other sessions' branches (the integrator's): it
+/// counts only for an item that lead has alone.
+fn keep_branches(d: &mut Door, session: &str, lead: bool, done: bool, text: &str) -> bool {
+    let found = branches_in(text);
+    let ids = ids_in(text);
+    let mut any = false;
+    for i in d.items.iter_mut().filter(|i| i.in_work() && i.sessions.iter().any(|s| s == session) && (ids.is_empty() || ids.contains(&i.id)) && !(lead && i.sessions.len() > 1)) {
+        for (name, head) in &found {
+            let was = i.branches.iter().position(|b| b.name == *name && b.session == session).map(|k| i.branches.remove(k));
+            let same = was.as_ref().filter(|b| short(&b.head) == short(head));
+            let new = Branch {
+                name: name.clone(),
+                head: head.clone(),
+                session: session.to_string(),
+                whole: (done && ((found.len() == 1 && !ids.is_empty()) || was.as_ref().is_some_and(|b| b.whole))) || same.is_some_and(|b| b.whole),
+                release: same.and_then(|b| b.release.clone()),
+            };
+            any |= was.as_ref() != Some(&new);
+            i.branches.push(new);
+        }
+    }
+    any
+}
+
+/// A session's report reached the door (`tree::deliver`).
+pub fn on_branch(st: &AppState, door: &str, ev: &Value) {
+    let text: String = ["headline", "summary", "body", "body_tail"].iter().filter_map(|k| ev[*k].as_str()).collect::<Vec<_>>().join("\n");
+    if branches_in(&text).is_empty() {
+        return;
+    }
+    edit(st, door, |d| ((), keep_branches(d, ev["from"].as_str().unwrap_or_default(), ev["profile"] == "lead", ev["status"] == "done", &text)));
+}
+
+/// What sessions about to be closed last said, for one that reported before branches were kept: `(id, a lead, done, words)`.
+type LastWords = Vec<(String, bool, bool, String)>;
+
+fn last_words(st: &AppState, sessions: &HashMap<String, crate::Session>, family: &[String]) -> LastWords {
+    let of = |id: &String| sessions.get(id).map(|s| (id.clone(), crate::profile_name_of(st, &s.info) == "lead", s.info["card"]["status"] == "done", crate::shipped::last_words(s)));
+    family.iter().filter_map(of).collect()
+}
+
+impl Door {
+    /// The items in work of `family`, each with the branch on record; and whether `said` put one there.
+    fn unreleased(&mut self, family: &[String], said: &LastWords) -> (Vec<(String, Option<String>)>, bool) {
+        let mut any = false;
+        for (id, lead, done, text) in said {
+            // what it reported stands: its later words may be about other work
+            if !self.items.iter().any(|i| i.branches.iter().any(|b| b.session == *id)) {
+                any |= keep_branches(self, id, *lead, *done, text);
+            }
+        }
+        let mine = self.items.iter().filter(|i| i.in_work() && i.sessions.iter().any(|s| family.contains(s)));
+        (mine.map(|i| (i.id.clone(), (!i.branches.is_empty()).then(|| branch_list(i)))).collect(), any)
+    }
+}
+
+/// R1227-30 (12-26 08:23): MAIN closed the watchdog fixer for a free slot; its green branch was in no release and on no
+/// list, and the fix came 15 hours later. The items in work of the sessions `family`, about to be closed: `(id, the
+/// branch on record)`.
+pub fn unreleased(st: &AppState, door: &str, family: &[String]) -> Vec<(String, Option<String>)> {
+    let said = last_words(st, &st.sessions.lock().unwrap(), family);
+    edit(st, door, |d| d.unreleased(family, &said))
+}
+
+/// `unreleased` for a caller that holds the sessions, and writes nothing: the ids with no branch on record.
+pub fn unsaved(st: &AppState, door: &str, sessions: &HashMap<String, crate::Session>, family: &[String]) -> Vec<String> {
+    let said = last_words(st, sessions, family);
+    read(st, door, |d| d.clone().unreleased(family, &said).0).into_iter().filter(|(_, b)| b.is_none()).map(|(id, _)| id).collect()
+}
+
+/// `fix/x @ 1a2b3c4d (live in 2026…)`
+fn branch_list(i: &Item) -> String {
+    i.branches.iter().map(|b| format!("{} @ {}{}", b.name, short(&b.head), b.release.as_ref().map(|r| format!(" (live in {r})")).unwrap_or_default())).collect::<Vec<_>>().join(", ")
 }
 
 /// R1226-21: does a skip's reason say the fix runs ("live on hub since 08:10") — not "not live yet", "will be live",
@@ -1238,6 +1488,85 @@ pub fn remembered(st: &AppState, door: &str, input: &Value) -> Option<String> {
         let note = (!open.is_empty()).then(|| format!("[route] {} — keep the item's own fact (supersede or forget this one if it is wrong)", open.join("; ")));
         (note, any)
     })
+}
+
+/// R1227-29 (12-26 07:45): MAIN kept #530–#533, "… (R1226-1, told 12-26 07:45)", before it had told the owner anything;
+/// the ledger still had the items open, and the next day's roll-up read the facts. A coordinator's fact that says an
+/// item was told is kept only when the ledger agrees: not while the item is open, unless this turn's own text says it.
+pub fn told_fact_refusal(st: &AppState, door: &str, input: &Value) -> Option<String> {
+    let fact = format!("{} {}", input["topic"].as_str().unwrap_or_default(), input["fact"].as_str().unwrap_or_default());
+    if !says_told(&fact) {
+        return None;
+    }
+    let ids = ids_in(&fact);
+    let said = {
+        let sessions = st.sessions.lock().unwrap();
+        let s = sessions.get(door).filter(|_| !ids.is_empty())?;
+        if crate::profile_name_of(st, &s.info) != "coordinator" {
+            return None;
+        }
+        s.messages.last().filter(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_null()).map(crate::message_text).unwrap_or_default()
+    };
+    let open: Vec<String> = read(st, door, |d| {
+        d.items
+            .iter()
+            .filter(|i| i.asks_tell() && (i.is_open() || i.tell_check) && ids.contains(&i.id) && !tells(&said, &i.tell_words()))
+            .map(|i| format!("{} (\u{201c}{}\u{201d})", i.id, clip(&i.tell_words(), 200)))
+            .collect()
+    });
+    (!open.is_empty()).then(|| {
+        format!(
+            "not kept: the fact says the owner was told, and the ledger still has this open: {}. Say it to the owner in this reply, in the item's own words and with its numbers — that closes the item, and no fact is needed to say so. A fact about the matter itself is kept without \u{201c}told\u{201d}.",
+            open.join("; ")
+        )
+    })
+}
+
+/// Does a fact say somebody was told ("told 12-26 07:45", "MAIN itself, told") — not "never told", "to be told"?
+fn says_told(fact: &str) -> bool {
+    const NOT_YET: &[&str] = &["not", "never", "nobody", "wasnt", "werent", "isnt", "arent", "hasnt", "havent", "be", "until", "once", "unless", "if", "when", "before"];
+    let w = crate::tree::plain_words(fact);
+    let w: Vec<&str> = w.split_whitespace().collect();
+    (0..w.len()).any(|k| matches!(w[k], "told" | "informed") && !w[k.saturating_sub(3)..k].iter().any(|x| NOT_YET.contains(x)))
+}
+
+/// The route ids a text names, the short forms too: `R1227-7, -8 and -9`, `R1227-2/3`, `R1227-45 to -51`, `R1226-22..26`.
+fn ids_in(text: &str) -> Vec<String> {
+    let low = text.to_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    for (at, _) in low.match_indices('r') {
+        let day = low.get(at + 1..at + 5).filter(|d| d.bytes().all(|b| b.is_ascii_digit()) && low[at + 5..].starts_with('-'));
+        let Some(day) = day.filter(|_| !low[..at].ends_with(char::is_alphanumeric)) else { continue };
+        let mut rest = &low[at + 6..];
+        let mut last: Option<u32> = None;
+        let mut range = false;
+        loop {
+            let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let Some(k) = rest[..n].parse::<u32>().ok().filter(|k| n <= 3 && last.is_none_or(|l| *k > l) && !rest[n..].starts_with(char::is_alphabetic)) else { break };
+            let from = if range && last.is_some_and(|l| k - l <= 60) { last.unwrap_or(k) + 1 } else { k };
+            for id in (from..=k).map(|k| format!("R{day}-{k}")) {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            last = Some(k);
+            // what stands between two of them
+            let mut t = rest[n..].trim_start();
+            let mut joined = false;
+            range = false;
+            for (sep, to) in [("..", true), ("–", true), ("to ", true), (",", false), ("/", false), ("&", false), ("and ", false)] {
+                if let Some(r) = t.strip_prefix(sep) {
+                    (t, joined, range) = (r.trim_start(), true, range || to);
+                }
+            }
+            if !joined {
+                break;
+            }
+            t = t.strip_prefix(&format!("r{day}")).unwrap_or(t);
+            rest = t.strip_prefix('-').unwrap_or(t);
+        }
+    }
+    out
 }
 
 /// What a "remember: …" item asks to keep, without "remember:" and the "— librarian_remember" ending.
@@ -1340,7 +1669,7 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
             if !live && !says_no_fix(reason) && !owner_no(&his, reason) {
                 return (
                     Err(format!(
-                        "{} is in work with {} and stays open until its fix is live: it closes by itself when a deployed release carries a commit that names {}. A fix no release carries: route_skip it once it runs, with where as the reason (\"live on …\"); no fix to make: \"nothing to fix: …\" or \"duplicate of …\"; or the owner's own no, quoted.",
+                        "{} is in work with {} and stays open until its fix is live: it closes by itself when a deployed release carries its branch or a commit that names {}. A fix no release carries: route_skip it once it runs, with where as the reason (\"live on …\"); no fix to make: \"nothing to fix: …\" or \"duplicate of …\"; or the owner's own no, quoted.",
                         i.id,
                         i.sessions.join(", "),
                         i.id
@@ -1388,7 +1717,7 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
             i.tell_check = true;
             return (
                 Ok(format!(
-                    "{} is a tell-the-owner item ({}): your reason is not checked — it closes only if this turn's reply to the owner says it; if the reply does not, it is open again",
+                    "{} is a tell-the-owner item ({}): your reason is not checked — it closes only if this turn's reply to the owner says it, in the item's own words and with its numbers; if the reply does not, it is open again",
                     i.id,
                     clip(&i.tell_words(), 120)
                 )),
@@ -1438,14 +1767,13 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
     if turn_id.is_empty() {
         return Vec::new();
     }
-    let have: HashSet<String> = tokens(said).into_iter().collect();
     read(st, door, |d| {
         d.items
             .iter()
             .filter(|i| (i.is_open() || i.tell_check) && !i.is_alert() && i.turn.as_deref() == Some(turn_id))
             .filter(|i| i.kind != "Owner's call" || !asks_call(said, &i.id, &i.text))
             // R1223-9: a tell-the-owner item is owed until the turn's text says it
-            .filter(|i| !i.asks_tell() || !tells(&have, &i.tell_words()))
+            .filter(|i| !i.asks_tell() || !tells(said, &i.tell_words()))
             .cloned()
             .collect()
     })
@@ -1455,7 +1783,7 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
 pub fn owed_nudge(items: &[Item]) -> String {
     let list: Vec<String> = items.iter().map(|i| format!("{} {} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))).collect();
     format!(
-        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken → session_start with its id in the brief; New → one `review` session_start with its id in the brief (the pitch; never a skip); Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message; a tell: say it in your reply); or route_skip <id> <reason>. Then end with one short line.)",
+        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken → session_start with its id in the brief; New → one `review` session_start with its id in the brief (the pitch; never a skip); Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message; a tell: say it in your reply in the item's own words); or route_skip <id> <reason>. Then end with one short line.)",
         list.join("; ")
     )
 }
@@ -1618,7 +1946,7 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
         ways.push("Owner's call: ask the owner in this reply");
     }
     if open.iter().any(|i| i.asks_tell()) {
-        ways.push("tell: say it to the owner in this reply (only the reply's words close it, never a skip)");
+        ways.push("tell: say it to the owner in this reply in the item's own words, its numbers too (only that closes it, never a skip or a fact)");
     }
     if open.iter().any(|i| i.kind == "MAIN itself" && !i.asks_tell()) {
         ways.push(if open.iter().any(|i| i.asks_send()) {
@@ -1673,19 +2001,38 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
 
 /// R1226-21: the items handed to a session whose fix is not live yet, oldest first — beside `open_line`, which
 /// names only what still needs a hand-off, so none of these is started twice.
+///
+/// R1227-31: every one is named (it was the first 12, "+N more"), those of the same sessions together, each with the
+/// branch on record; a session that was closed is said to be (R1227-30).
 pub fn in_work_line(st: &AppState, door: &str) -> Option<String> {
-    const SHOWN: usize = 12;
     let mut work: Vec<Item> = read(st, door, |d| d.items.iter().filter(|i| i.in_work()).cloned().collect());
     if work.is_empty() {
         return None;
     }
     work.sort_by_key(|i| i.opened_at);
-    let mut list: Vec<String> = work.iter().take(SHOWN).map(|i| format!("{} ({}) with {}", i.id, clip(&i.text, LABEL_CHARS), i.sessions.join(", "))).collect();
-    if work.len() > SHOWN {
-        list.push(format!("+{} more", work.len() - SHOWN));
+    // the more there are, the less of each one's words — never fewer items
+    let label = match work.len() {
+        ..=12 => LABEL_CHARS,
+        ..=30 => LABEL_CHARS / 2,
+        _ => 0,
+    };
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    {
+        let sessions = st.sessions.lock().unwrap();
+        for i in &work {
+            let who: Vec<String> = i.sessions.iter().map(|s| if sessions.get(s).is_some_and(|x| x.info["archived"] == true) { format!("{s} (closed)") } else { s.clone() }).collect();
+            let branch = if i.branches.is_empty() { String::new() } else { format!(", branch {}", branch_list(i)) };
+            let with = format!("with {}{branch}", who.join(", "));
+            let item = if label == 0 { i.id.clone() } else { format!("{} ({})", i.id, clip(&i.text, label)) };
+            match groups.iter_mut().find(|(w, _)| *w == with) {
+                Some((_, items)) => items.push(item),
+                None => groups.push((with, vec![item])),
+            }
+        }
     }
+    let list: Vec<String> = groups.into_iter().map(|(with, items)| format!("{} {with}", items.join(", "))).collect();
     Some(format!(
-        "ROUTE in work (handed off, not live yet — never call one done, no second session while its own still works): {} — each closes by itself when a deployed release carries a commit that names its id; a finished branch: send it to the integrator; a fix no release carries: route_skip <id> \"live on <where>\" once it runs",
+        "ROUTE in work (handed off, not live yet — never call one done, no second session while its own still works): {} — each closes by itself when a deployed release carries its branch or a commit that names its id; a finished branch: send it to the integrator; a fix no release carries: route_skip <id> \"live on <where>\" once it runs",
         list.join("; ")
     ))
 }
