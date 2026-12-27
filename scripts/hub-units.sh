@@ -319,6 +319,10 @@ door_gate() {
   echo "hub-units: door gate green ($(( $(date +%s) - t0 )) s)" >&2
 }
 
+# CPUWeight (12-27): builds and test rigs on this box run in units of their own at the default 100, as many as there
+# are sessions, and the live units had the same: at load 70 the owner's voice agent waited 11-14 % of its time and
+# heard slower than he spoke ("VAD inference is slower than realtime"). A weight counts only when the box is full.
+# The voice first, then what carries it, then the brain (its unit also holds the sessions' own commands).
 render() {
   mkdir -p "$UNITS" "$LOGS"
   local bridge_binds=""
@@ -331,6 +335,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=$HUB/current/app
 EnvironmentFile=$CONF/app-public.env
+CPUWeight=500
 ExecStart=$NODE server.mjs
 Restart=on-failure
 RestartSec=3
@@ -346,6 +351,7 @@ Description=yggdrasil home root: the bridge to the trunk (ap.veraldar.org) — a
 After=network-online.target $P-app.service
 
 [Service]$bridge_binds
+CPUWeight=500
 ExecStart=$HUB/current/bin/trunk bridge -c $CONF/bridge-public.toml
 Restart=on-failure
 RestartSec=3
@@ -362,6 +368,7 @@ Description=yggdrasil home root: its WireGuard node (brain-to-brain calls betwee
 After=$P-bridge.service
 
 [Service]
+CPUWeight=500
 ExecStart=$HUB/current/bin/trunk wg -c $CONF/wg-hub.toml
 Restart=on-failure
 RestartSec=3
@@ -382,6 +389,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=$HUB/current/voice
 EnvironmentFile=$CONF/voice-agent.env
+CPUWeight=1000
 ExecStart=$HUB/state/voice-venv/bin/python agent.py start
 Restart=on-failure
 RestartSec=3
@@ -401,6 +409,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=$HUB/current/app
 EnvironmentFile=$CONF/app-tailnet.env
+CPUWeight=500
 ExecStart=$NODE server.mjs
 Restart=on-failure
 RestartSec=3
@@ -420,6 +429,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=%h
 EnvironmentFile=$CONF/brain.env
+CPUWeight=300
 ExecStart=$HUB/current/bin/yggdrasil
 ExecStop=-/usr/bin/curl -s --connect-timeout 2 -m 70 -X POST $BRAIN/admin/drain -H 'Content-Type: application/json' -d '{"max_s": 60}'
 TimeoutStopSec=90
