@@ -63,6 +63,7 @@ All stored tokens in `devices.json` and `roots.json` are **SHA-256 hashes only**
 ## Releases & the release key
 
 - **Who holds the release key:** the maintainer; see `RELEASE-KEY.pub` (and `allowed_signers`) in the repository. Every installer (`install.sh`, `join.sh`, `trunk.sh`, `rootjoin.py`) embeds that public key and refuses a release whose `SHA256SUMS` it did not sign, then checks every file against that list. Test releases are signed with throwaway keys and are trusted only by scripts marked as test releases.
+- **Sessions and the key:** the brain's file tools and `bash`, and the Claude Code sessions it starts, refuse `~/.config/yggdrasil-release` (`root/src/secrets.rs`, `root/src/killguard.rs`); `scripts/release.sh` reads the key by itself. That stops a session that opens the folder, not a program written to get around it, and Codex, OpenCode and Antigravity sessions have no such rule: they run as the same user. Only a passphrase on the key (`ssh-keygen -p`; `release.sh` then signs through ssh-agent) closes that.
 - **Revocation:** there is no automatic revocation yet. If the release key leaked, a new key means new installers: everything signed by the old key must be treated as suspect, and the scripts already installed (the trunk's weekly `--update`, a saved `install.sh`) keep trusting the old key until they are replaced by hand.
 - **The first download:** the first `install.sh` / `join.sh` / `trunk.sh` you fetch is only as trustworthy as HTTPS to GitHub; check it by hand against `allowed_signers` (`docs/own-trunk.md`) if that matters to you.
 

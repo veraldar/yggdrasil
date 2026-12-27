@@ -214,6 +214,11 @@ fn the_settings_json_hooks_every_bash_call_with_the_release_binary() {
     assert_eq!(h["hooks"][0]["type"], "command");
     assert_eq!(h["hooks"][0]["command"], "'/rel/20261219-x/yggdrasil' hook kill-guard");
     // a path with a quote stays one word
+    let bash = |cmd: &str| hook_verdict(&serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }).to_string());
+    assert!(bash("python3 -c \"print(open('/home/u/.config/yggdrasil-release/release_ed25519').read())\"").is_some_and(|w| w.contains("signing key")));
+    assert_eq!(bash("scripts/release.sh 1.2.3"), None);
+    // R1227-4: a Claude session never opens the release signing key's folder
+    assert_eq!(s["permissions"]["deny"], serde_json::json!(["Read(~/.config/yggdrasil-release/**)", "Edit(~/.config/yggdrasil-release/**)"]));
     let q: serde_json::Value = serde_json::from_str(&claude_settings(std::path::Path::new("/a b/it's/ygg"))).unwrap();
     assert_eq!(q["hooks"]["PreToolUse"][0]["hooks"][0]["command"], r"'/a b/it'\''s/ygg' hook kill-guard");
 }

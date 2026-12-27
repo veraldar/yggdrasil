@@ -50,13 +50,20 @@ pub fn hook_verdict(raw: &str) -> Option<String> {
     if name != "Bash" {
         return None;
     }
-    kill_by_name(v["tool_input"]["command"].as_str()?)
+    let cmd = v["tool_input"]["command"].as_str()?;
+    // R1227-4: the deny rule below knows file commands; `python3 -c "open('…')"` got past it
+    kill_by_name(cmd).or_else(|| crate::secrets::names_release_key(cmd))
 }
 
-/// The `--settings` JSON that puts the hook on every Bash call of a Claude Code turn.
+/// The `--settings` JSON that puts the hook on every Bash call of a Claude Code turn, and keeps its
+/// file tools and the file commands of its shell (`cat`, `ls`, `cp`, `base64`…) out of the release
+/// signing key's folder (R1227-4). Claude Code applies deny rules under
+/// `--dangerously-skip-permissions` too; a script that reads the key itself (release.sh) still runs.
 pub fn claude_settings(exe: &std::path::Path) -> String {
     let q = format!("'{}'", exe.to_string_lossy().replace('\'', r"'\''"));
+    let key = format!("~/{}/**", crate::secrets::RELEASE_KEY_DIR);
     serde_json::json!({
+        "permissions": { "deny": [format!("Read({key})"), format!("Edit({key})")] },
         "hooks": { "PreToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": format!("{q} hook kill-guard") } ] } ] }
     })
     .to_string()
