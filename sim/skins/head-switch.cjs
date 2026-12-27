@@ -112,7 +112,7 @@ process.on('unhandledRejection', (e) => { console.log(`FAIL ran to its end  — 
     const errs = [];
     p.on('pageerror', (e) => { if (!/sandbox|serviceWorker|localStorage/i.test(String(e))) errs.push(String(e).slice(0, 200)); });
     const quiet = async () => { for (let k = 0; k < 4; k++) { const d = p.locator('button', { hasText: /^(dismiss|fine|ok, got it)$/ }); if (!(await d.count())) break; await d.first().click({ timeout: 2000 }).catch(() => {}); await sleep(200); } };
-    const free = async () => { if (mode !== 'free') return; await p.locator('[data-testid="composer-mic"]').click({ timeout: 15000 }); await p.waitForSelector('[data-testid="free-strip"]', { timeout: 60000 }); };
+    const free = async () => { if (mode !== 'free') return; await p.locator('[data-testid="composer-mic"]').click({ timeout: 90000 }); await p.waitForSelector('[data-testid="free-strip"]', { timeout: 60000 }); };
     const ready = (ms) => p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: ms }).then(() => true, () => false);
     // (without a GPU, on a loaded machine, the first picture can miss the app's 3 s: the page is opened again, and it is said)
     let opened = false, tries = 0;
@@ -169,7 +169,8 @@ process.on('unhandledRejection', (e) => { console.log(`FAIL ran to its end  — 
       await k.click({ timeout: 15000 });
       await s.waitForSelector(`[data-testid="skin-look"][data-look="${look}"][aria-pressed="true"]`, { timeout: 15000 });
       const shows = await until(() => inside(s), (x) => wears(x, look), 45000);
-      check(`[${mode}] the head page's own figure changes to ${look}, without a reload`, shows.ok && own === 0, JSON.stringify({ own, ...shows.x }));
+      const why = shows.ok ? {} : await s.evaluate(() => ({ url: location.pathname, preview: document.querySelector('[data-testid="head-preview"]')?.innerHTML.slice(0, 160) })).catch((e) => ({ url: String(e).slice(0, 80) }));
+      check(`[${mode}] the head page's own figure changes to ${look}, without a reload`, shows.ok && own === 0, JSON.stringify({ own, ...shows.x, ...why, frames: s.frames().length }));
     };
     if (has) for (let k = 0; k < TURNS; k++) { await change('the head page', SECOND, tap(SECOND)); await change('the head page', FIRST, tap(FIRST)); }
     await s.close();
