@@ -15713,6 +15713,32 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         assert!(stopped, "the harness was stopped with SIGTERM and stopped its background task");
     }
 
+    /// R1227-32: the stored reply (what the chat shows) and the report its manager gets hold the full
+    /// report when a background task wakes the harness for one more, shorter word.
+    #[tokio::test]
+    async fn a_report_followed_by_a_late_word_is_stored_and_reported_whole() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("late-word").await;
+        let report = format!("Root cause: memory. {}END-OF-REPORT", "A finding. ".repeat(60));
+        let late = "The last background check has finished.";
+        let answer = |t: &str| json!({ "type": "result", "subtype": "success", "is_error": false, "result": t, "session_id": "cc-late" });
+        std::fs::write(r.dirs[0].join("bin").join("claude"), format!("#!/bin/sh\ncat >/dev/null\necho '{}'\necho '{}'\n", answer(&report), answer(late))).unwrap();
+        let sid = r.post(json!({ "title": "research", "agent": "lead", "parentID": r.main })).await["id"].as_str().unwrap().to_string();
+        let turn = Turn { parts: vec![text_part("why was it killed?")], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
+        let (_, mut rx, done) = submit(&r.st, &sid, turn).map_err(|_| "submit refused").unwrap();
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let m = tokio::time::timeout(Duration::from_secs(20), done).await.expect("the turn ends").unwrap().expect("turn ok");
+        assert_eq!(message_text(&m), format!("{report}\n\n{late}"));
+        tree::on_turn_end(&r.st, &sid, tree::Target::Local(r.main.clone()), Ok(m));
+        let filed = || r.st.sessions.lock().unwrap()[&r.main].inbox.iter().find(|e| e["from"] == sid.as_str()).cloned();
+        let t0 = std::time::Instant::now();
+        while filed().is_none() && t0.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let body = filed().expect("its manager has the report")["body"].as_str().unwrap().to_string();
+        assert!(body.contains("END-OF-REPORT") && body.ends_with(late), "{body}");
+    }
+
     /// 12-04: a sub-session paused until 22:40 (claude and agy out) whose engine is back early —
     /// the owner upgraded the plan, the numbers read since say 3% — is held no more: the re-check
     /// lifts the pause and its manager, told the old time once, hears once that it can go on.

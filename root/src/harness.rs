@@ -860,6 +860,23 @@ impl Drop for Proc {
     }
 }
 
+/// Adds an answer to those a turn already gave (a background task that ends wakes claude, which
+/// answers again). It takes the place of the earlier ones that are no longer than itself: "the build
+/// is running" goes when the report comes. A longer one stays, and the new one goes below it.
+/// R1227-32 (12-27 07:41): a research session's 5176-character report was replaced seven seconds
+/// later by "The last background check has finished…"; only the last answer was kept.
+fn add_answer(answers: &mut Vec<String>, t: &str) {
+    let t = t.trim();
+    if t.is_empty() {
+        return;
+    }
+    let len = |a: &str| a.chars().count();
+    while answers.last().is_some_and(|a| len(a) <= len(t)) {
+        answers.pop();
+    }
+    answers.push(t.into());
+}
+
 /// Spawns `cmd` and reads its event stream to the end.
 ///
 /// `claude -p` answers with a `result` line, but while a task it started in the background
@@ -905,7 +922,7 @@ async fn drive<W: Future<Output = ()>>(
         buf
     });
     let mut lines = BufReader::new(child.child().stdout.take().ok_or("no stdout")?).lines();
-    let (mut text, mut fin, mut session, mut error) = (String::new(), None::<String>, resume.map(String::from), None::<String>);
+    let (mut text, mut answers, mut session, mut error) = (String::new(), Vec::<String>::new(), resume.map(String::from), None::<String>);
     let mut plain_stdout = String::new();
     let mut after_tool = false;
     // Some(_) while the harness has answered and done nothing since: the wait for `wrap_up`
@@ -971,7 +988,7 @@ async fn drive<W: Future<Output = ()>>(
                     }
                     text.push_str(t);
                 }
-                Ev::Final(t) => fin = Some(t.clone()),
+                Ev::Final(t) => add_answer(&mut answers, t),
                 // the first error is the specific one (a generic "failed" result may follow it)
                 Ev::Error(e) => {
                     error.get_or_insert_with(|| e.clone());
@@ -994,20 +1011,20 @@ async fn drive<W: Future<Output = ()>>(
     }
     let status = child.child().wait().await.map_err(|e| e.to_string())?;
     // stopped by us after its answer: the answer is the turn's, not an exit error
-    let status_ok = status.success() || (stopping.is_some() && (fin.is_some() || !text.trim().is_empty()));
+    let status_ok = status.success() || (stopping.is_some() && (!answers.is_empty() || !text.trim().is_empty()));
     let stderr = err_task.await.unwrap_or_default();
     // the harness's final answer is the reply — unless it is the streamed text itself, whose
     // paragraph breaks the phone already shows (agy joins its text steps with a bare newline)
     let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = match fin.filter(|f| !f.trim().is_empty()) {
-        Some(f) if words(&f) != words(&text) => f,
-        _ => text,
-    };
+    let answer = answers.join("\n\n");
+    let text = if answers.is_empty() || words(&answer) == words(&text) { text } else { answer };
     let text = text.trim_end().to_string();
+    // a usage limit is the last thing said; a report kept above it may well name one
+    let last = answers.last().unwrap_or(&text);
     if let Some(e) = error {
         return Err(explain(kind, &e).unwrap_or_else(|| format!("{}: {e}", kind.name())));
     }
-    if !status_ok && (text.trim().is_empty() || is_quota_error(&text)) {
+    if !status_ok && (text.trim().is_empty() || is_quota_error(last)) {
         let raw = if !stderr.trim().is_empty() {
             stderr.as_str()
         } else if !text.trim().is_empty() {
@@ -1117,6 +1134,38 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let out = drive(Kind::Claude, lingering_claude(&dir, 1, true), Some(String::new()), None, std::future::pending::<()>, |_| {}).await;
         cleanup(&dir);
         assert_eq!(out.expect("continued").text, "CONTINUED");
+    }
+
+    /// A stand-in for `claude -p` that gives these answers one after the other and exits with `code`.
+    async fn answers_of(answers: &[&str], code: u8) -> Result<String, String> {
+        let _path_guard = TEST_PATH_LOCK.lock().await;
+        let mut script = String::from("cat >/dev/null\n");
+        for a in answers {
+            for l in [json!({"type": "assistant", "message": {"content": [{"type": "text", "text": a}]}}), json!({"type": "result", "subtype": "success", "is_error": false, "result": a})] {
+                script.push_str(&format!("cat <<'EOF'\n{l}\nEOF\n"));
+            }
+        }
+        script.push_str(&format!("exit {code}\n"));
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        drive(Kind::Claude, cmd, Some(String::new()), None, std::future::pending::<()>, |_| {}).await.map(|o| o.text)
+    }
+
+    /// R1227-32: a report, then a short word about a background task that ended: both are the reply,
+    /// the report first. A note given before the report still goes when the report comes.
+    #[tokio::test]
+    async fn a_late_short_answer_never_replaces_the_report() {
+        let report = format!("**Root cause: memory.**\n\n{}\n\nThe usage limit was not it.", "A finding with its evidence. ".repeat(40).trim());
+        let late = "The last background check has finished. It backs up cause 1.";
+        let both = format!("{report}\n\n{late}");
+        assert_eq!(answers_of(&[&report, late], 0).await.unwrap(), both);
+        assert_eq!(answers_of(&["The checks are running.", &report, "Wait over.", late], 0).await.unwrap(), both, "notes shorter than what follows them go");
+        assert_eq!(answers_of(&["The checks are running.", &report], 0).await.unwrap(), report);
+        assert_eq!(answers_of(&[&report, &report], 0).await.unwrap(), report, "said twice, kept once");
+        assert_eq!(answers_of(&[&report, ""], 0).await.unwrap(), report);
+        // only the last answer can be the engine's own limit line
+        assert_eq!(answers_of(&[&report, late], 1).await.unwrap(), both, "a report that names a limit is no limit error");
+        assert!(answers_of(&["You've hit your weekly limit"], 1).await.is_err());
     }
 
     /// An aborted turn (its future dropped) stops the harness with SIGTERM: claude's background
