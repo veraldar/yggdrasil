@@ -2062,9 +2062,12 @@ async function iArm(b, label, wear) {
   const ended = await page.waitForFunction(() => !document.querySelector('[data-testid="free-strip"]')?.getAttribute('data-badge'), null, { timeout: 60000, polling: 250 }).then(() => true, () => false);
   await page.waitForTimeout(500);
   const box = await page.locator('[data-testid="free-strip"]').boundingBox();
+  const tapAt = Date.now();
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-  await page.waitForFunction(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').some((e) => /tap-to-send/.test(e.msg)), null, { timeout: 12000, polling: 250 }).catch(() => {});
-  chk('once the reply is over, one tap on the bars is a send (the app goes looking for the voice agent: tap-to-send)', ended && (await sends()) >= 1, `ended ${ended}, sends ${await sends()}`);
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').some((e) => /tap-to-send/.test(e.msg)), null, { timeout: 30000, polling: 250 }).catch(() => {}); // the send looks 4 s for the agent, re-arms it and looks 10 s more before it logs
+  const n = await sends();
+  const said = n ? '' : await page.evaluate((t) => JSON.stringify({ tapped: t, strip: { ...document.querySelector('[data-testid="free-strip"]')?.dataset }, log: JSON.parse(localStorage.getItem('oz-diag') || '[]').slice(-14) }), tapAt);
+  chk('once the reply is over, one tap on the bars is a send (the app goes looking for the voice agent: tap-to-send)', ended && n >= 1, `ended ${ended}, sends ${n}, ${Date.now() - tapAt} ms ${said}`);
   await ctx.close();
   await setSkin(null);
 }

@@ -323,6 +323,10 @@ async function mainPage(b, n, skin) {
         for (const w of [320, 360, 390, 420]) {
           await p.setViewportSize({ width: w, height: 640 });
           await p.waitForTimeout(1500);
+          if (!(await p.locator(sel + ' iframe').count())) { // she is gone: say why, not "null"
+            const why = await p.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => e.kind === 'skin').slice(-4).map((e) => e.msg).join(' | '));
+            throw new Error(`no figure at ${w} px: ${why}`);
+          }
           const f = await p.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); const i = document.querySelector(s + ' iframe').getBoundingClientRect(); const e = document.querySelector('[data-testid="skin-text-spot"]').getBoundingClientRect(); return { d: r.width, off: Math.abs(r.x - e.x) + Math.abs(r.y - e.y) + Math.abs(r.width - e.width) + Math.abs(r.height - e.height), rel: [(i.x - r.x) / r.width, (i.y - r.y) / r.width, i.width / r.width, i.height / r.width].map((v) => Math.round(v * 100)), x: r.x, y: r.y }; }, sel);
           crops.push({ w, ...f });
           await p.screenshot({ path: path.join(OUT, `vanta-face-${w}.png`), clip: { x: f.x - 6, y: Math.max(0, f.y - 6), width: Math.min(f.d + 12, w - f.x + 6), height: f.d * 1.125 + 12 }, scale: 'device' });
