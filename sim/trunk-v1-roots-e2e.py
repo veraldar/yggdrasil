@@ -509,10 +509,16 @@ def main():
         r = req(mp, "POST", f"/session/{mac_main}/message", {"parts": [{"type": "text", "text": tool(
             [["session_start", {"title": "on lab", "agent": "build", "brief": "Reply with exactly: LAB-DONE", "root": ids["lab"]}]])}]}, timeout=90)
         out2 = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]["output"]
-        check("MAIN on mac's session_start ran on root lab", out2.startswith("STARTED") and f"on root {name_of[ids['lab']]} " in out2, out2)
+        # mac joined home (YGG_ROOT_MAIN=1): its MAIN reads other roots, it starts nothing there (R1222-51)
+        check("MAIN on mac's session_start on lab is refused (a read-only peer), nothing made on lab",
+              out2.startswith("refused") and "read-only peer" in out2 and "on lab" not in tree(P["brain"]["lab"]), out2)
+        # …while a session mac's own user starts on lab runs there, and its result comes back, joined root to joined root
+        st, made = call(mp, "POST", "/session", {"title": "on lab", "agent": "build", "root": ids["lab"]})
+        check("mac's own session started on root lab", st == 200 and (made.get("remote") or {}).get("root") == ids["lab"] and "on lab" in tree(P["brain"]["lab"]), (st, made))
+        st, v = call(mp, "POST", f"/session/{made.get('id')}/message?async=1", {"parts": [{"type": "text", "text": "Reply with exactly: LAB-DONE"}]})
         done = wait(lambda: card_done(mp, "on lab", "LAB-DONE"), 45)
         card = tree(mp).get("on lab", {}).get("card") or {}
-        check("MAIN on mac ran a session on lab; lab's report came back to mac", done and "LAB-DONE" in (card.get("headline") or ""), card)
+        check("mac ran a session on lab; lab's report came back to mac", done and "LAB-DONE" in (card.get("headline") or ""), (st, card))
 
         # ---- a device's request: the trunk's C3 check, then the door root's ----
         st, v = call(P["trunk"], "GET", "/api/hello", headers={"cookie": f"bifrost_device={admin_tok}"})

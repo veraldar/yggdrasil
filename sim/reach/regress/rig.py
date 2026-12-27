@@ -62,7 +62,7 @@ def start():
             "YGG_UPSTREAM_MODEL": "mock", "YGG_PEER_TOKEN": "rv-token", "PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
             "TMPDIR": _os.path.expanduser("~/.cache/p2-reach/tmp")}
     for name, port, peers, extra in (("home", HOME, f"lab=http://127.0.0.1:{PROXY}", {"YGG_RELAY_LOST_S": os.environ.get("LOST_S", "25")}),
-                                     ("lab", LAB, f"home=http://127.0.0.1:{HOME}", {})):
+                                     ("lab", LAB, f"home=http://127.0.0.1:{HOME}", {"YGG_ROOT_MAIN": "1"})):
         d = f"{BASE}/{name}"; os.makedirs(f"{d}/work"); os.makedirs(f"{d}/data")
         env = dict(base, YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=f"{d}/data", YGG_PROFILES=f"{d}/agents.json",
                    YGG_PROJECT_DIR=f"{d}/work", YGG_ROOT_NAME=name, YGG_PEERS=peers, **extra)

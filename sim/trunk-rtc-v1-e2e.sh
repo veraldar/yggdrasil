@@ -224,10 +224,11 @@ enroll() { # name machine dir [flags…]
 field() { jq -r "$2" "$1/enroll.json"; }
 
 # brain: YGG_ROOT_NAME = the root id, its own peer token; with a wg node, peers from the directory
-brain() { # machine dir id token [wg]
+brain() { # machine dir id token [wg] [joined]
   local m=$1 d=$2 id=$3 tok=$4 wg=${5:-}
   local peers=()
   [ -n "$wg" ] && peers=(YGG_PEERS_FROM="http://127.0.0.1:$WGH/_wg/_roots" YGG_PEERS_VIA="http://127.0.0.1:$WGH/_wg/{id}")
+  [ -n "${6:-}" ] && peers+=(YGG_ROOT_MAIN=1) # it joined home and runs no app, as root.sh writes it
   mkdir -p "$d/work" "$d/data"
   # a fresh root homes every built-in role on Claude Code where it finds the engine (since 12-02): the
   # sessions MAIN starts (s16's "home notes") would run the real one. The mock upstream answers here, so
@@ -354,7 +355,7 @@ brain home "$H" "$HOME_ID" "$(field "$H" .peer_token)" "$WG"
 bridge home "$H" $HOMEIP "$BIN" "127.0.0.1:$APP" voice "$WG"
 voicedoor home "$H" $HOMEIP
 if [ "$SCENARIO" = s16 ]; then
-  brain lab "$L" "$LAB_ID" "$(field "$L" .peer_token)" 1
+  brain lab "$L" "$LAB_ID" "$(field "$L" .peer_token)" 1 joined
   wgnode lab "$L"
   bridge lab "$L" $LABIP "$ROOT_BIN" "127.0.0.1:$BRAIN" "" 1
 elif [ "$SCENARIO" = two-voice ]; then
