@@ -21,6 +21,7 @@
 # ~/.cache — /tmp is a small tmpfs), AT_ARTIFACTS (the app's artifacts folder; default $AT_STATE/artifacts),
 # AT_CONFIG (playwright config; default playwright.artifact-tap.config.ts). Exit = playwright's.
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${AT_NETNS:-}" ]; then
   exec unshare -rn env AT_NETNS=1 "$0" "$@"

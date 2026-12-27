@@ -35,6 +35,7 @@ Walks:
     --only authority: up to and with that last point (about 20 s)
 """
 import argparse, json, os, shutil, socket, statistics, struct, subprocess, sys, threading, time
+import heavy
 import urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -298,6 +299,7 @@ def main():
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--only", choices=["authority"])
     a = ap.parse_args()
+    heavy.alone()  # one heavy job at a time, in a memory limit
     for b in (a.bin_root, a.bin_trunk):
         if not os.path.exists(b):
             sys.exit(f"missing {b} — cargo build --release first")

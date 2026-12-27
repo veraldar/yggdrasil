@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# heavy.sh [-m MEM] [-s SWAP] [-n NAME] [--] CMD [ARGS…] — a heavy job (a test gate, a rig, board routing) runs ALONE on
+# this machine and inside a memory limit. Exit code = the job's.
+#
+# Why (R1227-9): 12-25 17:05 ten voice tests side by side, 12-26 18:05 three Java board routers beside test gates and
+# rigs, filled memory and swap together, and systemd-oomd killed the home brain. Two rules, both the kernel's:
+#   one at a time  a lock for the whole login (every worktree, every root's sessions); the next one waits and says for
+#                  whom. The lock is this wrapper's: a job that dies, or is killed, gives it back.
+#   a limit        the job runs in ygg-heavy.scope inside app-heavy.slice, both capped at MEM of memory + SWAP of swap
+#                  (default 6G + 1G). Over it, the job is killed, nothing else. Units the job starts itself belong in
+#                  the slice too (`systemd-run --slice=app-heavy.slice`, see sim/heavy.py), so they count.
+# The slice is under app.slice on purpose: when the whole machine runs out, systemd-oomd takes the job, never the hub
+# (its units are in hub.slice, scripts/hub-units.sh).
+#
+#   -m / YGG_HEAVY_MEM · -s / YGG_HEAVY_SWAP   the limits        -n   the name the ones waiting see
+#   nested (a gate that runs another gate)     no second lock: it is inside the first one's limit already
+#   no user systemd (CI, a VM, macOS)          no limit to give: the job runs as it is, said on stderr
+# When the job ends, what it left running in the scope is stopped: a rig that must stay up does not go through here.
+# In a script, first line after `set`:   [ -n "${YGG_HEAVY:-}" ] || exec "<repo>/scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@"
+set -uo pipefail
+MEM=${YGG_HEAVY_MEM:-6G} SWAP=${YGG_HEAVY_SWAP:-1G} NAME=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -m) MEM=${2:?-m needs a size}; shift 2 ;;
+    -s) SWAP=${2:?-s needs a size}; shift 2 ;;
+    -n) NAME=${2:?-n needs a name}; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "heavy: unknown option $1" >&2; exit 64 ;;
+    *) break ;;
+  esac
+done
+[ $# -gt 0 ] || { echo "usage: heavy.sh [-m MEM] [-s SWAP] [-n NAME] [--] CMD [ARGS…]" >&2; exit 64; }
+SLICE=app-heavy.slice SCOPE=ygg-heavy.scope
+[ -n "$NAME" ] || NAME=$(basename "$1")
+say() { echo "heavy: $*" >&2; }
+
+# inside a heavy job already: by the cgroup too (a job may clear its environment)
+if [ -n "${YGG_HEAVY:-}" ] || grep -q "/$SLICE/" /proc/self/cgroup 2>/dev/null; then YGG_HEAVY=1 exec "$@"; fi
+
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+if ! command -v systemd-run >/dev/null || ! command -v flock >/dev/null || ! systemctl --user show-environment >/dev/null 2>&1; then
+  say "no user systemd here — $NAME runs with no memory limit and no lock"
+  YGG_HEAVY=1 exec "$@"
+fi
+
+LOCK=$XDG_RUNTIME_DIR/ygg-heavy.lock
+# who has it: the holder writes its line just after it takes the lock, so a line from a process that is gone is the last one's
+holder() {
+  local by pid
+  for _ in $(seq 30); do
+    by=$(cat "$LOCK.by" 2>/dev/null) pid=$(sed -n 's/.*pid \([0-9]*\),.*/\1/p' <<<"$by")
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "$by"; return; fi
+    sleep 0.1
+  done
+  echo "a job that left no name"
+}
+exec 9>>"$LOCK"
+if ! flock -n 9; then
+  t0=$SECONDS
+  say "$NAME waits: one heavy job at a time. Running now: $(holder)"
+  # (the ticker's sleep outlives it: it must not hold the caller's pipe open)
+  # one blocking wait keeps this job's place in the line (a wait with a timeout goes to the back at each round)
+  (while sleep 60 </dev/null >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do say "$NAME still waits ($(((SECONDS - t0) / 60)) min) for: $(holder)"; done) 9>&- &
+  tick=$!
+  flock 9 || { say "the lock $LOCK cannot be taken"; exit 1; }
+  kill $tick 2>/dev/null; wait $tick 2>/dev/null
+  say "$NAME starts after $((SECONDS - t0)) s"
+fi
+echo "$NAME, wrapper pid $$, since $(date +%H:%M:%S), from $PWD" >"$LOCK.by"
+
+# the lock is ours, so whatever still sits in the scope was left by a job whose wrapper was killed
+if systemctl --user is-active -q $SCOPE; then say "stopping what an earlier heavy job left running"; systemctl --user stop $SCOPE; fi
+systemctl --user reset-failed $SCOPE 2>/dev/null
+systemctl --user set-property --runtime $SLICE MemoryMax="$MEM" MemorySwapMax="$SWAP" || { say "no limit on $SLICE — not started"; exit 1; }
+
+# 9>&- : the lock stays with this wrapper, a child that outlives the job cannot hold it. OOMPolicy=stop: over the limit
+# the whole job ends, not one process of it with the rest hanging.
+systemd-run --user --scope -q --unit=$SCOPE --slice=$SLICE -p MemoryMax="$MEM" -p MemorySwapMax="$SWAP" -p OOMPolicy=stop \
+  env YGG_HEAVY=1 "$@" <&0 9>&- &
+job=$!
+trap 'kill -TERM $job 2>/dev/null' TERM INT HUP
+wait $job; rc=$?
+while kill -0 $job 2>/dev/null; do wait $job; rc=$?; done
+if [ "$(systemctl --user show $SCOPE -p Result --value 2>/dev/null)" = oom-kill ]; then
+  say "$NAME was KILLED for memory: over its limit ($MEM + $SWAP swap; -m or YGG_HEAVY_MEM raises it), or the whole machine ran out (journalctl -u systemd-oomd)"
+  [ $rc -ne 0 ] || rc=137
+fi
+systemctl --user stop $SCOPE 2>/dev/null
+systemctl --user reset-failed $SCOPE 2>/dev/null
+exit $rc

@@ -37,6 +37,7 @@
 # tc) + qrencode and the root build: (cd trunk && cargo build --release --no-default-features
 # --target-dir target/root) — or ROOT_NET_BIN. State + logs: TRUNK_E2E_STATE.
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${TRUNK_E2E_NS:-}" ]; then
   exec unshare --user --map-root-user --net --mount --pid --fork --mount-proc \

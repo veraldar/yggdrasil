@@ -32,6 +32,7 @@
 #   OT_STAGES=a,b,c,s,m,j,u (subset) · OT_KEEP=1 leaves containers up · OT_STATE=DIR keeps state + logs
 #   OT_VERSION (1.0.0-alpha.1) · OT_REUSE_BUILD=1 re-stages last release build (--no-build)
 set -uo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HERE=$ROOT/sim/own-trunk
 TMP_BASE=${TMPDIR:-$HOME/.cache/trunk-v1/tmp/install}

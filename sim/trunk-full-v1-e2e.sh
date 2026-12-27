@@ -13,6 +13,7 @@
 # v0.9 sim/trunk-full-e2e.sh stays untouched for baselines.
 #   sim/trunk-full-v1-e2e.sh [--scenario full|s17]
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SCENARIO=${TRUNK_FULL_SCENARIO:-full}
 while [ $# -gt 0 ]; do

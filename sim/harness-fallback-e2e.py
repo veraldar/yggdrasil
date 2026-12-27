@@ -35,6 +35,7 @@ Usage:
     sim/harness-fallback-e2e.py [--bin PATH] [--port-base N]    exit 0 = all green
 """
 import argparse
+import heavy
 import json
 import os
 import shutil
@@ -186,6 +187,7 @@ def main():
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
     ap.add_argument("--port-base", type=int, default=18470)
     a = ap.parse_args()
+    heavy.alone()  # one heavy job at a time, in a memory limit
 
     brain_port, mock_port, usage_port, brain2_port = a.port_base, a.port_base + 1, a.port_base + 2, a.port_base + 3
     tmp = tempfile.mkdtemp(prefix="ygg-fb-e2e-")

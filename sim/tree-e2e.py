@@ -33,6 +33,7 @@ port N+5 (default 18336) over the home brain — runs the visibility checks (at 
 visibility: boot, MAIN, then only those).
 """
 import argparse
+import heavy
 from door import door_headers
 import base64, hashlib, random, signal, string, uuid
 import time, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, threading
@@ -142,7 +143,7 @@ def tree(port):
 def unit(name, cmd, env, cwd=None):
     subprocess.run(["systemctl", "--user", "stop", name], capture_output=True)
     subprocess.run(["systemctl", "--user", "reset-failed", name], capture_output=True)
-    args = ["systemd-run", "--user", f"--unit={name}", "--collect", "-q"] + ([f"--working-directory={cwd}"] if cwd else []) \
+    args = ["systemd-run", "--user", f"--unit={name}", "--collect", "-q", *heavy.unit_args()] + ([f"--working-directory={cwd}"] if cwd else []) \
         + [f"--setenv={k}={v}" for k, v in env.items()] + cmd
     subprocess.run(args, check=True)
 
@@ -602,6 +603,7 @@ def main():
     ap.add_argument("--app", help="the built app dir (server.mjs): visibility checks over the home brain")
     ap.add_argument("--long", action="store_true", help="package 2: also a plain POST held for a 130 s turn")
     a = ap.parse_args()
+    heavy.alone()  # one heavy job at a time, in a memory limit
     global MOCK_PORT, HOME_PORT, LAB_PORT, LIB_PORT, HELPER_PORT, APP_PORT
     pre = "tree-e2e"
     if a.port_base:

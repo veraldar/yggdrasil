@@ -6,6 +6,7 @@
 #
 #   bash sim/trunk-v1-coexist.sh     exit 0 = every step PASS (step-table format for sim/v1-gates.json G3.8)
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 if [ -z "${COEXIST_NS:-}" ]; then
   exec unshare --user --map-root-user --net --mount --pid --fork --mount-proc \

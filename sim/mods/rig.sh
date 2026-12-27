@@ -38,7 +38,8 @@ rm -rf "$T"; mkdir -p "$T/bin" "$T/artifacts" "$T/data" "$T/work" "$T/lab/data" 
 cp "$BIN" "$T/bin/yggdrasil"
 cp "$OLD_BIN" "$T/bin/yggdrasil-old"
 NODE=$(command -v node)
-run() { local u=$1 log=$2; shift 2; systemd-run --user --unit "$u" --collect -q -p StandardOutput=append:"$log" -p StandardError=append:"$log" "$@"; }
+. "$HERE/../rig-limits.sh"
+run() { local u=$1 log=$2; shift 2; systemd-run --user "${RIG_LIMITS[@]}" --unit "$u" --collect -q -p StandardOutput=append:"$log" -p StandardError=append:"$log" "$@"; }
 for d in "$T" "$T/lab" "$T/old"; do
   echo "rig-door-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" > "$d/door-token"; chmod 600 "$d/door-token"
   echo '{"agent":{},"lead":{}}' > "$d/agents.json"

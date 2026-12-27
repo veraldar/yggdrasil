@@ -15,6 +15,7 @@
 # Then (printed, not run): the rig against this dist, and the Mac bootstrap check.
 # Scratch: $REH (default ~/.cache/p4-rehearsal); release cache: YGG_RELEASE_CACHE (default: release.sh's own).
 set -uo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=0.8.99 MAC=()
 while [ $# -gt 0 ]; do case $1 in --mac-host) MAC=(--mac-host "$2"); shift ;; *) VERSION=$1 ;; esac; shift; done

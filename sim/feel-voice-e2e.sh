@@ -35,6 +35,7 @@
 #                  answers with that text instead (a live reply as stored, to show it as the owner saw it)
 # The verdict is the last line: "== FEEL VOICE: GREEN|RED".
 set -uo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 BIN=$(readlink -f "${1:-$ROOT/root/target/release/yggdrasil}")

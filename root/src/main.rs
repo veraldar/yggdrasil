@@ -165,6 +165,7 @@ mod cuts;
 #[path = "cut_reply_1227_tests.rs"]
 mod cut_reply_1227_tests;
 mod news;
+mod oom;
 mod modnet;
 mod mods;
 #[cfg(test)]

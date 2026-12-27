@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # door-handoff-e2e.sh — Playwright e2e for desktop door QR → phone one-scan session hand-off.
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${DOOR_HANDOFF_NS:-}" ]; then
   exec env -u YGG_UPSTREAM_API_KEY -u YGG_UPSTREAM_BASE_URL \

@@ -28,6 +28,8 @@ import pytest
 from test_phone_after_agent import KEY, SECRET, free_port
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "sim"))
+import heavy  # noqa: E402
 SPEECH = os.path.join(HERE, "..", "..", "sim", "onboarding-walk", "voice-hello.wav")
 WORDS = "Tell the lead that I want the report"
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker (livekit-server)")
@@ -77,6 +79,11 @@ class World(BaseHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def stack():
+    with heavy.alone_here("test_mute_live"):
+        yield from _stack()
+
+
+def _stack():
     if subprocess.run(["docker", "image", "inspect", "livekit/livekit-server:latest"], capture_output=True).returncode:
         pytest.skip("no livekit/livekit-server image")
     world = ThreadingHTTPServer(("127.0.0.1", 0), World)
@@ -94,7 +101,7 @@ def stack():
     try:
         for _ in range(3):  # the LiveKit may still be starting
             time.sleep(1)
-            agent = subprocess.Popen([sys.executable, "agent.py", "start"], cwd=os.environ.get("AGENT_DIR", HERE), env=env, stdout=log, stderr=log)
+            agent = subprocess.Popen(heavy.capped([sys.executable, "agent.py", "start"]), cwd=os.environ.get("AGENT_DIR", HERE), env=env, stdout=log, stderr=log)
             for _ in range(120):
                 if "registered worker" in open(log.name).read():
                     break

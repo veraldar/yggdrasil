@@ -24,7 +24,8 @@ rm -rf "$T"; mkdir -p "$T/data" "$T/work" "$T/artifacts" "$T/bin"
 cp -f "$BIN" "$T/bin/yggdrasil"
 echo "rig-door-token-$(date +%s)" > "$T/door-token"; chmod 600 "$T/door-token"
 NODE=$(command -v node)
-run() { local u=$1 log=$2; shift 2; systemd-run --user --unit "$u" --collect -q -p StandardOutput=append:$log -p StandardError=append:$log "$@"; }
+. "$(cd "$(dirname "$0")/.." && pwd)/rig-limits.sh"
+run() { local u=$1 log=$2; shift 2; systemd-run --user "${RIG_LIMITS[@]}" --unit "$u" --collect -q -p StandardOutput=append:$log -p StandardError=append:$log "$@"; }
 run skin0-mock "$T/mock.log" python3 "$WT/root/mock/mock_upstream.py" 4291
 run skin0-door "$T/door.log" "$NODE" "$WT/sim/voice-marks/door.mjs" 4292 framed
 echo '{"agent":{}}' > "$T/agents.json"

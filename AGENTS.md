@@ -12,6 +12,7 @@ Talk or type from the phone; the code you're changing lives here. Full architect
 This box runs everything. Mac Studio serves speech models (MLX Qwen3-ASR/TTS) on the LAN — endpoint in `branch/voice/.env` (`SPEACHES_URL`). Private IPs/hostnames/ssh: `docs/local.md` (gitignored). Tailnet-only, nothing public.
 
 ## Verify
+- heavy jobs (a test gate, a rig, board routing, anything that takes gigabytes) go one at a time, each in a memory limit: `scripts/heavy.sh [-m 6G] -- <command>` (any repo here: `~/.local/share/yggdrasil/hub/current/scripts/heavy.sh`). The big sims do it themselves; the full brain suite: `scripts/heavy.sh -- cargo test --release`. Who dies when memory runs out: `scripts/hub-units.sh memory`, proof `sim/oom/squeeze-vm.sh`
 - pwa: `cd branch && npm run build` + e2e: `cd branch && npx playwright test`
 - agent: `cd branch/voice && uv run agent.py console` (local mic test)
 - deploy: `cd trunk/deploy && docker compose up -d`

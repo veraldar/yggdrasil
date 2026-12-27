@@ -90,7 +90,7 @@ def unit(name, cmd, cwd, env, logf):
     subprocess.run(["systemctl", "--user", "reset-failed", name], capture_output=True)
     props = ["-p", "TimeoutStopSec=8", "-p", f"WorkingDirectory={cwd}", "-p", f"StandardOutput=append:{logf}", "-p", f"StandardError=append:{logf}"]
     envs = [f"--setenv={k}={v}" for k, v in env.items()]
-    r = subprocess.run(["systemd-run", "--user", f"--unit={name}", "--collect", "-q", *props, *envs, *cmd], capture_output=True, text=True)
+    r = subprocess.run(["systemd-run", "--user", f"--unit={name}", "--collect", "-q", "-p", "MemoryMax=3G", "-p", "MemorySwapMax=512M", *props, *envs, *cmd], capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f"{name}: {r.stderr.strip()}")
 

@@ -48,6 +48,7 @@
 # the voice server (VOICE_DIR), the agent's venv (AGENT_VENV). Distances: PHONE_RTT_MS (60),
 # HOME_RTT_MS (30). State + logs: TRUNK_RTC_STATE. Ports (inside the namespaces): 18900-18999.
 set -euo pipefail
+[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SCENARIO=${TRUNK_RTC_SCENARIO:-rtc}
 while [ $# -gt 0 ]; do

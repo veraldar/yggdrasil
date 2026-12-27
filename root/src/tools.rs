@@ -269,6 +269,7 @@ async fn bash(env: &ToolEnv, input: &Value, session: Option<&str>) -> Result<(St
         cmd.env(crate::holds::SESSION_ENV, s);
     }
     let child = cmd.spawn().map_err(|e| format!("spawn bash: {e}"))?;
+    crate::oom::first_to_go(child.id());
     let mut guard = GroupKill(child.id());
     let out = match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(r) => r.map_err(|e| format!("bash: {e}"))?,
@@ -630,6 +631,18 @@ mod tests {
     /// RO (eval 12-06): MAIN globbed 22 times for the Vanta pages from above the artifacts folder
     /// and got "No files found" — root-coord-pwa's `.gitignore` hides `/artifacts/`. Published
     /// artifacts are listed whatever the ignore files say; everything else stays gitignore-aware.
+    /// R1227-8: out of memory, the kernel must take what a session runs, not the brain (it takes the biggest
+    /// process when the scores are equal, and children inherit the brain's).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_sessions_command_is_killed_before_the_brain() {
+        let score = |t: &str| t.trim().parse::<i32>().unwrap();
+        let env = env_at(&std::env::temp_dir());
+        let (out, _) = bash(&env, &json!({ "command": "sleep 0.1; (cat /proc/self/oom_score_adj)" }), None).await.unwrap();
+        let brain = score(&std::fs::read_to_string("/proc/self/oom_score_adj").unwrap());
+        assert!(score(&out) >= brain + 200, "a command's child has {out}, the brain {brain}");
+    }
+
     #[tokio::test]
     async fn glob_lists_published_artifacts_in_a_gitignored_folder() {
         let root = std::env::temp_dir().join(format!("ygg-glob-artifacts-{}", std::process::id()));
