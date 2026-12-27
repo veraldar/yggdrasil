@@ -268,7 +268,9 @@ fn mark_busy(st: &AppState, w: &mut Watch, proxy: &str) {
             if released.load(Ordering::SeqCst) {
                 return;
             }
-            forward_abort(&st2, &proxy2, &root, &rid).await;
+            // who stopped it here, said there too (the other root stores it on the reply)
+            let cut = crate::cuts::take(&proxy2, &abort);
+            forward_abort(&st2, &proxy2, &root, &rid, cut).await;
         }
     });
     publish(st, "session.status", json!({ "sessionID": proxy, "status": { "type": "busy" } }));
@@ -780,8 +782,8 @@ pub async fn forward(st: &AppState, proxy: &str, root: &str, rid: &str, parts: V
 }
 
 /// Cancel, forwarded. When the other root does not answer, the turns end here anyway.
-async fn forward_abort(st: &AppState, proxy: &str, root: &str, rid: &str) {
-    match crate::peers::call(st, root, "POST", &format!("/session/{rid}/abort"), None, 15).await {
+async fn forward_abort(st: &AppState, proxy: &str, root: &str, rid: &str, cut: Option<Value>) {
+    match crate::peers::call(st, root, "POST", &format!("/session/{rid}/abort"), cut, 15).await {
         Ok(_) => eprintln!("relay: abort of {proxy} forwarded to {root}"),
         Err(e) => {
             let why = no_answer(root, &e);
@@ -813,8 +815,8 @@ async fn forward_abort(st: &AppState, proxy: &str, root: &str, rid: &str) {
 }
 
 /// `POST /session/{proxy}/abort` when no turn of it is followed here: asked there directly.
-pub async fn abort_remote(st: &AppState, root: &str, rid: &str) -> Result<bool, String> {
-    crate::peers::call(st, root, "POST", &format!("/session/{rid}/abort"), None, 15).await.map(|v| v == json!(true)).map_err(|e| no_answer(root, &e))
+pub async fn abort_remote(st: &AppState, root: &str, rid: &str, by: &str, reason: &str) -> Result<bool, String> {
+    crate::peers::call(st, root, "POST", &format!("/session/{rid}/abort"), Some(json!({ "by": by, "reason": reason })), 15).await.map(|v| v == json!(true)).map_err(|e| no_answer(root, &e))
 }
 
 /// A proxy deleted here: stop following it (its clients get the end).

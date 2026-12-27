@@ -86,6 +86,10 @@ async function stallAbort(sid: string, quietS: number, why: string) {
   try {
     await ocFetch(`/session/${sid}/abort`, {
       method: 'POST',
+      // who cuts, and why: without it the brain reads the abort as the owner's Stop, which is
+      // final — and the message the run was answering is lost (12-26, the 20:49 one in MAIN).
+      // With it the brain sends the owner's message again once and keeps the reason on record.
+      body: JSON.stringify({ by: 'watchdog', reason: `no events for ${quietS}s` }),
       signal: AbortSignal.timeout(10_000),
     });
     // only a DELIVERED abort blocks re-aborts — a failed one retries next

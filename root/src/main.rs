@@ -157,6 +157,10 @@ mod stale_state_clock_tests;
 #[path = "door_gate_tests.rs"]
 mod door_gate_tests;
 mod loopguard;
+mod cuts;
+#[cfg(test)]
+#[path = "cut_reply_1227_tests.rs"]
+mod cut_reply_1227_tests;
 mod news;
 mod modnet;
 mod mods;
@@ -2422,15 +2426,23 @@ fn is_wake(m: &Value) -> bool {
         && (m["info"]["meta"]["events"].is_array() || m["info"]["meta"]["digest_hint"].is_string() || message_text(m).starts_with("[inbox]"))
 }
 
-/// A reply that ran to its end in a real run: an upstream error is an end, a restart's cut is
-/// not; the inbox's stub replies and roll-up summaries are not runs.
+/// A reply that ran to its end in a real run: an upstream error is an end, a restart's cut and the
+/// watchdog's are not; the inbox's stub replies and roll-up summaries are not runs. It says what a run
+/// has SEEN (the automatic turns below); whether a message was ANSWERED is `settled`.
 fn ended_run(r: &Value) -> bool {
     let i = &r["info"];
     i["role"] == "assistant"
         && i["time"]["completed"].is_number()
         && !is_cut(r)
+        && !cuts::by_watchdog(r)
         && i["summary"] != true
         && !(i["meta"]["inbox"] == true || (i["meta"]["internal"] == true && i["meta"]["folded"] == true && i["parentID"].is_null()))
+}
+
+/// R1227-10: a message is done with when a run answered it (words, no error) or was stopped on purpose.
+/// A cut or empty reply is not an answer (12-26: the owner's 20:49 message was dropped as answered).
+fn settled(r: &Value) -> bool {
+    ended_run(r) && (cuts::answers(r) || cuts::is_final(r))
 }
 
 /// The cut reply did something: a tool part (finished or started) means MAIN may already have
@@ -2449,6 +2461,8 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
             other_auto: bool,
             second: bool,
         }
+        // a turn waits or runs in THIS process: a copy with no run yet is not lost, it is next
+        let waits_here = door_asks::turn_waits(st, sid);
         let plan = {
             let sessions = st.sessions.lock().unwrap();
             let Some(s) = sessions.get(sid) else { continue };
@@ -2498,12 +2512,24 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                     }
                     continue;
                 }
-                if created(m) < since || ms.iter().any(|r| ended(r) && r["info"]["parentID"].as_str() == Some(id)) {
+                if created(m) < since || ms.iter().any(|r| ended(r) && settled(r) && r["info"]["parentID"].as_str() == Some(id)) {
                     continue; // before this restart's cut, or answered
                 }
-                // ONCE: it IS a resent copy, or a copy of it already went out after a restart
-                if !meta["resent_of"].as_str().unwrap_or_default().is_empty() || ms.iter().any(|x| x["info"]["meta"]["resent_of"].as_str() == Some(id)) {
-                    plan.second = true;
+                // a turn paused for a quota reset is `resume_paused`'s to send again
+                if s.info["paused"]["turns"].as_array().is_some_and(|t| t.iter().any(|x| x.as_str() == Some(id)))
+                    || ms.iter().any(|x| x["info"]["meta"]["resumed_of"].as_str() == Some(id))
+                {
+                    continue;
+                }
+                // ONCE: it IS a resent copy that ran, or a copy of it already went out and ran. A copy still
+                // waiting for its turn never ran (the watchdog's cut, then a restart 5 s later): it goes out
+                let ran = |id: &str| ms.iter().any(|r| r["info"]["role"] == "assistant" && r["info"]["parentID"].as_str() == Some(id));
+                if let Some(copy) = ms.iter().find(|x| x["info"]["meta"]["resent_of"].as_str() == Some(id)) {
+                    plan.second |= ran(copy["info"]["id"].as_str().unwrap_or_default());
+                    continue;
+                }
+                if !meta["resent_of"].as_str().unwrap_or_default().is_empty() && (ran(id) || waits_here) {
+                    plan.second |= ran(id);
                     continue;
                 }
                 let parts = resendable_parts(m);
@@ -2634,6 +2660,44 @@ fn send_again(st: &AppState, sid: &str, mut parts: Vec<Value>, pid: &str, from: 
         }
     });
     true
+}
+
+/// How a message that goes out again after a live run left it unanswered opens.
+const CUT_MARKER: &str = "[sent again: the run on it was cut before it answered] ";
+const EMPTY_MARKER: &str = "[sent again: the run on it ended without an answer] ";
+
+/// R1227-12: a run the app's watchdog cut, or that ended without a word, did not answer. The owner's
+/// message goes out again ONCE, by itself, behind whatever already waits. Never after a Stop, a hold or a
+/// close, never for a copy, a session's message (its manager hears of the cut) or an automatic turn, and
+/// not after an error (the person has read it). true = it went out: the cut run reports to nobody.
+fn resend_unanswered(st: &AppState, id: &str, turn_id: &str, result: &Result<Value, String>) -> bool {
+    let Ok(reply) = result else { return false };
+    let marker = if cuts::by_watchdog(reply) {
+        CUT_MARKER
+    } else if reply["info"]["error"].is_null() && message_text(reply).trim().is_empty() {
+        EMPTY_MARKER
+    } else {
+        return false;
+    };
+    let plan = {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(id).filter(|s| s.info["archived"] != true) else { return false };
+        let Some(m) = s.messages.iter().find(|m| m["info"]["id"].as_str() == Some(turn_id)) else { return false };
+        let meta = &m["info"]["meta"];
+        let copy = meta["resent_of"].is_string() || s.messages.iter().any(|x| x["info"]["meta"]["resent_of"].as_str() == Some(turn_id));
+        // a harness command ("/compact") may well end without a word
+        let command = marker == EMPTY_MARKER && message_text(m).trim_start().starts_with('/');
+        if m["info"]["role"] != "user" || is_compaction(m) || meta["auto"] == true || !meta["from"].is_null() || !meta["retired"].is_null() || copy || command {
+            return false;
+        }
+        (resendable_parts(m), meta["origin"].as_str().map(String::from), meta["internal"] == true)
+    };
+    let (parts, origin, internal) = plan;
+    let sent = !parts.is_empty() && send_again(st, id, parts, turn_id, Value::Null, origin, internal, marker, "resent_of");
+    if sent {
+        eprintln!("CUT-RESEND {id}: {turn_id} sent again once ({})", cuts::line(reply).unwrap_or_default());
+    }
+    sent
 }
 
 fn resumed_marker() -> &'static str {
@@ -3258,9 +3322,11 @@ fn abort_grace() -> std::time::Duration {
 
 /// Ends the turn running in `id` (no archive, the queue stays): the cancel is notified, and a turn stuck
 /// outside its cancel point is cut after the grace. Returns whether a turn was running. The one abort
-/// path: the HTTP route and `session_hold` (tree.rs) both use it.
-pub(crate) fn abort_running(st: &AppState, id: &str) -> bool {
+/// path: the HTTP route and `session_hold` (tree.rs) both use it. `by` and `reason` are stored on the cut
+/// reply (cuts.rs).
+pub(crate) fn abort_running(st: &AppState, id: &str, by: &str, reason: &str) -> bool {
     let Some(n) = st.running.lock().unwrap().get(id).cloned() else { return false };
+    cuts::ask(id, &n, by, reason);
     n.notify_one();
     // a turn stuck outside its cancel point never answers the notify: after the grace the
     // task itself is cut and the crash cleanup ends the run
@@ -3279,15 +3345,17 @@ pub(crate) fn abort_running(st: &AppState, id: &str) -> bool {
 
 /// `POST /session/:id/abort` — like opencode: returns `true` if a reply was in flight. A proxy's
 /// turn followed here is stopped there through its handle (relay.rs); otherwise the other root
-/// is asked directly.
-async fn abort_session(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+/// is asked directly. An automatic abort says so in its body, `{by: "watchdog"|"page", reason}` (R1227-12):
+/// without one it is a person's Stop, which is final.
+async fn abort_session(State(st): State<AppState>, Path(id): Path<String>, body: axum::body::Bytes) -> Response {
     if !st.sessions.lock().unwrap().contains_key(&id) {
         return not_found(&id);
     }
-    match abort_running(&st, &id) {
+    let (by, reason) = cuts::of_body(&body);
+    match abort_running(&st, &id, by, &reason) {
         true => Json(true).into_response(),
         false => match peers::remote_of(&st, &id) {
-            Some((root, rid)) => match relay::abort_remote(&st, &root, &rid).await {
+            Some((root, rid)) => match relay::abort_remote(&st, &root, &rid, by, &reason).await {
                 Ok(b) => Json(b).into_response(),
                 Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
             },
@@ -4604,6 +4672,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
             drop_queued_turn(&st, &id, &turn_id);
             return; // closed on purpose: nobody is told about a turn that never ran
         }
+        // R1227-12: cut by the watchdog, or ended without a word — the owner's message goes out again once
+        if resend_unanswered(&st, &id, &turn_id, &result) {
+            return;
+        }
         // a wake that met an engine error says nothing: its reports go back for another wake
         // (12-17: the trunk-down alert was marked delivered and lost)
         tree::retry_failed_wake(&st, &id, &turn_id, &result);
@@ -4760,8 +4832,9 @@ fn close_interrupted(sessions: &mut HashMap<String, Session>, data_dir: &std::pa
             let pid = s.messages[i]["info"]["parentID"].as_str().unwrap_or_default().to_string();
             let auto = s.messages.iter().any(|m| m["info"]["id"].as_str() == Some(pid.as_str()) && m["info"]["meta"]["auto"] == true);
             let m = &mut s.messages[i];
-            m["info"]["time"]["completed"] = json!(now_ms());
-            m["info"]["error"] = json!({ "name": "UnknownError", "data": { "message": CUT } });
+            let now = now_ms();
+            m["info"]["time"]["completed"] = json!(now);
+            m["info"]["error"] = json!({ "name": "UnknownError", "data": { "message": CUT, "by": cuts::RESTART, "at": now } });
             if this_restart {
                 cut.push(m["info"]["id"].as_str().unwrap_or_default().to_string());
             }
@@ -5278,7 +5351,13 @@ fn collapse_stale_owner(messages: &mut [Value]) {
         } else {
             by_parent
         };
-        let first_done = replies.iter().copied().find(|&j| messages[j]["info"]["time"]["completed"].is_number());
+        // R1227-11: only a reply with words and no error answers it. 12-26: the watchdog's cut of the 20:49
+        // message counted, and the line read "… is very slow … => " — handled, as far as MAIN could see
+        let first_done = replies.iter().copied().find(|&j| cuts::answers(&messages[j]));
+        let cut = replies.iter().copied().rev().find(|&j| messages[j]["info"]["time"]["completed"].is_number()).filter(|_| first_done.is_none());
+        let again = cut.is_some() && !mid.is_empty() && messages.iter().any(|m| [&m["info"]["meta"]["resent_of"], &m["info"]["meta"]["resumed_of"]].iter().any(|o| o.as_str() == Some(mid.as_str())));
+        // stopped on purpose, or sent again as a later message: nothing more comes under this one
+        let over = again || cut.is_some_and(|j| cuts::is_final(&messages[j]));
         // R1225-23: not answered yet (its turn is queued or running): it stays whole. It is dead, and folds as before
         // ("(no reply recorded)"), once it is an hour old or a reply that names no message (a burst answered by one
         // turn, an interrupted ask, records from before parentIDs) came after it
@@ -5287,7 +5366,7 @@ fn collapse_stale_owner(messages: &mut [Value]) {
             let mj = &messages[j]["info"];
             reply_of(j) && mj["time"]["completed"].is_number() && mj["meta"]["internal"] != true && mj["meta"]["brain_said"].is_null() && parent(j).is_empty()
         });
-        if first_done.is_none() && !passed && newest.saturating_sub(at) < UNANSWERED_KEEP_MS {
+        if first_done.is_none() && !over && !passed && newest.saturating_sub(at) < UNANSWERED_KEEP_MS {
             continue;
         }
         let tag = fold_tag(messages, &replies);
@@ -5307,7 +5386,11 @@ fn collapse_stale_owner(messages: &mut [Value]) {
                 let advice = replies.iter().find_map(|&j| advice_of_reply(&message_text(&messages[j]), &head));
                 format!("[earlier turn] {asked} => {tag}{head}{}{}", advice.map(|a| format!(" {a}")).unwrap_or_default(), listed.map(|l| format!(" {l}")).unwrap_or_default())
             }
-            None => format!("[earlier turn] {asked} => {tag}(no reply recorded)"),
+            None => {
+                let how = cut.and_then(|j| cuts::line(&messages[j])).unwrap_or_else(|| "no reply recorded".into());
+                let said = cut.map(|j| first_line(&message_text(&messages[j]), 160)).filter(|t| !t.is_empty()).map(|t| format!(" It had said: {t}")).unwrap_or_default();
+                format!("[earlier turn] {asked} => {tag}({how}{}){said}", if again { "; sent again as a later message" } else { "" })
+            }
         };
         messages[i]["info"]["meta"]["digest"] = json!(line);
         for j in replies {
@@ -5445,6 +5528,8 @@ struct Run {
     /// the provider route that answered the last call (`rig-b/m-b`) when provider.rs moved the
     /// call off the session's own pick — the card names who served
     served: Option<String>,
+    /// when its model was last heard, or a step began (ms): `agent_loop_alive` reads it
+    heard: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Run {
@@ -6460,10 +6545,11 @@ async fn close_crashed_turn(st: &AppState, id: &str, turn_id: &str, cancel: &Arc
             running.remove(id);
         }
     }
-    let (name, text) = if panicked {
-        ("UnknownError", "the turn crashed — send the message again")
+    let (text, error) = if panicked {
+        let text = "the turn crashed — send the message again";
+        (text, json!({ "name": "UnknownError", "data": { "message": text } }))
     } else {
-        ("MessageAbortedError", "aborted")
+        ("aborted", cuts::error_of(cuts::take(id, cancel)))
     };
     let closed = with_session(st, id, |s| {
         let m = s.messages.iter_mut().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["parentID"] == turn_id && !m["info"]["time"]["completed"].is_number())?;
@@ -6480,7 +6566,7 @@ async fn close_crashed_turn(st: &AppState, id: &str, turn_id: &str, cancel: &Arc
             }
         }
         m["info"]["time"]["completed"] = json!(now);
-        m["info"]["error"] = json!({ "name": name, "data": { "message": text } });
+        m["info"]["error"] = error;
         Some(m.clone())
     })
     .flatten();
@@ -6559,6 +6645,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
         queue_ms,
         think: 0,
         think_off: false,
+        heard: Arc::default(),
         dropped: context::Dropped::default(),
         served: None,
         vision: history
@@ -6766,7 +6853,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                             }
                             harness_loop(st, id, prompt, tx, &mut run, kind, note.as_deref()).await
                         }
-                        None => agent_loop(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await,
+                        None => agent_loop_alive(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await,
                     };
                     let e = match r {
                         Ok(()) => {
@@ -6993,7 +7080,8 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
             }
             run.finish("aborted");
             run.lat_log("aborted");
-            run.msg["info"]["error"] = json!({ "name": "MessageAbortedError", "data": { "message": "aborted" } });
+            run.msg["info"]["error"] = cuts::error_of(cuts::take(id, &cancel));
+            eprintln!("CUT session={id} {}{}", cuts::line(&run.msg).unwrap_or_default(), cuts::made(run.tool_count()));
             replace_message(st, id, &run.msg);
             publish(st, "message.updated", json!({ "info": run.msg["info"] }));
             emit(st, tx, "message.aborted", run.msg.clone()).await;
@@ -7302,6 +7390,41 @@ async fn harness_event(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
     }
 }
 
+/// How often a turn says it is alive (`YGG_BEAT_MS`, default one minute; the app cuts a run that is silent
+/// for ten).
+fn beat_every() -> Duration {
+    Duration::from_millis(std::env::var("YGG_BEAT_MS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(60_000))
+}
+
+/// A turn on the brain's own engine that has heard nothing from its model for this long stops saying it is
+/// alive (as a harness turn does), so the app's watchdog still ends a real hang.
+const QUIET_MAX_MS: u64 = 3_600_000;
+
+/// `agent_loop`, with a sign of life each minute (R1227-13). 12-26 21:19: MAIN's request waited 642 s in the
+/// Mac's queue; a wait there, hidden thinking and a long tool send no event, so the app's watchdog took the
+/// turn for a hung one and cut it 9 s after the Mac had taken it up. Harness turns already had this beat.
+async fn agent_loop_alive(st: &AppState, id: &str, messages: Vec<Value>, tx: &mpsc::Sender<Event>, run: &mut Run, note: Option<&str>) -> Result<(), String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let heard = run.heard.clone();
+    heard.store(now_ms(), Relaxed);
+    let fut = agent_loop(st, id, messages, tx, run, note);
+    tokio::pin!(fut);
+    // (the run's own `busy` was just said: the first beat is one interval from now)
+    let every = beat_every();
+    let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            r = &mut fut => return r,
+            _ = beat.tick() => {
+                if now_ms().saturating_sub(heard.load(Relaxed)) < QUIET_MAX_MS {
+                    publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "busy" } }));
+                }
+            }
+        }
+    }
+}
+
 /// The agent loop: call upstream; no tool calls → done; else execute each call
 /// (serially, in order), append the results, call again. At most `max_steps` upstream
 /// calls per run — the cap turns a model that never stops calling tools into an error.
@@ -7354,6 +7477,7 @@ async fn agent_loop(
             break;
         }
         step += 1;
+        run.heard.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         if st.config.rollup_tokens > 0 {
             let n = rollup::prune(&mut convo, st.config.rollup_tokens);
             if n > 0 {
@@ -9044,6 +9168,7 @@ async fn relay_openai(
                 break 'read;
             }
             let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+            run.heard.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
             if !v["error"].is_null() {
                 return Err(reply_error(up, &v["error"]));
             }
@@ -9209,6 +9334,7 @@ async fn relay_anthropic(
         let chunk = chunk.map_err(|e| format!("stream error: {e}"))?;
         for data in lines.push(&chunk) {
             let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
+            run.heard.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
             if let Some(text) = dec.feed(&v)? {
                 full.push_str(&text);
                 run.first_token_seen = true;
@@ -9942,6 +10068,7 @@ mod rd_tests {
             queue_ms: 0,
             think: 0,
             think_off: false,
+            heard: Arc::default(),
             vision: false,
         };
         let mut sent = Vec::new();
@@ -10221,6 +10348,7 @@ mod speed_law_tests {
             queue_ms: 42,
             think: 0,
             think_off: false,
+            heard: Arc::default(),
             vision: false,
         }
     }
@@ -10966,6 +11094,7 @@ mod feel_sanitize_tests {
             queue_ms: 0,
             think: 0,
             think_off: false,
+            heard: Arc::default(),
             vision: false,
         };
         run.flush_text(Some((true, 60)));
@@ -11000,6 +11129,7 @@ mod feel_sanitize_tests {
             queue_ms: 0,
             think: 0,
             think_off: false,
+            heard: Arc::default(),
             vision: false,
         };
         run.flush_text(Some((true, 300)));
@@ -11325,6 +11455,7 @@ mod voice_turn_tests {
             queue_ms: 0,
             think: 0,
             think_off: false,
+            heard: Arc::default(),
             vision: false,
         };
         run.lat_log("ok"); // the eprintln row ends voice_note=1; must not panic
@@ -16347,7 +16478,7 @@ mod turn_order_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(m.st.running.lock().unwrap().contains_key(&m.main), "busy");
-        let r = abort_session(State(m.st.clone()), Path(m.main.clone())).await;
+        let r = abort_session(State(m.st.clone()), Path(m.main.clone()), Default::default()).await;
         assert_eq!(r.status(), StatusCode::OK);
         let res = tokio::time::timeout(Duration::from_secs(5), stuck).await.expect("abort ends the run within the bound").expect("done sent");
         assert!(res.is_ok(), "an aborted turn is an aborted reply: {res:?}");

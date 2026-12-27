@@ -1830,7 +1830,11 @@ export default function SessionView({
         diagEvent('busy', `wedge ${slug} after ${sec}s (auto-abort)`);
         setError('no reply — the run seemed stuck, auto-stopped. Send again.');
         setBusy(false); // the aborted prompt never completes on its own
-        void fetch(`/api/session/${slug}/abort`, { method: 'POST', headers: pinHeaders() }).catch(() => {});
+        void fetch(`/api/session/${slug}/abort`, {
+          method: 'POST',
+          headers: { ...pinHeaders(), 'content-type': 'application/json' },
+          body: JSON.stringify({ by: 'page', reason: 'no run picked the message up for 30s' }),
+        }).catch(() => {});
       }
       // corpse escape: busy, NO live prompt, and NO opencode stream event for
       // the whole stall window → the run is dead whatever the last message
@@ -1859,7 +1863,11 @@ export default function SessionView({
         );
         setError('no reply — the run seemed stuck, auto-stopped. Send again.');
         setBusy(false);
-        void fetch(`/api/session/${slug}/abort`, { method: 'POST', headers: pinHeaders() }).catch(() => {});
+        void fetch(`/api/session/${slug}/abort`, {
+          method: 'POST',
+          headers: { ...pinHeaders(), 'content-type': 'application/json' },
+          body: JSON.stringify({ by: 'page', reason: `no events for ${Math.round(stallMs / 1000)}s` }),
+        }).catch(() => {});
       }
     }, 1000);
     return () => clearInterval(t);

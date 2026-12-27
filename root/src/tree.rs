@@ -3114,6 +3114,14 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     }
 }
 
+/// How a run that gave no answer ended, for `session_read`: "cut at 21:30:12, not answered: … — ran 40m, 10 tool calls".
+fn ended_line(m: &Value) -> Option<String> {
+    let (l, i) = (crate::cuts::line(m)?, &m["info"]["time"]);
+    let secs = i["completed"].as_u64().unwrap_or(0).saturating_sub(i["created"].as_u64().unwrap_or(0)) / 1000;
+    let ran = if secs < 90 { format!("{secs}s") } else { format!("{}m", secs / 60) };
+    Some(format!("{l} — ran {ran}, {} tool call(s)", crate::cuts::tools_of(m).len()))
+}
+
 pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     let t = match target_of(st, caller, input) {
         Ok(t) => t,
@@ -3124,13 +3132,8 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     let busy = st.running.lock().unwrap().contains_key(&t);
     let card = &s.info["card"];
     let last_user = s.messages.iter().rev().find(|m| m["info"]["role"] == "user").map(message_text).unwrap_or_default();
-    let last_reply = s
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number())
-        .map(message_text)
-        .unwrap_or_default();
+    let last_done = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number());
+    let last_reply = last_done.map(message_text).unwrap_or_default();
     let kids = children_map(&sessions);
     let kid_lines: Vec<String> = kids
         .get(&t)
@@ -3160,6 +3163,10 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         out.push_str(&format!("needs: {n}\n"));
     }
     out.push_str(&format!("last request: {}\nlast reply:\n{}\n", clip(&last_user, 500), clip(&last_reply, 3000)));
+    // R1227-14: a cut run read as an empty reply; it says when and why it ended, and what it had done
+    if let Some(l) = last_done.and_then(ended_line) {
+        out.push_str(&format!("last run: {l}\n"));
+    }
     // C6: `turns: N` — the last N exchanges, each clipped, tool calls as `[tool name] key`.
     // The librarian search (query / around) lands with the librarian v1 (phase 2).
     if let Some(n) = input["turns"].as_u64().filter(|n| *n > 0) {
@@ -3193,6 +3200,9 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
                         if let Some(key) = key {
                             body.push_str(&format!("\n[tool {}] {key}", p["tool"].as_str().unwrap_or("?")));
                         }
+                    }
+                    if let Some(l) = ended_line(m) {
+                        body.push_str(&format!("\n[run {l}]"));
                     }
                 }
                 body
@@ -3259,7 +3269,7 @@ fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
     } else {
         let mut fam = descendants(&st.sessions.lock().unwrap(), &target);
         fam.insert(0, target.clone());
-        let cut: Vec<String> = fam.iter().filter(|id| crate::abort_running(st, id)).map(|id| st.sessions.lock().unwrap().get(id).map(title_of).unwrap_or_default()).collect();
+        let cut: Vec<String> = fam.iter().filter(|id| crate::abort_running(st, id, crate::cuts::HOLD, &format!("held by {by}: {}", clip(reason, 120)))).map(|id| st.sessions.lock().unwrap().get(id).map(title_of).unwrap_or_default()).collect();
         if cut.is_empty() { "No turn was running.".to_string() } else { format!("Its running turn was stopped now ({}); the session stays open with its queue.", cut.join(", ")) }
     };
     ok(format!(
@@ -3384,6 +3394,7 @@ pub fn archive_family(st: &AppState, id: &str, reason: &str) -> Option<usize> {
         let in_flight = st.running.lock().unwrap().get(sid).cloned();
         let cut = in_flight.is_some();
         if let Some(n) = in_flight {
+            crate::cuts::ask(sid, &n, crate::cuts::CLOSE, &clip(reason, 120));
             n.notify_one();
         }
         with_session(st, sid, |s| {
@@ -3582,7 +3593,7 @@ fn gather(st: &AppState, sid: &str, result: &Result<Value, String>) -> Option<Fa
         .count();
     let (reply, tools, outcome) = match result {
         Ok(m) => {
-            let tools = m["parts"].as_array().into_iter().flatten().filter(|p| p["type"] == "tool").filter_map(|p| p["tool"].as_str().map(String::from)).collect();
+            let tools = crate::cuts::tools_of(m);
             let outcome = if m["info"]["error"]["name"] == "MessageAbortedError" {
                 "aborted"
             } else if !m["info"]["error"].is_null() {
@@ -3592,11 +3603,18 @@ fn gather(st: &AppState, sid: &str, result: &Result<Value, String>) -> Option<Fa
             };
             let mut text = message_text(m);
             if let Some(e) = m["info"]["error"]["data"]["message"].as_str() {
-                text = format!("error: {e}\n{text}");
+                text = format!("error: {e}{}\n{text}", crate::cuts::made(tools.len()));
             }
             (text, tools, outcome)
         }
-        Err(e) => (format!("error: {e}"), Vec::new(), "failed"),
+        // R1227-15 (12-26): a restart's cut comes here as its error alone, and a build that had made 95 calls was
+        // reported as "produced nothing … 0 tools used". Its calls are on the reply the error was stored on
+        Err(e) => {
+            let done = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number());
+            let of_it = done.filter(|m| m["info"]["error"]["data"]["message"].as_str().is_some_and(|x| !x.is_empty() && e.starts_with(x)));
+            let tools = of_it.map(crate::cuts::tools_of).unwrap_or_default();
+            (format!("error: {e}{}", crate::cuts::made(tools.len())), tools, "failed")
+        }
     };
     let asked = s.messages.iter().rev().find(|m| m["info"]["role"] == "user").map(message_text).unwrap_or_default();
     Some(Facts {
