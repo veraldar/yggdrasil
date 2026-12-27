@@ -9,8 +9,9 @@
  *  numbers: a title like "Your yes is a tap" would read as his yes. */
 
 export type Point = { id: string; to: string };
-/** what one box holds: the words now, and the words last delivered */
-export type Saved = { t: string; sent?: string };
+/** what one box holds: the words now, the words last delivered, and when either last changed (ms;
+ *  none = from before the box's own copy, lib/artifact-comments-store: older than anything dated) */
+export type Saved = { t: string; sent?: string; at?: number };
 export type Store = Record<string, Saved>;
 export type Item = { id: string; text: string; changed: boolean };
 export type Batch = { to: string; ids: string[]; items: Item[] };
@@ -83,16 +84,38 @@ export function commentsMessage(name: string, items: Item[], gone?: string): str
 export function parseStore(raw: string | null): Store {
   const out: Store = {};
   try {
-    const d = JSON.parse(raw || '{}') as Record<string, { t?: unknown; sent?: unknown }>;
+    const d = JSON.parse(raw || '{}') as Record<
+      string,
+      { t?: unknown; sent?: unknown; at?: unknown }
+    >;
     for (const [id, v] of Object.entries(d)) {
       if (!pointId(id) || typeof v?.t !== 'string') continue;
-      out[id] = { t: v.t, ...(typeof v.sent === 'string' && { sent: v.sent }) };
+      out[id] = {
+        t: v.t.slice(0, COMMENT_MAX),
+        ...(typeof v.sent === 'string' && { sent: v.sent.slice(0, COMMENT_MAX) }),
+        ...(typeof v.at === 'number' && Number.isFinite(v.at) && v.at > 0 && { at: v.at }),
+      };
     }
   } catch {
     /* a broken record is an empty one */
   }
   return out;
 }
+
+/** two copies of one page's words, point by point: the later change wins, a tie stays with `mine`.
+ *  A point only one copy holds is kept: a fresh phone takes nothing away. */
+export function mergeStores(mine: Store, theirs: Store): Store {
+  const out: Store = { ...theirs };
+  for (const [id, m] of Object.entries(mine)) {
+    const t = theirs[id];
+    out[id] = t && (t.at ?? 0) > (m.at ?? 0) ? t : m;
+  }
+  return out;
+}
+
+/** every point of `a` is in `b` with the same words */
+export const storeWithin = (a: Store, b: Store): boolean =>
+  Object.entries(a).every(([id, v]) => b[id]?.t === v.t && b[id]?.sent === v.sent);
 
 /** "MAIN" for the home MAIN, else the slug as words */
 export const targetLabel = (to: string) => (to === 'main' ? 'MAIN' : to.replace(/[-_]+/g, ' '));

@@ -1,6 +1,6 @@
 /** Comments on an artifact page: a box under each point, kept over a reload, "send back" posts the
  *  owner's words to the session. Run against a twin (playwright.artifact-comments.config.ts). */
-import { rmSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import path from 'path';
 import { type Page, expect, test } from '@playwright/test';
 
@@ -24,7 +24,12 @@ test.beforeAll(() => {
   expect(ART, 'AC_ARTIFACTS = the twin artifacts dir').not.toBe('');
   writeFileSync(path.join(ART, NAME), PAGE);
 });
-test.afterAll(() => rmSync(path.join(ART, NAME), { force: true }));
+const copyFile = () => path.join(ART, 'comments', `${NAME}.json`);
+test.afterAll(() => {
+  rmSync(path.join(ART, NAME), { force: true });
+  rmSync(copyFile(), { force: true });
+});
+const copied = () => (existsSync(copyFile()) ? readFileSync(copyFile(), 'utf8') : '');
 
 const box = (page: Page, id: string) =>
   page.frameLocator('[data-testid=comments-page]').locator(`textarea[data-point="${id}"]`);
@@ -121,7 +126,7 @@ test('send back: the words reach MAIN once, a change goes alone, no page title g
   await box(page, '1').fill(`no ${RUN}-a`);
   await box(page, '2').fill(`later ${RUN}-b`);
   await send(page).click();
-  await expect(said(page)).toHaveText(/sent to MAIN/);
+  await expect(said(page)).toHaveText(/^sent to MAIN/);
   await arrives(page, `${RUN}-a`, 1);
   const [msg] = await inMain(page, `${RUN}-a`);
   expect(msg).toBe(
@@ -170,7 +175,7 @@ test.describe('a bad line', () => {
     await arrives(page, `${RUN}-d`, 1);
     await page.unroute(POST);
     await send(page).click();
-    await expect(said(page)).toHaveText(/sent to MAIN/);
+    await expect(said(page)).toHaveText(/^sent to MAIN/);
     await page.waitForTimeout(3000);
     expect(await inMain(page, `${RUN}-d`)).toHaveLength(1);
   });
@@ -181,11 +186,35 @@ test('a point whose session is gone goes to MAIN, and says who it was for', asyn
   await box(page, '3').fill(`${RUN}-e`);
   await expect(send(page)).toHaveText(new RegExp(`to nobody lead ${RUN}`));
   await send(page).click();
-  await expect(said(page)).toHaveText(/sent to MAIN/);
+  await expect(said(page)).toHaveText(/^sent to MAIN/);
   await arrives(page, `${RUN}-e`, 1);
   expect((await inMain(page, `${RUN}-e`))[0]).toContain(
     `(meant for the session nobody-lead-${RUN}, which is gone)`
   );
+});
+
+test('a phone with an emptied cache shows the words again, sent ones as sent', async ({
+  page,
+  browser,
+}) => {
+  await page.goto(`/api/artifact/${NAME}`);
+  await box(page, '1').fill(`${RUN}-f sent`);
+  await send(page).click();
+  await expect(said(page)).toHaveText(/^sent to MAIN/);
+  await box(page, '2').fill(`${RUN}-g not sent`);
+  await expect.poll(copied).toContain(`${RUN}-g not sent`);
+  // another phone: nothing of this one's storage
+  const other = await browser.newContext(test.info().project.use);
+  const fresh = await other.newPage();
+  await fresh.addInitScript(() => localStorage.setItem('bifrost-door', 'done'));
+  await fresh.goto(`/api/artifact/${NAME}`);
+  await expect(box(fresh, '1')).toHaveValue(`${RUN}-f sent`);
+  await expect(box(fresh, '2')).toHaveValue(`${RUN}-g not sent`);
+  await expect(
+    fresh.frameLocator('[data-testid=comments-page]').locator('.ygg-c small').first()
+  ).toHaveText('sent ✓');
+  await expect(send(fresh)).toHaveText(/send back 1 comment to/);
+  await other.close();
 });
 
 test('the plan page: twelve boxes, its own look kept', async ({ page }) => {

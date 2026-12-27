@@ -6,7 +6,9 @@
  *  The page stays in a script-free frame (sandbox="allow-same-origin"): the boxes are put into its
  *  document from here and read from here on a short timer, so nothing has to run inside it. The frame
  *  is as tall as the page, so the screen scrolls as one page and the send key, which is the app's own,
- *  sits at its end. The words are kept in localStorage as they are typed. */
+ *  sits at its end. The words are kept in localStorage as they are typed, and a copy on the box
+ *  (/api/artifact-comments), so a phone with an emptied cache — or the other address of the app —
+ *  shows them again. */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   type Batch,
@@ -16,9 +18,11 @@ import {
   type Store,
   commentsMessage,
   commentsTarget,
+  mergeStores,
   parseStore,
   pendingBatches,
   pointId,
+  storeWithin,
   targetLabel,
   targetOf,
 } from '@/lib/artifact-comments';
@@ -27,6 +31,11 @@ import {
 const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.html$/i;
 /** how often the boxes are read and the frame's height set */
 const TICK_MS = 250;
+/** the box's copy: written once the typing has paused this long; after a failed write, this long */
+const SAVE_QUIET_MS = 800;
+const SAVE_RETRY_MS = 5_000;
+/** a box slow to give its copy must not hold the page: the phone's own words show without it */
+const LOAD_MS = 6_000;
 
 /** the boxes' look, in the page's own colours. On each element, not as a stylesheet: brand.css does
  *  not reach into the frame, and the app builds none at run time (lib/skin/css-scope.test.mjs) */
@@ -41,6 +50,20 @@ type Skin = { bg: string; ink: string; font: string };
 type Said = { tone: 'ok' | 'bad'; text: string } | null;
 
 const storeKey = (name: string) => `ygg-comments:${name}`;
+const copyUrl = (name: string) => `/api/artifact-comments?name=${encodeURIComponent(name)}`;
+
+async function loadCopy(name: string): Promise<Store> {
+  try {
+    const r = await fetch(copyUrl(name), {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(LOAD_MS),
+    });
+    if (!r.ok) return {};
+    return parseStore(JSON.stringify(((await r.json()) as { store?: unknown }).store ?? {}));
+  } catch {
+    return {};
+  }
+}
 const clock = () => new Date().toTimeString().slice(0, 5);
 
 /** one delivery's key: the same words to the same session keep it, so a try again after a lost
@@ -87,6 +110,10 @@ async function post(
 export function ArtifactCommentsScreen() {
   const frame = useRef<HTMLIFrameElement>(null);
   const store = useRef<Store>({});
+  /** the box's copy as it was at the load */
+  const kept = useRef<Store>({});
+  /** words the box's copy does not hold yet; when to write them */
+  const owed = useRef({ dirty: false, busy: false, due: 0 });
   const points = useRef<Point[]>([]);
   const boxes = useRef(new Map<string, { box: HTMLTextAreaElement; note: HTMLElement }>());
   const [name, setName] = useState('');
@@ -109,6 +136,7 @@ export function ArtifactCommentsScreen() {
         if (!r.ok) throw new Error(r.status === 404 ? 'no such page' : `error ${r.status}`);
         const to = commentsTarget(await r.text());
         if (!to) throw new Error('this page takes no comments');
+        kept.current = await loadCopy(n);
         if (!live) return;
         setMain(to);
         setName(n);
@@ -119,6 +147,44 @@ export function ArtifactCommentsScreen() {
     };
   }, []);
 
+  /** the store into localStorage */
+  const keep = useCallback(() => {
+    try {
+      localStorage.setItem(storeKey(name), JSON.stringify(store.current));
+    } catch {
+      setSaid({ tone: 'bad', text: 'this phone did not let the page keep your words' });
+    }
+  }, [name]);
+
+  /** the store into the box's copy. The box merges: a write never takes a point away */
+  const save = useCallback(
+    async (leaving = false) => {
+      const o = owed.current;
+      if (!name || !o.dirty || o.busy) return;
+      o.dirty = false;
+      o.busy = true;
+      try {
+        const r = await fetch(copyUrl(name), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ store: store.current }),
+          keepalive: leaving,
+        });
+        if (!r.ok) throw new Error(`${r.status}`);
+      } catch {
+        o.dirty = true;
+        o.due = Date.now() + SAVE_RETRY_MS;
+      }
+      o.busy = false;
+    },
+    [name]
+  );
+
+  const owe = useCallback(() => {
+    owed.current.dirty = true;
+    owed.current.due = Date.now() + SAVE_QUIET_MS;
+  }, []);
+
   /** read every box into the store, keep it, and say what still waits */
   const read = useCallback(() => {
     if (!name || !boxes.current.size) return;
@@ -127,7 +193,7 @@ export function ArtifactCommentsScreen() {
       const t = box.value;
       const was = store.current[id];
       if (t !== (was?.t ?? '')) {
-        store.current[id] = { ...was, t };
+        store.current[id] = { ...was, t, at: Date.now() };
         changed = true;
       }
       const sent = store.current[id]?.sent;
@@ -144,16 +210,13 @@ export function ArtifactCommentsScreen() {
       if (box.scrollHeight + 2 > box.offsetHeight) box.style.height = h;
     }
     if (changed) {
-      try {
-        localStorage.setItem(storeKey(name), JSON.stringify(store.current));
-      } catch {
-        setSaid({ tone: 'bad', text: 'this phone did not let the page keep your words' });
-      }
+      keep();
+      owe();
     }
     const next = pendingBatches(points.current, store.current);
     setWaiting((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
     if (changed) setSaid(null);
-  }, [name]);
+  }, [name, keep, owe]);
 
   const fit = useCallback(() => {
     const f = frame.current;
@@ -169,7 +232,10 @@ export function ArtifactCommentsScreen() {
     if (!doc?.body || !name) return;
     const marked = [...doc.querySelectorAll<HTMLElement>('[data-comment]')];
     if (!marked.length || doc.querySelector('.ygg-c')) return;
-    store.current = parseStore(localStorage.getItem(storeKey(name)));
+    store.current = mergeStores(parseStore(localStorage.getItem(storeKey(name))), kept.current);
+    keep();
+    // words this phone holds and the box does not (written before the box kept any, or offline)
+    if (!storeWithin(store.current, kept.current)) owe();
     points.current = [];
     boxes.current.clear();
     // the frame is as tall as the page: a page sized by the screen (height:100%, min-height:100vh)
@@ -204,7 +270,7 @@ export function ArtifactCommentsScreen() {
     setCount(boxes.current.size);
     read();
     fit();
-  }, [name, main, read, fit]);
+  }, [name, main, read, fit, keep, owe]);
 
   useEffect(() => {
     if (!name) return;
@@ -212,17 +278,23 @@ export function ArtifactCommentsScreen() {
       dress(); // the load event can come before this component listens: the timer catches it up
       read();
       fit();
+      if (Date.now() >= owed.current.due) void save();
     };
     const t = setInterval(tick, TICK_MS);
     // a reload or a tap away between two ticks
-    window.addEventListener('pagehide', read);
-    document.addEventListener('visibilitychange', read);
+    const away = () => {
+      read();
+      void save(true);
+    };
+    window.addEventListener('pagehide', away);
+    document.addEventListener('visibilitychange', away);
     return () => {
       clearInterval(t);
-      window.removeEventListener('pagehide', read);
-      document.removeEventListener('visibilitychange', read);
+      window.removeEventListener('pagehide', away);
+      document.removeEventListener('visibilitychange', away);
+      away();
     };
-  }, [name, dress, read, fit]);
+  }, [name, dress, read, fit, save]);
 
   async function send() {
     read();
@@ -247,14 +319,14 @@ export function ArtifactCommentsScreen() {
       }
       // what went, not what the box holds by now
       for (const i of b.items)
-        store.current[i.id] = { t: store.current[i.id]?.t ?? i.text, sent: i.text };
+        store.current[i.id] = { t: store.current[i.id]?.t ?? i.text, sent: i.text, at: Date.now() };
       localStorage.removeItem(`${storeKey(name)}:key:${to}`);
       done.push(targetLabel(to));
     }
-    try {
-      localStorage.setItem(storeKey(name), JSON.stringify(store.current));
-    } catch {
-      /* said by read() */
+    keep();
+    if (done.length) {
+      owe();
+      owed.current.due = 0;
     }
     read();
     setSaid(

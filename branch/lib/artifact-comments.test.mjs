@@ -2,7 +2,7 @@
 // loads of /api/artifact are sent on to the app's view.
 // Run: node --test lib/artifact-comments.test.mjs
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -125,4 +125,92 @@ test('frames, fetches, ?plain=1, other pages and sealed pages are served as befo
     assert.ok(!bounced(text), `${name} ${JSON.stringify(headers)} ${q ?? ''}`);
   }
   assert.equal((await get('plan.html', doc, '?plain=1')).text, PLAN);
+});
+
+test('two copies of the words: the later change wins, nothing is taken away', () => {
+  const phone = { 1: { t: 'new', at: 20 }, 2: { t: 'old', at: 5 }, 3: { t: 'no date' } };
+  const box = {
+    1: { t: 'older', at: 10 },
+    2: { t: 'newer', sent: 'newer', at: 9 },
+    3: { t: 'seeded' },
+    4: { t: 'only on the box', at: 1 },
+  };
+  const got = C.mergeStores(phone, box);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(got).map(([id, v]) => [id, v.t])),
+    // 3: a tie (both from before the dates) keeps what this phone shows
+    { 1: 'new', 2: 'newer', 3: 'no date', 4: 'only on the box' }
+  );
+  // a phone with an emptied cache takes the box's copy whole
+  assert.deepEqual(C.mergeStores({}, box), box);
+  assert.ok(C.storeWithin(box, got) === false && C.storeWithin(got, got));
+  // an emptied box is a change like any other: the old words do not come back
+  assert.equal(C.mergeStores({ 1: { t: '', at: 30 } }, box)[1].t, '');
+});
+
+const copy = await import('../app/api/artifact-comments/route.ts');
+const URL_OF = (name) => `https://hub.test/api/artifact-comments?name=${encodeURIComponent(name)}`;
+const load = async (name) => {
+  const r = await copy.GET(new Request(URL_OF(name)));
+  return { status: r.status, body: await r.json() };
+};
+const put = async (name, body, headers = { 'content-type': 'application/json' }) => {
+  const r = await copy.PUT(
+    new Request(URL_OF(name), {
+      method: 'PUT',
+      headers,
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    })
+  );
+  return { status: r.status, body: await r.json() };
+};
+
+test('the box keeps a copy: a fresh phone reads back what was written', async () => {
+  assert.deepEqual((await load('plan.html')).body, { store: {} });
+  assert.equal((await put('plan.html', { store: { 1: { t: 'one', at: 10 } } })).status, 200);
+  // a second writer that never saw point 1: it stays
+  await put('plan.html', { store: { 2: { t: 'two', at: 11 } } });
+  // a stale phone does not put older words back
+  await put('plan.html', { store: { 1: { t: 'stale', at: 2 } } });
+  const got = await load('plan.html');
+  assert.deepEqual(got.body.store, { 1: { t: 'one', at: 10 }, 2: { t: 'two', at: 11 } });
+  const file = path.join(dir, 'comments', 'plan.html.json');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), got.body.store);
+  // the gallery and the artifact route do not show the file
+  const L = await import('./artifacts.ts');
+  assert.ok(!(await L.listArtifacts()).some((e) => e.name.includes('.json')));
+  assert.equal(await L.resolveArtifact('plan.html.json'), null);
+});
+
+test('saves at the same time keep every point', async () => {
+  await Promise.all(
+    Array.from({ length: 12 }, (_, i) =>
+      put('plan.live.html', { store: { [i + 1]: { t: `p${i + 1}`, at: 1 } } })
+    )
+  );
+  assert.equal(Object.keys((await load('plan.live.html')).body.store).length, 12);
+});
+
+test('only an opted-in page here gets a file, and only the app writes it', async () => {
+  const body = { store: { 1: { t: 'x' } } };
+  for (const name of ['plain.html', 'gone.html', '../x.html', 'plan.html.json', '']) {
+    assert.equal((await put(name, body)).status, 404, name);
+    assert.equal((await load(name)).status, 404, name);
+  }
+  // another site can send a plain form or text post without asking: refused
+  assert.equal((await put('plan.html', body, { 'content-type': 'text/plain' })).status, 415);
+  assert.equal(
+    (
+      await put('plan.html', body, {
+        'content-type': 'application/json',
+        'sec-fetch-site': 'cross-site',
+      })
+    ).status,
+    403
+  );
+  assert.equal((await put('plan.html', 'not json')).status, 400);
+  assert.equal((await put('plan.html', 'x'.repeat(1_000_001))).status, 413);
+  // words are not ids: a record under any other key is dropped
+  const got = await put('plan.html', { store: { yes: { t: 'go' } } });
+  assert.ok(!('yes' in got.body.store));
 });
