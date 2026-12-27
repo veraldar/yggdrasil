@@ -586,8 +586,15 @@ def visibility(main_id, say, app_port):
     h, _ = app_messages(app_port)
     check("v1 …and the app tells the phone: X-Run-Busy: 1 (a run the page did not send)", h.get("x-run-busy") == "1",
           {k: v for k, v in h.items() if k.startswith("x-run")})
-    over = wait(lambda: main_id not in (req(HOME_PORT, "GET", "/session/status") or {}), 60)
-    h, _ = app_messages(app_port)
+    # MAIN's next wake turn can start 0.3 s after this one: the app is asked while the brain says idle, before and after
+    busy = lambda: main_id in (req(HOME_PORT, "GET", "/session/status") or {})
+    h, over, end = {}, False, time.time() + 60
+    while not over and time.time() < end:
+        if busy():
+            time.sleep(0.2)
+            continue
+        h, _ = app_messages(app_port)
+        over = not busy()
     check("v1 …and X-Run-Busy: 0 once the wake turn is over", bool(over) and h.get("x-run-busy") == "0",
           {k: v for k, v in h.items() if k.startswith("x-run")})
     # v4: the owner's own turn answered by ONE "→ <session>: …" line (15:25:50, the answer to "go")
