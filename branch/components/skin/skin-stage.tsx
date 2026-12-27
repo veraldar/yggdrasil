@@ -869,6 +869,16 @@ export function TextFigure({
     if (!sc || !l || !f) return;
     const top = (el: Element) => el.getBoundingClientRect().top;
     const p = pad.current;
+    /** the message it stands at now */
+    const standsAt = () => {
+      const y = top(f);
+      let m: HTMLElement | null = null;
+      for (const el of sc.querySelectorAll<HTMLElement>('[data-mid]')) {
+        if (top(el) > y + 1 && m) break;
+        m = el;
+      }
+      return m ? { id: m.dataset.mid || '', d: y - top(m) } : null;
+    };
     // where the messages end, against the end of the box (0 = they fill it)
     const spare = () => {
       const last = sc.lastElementChild;
@@ -941,14 +951,14 @@ export function TextFigure({
       }
       if (best.h !== l.offsetHeight) l.style.height = `${best.h}px`;
       sc.scrollTop = sc.scrollHeight;
-      const y = top(f);
-      let m: HTMLElement | null = null;
-      for (const el of sc.querySelectorAll<HTMLElement>('[data-mid]')) {
-        if (top(el) > y + 1 && m) break;
-        m = el;
+      at.current = standsAt();
+    } else {
+      // the page opened somewhere up in the chat: it had no place yet, so it takes the one in the reader's view, and stays there
+      if (!at.current) {
+        l.style.height = `${Math.max(0, Math.round(top(sc) + TEXT_FIG_TOP - TEXT_FIG_GAP - top(l)))}px`;
+        at.current = standsAt();
+        if (!at.current) return;
       }
-      at.current = m ? { id: m.dataset.mid || '', d: y - top(m) } : null;
-    } else if (at.current) {
       const m = sc.querySelector(`[data-mid="${CSS.escape(at.current.id)}"]`);
       const h = m
         ? Math.max(0, Math.round(top(m) + at.current.d - TEXT_FIG_GAP - top(l)))

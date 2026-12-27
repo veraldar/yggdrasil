@@ -36,7 +36,7 @@ import { offerSlot } from '@/lib/mods';
 import { MessageHistory } from '@/components/message-history';
 import { useSwipeX } from '@/lib/use-swipe-x';
 import { useLocatorToast } from '@/lib/locator-toast';
-import { type Anchor, anchorShift, arrivedAtTail, atBottom, lastKey, msgKey, pickAnchor } from '@/lib/scroll-follow';
+import { type Anchor, anchorShift, arrivedAtTail, follow, lastKey, msgKey, pickAnchor } from '@/lib/scroll-follow';
 import { isSessionActivity, shownTurns } from '@/lib/session-activity';
 import { ErrorBox } from '@/components/app/error-box';
 import {
@@ -1089,6 +1089,7 @@ export default function SessionView({
   // auto-scroll only while the user is parked at (or near) the bottom;
   // scrolling up to read history must not be fought by the poller
   const stickRef = useRef(true);
+  const topRef = useRef(0); // the transcript's scrollTop at its last scroll event
   // scrolled up (owner 11-24): the reader's place, taken just before a poll swaps the list in and
   // put back before paint — the text being read never moves, even as the 60-message window slides
   const anchorRef = useRef<Anchor | null>(null);
@@ -1148,6 +1149,7 @@ export default function SessionView({
       seenRef.current = 0;
       pollTailRef.current = '';
       stickRef.current = true;
+      topRef.current = 0;
       anchorRef.current = null;
       lastKeyRef.current = '';
       snapHRef.current = 0;
@@ -5583,7 +5585,9 @@ export default function SessionView({
         inert={figPage || undefined}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stickRef.current = atBottom(el);
+          const f = follow({ stuck: stickRef.current, top: topRef.current }, el);
+          stickRef.current = f.stuck;
+          topRef.current = f.top;
           if (stickRef.current && newBelow) setNewBelow(false);
           if (el.scrollTop <= 2) void loadOlder();
         }}
