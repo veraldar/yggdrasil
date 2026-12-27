@@ -17,6 +17,12 @@ yggdrasil is built around **per-device credentials and pinned cryptographic keys
 - **Root-to-root brain traffic:** Brain calls between roots ride WireGuard (`trunk wg`, `boringtun` Noise_IKpsk2 + `smoltcp` userspace TCP) inside binary WebSocket relay frames. Neither the VPS nor the hub's bridge holds root WireGuard private keys.
 - **Secrets and files at rest:** Model API keys, sessions, project files, and credential registries stay at home.
 
+### What one root may ask of another
+
+- **A joined root's token is not a key to home.** Home answers another root only on a short list: looking at sessions and files, work that root placed here itself, its reports, and messages to home's MAIN (`root/src/peers.rs`, `may_ask`). Prompts, roles, engines, providers, deletes and restarts answer `403`. Home still sets the roots that joined it.
+- **The brain says who wrote a message, never the message itself** (`root/src/sender.rs`): another root by the tunnel it came in, a local session by this brain's own list. An approval of yours relayed by another root is refused; you give it on this root.
+- **Still open:** a v1 root is not told which root is home, so a joined root cannot tell home from a sibling and accepts settings from either.
+
 ### What the VPS can see
 - **The web app shell:** HTML, JS, CSS, and the service worker are served through the VPS's TLS endpoint.
 - **Initial pairing and signaling:** `/pair`, `/api/pair/*` claims, and WebRTC `POST /offer` signaling pass through the VPS's TLS termination (though the QR's `#v=1&code=…&fp=…` fragment stays client-side and is stripped from browser history before claiming).

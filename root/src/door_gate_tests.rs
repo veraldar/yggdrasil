@@ -138,7 +138,8 @@ async fn a_bare_probe_post_to_main_is_test_traffic_and_never_a_visible_owner_tur
 
     // untouched: a session's own send (meta.from), the app's owner send, a declared test, an auto
     // turn, and a bare post to a session that is not MAIN
-    let from = json!({ "session": "ses_4b7ea812df3948eaa4ee8d61a1170ae6", "title": "fix main" });
+    let fixer = m.session("fix main", "build", Some(&main));
+    let from = json!({ "session": fixer, "title": "fix main" });
     post(&m, &main, no_door(), json!({ "parts": text("[fix main → MAIN] done"), "meta": { "from": from } })).await;
     let r = user_rows(&m, &main).pop().unwrap();
     assert!(r["info"]["meta"]["test"].is_null() && r["info"]["meta"]["internal"].is_null() && r["info"]["meta"]["from"] == from, "{r}");

@@ -80,7 +80,9 @@ def post(sid, t, meta=None):
     body = {"parts": [{"type": "text", "text": t}]}
     if meta:
         body["meta"] = meta
-    return req("POST", f"/session/{sid}/message?async=1&origin=none", body)
+    # MAIN's own sends go through its tools; standing in for it takes the door's secret (R1227-3: a bare post
+    # that says it is MAIN is stored as a local script)
+    return req("POST", f"/session/{sid}/message?async=1&origin=none", body, door=bool(meta))
 
 
 def owner_post(sid, t):
