@@ -265,19 +265,20 @@ pub fn stamped(cutoff: &str, summary: &str) -> String {
 /// in the stored summary, which says nothing about them).
 ///
 /// R1227-17/18: the release is the brain's own; the other units' releases and what the last day's releases merged come
-/// from the deploy log (`shipped`). They change only with a deploy, so the cached prefix holds between two.
-pub fn facts_line(engine: &str, model: &str, release: &str, shipped: &crate::shipped::Shipped) -> String {
-    let rel = if release.is_empty() { String::new() } else { format!("; the live release is {release}") } + &shipped.facts();
+/// from the deploy log (`shipped`). They change only with a deploy, so the cached prefix holds between two. A release the
+/// roll-up itself (`summary`) lists in the same words is not said twice.
+pub fn facts_line(engine: &str, model: &str, release: &str, shipped: &crate::shipped::Shipped, summary: &str) -> String {
+    let rel = if release.is_empty() { String::new() } else { format!("; the live release is {release}") } + &shipped.facts(summary);
     format!("[Facts known now — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
 }
 
-/// Puts `line` at the end of the roll-up summary in `convo` (the assistant message right after the
+/// Puts `line(summary)` at the end of the roll-up summary in `convo` (the assistant message right after the
 /// compaction ask). No roll-up, nothing to do.
-pub fn add_facts(convo: &mut [Value], line: &str) {
+pub fn add_facts(convo: &mut [Value], line: impl Fn(&str) -> String) {
     let Some(at) = convo.iter().position(|m| m["role"] == "user" && m["content"].as_str() == Some(COMPACTION_ASK)) else { return };
     let Some(sum) = convo.get_mut(at + 1).filter(|m| m["role"] == "assistant") else { return };
     if let Some(t) = sum["content"].as_str() {
-        sum["content"] = json!(format!("{t}\n\n{line}"));
+        sum["content"] = json!(format!("{t}\n\n{}", line(t)));
     }
 }
 
@@ -331,7 +332,8 @@ pub fn entries(convo: &[Value]) -> Vec<String> {
                 out.push(user_line(m, c));
                 continue;
             }
-            let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else { c.to_string() };
+            // (the releases under an earlier roll-up are the brain's lines: written anew, never summarized)
+            let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else if summary { crate::shipped::without_kept(c).to_string() } else { c.to_string() };
             let label = if summary { "EARLIER ROLL-UP".to_string() } else { role.to_uppercase() };
             out.push(format!("{label}: {c}\n\n"));
         }
@@ -436,7 +438,7 @@ fn user_line(m: &Value, c: &str) -> String {
     if cut > 0 && c.is_char_boundary(cut) {
         let (inbox, said) = c.split_at(cut);
         let inbox = inbox.trim_end();
-        let inbox = inbox.strip_suffix(crate::USER_MESSAGE_LINE).unwrap_or(inbox).trim_end();
+        let inbox = [crate::USER_MESSAGE_LINE, crate::linked::MESSAGE_LINE].iter().find_map(|l| inbox.strip_suffix(l)).unwrap_or(inbox).trim_end();
         let said = said.trim_start_matches('\n');
         let mut s = format!("SESSION (inbox): {inbox}\n\n");
         if !said.trim().is_empty() {

@@ -606,6 +606,20 @@ def visibility(main_id, say, app_port):
     _, msgs = app_messages(app_port)
     shown = [m for m in msgs if m.get("role") == "assistant" and "your go is passed" in (m.get("text") or "")]
     check("v4 the app shows it — never hidden as narration", bool(shown), [(m.get("role"), (m.get("text") or "")[:50]) for m in msgs[-3:]])
+    # v5 (R1227-19): a link to that one message. The model reads its words in front of the owner's; the app opens it
+    mid, tag = r["info"]["id"], "LINKED-" + uuid.uuid4().hex[:6]
+    req(HOME_PORT, "POST", f"/session/{main_id}/message?async=1", {"parts": [{"type": "text", "text": f"sleep 3 then Reply with exactly: {tag} https://ap.example/session/main?id={main_id}&msg={mid}"}], "meta": {"key": uuid.uuid4().hex}})
+    sent = wait(lambda: (lambda t: t if tag in t else None)(json.dumps(req(MOCK_PORT, "GET", "/last"), ensure_ascii=False)), 30, 0.2) or ""
+    turn = sent[sent.rfind("[the linked message"):] if "[the linked message" in sent else ""
+    check("v5 a link to one message: its words, writer and time stand before the owner's own", f"[the linked message {mid}, written by you" in turn and 0 < turn.find("your go is passed") < turn.find("[the user's message]") < turn.find(tag), turn[:300] or sent[-300:])
+    one = lambda m: urllib.request.urlopen(f"http://127.0.0.1:{app_port}/api/session/main/messages?around={m}", timeout=20)
+    rows = json.loads(one(mid).read())
+    check("v5 …the app opens that message among its neighbours", [m["text"][:10] for m in rows if m.get("id") == mid] == ["→ VIS-LEAD"] and len(rows) > 1, [(m.get("id"), (m.get("text") or "")[:30]) for m in rows])
+    try:
+        code = one("msg_nosuch").status
+    except urllib.error.HTTPError as e:
+        code = e.code
+    check("v5 …and says 404 for one the session has not", code == 404, code)
 
 
 def test_traffic(main_id, app_port=None):

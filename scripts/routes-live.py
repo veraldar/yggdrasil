@@ -12,7 +12,8 @@ the commit of the last good deploy that restarted it (logs/deploys.jsonl).
 
 The same file tells the brain (root/src/shipped.rs), by the same rule and from the same deploy log:
   units     {unit: the release it runs} — an app-only deploy leaves the brain on its own (R1227-18)
-  releases  the good deploys of the 24 h up to the newest one, each with the branches it merged (R1227-17)
+  releases  the good deploys of the three days up to the newest one, each with the branches it merged (R1227-17)
+  deploys   {when it went live, ms: its release} of the last week: "live since" names the release too
   commits   {commit: [live since, committed]}, ms, of the last week: a session's card that names one says
             "live since" by itself, whatever the session last wrote (R1227-16)
 """
@@ -29,7 +30,7 @@ UNITS = [
     ("trunk/", ["bridge", "wg"]),
 ]
 COMMIT_DAYS = 7  # how old a commit a session's card may still name
-RELEASES_MS = 24 * 3600 * 1000
+RELEASES_MS = 3 * 24 * 3600 * 1000
 BRANCHES = 8  # named per release; the rest are counted
 DAYS = 60  # how far back a commit may name an item that is still open
 
@@ -129,7 +130,7 @@ def merged(tree, old, new):
 
 
 def releases(tree, done):
-    """The last day's releases, oldest first; one deployed in two steps (app, then brain) is one entry."""
+    """The last three days' releases, oldest first; one deployed in two steps (app, then brain) is one entry."""
     out, by_id = [], {}
     for before, d in zip([None, *done], done):
         if d["at"] < done[-1]["at"] - RELEASES_MS:
@@ -154,9 +155,11 @@ def main():
         sys.exit("routes-live: no good deploy on record")
     routes, commits = live(tree, done)
     units = {u: d["id"] for d in done for u in d["units"]}
+    week = done[-1]["at"] - COMMIT_DAYS * 86400 * 1000
+    deployed = {str(d["at"]): d["id"] for d in done if d["at"] >= week}
     tmp = out + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"release": done[-1]["id"], "at": int(time.time() * 1000), "routes": routes, "units": units, "releases": releases(tree, done), "commits": commits}, f)
+        json.dump({"release": done[-1]["id"], "at": int(time.time() * 1000), "routes": routes, "units": units, "releases": releases(tree, done), "deploys": deployed, "commits": commits}, f)
     os.replace(tmp, out)
     print(f"-- route items whose fix is live: {len(routes)}")
 

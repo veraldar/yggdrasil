@@ -13,6 +13,7 @@ import {
   urlHash,
 } from '@/lib/file-ref';
 import { ocFetch, ocFetchH, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
+import { around, isMsgId } from '@/lib/msg-link';
 import { hideNarration, isQuietReply, isRollup, stripStationLine, stripUserMachinery } from '@/lib/station-hide';
 import { isBarePost } from '@/lib/owner-turn';
 import { isSessionActivity } from '@/lib/session-activity';
@@ -224,6 +225,15 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         !(!log && m.rollup) &&
         (m.text || m.images.length || m.files.length || m.log?.length || m.error)
     );
+    // ?around=<message id>: one message a link names, with its neighbours (lib/msg-link.ts)
+    const one = new URL(req.url).searchParams.get('around');
+    if (one !== null) {
+      const rows = isMsgId(one) ? around<any>(out, all, one) : null;
+      return NextResponse.json(rows ?? { error: 'no such message', code: 'no_message' }, {
+        status: rows ? 200 : 404,
+        headers: { 'Cache-Control': 'no-store', 'X-Session-Id': sid },
+      });
+    }
     // run state for the busy indicator: opencode emits one assistant message
     // per step, so "an assistant message landed" ≠ "the run is done". The run
     // is done only when the last relevant message is an assistant message with

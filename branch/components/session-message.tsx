@@ -10,6 +10,7 @@ import { copyText, useCopyLink } from '@/lib/copy-link';
 import { chatText } from '@/lib/feel-plan';
 import { type FileChip, fmtSize } from '@/lib/file-ref';
 import { type LocatorCopy } from '@/lib/locator-toast';
+import { msgLink, ownSessionPath } from '@/lib/msg-link';
 import { splitMarkers } from '@/lib/paste-marker';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
 import { slugify } from '@/lib/slug';
@@ -56,9 +57,10 @@ export function senderName(f: Sender): string {
  *  Any other link keeps Streamdown's own look and opens outside. */
 function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
   delete rest.node;
-  if (href?.startsWith('/session/')) {
+  const session = ownSessionPath(href, typeof window === 'undefined' ? '' : window.location.origin);
+  if (session) {
     return (
-      <Link href={href} data-streamdown="link" data-route="" className="oz-route">
+      <Link href={session} data-streamdown="link" data-route="" className="oz-route">
         {children}
       </Link>
     );
@@ -364,8 +366,8 @@ export function SessionMessage({
   /** horizontal swipe on the message: 'older' = dragged right (into the
    *  past), 'newer' = dragged left (back toward the present) */
   onOpenHistory?: (mi: number, dir: 'older' | 'newer') => void;
-  /** offer copying the message's locator (the session URL the page is on plus
-   *  its own id) — the component puts the copy chip on the meta line (option B,
+  /** offer copying the message's locator (the session URL the page is on with
+   *  the message's id in it: it opens that message, lib/msg-link.ts) — the component puts the copy chip on the meta line (option B,
    *  message-copy-options wireframe). Left off in surfaces without the page
    *  context: the history browser's one-message card, the full log. */
   onCopyLocator?: (c: LocatorCopy) => void;
@@ -406,7 +408,7 @@ export function SessionMessage({
   // never lands here as a click.
   const copyLocator = useCallback(() => {
     if (!onCopyLocator || !sessionHref || !m.id) return;
-    void copyText(`${sessionHref} ${m.id}`).then((ok) => {
+    void copyText(msgLink(sessionHref, m.id)).then((ok) => {
       if (!ok) return;
       setHot(true);
       if (hotTimer.current) clearTimeout(hotTimer.current);

@@ -92,6 +92,7 @@ with tempfile.TemporaryDirectory() as t:
     t = told()
     check("after an app-only deploy the brain keeps its own release", [t["units"][u] for u in ("app", "app-tailnet", "brain")], [t["release"], t["release"], before])
     check("the app fix is live since that deploy, the brain fix is not", [t["commits"].get(app, [0])[0], fix in t["commits"]], [first, False])
+    check("the time a commit went live names its release", t["deploys"][str(first)], t["release"])
     check("the release says what it merged", t["releases"][-1]["branches"], ["fix/two", "fix/one: a brain fix (%s)" % fix[:8]])
     deploy("hub-brain")
     second = clock[0]
