@@ -1,4 +1,6 @@
 import { execSync } from 'child_process';
+import * as http from 'http';
+import type { AddressInfo } from 'net';
 import { type Page, expect, test } from '@playwright/test';
 
 /**
@@ -19,6 +21,11 @@ import { type Page, expect, test } from '@playwright/test';
  *      next-themes' stored choice is never written
  *   4. the brain does not answer (stopped): the page goes out without the world, and the phone's
  *      last word paints it from the first frame; the page settles once the brain is back
+ *   5. the HTML comes in two pieces, on purpose (R1228-16): on a busy machine or a slow line the
+ *      browser can get the page up to <body> and not yet the scripts that name the world, and it
+ *      painted that empty body — in no world, or in home's on lab's page. By chance that was one
+ *      frame, and any test above went red with it, now and then; here the second piece is SPLIT_MS
+ *      late, so a page that lets the browser paint too early is red every time
  */
 const HOME = process.env.PW_HOME_BRAIN || '';
 const LAB = process.env.PW_LAB_BRAIN || '';
@@ -263,6 +270,96 @@ test('3. in the app: lab → its MAIN → back → the tree — lab on every lab
     "next-themes' choice untouched"
   ).toBe(APP_WORLD);
 });
+
+/** Where the page is cut: the byte the second piece starts at */
+const CUTS: Record<string, (html: string) => number> = {
+  // nothing has named a world yet
+  'after <body>': (h) => h.indexOf('>', h.indexOf('<body')) + 1,
+  // next-themes has painted the app's world; a computer's own is still to come
+  "after next-themes' script": (h) =>
+    h.indexOf('</script>', h.indexOf('("data-theme","theme",')) + '</script>'.length,
+};
+const SPLIT_MS = 700;
+
+/** the app behind a door that sends each page (documents only) in two pieces, SPLIT_MS apart */
+async function splitDoor(cut: (html: string) => number) {
+  const app = new URL(test.info().project.use.baseURL || 'http://127.0.0.1:18560');
+  const cuts: Array<{ at: number; of: number }> = [];
+  const door = http.createServer((req, res) => {
+    const up = http.request(
+      {
+        host: app.hostname,
+        port: app.port,
+        path: req.url,
+        method: req.method,
+        headers: { ...req.headers, 'accept-encoding': 'identity' },
+      },
+      (r) => {
+        if (req.headers['sec-fetch-dest'] !== 'document') {
+          res.writeHead(r.statusCode ?? 502, r.headers);
+          r.pipe(res);
+          return;
+        }
+        const parts: Buffer[] = [];
+        r.on('data', (d: Buffer) => parts.push(d));
+        r.on('end', () => {
+          const all = Buffer.concat(parts);
+          const html = all.toString();
+          const at = Buffer.byteLength(html.slice(0, cut(html)));
+          cuts.push({ at, of: all.length });
+          const headers = { ...r.headers };
+          delete headers['content-length'];
+          res.writeHead(r.statusCode ?? 502, headers);
+          res.write(all.subarray(0, at));
+          setTimeout(() => res.end(all.subarray(at)), SPLIT_MS);
+        });
+      }
+    );
+    up.on('error', () => res.destroy());
+    req.pipe(up);
+  });
+  await new Promise<void>((ok) => door.listen(0, '127.0.0.1', ok));
+  return {
+    base: `http://127.0.0.1:${(door.address() as AddressInfo).port}`,
+    cuts,
+    close: () => {
+      door.closeAllConnections();
+      door.close();
+    },
+  };
+}
+
+for (const [where, cut] of Object.entries(CUTS)) {
+  for (const [path, world] of [
+    ['/roots/lab', LAB_WORLD],
+    [LAB_MAIN, LAB_WORLD],
+    ['/roots', APP_WORLD],
+  ]) {
+    test(`5. ${path}, its HTML in two pieces (cut ${where}): no frame before its world is known`, async ({
+      page,
+    }) => {
+      const door = await splitDoor(cut);
+      try {
+        // the door is another origin: what the phone keeps for the app (the config's storageState) goes with it
+        await page.addInitScript((w) => {
+          localStorage.setItem('theme', w);
+          localStorage.setItem('bifrost-door', 'v2');
+          localStorage.setItem('bifrost-first-turn', '1');
+        }, APP_WORLD);
+        await page.addInitScript(RECORDER);
+        await page.goto(door.base + path, { waitUntil: 'commit' });
+        await page.waitForTimeout(SPLIT_MS + 1500);
+        // the page really came in two pieces, cut inside it
+        expect(door.cuts).toHaveLength(1);
+        expect(door.cuts[0].at).toBeGreaterThan(1000);
+        expect(door.cuts[0].at).toBeLessThan(door.cuts[0].of - 1000);
+        await expectFrames(page, path, world, `cut ${where}`, world === LAB_WORLD);
+      } finally {
+        door.close();
+      }
+    });
+  }
+}
 
 /** the pid of the rig's home brain (started by the rig, i.e. by this run) */
 function homeBrainPid(): number {
