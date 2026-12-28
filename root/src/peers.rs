@@ -586,6 +586,18 @@ pub fn refused_unsent(status: u16, body: &str) -> bool {
     }
 }
 
+/// How much of another root's refusal is passed on (R1228-15). It was 200 characters: an approval refusal opens with
+/// the rule (some 480) and ends with the words it matched, so the sender never learnt which words to drop.
+const REFUSAL_CHARS: usize = 2_000;
+
+/// A refusal's body as passed on: whole up to `REFUSAL_CHARS` (a gateway may answer with a page), a cut is said.
+fn refusal_text(body: &str) -> String {
+    match body.char_indices().nth(REFUSAL_CHARS) {
+        Some((at, _)) => format!("{}… (cut)", &body[..at]),
+        None => body.to_string(),
+    }
+}
+
 /// [`call`] with a deadline in milliseconds and a typed error.
 pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout_ms: u64) -> Result<Value, CallErr> {
     let p = &st.config.peers;
@@ -632,7 +644,7 @@ pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: 
     let text = resp.text().await.map_err(|e| CallErr { msg: e.to_string(), status: Some(status.as_u16()), not_sent: false, timed_out: e.is_timeout() })?;
     if !status.is_success() {
         return Err(CallErr {
-            msg: format!("root {root}: {status} {}", text.chars().take(200).collect::<String>()),
+            msg: format!("root {root}: {status} {}", refusal_text(&text)),
             status: Some(status.as_u16()),
             not_sent: refused_unsent(status.as_u16(), &text),
             timed_out: false,
