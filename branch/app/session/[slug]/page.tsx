@@ -5626,6 +5626,9 @@ export default function SessionView({
             error: !!errorDetail || error.startsWith('no reply'),
             errorKey: String(errKeyNow.n),
             failedRun,
+            reply: lastAssistant?.id
+              ? { id: lastAssistant.id, raw: lastAssistant.text, done: !!lastAssistant.done }
+              : null,
             filesIn: attachments.length,
             title: 'MAIN',
             voice: {
