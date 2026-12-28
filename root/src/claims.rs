@@ -414,6 +414,132 @@ pub fn unsent_retry_text(claim: &str, sent: &[String], missing: &[String]) -> St
     t
 }
 
+// ── R1228-12: "I'll build 4 after 2" — a promise is checked like a claim ──
+//
+// 12-27 #9943 MAIN started two sessions and wrote "I'll build 4 after 2, because both use the same cards". Nothing
+// held point 4: no start, no brief, and no guard — the loop read only claims said as done or as happening now, and
+// once one send of the turn went through, only its arrows. `unbacked_promise` reads each "I'll / I will / I'm going
+// to" + work MAIN cannot do itself, and looks for that work in what the turn's own calls handed off.
+
+/// The work MAIN only does by handing it to a session.
+const PROMISE_VERBS: &[&str] = &[
+    "build", "rebuild", "fix", "repair", "ship", "deploy", "redeploy", "release", "start", "restart", "launch", "run", "rerun", "re-run", "dispatch", "re-dispatch", "redispatch", "route", "re-route", "queue",
+    "schedule", "write", "rewrite", "draw", "redraw", "design", "test", "bench", "benchmark", "measure", "add", "change", "update", "upgrade", "move", "merge", "push", "publish", "correct", "make", "implement",
+    "port", "wire", "investigate", "evaluate", "review",
+];
+/// Handing something on: any send of the turn is that send (`unsent_arrow_claim` reads whom it names).
+const PROMISE_SENDS: &[&str] = &["send", "re-send", "resend", "forward", "rebrief", "re-brief", "brief"];
+const PROMISE_FILLERS: &[&str] = &["also", "then", "now", "just", "still", "first", "next", "immediately", "straight", "right", "simply", "only", "and"];
+/// Anywhere in its sentence: an offer ("say go and I'll build it"), a condition ("if it fails, I'll rerun it") or a
+/// standing rule ("as needed") — nothing is owed now.
+const PROMISE_CONDITIONS: &[&str] = &["if", "when", "once", "whenever", "unless", "until", "before", "say", "tell", "reply", "moment", "soon", "would", "could", "want", "needed"];
+const PROMISE_CONDITION_PHRASES: &[&[&str]] = &[&["as", "they"], &["as", "it", "lands"], &["your", "word"], &["your", "go"], &["your", "yes"], &["from", "now", "on"], &["each", "time"], &["every", "time"]];
+/// Words that name no work.
+const PROMISE_STOP: &[&str] = &[
+    "the", "and", "but", "its", "it's", "that", "this", "these", "those", "them", "they", "their", "you", "your", "i'll", "i'm", "our", "his", "for", "with", "from", "are", "was", "were", "been", "when", "once",
+    "after", "before", "until", "then", "now", "next", "first", "both", "same", "because", "while", "not", "yes", "does", "will", "can", "should", "have", "has", "had", "here", "there", "what", "which", "who", "how",
+    "all", "any", "each", "every", "one", "two", "more", "most", "own", "just", "also", "only", "still", "straight", "away", "right", "immediately", "tonight", "today", "tomorrow", "out", "down", "over",
+];
+
+/// A line without what it quotes (`"…"`, `“…”`, `` `…` ``): somebody else's words, or code.
+fn unquoted(line: &str) -> String {
+    let mut out = String::new();
+    let mut until: Option<char> = None;
+    for c in line.chars() {
+        match until {
+            Some(end) if c == end => until = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '`' => until = Some(c),
+                '“' => until = Some('”'),
+                c => out.push(c),
+            },
+        }
+    }
+    out
+}
+
+/// The first promise of work in `text` that nothing this turn handed off carries: its sentence. `handed`: the title,
+/// brief and message of every start and send of this turn that went through.
+///
+/// A promise is carried when half of its first words of substance (numbers too) are in `handed` — a third of them
+/// when they are two or more. Measured on MAIN's whole record (see claims' tests for its kinds).
+pub fn unbacked_promise(text: &str, handed: &[String]) -> Option<String> {
+    let given: std::collections::HashSet<String> = handed.iter().flat_map(|h| words(h)).collect();
+    let mut code = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            code = !code;
+            continue;
+        }
+        if code {
+            continue;
+        }
+        let line = unquoted(line);
+        for sent in claim_sentences(&line) {
+            if sent.trim_end_matches([' ', '*', ')']).ends_with('?') {
+                continue;
+            }
+            let w = words(sent);
+            // "once 2 is merged" orders the work; any other "once" waits for something
+            let number = |k: usize| at(&w, k).parse::<u32>().is_ok();
+            let conditional = (0..w.len()).any(|k| {
+                (PROMISE_CONDITIONS.contains(&at(&w, k)) && !(matches!(at(&w, k), "when" | "once" | "before") && number(k + 1))) || PROMISE_CONDITION_PHRASES.iter().any(|p| phrase_at(&w, k, p))
+            });
+            if !conditional && (0..w.len()).any(|i| promise_at(&w, i, &given, !handed.is_empty())) {
+                return Some(sent.trim().chars().take(240).collect());
+            }
+        }
+    }
+    None
+}
+
+/// Does an unbacked promise start at word `i`?
+fn promise_at(w: &[String], i: usize, given: &std::collections::HashSet<String>, sent: bool) -> bool {
+    let mut j = match at(w, i) {
+        "i'll" => i + 1,
+        "i" if at(w, i + 1) == "will" => i + 2,
+        "i'm" if at(w, i + 1) == "going" && at(w, i + 2) == "to" => i + 3,
+        "i" if at(w, i + 1) == "am" && at(w, i + 2) == "going" && at(w, i + 3) == "to" => i + 4,
+        _ => return false,
+    };
+    while PROMISE_FILLERS.contains(&at(w, j)) {
+        j += 1;
+    }
+    let rest = &w[(j + 1).min(w.len())..(j + 15).min(w.len())];
+    let to = |n: usize, x: &str| rest.iter().take(n).any(|r| r == x);
+    if PROMISE_SENDS.contains(&at(w, j)) {
+        // "I'll send you the link" is MAIN's own next reply
+        return !sent && !to(4, "you");
+    }
+    // "I'll write it down" is a note, "I'll make sure" an assurance
+    if !PROMISE_VERBS.contains(&at(w, j)) || to(3, "down") || at(w, j + 1) == "sure" {
+        return false;
+    }
+    let what: Vec<&String> = rest.iter().filter(|x| !PROMISE_STOP.contains(&x.as_str()) && (x.chars().count() >= 3 || x.parse::<u32>().is_ok())).collect();
+    let hits = what.iter().filter(|x| given.contains(x.as_str())).count();
+    let carried = sent && (hits == what.len() || (hits >= 2 && hits * 3 >= what.len()));
+    !carried
+}
+
+/// What the loop says, once, when a reply promises work that nothing of this turn hands off. `shown`: the line is
+/// already in the user's chat (it came before the turn's calls).
+pub fn promise_retry_text(promise: &str, sent: &[String], shown: bool) -> String {
+    let went = if sent.is_empty() { "nothing was started or sent in this turn".to_string() } else { format!("this turn's calls went to {} and none of them carries it", sent.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", ")) };
+    let end = if shown { "Your line above is already shown to the user: do not say it again, add one short line only." } else { NOT_FROM_USER };
+    format!(
+        "(Checked {}: you promise work (\"{promise}\"), but {went}. A promise nobody holds is lost when this turn ends. \
+         Hand it off now — session_start with a brief, or session_send to the session that does it after its own work — or say plainly that it is not started and what it waits for, without \"I'll\". {end})",
+        if shown { "at the turn's end" } else { "before it reaches the user" }
+    )
+}
+
+/// The reply as the user gets it when the retry still promised work nobody has.
+pub fn mark_promise(text: &str, promise: &str) -> String {
+    let short: String = promise.chars().take(120).collect();
+    format!("{}\n\n(not started yet: {}{})", text.trim_end(), short.trim_end_matches(['.', ' ']), if promise.chars().count() > 120 { "…" } else { "" })
+}
+
 // ── G2 (eval 12-09 SB): "done / live / works" said about a session that has not reported it ──
 //
 // 12-08 17:56 MAIN told the owner "Root-switch by voice is done — every spoken check green … now
@@ -983,5 +1109,42 @@ mod claim_replay {
             }
         }
         println!("replies without a send {n}, with {ns}");
+    }
+
+    /// R1228-12: the rule's sides, each kind from MAIN's record (6 of 4956 replies are flagged, all without a hand-off)
+    #[test]
+    fn a_promise_is_read_only_where_work_is_owed() {
+        use super::*;
+        let sent = vec!["Card painter\nPaint point 2: comments on each line of the page".to_string()];
+        for owed in [
+            "I'll build 4 after 2, because both use the same cards.",
+            "I'll build 4 once 2 is merged.",
+            "Then I will also draw the menu page.",
+            "I’m going to ship the sound fix tonight.",
+            "Four are plain bugs I'll route to fixers.",
+        ] {
+            assert!(unbacked_promise(owed, &sent).is_some(), "{owed}");
+            assert!(unbacked_promise(owed, &[]).is_some(), "with no send at all: {owed}");
+        }
+        for free in [
+            "I'll paint the page.",                                    // no work verb of ours
+            "I'll add comments to each line of the page.",             // carried by the send
+            "I'll send the operational part only.",                    // the send itself
+            "Say the word and I'll build it.",                         // offers and conditions
+            "If the test fails, I'll rerun it.",
+            "On your go I'll ship it.",
+            "I'll route work to sessions as needed.",                  // a standing rule
+            "I'll write it down that way.",                            // a note
+            "Shall I say \"I'll build 4\"? `I'll build 4`",            // quoted, or asked
+            "Do you think I'll build 4?",
+            "```\nI'll build 4\n```",
+        ] {
+            assert!(unbacked_promise(free, &sent).is_none(), "{free}");
+        }
+        assert!(unbacked_promise("I'll send it to the painter.", &[]).is_some(), "a send with no send");
+        assert!(unbacked_promise("I'll send you the link here.", &[]).is_none());
+        let note = promise_retry_text("I'll build 4", &["Card painter".into()], false);
+        assert!(note.contains("\"Card painter\"") && note.ends_with(&format!("{NOT_FROM_USER})")), "{note}");
+        assert!(promise_retry_text("I'll build 4", &[], true).contains("already shown"));
     }
 }

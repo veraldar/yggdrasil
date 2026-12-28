@@ -1,4 +1,4 @@
-//! 12-28 evaluation (R1228-8 … R1228-10): what the owner was told that they had been told already, or that was never
+//! 12-28 evaluation (R1228-8 … R1228-13): what the owner was told that they had been told already, or that was never
 //! meant for them. The texts are the sessions' and the brain's own, from MAIN's record of the night of 12-27.
 //! (R1228-7, the apps' on/off lines: mods_tests.rs.)
 
@@ -160,5 +160,192 @@ async fn the_brains_mark_never_stands_in_a_reply() {
     for said in [format!("I fixed `{BRAIN_SAID_MARK}` in main.rs."), format!("const MARK: &str = \"{BRAIN_SAID_MARK}\";"), "One.\n\n\nTwo.  ".into()] {
         assert_eq!(crate::strip_brain_said(&said), said);
     }
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+// ── R1228-11 ──
+
+fn typed(id: &str, at: u64, role: &str, parent: &str, text: &str) -> Value {
+    json!({ "info": { "id": id, "role": role, "parentID": parent, "time": { "created": at, "completed": at }, "meta": {} }, "parts": [{ "type": "text", "text": text }] })
+}
+
+/// How the owner's message `text` reads in the history once two newer ones stand after it.
+fn folded(text: &str) -> String {
+    let mut msgs = vec![typed("m0", 1_000, "user", "", text), typed("r0", 1_001, "assistant", "m0", "Noted, all of them.")];
+    for k in 1..=3u64 {
+        msgs.push(typed(&format!("m{k}"), 1_000 + k * 10, "user", "", "and the next thing"));
+        msgs.push(typed(&format!("r{k}"), 1_001 + k * 10, "assistant", &format!("m{k}"), "Done."));
+    }
+    crate::collapse_stale_owner(&mut msgs);
+    msgs[0]["info"]["meta"]["digest"].as_str().expect("the old exchange is folded").to_string()
+}
+
+/// R1228-11: ten words per point, no punctuation: a point that asked for work ended in "… no improve the" and was read
+/// as "no improvement needed". Every point stands whole, as it was written.
+#[test]
+fn a_numbered_answer_keeps_every_point_whole_in_the_history() {
+    let nine = "that is a job for the gardener, no? improve the gardener? the beds are full of weeds since May";
+    let d = folded(&format!("Comments on the plan\n\nPoint 1: not sure it is still true, ask again\n\nPoint 2: {nine}\n\nPoint 3: yes"));
+    assert!(d.contains(&format!("[his items: 1 not sure it is still true, ask again; 2 {nine}; 3 yes]")), "{d}");
+    // the other ways he numbers: a run-on line, a list with marks, quotes and a decimal inside
+    let d = folded("1 not on the desk until Monday, so what do you bet is missing there, really? 2 why? 3 use \"plum 5.5\" if you want, but only for Bob's page");
+    assert!(d.contains("[his items: 1 not on the desk until Monday, so what do you bet is missing there, really?; 2 why?; 3 use \"plum 5.5\" if you want, but only for Bob's page]"), "{d}");
+    let d = folded("1. the first\nover two lines\n2) - the second (maybe)\n3: *the third*");
+    assert!(d.contains("[his items: 1 the first over two lines; 2 the second (maybe); 3 *the third]"), "{d}");
+    // a pasted book is cut, and the cut is said
+    let d = folded(&format!("1 {} 2 yes", "leaf ".repeat(4_000)));
+    assert!(d.chars().count() < 4_000 && d.contains("leaf… [cut: the rest is in his message]; 2 yes]"), "{}", d.chars().count());
+}
+
+// ── R1228-12 ──
+
+/// One model step that says `text` and calls `name`.
+fn says_and_calls(text: &str, name: &str, args: Value) -> Value {
+    let mut v = crate::claim_guard_tests::calls(name, args);
+    v["choices"][0]["message"]["content"] = json!(text);
+    v
+}
+
+const PROMISE: &str = "Point 2 is with the painter. I'll build 4 after 2, because both use the same cards.";
+
+/// R1228-12 (#9943): one send that went through switched the check off, and "I'll build 4 after 2" stood in the reply
+/// with nothing behind it.
+#[tokio::test]
+async fn a_promise_nothing_carries_is_checked_beside_a_send_that_went_through() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let kid = m.session("Card painter", "junior", Some(&main));
+    let send = |text: &str| crate::claim_guard_tests::calls("session_send", json!({ "id": kid, "message": text }));
+    // said plainly after the note: the reply the owner gets
+    m.set(vec![send("Paint the page of point 2: comments on each line."), says(PROMISE), says("Point 2 is with the painter. Point 4 is not started: it waits for 2.")]);
+    let reply = message_text(&m.turn(&main, "go on with 2 and 4").await);
+    assert_eq!(reply, "Point 2 is with the painter. Point 4 is not started: it waits for 2.");
+    assert_eq!(m.n(), 3, "one retry");
+    let note = m.last_user(2);
+    assert!(note.contains("I'll build 4 after 2") && note.contains("Card painter") && note.contains("session_start"), "{note}");
+    // promised again: the owner reads that it is not started
+    let k = m.n();
+    let mut script = vec![says("ok"); k];
+    script.extend([send("Paint the page of point 2 again."), says(PROMISE), says(PROMISE)]);
+    m.set(script);
+    let reply = message_text(&m.turn(&main, "again").await);
+    assert!(reply.contains("(not started yet: I'll build 4 after 2, because both use the same cards)"), "{reply}");
+    // the send carries it: no retry
+    let k = m.n();
+    let mut script = vec![says("ok"); k];
+    script.extend([send("Paint point 2. When it is merged, build point 4: both use the same cards."), says(PROMISE)]);
+    m.set(script);
+    assert_eq!(message_text(&m.turn(&main, "once more").await), PROMISE);
+    assert_eq!(m.n(), k + 2, "nothing to ask");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R1228-12: the line said BEFORE the send ended the turn there, unread.
+#[tokio::test]
+async fn a_promise_said_before_the_send_is_checked_too() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let kid = m.session("Card painter", "junior", Some(&main));
+    m.set(vec![says_and_calls(PROMISE, "session_send", json!({ "id": kid, "message": "Paint the page of point 2." })), says("Point 4 is not started: it waits for 2.")]);
+    let reply = message_text(&m.turn(&main, "go on with 2 and 4").await);
+    assert!(reply.ends_with("Point 4 is not started: it waits for 2."), "{reply}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+// ── R1228-13 ──
+
+/// A librarian with these facts active; a forgotten one leaves the list.
+async fn librarian(m: &mut Scripted, active: &[u64]) -> std::sync::Arc<std::sync::Mutex<Vec<u64>>> {
+    use axum::{Json, Router, routing::{get, post}};
+    let on = std::sync::Arc::new(std::sync::Mutex::new(active.to_vec()));
+    let (a, f) = (on.clone(), on.clone());
+    let tool = |n: &str| json!({ "name": n, "scope": "self", "description": n, "parameters": { "type": "object", "properties": {} } });
+    let manifest = json!({ "name": "librarian", "tools": [tool("remember"), tool("forget")] });
+    let man = manifest.clone();
+    let app = Router::new()
+        .route("/manifest", get(move || async move { Json(man) }))
+        .route("/call/active", post(move |Json(b): Json<Value>| async move {
+            let on = a.lock().unwrap();
+            let ids: Vec<String> = b["input"]["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter(|n| on.contains(n)).map(|n| format!("#{n}")).collect();
+            Json(json!({ "output": ids.join(", ") }))
+        }))
+        .route("/call/remember", post(|| async { Json(json!({ "output": "kept under 'x' as #900" })) }))
+        .route("/call/forget", post(move |Json(b): Json<Value>| async move {
+            f.lock().unwrap().retain(|n| Some(*n) != b["input"]["id"].as_u64());
+            Json(json!({ "output": "forgotten" }))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ext = &mut std::sync::Arc::get_mut(&mut m.st.config).expect("nobody else holds the config yet").ext;
+    ext.list = vec![("librarian".into(), url)];
+    ext.manifests.lock().unwrap().insert("librarian".into(), manifest);
+    on
+}
+
+/// The ids of a route's items, filed as a report to MAIN.
+fn route(m: &Scripted, main: &str, lines: &[&str]) -> Vec<String> {
+    let body = format!("ROUTE — what MAIN should pass on:\n{}", lines.iter().enumerate().map(|(i, l)| format!("{}. {l}", i + 1)).collect::<Vec<_>>().join("\n"));
+    let ev = json!({ "id": "evt_route", "at": crate::now_ms(), "from": "ses_eval", "title": "Coordinator evaluation", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing", "body": body, "delivered": false });
+    with_session(&m.st, main, |s| s.inbox.push(ev.clone()));
+    crate::ledger::on_report(&m.st, main, &ev);
+    crate::ledger::items(&m.st, main).into_iter().map(|i| i.id).collect()
+}
+
+fn state_of(m: &Scripted, main: &str, id: &str) -> String {
+    crate::ledger::items(&m.st, main).into_iter().find(|i| i.id == id).unwrap().state
+}
+
+/// R1228-13 (R1228-35, R1222-59, R1225-37): "retire facts …" was skipped for the session cap, or as "recorded in #519",
+/// and recall went on showing the wrong facts.
+#[tokio::test]
+async fn an_item_that_retires_facts_stays_open_while_one_of_them_is_active() {
+    let mut m = scripted().await;
+    let on = librarian(&mut m, &[512, 514, 516, 534]).await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let ids = route(&m, &main, &[
+        "MAIN itself — retire facts #514, #516, #517 and #534; they are wrong and still active — librarian_supersede",
+        "MAIN itself — remember: #514 is wrong (wrong id, \"asked once\"); #512 stands: the shed was never painted — librarian_remember",
+        "MAIN itself — remember: the shed key hangs behind the door since Monday — librarian_remember",
+    ]);
+    let skip = async |id: &str, reason: &str| run(&m.st, &main, "route_skip", &json!({ "id": id, "reason": reason })).await;
+    let no = skip(&ids[0], "New pitch item: the 24-session cap is full; it cannot take it until a slot frees.").await;
+    assert!(!no.ok && no.output.contains("#514, #516, #534") && !no.output.contains("#517 are") && no.output.contains("librarian_forget"), "{}", no.output);
+    assert_eq!(state_of(&m, &main, &ids[0]), "open");
+    let no = skip(&ids[1], "Done in this turn: recorded in #519.").await;
+    assert!(!no.ok && no.output.contains("fact #514 is still active"), "{}", no.output);
+    // an item that names no fact to retire is let go as before
+    assert!(skip(&ids[2], "Kept under another name already.").await.ok);
+    // the facts are gone: now it closes
+    on.lock().unwrap().retain(|n| *n == 512);
+    for id in &ids[..2] {
+        let done = skip(id, "Forgotten in this turn.").await;
+        assert!(done.ok, "{}", done.output);
+        assert_ne!(state_of(&m, &main, id), "open");
+    }
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R1228-13, the other way such an item closed: the new fact was kept, the wrong one stayed beside it (R1227-52).
+#[tokio::test]
+async fn a_kept_fact_does_not_close_an_item_whose_wrong_fact_is_active() {
+    let mut m = scripted().await;
+    let on = librarian(&mut m, &[534]).await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let ids = route(&m, &main, &["MAIN itself — remember: the shed goes under the north account with the shared key; fact #534 is wrong — librarian_remember"]);
+    let keep = crate::claim_guard_tests::calls("librarian_remember", json!({ "topic": "shed", "fact": format!("{}: the shed goes under the north account with the shared key; fact #534 is wrong", ids[0]) }));
+    m.set(vec![keep.clone(), says("(quiet)")]);
+    let reply = m.turn(&main, "note it").await;
+    let out = reply["parts"].as_array().unwrap().iter().find(|p| p["type"] == "tool").unwrap()["state"]["output"].as_str().unwrap().to_string();
+    assert_eq!(state_of(&m, &main, &ids[0]), "open", "{out}");
+    assert!(out.contains("#534") && out.contains("librarian_supersede"), "{out}");
+    on.lock().unwrap().clear();
+    let k = m.n();
+    let mut script = vec![says("(quiet)"); k];
+    script.extend([keep, says("(quiet)")]);
+    m.set(script);
+    m.turn(&main, "note it again").await;
+    assert_eq!(state_of(&m, &main, &ids[0]), "closed");
     let _ = std::fs::remove_dir_all(&m.dir);
 }

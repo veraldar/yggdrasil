@@ -369,10 +369,16 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
         "session_close" => close(st, caller, input),
         "session_hold" => hold(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
-        "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default(), at_cap(st, caller)) {
-            Ok(m) => ok(m),
-            Err(e) => err(e),
-        },
+        "route_skip" => {
+            let (id, reason) = (input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default());
+            if let Some(no) = crate::ledger::retire_refusal(st, caller, id, reason).await {
+                return err(no);
+            }
+            match crate::ledger::skip(st, caller, id, reason, at_cap(st, caller)) {
+                Ok(m) => ok(m),
+                Err(e) => err(e),
+            }
+        }
         "route_answered" => match crate::ledger::answered(st, caller, input["id"].as_str().unwrap_or_default(), input["quote"].as_str().unwrap_or_default()) {
             Ok(m) => ok(m),
             Err(e) => err(e),
@@ -1984,6 +1990,51 @@ pub(crate) fn numbered_items(o: &str) -> Option<Vec<Vec<&str>>> {
     }
     let ends: Vec<usize> = starts.iter().skip(1).copied().chain(std::iter::once(tokens.len())).collect();
     Some(starts.iter().zip(ends).map(|(&a, b)| tokens[a + 1..b].to_vec()).collect())
+}
+
+/// R1228-11: `numbered_items` in the owner's own text: each item whole, with its punctuation, its line breaks as
+/// spaces. A heading word that stands before every number ("Point 1: … Point 2: …") belongs to no item.
+pub(crate) fn numbered_texts(text: &str) -> Option<Vec<String>> {
+    // the words of `plain_words`, each with its place in `text`
+    let mut words: Vec<(String, usize, usize)> = Vec::new();
+    let mut open = false;
+    for (at, c) in text.char_indices() {
+        if matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '«' | '»' | '`') {
+            continue; // joins its word, as there
+        }
+        if c.is_alphanumeric() || c == '-' {
+            if !open {
+                words.push((String::new(), at, at));
+            }
+            let w = words.last_mut().expect("a word is open");
+            w.0.extend(c.to_lowercase());
+            w.2 = at + c.len_utf8();
+        }
+        open = c.is_alphanumeric() || c == '-';
+    }
+    let plain = words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
+    let items = numbered_items(&plain)?;
+    // where each number stands, from the lengths of the items (the last one runs to the end)
+    let mut end = words.len();
+    let mut at: Vec<usize> = items.iter().rev().map(|it| { end -= it.len() + 1; end }).collect();
+    at.reverse();
+    let head = |k: usize| at[k].checked_sub(1).map(|p| words[p].0.as_str());
+    let heading = head(0).filter(|h| (1..at.len()).all(|k| head(k) == Some(*h)));
+    Some(
+        (0..at.len())
+            .map(|k| {
+                let to = match at.get(k + 1) {
+                    Some(&n) => words[if heading.is_some() { n - 1 } else { n }].1,
+                    None => text.len(),
+                };
+                let t = text[words[at[k]].2..to].split_whitespace().collect::<Vec<_>>().join(" ");
+                // the number's own mark ("1.", "2)", "3:", "4 -") and the list mark of the next one
+                let t = t.trim_start_matches(['.', ')', ':', ' ']);
+                let t = ["- ", "– ", "— "].iter().find_map(|m| t.strip_prefix(m)).unwrap_or(t);
+                t.trim_end_matches(['*', '#', '(', ' ']).trim_end_matches(" -").to_string()
+            })
+            .collect(),
+    )
 }
 
 /// Length of the longest common run-in-order of words (not necessarily adjacent).

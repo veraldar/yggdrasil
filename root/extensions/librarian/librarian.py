@@ -327,6 +327,12 @@ class Library:
     def _fact(self, fid):
         return self.db.execute("SELECT id, superseded_by, forgotten FROM facts WHERE id=?", (fid,)).fetchone()
 
+    def active(self, ids):
+        """Which of these #ids recall still shows, in order: `#514, #516` (the brain's own check, in no manifest)."""
+        with self.lock:
+            rows = [self._fact(int(i)) for i in ids or []]
+        return ", ".join(f"#{r[0]}" for r in rows if r and r[1] is None and r[2] is None)
+
     def supersede(self, fid, by):
         try:
             fid, by = int(fid), int(by)
@@ -463,6 +469,8 @@ def handler_for(lib):
                     out = lib.supersede(a.get("id"), a.get("by"))
                 elif tool == "forget":
                     out = lib.forget(a.get("id"))
+                elif tool == "active":
+                    out = lib.active(a.get("ids"))
                 else:
                     return self.send(200, {"error": f"no tool {tool}"})
                 self.send(200, {"output": out})
