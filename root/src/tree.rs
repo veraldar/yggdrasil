@@ -4930,6 +4930,8 @@ fn post_alert_lines(st: &AppState, parent: &str, alerts: &[Value]) {
 /// "worse" read "told before" because eight other release checks came in the same wake.) What a wake
 /// carries still counts as a change of state between an older report and a newer one.
 fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
+    // the other roots, by id and by name: a release told live at home is news again when it is live there
+    let roots: Vec<String> = st.config.peers.names().into_iter().flat_map(|r| [st.config.peers.label(&r), r]).map(|r| r.to_lowercase()).collect();
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(parent) else { return };
     let owner_since = |t: u64| s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
@@ -4979,11 +4981,17 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
                 e["links_told"] = json!(true);
             }
         }
-        // the same sentence again ("The mute key is live since 19:35" opens the lead's next status too)
-        if let Some(n) = e["news"].as_str().map(plain_words) {
-            if s.inbox.iter().any(|o| {
-                o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at && o["news"].as_str().is_some_and(|on| plain_words(on) == n)
-            }) {
+        // the same sentence again ("The mute key is live since 19:35" opens the lead's next status too), or the
+        // same release in other words (R1228-9)
+        if let Some(n) = e["news"].as_str() {
+            let told: Vec<&str> = s
+                .inbox
+                .iter()
+                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at)
+                .filter_map(|o| o["news"].as_str())
+                .collect();
+            let words = plain_words(n);
+            if told.iter().any(|o| plain_words(o) == words) || crate::news::release_told(n, e["body"].as_str().unwrap_or_default(), &told, &roots) {
                 e["news_told"] = json!(true);
             }
         }
@@ -5231,6 +5239,14 @@ fn worse_first(events: &[Value]) -> Vec<&Value> {
 /// An automation's "✓ …" report (the trunk watcher's "✓ release 2331"): routine, never forced.
 fn routine_check_line(e: &Value) -> bool {
     e["from"] == "external" && [&e["body"], &e["title"]].iter().any(|v| v.as_str().is_some_and(|t| starts_with_check(t)))
+}
+
+/// R1228-8: a release check that found nothing ("[trunk] ✓ release <id>: no worse in its first hour (…) — report only",
+/// scripts/trunk-report.py). 12-28 00:48, 01:10 and 01:29 each one woke MAIN, and MAIN told the owner the night's
+/// releases again. Only a report that is that one line: with anything beside it, it is filed as any other.
+fn green_check(text: &str) -> bool {
+    let text = text.trim();
+    starts_with_check(text) && text.ends_with("report only") && !text.contains('\n')
 }
 
 /// "✓ …" or "[trunk] ✓ …": a leading `[tag] ` does not hide the mark (eval 12-09 SF: five trunk
@@ -5967,6 +5983,11 @@ pub fn external_report(st: &AppState, door: &str, text: &str) {
         let mut ev = digest(&st, &door, &f).await;
         ev["title"] = json!(one_line(text.lines().next().unwrap_or("automation"), 60));
         ev["from"] = json!("external");
+        if green_check(&text) {
+            // on record, and handed to no turn: neither a wake nor the owner's next message
+            ev["relevance"] = json!("routine");
+            ev["delivered"] = json!(true);
+        }
         deliver(&st, &door, ev);
     });
 }
@@ -6406,6 +6427,10 @@ mod word_guards_1225_tests;
 #[cfg(test)]
 #[path = "guards_1226_tests.rs"]
 mod guards_1226_tests;
+
+#[cfg(test)]
+#[path = "tells_1228_tests.rs"]
+mod tells_1228_tests;
 
 #[cfg(test)]
 #[path = "ask_turn_tests.rs"]

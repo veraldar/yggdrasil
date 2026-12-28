@@ -2340,6 +2340,46 @@ fn strip_quiet_marker(text: &str) -> String {
     if joined.trim().is_empty() { text.to_string() } else if joined.len() == text.len() { text.to_string() } else { joined.trim_end().to_string() }
 }
 
+/// R1228-10 (12-27 22:19, #10145): `BRAIN_SAID_MARK` is for the model's eyes, on the lines the brain wrote into the
+/// chat. MAIN copied it into its own reply, with two lines the brain never wrote, and the owner read them. From the
+/// mark to the end of its line goes; a reply that is nothing else keeps its words, without the mark and its
+/// "(what): ". A mark quoted in a sentence or in code (right after a quote or a backtick) is somebody writing about it.
+fn strip_brain_said(text: &str) -> String {
+    let find = |l: &str| l.match_indices(BRAIN_SAID_MARK).map(|(i, _)| i).find(|&i| !l[..i].ends_with(['"', '\'', '`', '“', '‘']));
+    if !text.lines().any(|l| find(l).is_some()) {
+        return text.to_string();
+    }
+    let without = |copied: &dyn Fn(&str) -> String| {
+        let mut out: Vec<String> = Vec::new();
+        for l in text.lines() {
+            let kept = match find(l) {
+                None => l.to_string(),
+                Some(i) => {
+                    let line = format!("{}{}", &l[..i], copied(&l[i + BRAIN_SAID_MARK.len()..]));
+                    // (a bullet or a bold mark that opened the copied line goes with it)
+                    if line.chars().all(|c| c.is_whitespace() || matches!(c, '-' | '*' | '>' | '•' | '_')) {
+                        continue;
+                    }
+                    line.trim_end().to_string()
+                }
+            };
+            // the blank lines on both sides of a dropped one are one
+            if !(kept.trim().is_empty() && out.last().is_none_or(|p| p.trim().is_empty())) {
+                out.push(kept);
+            }
+        }
+        out.join("\n").trim_end().to_string()
+    };
+    let left = without(&|_| String::new());
+    if !left.is_empty() {
+        return left;
+    }
+    without(&|rest| {
+        let rest = rest.trim_start();
+        rest.strip_prefix('(').and_then(|r| r.split_once("):")).map_or(rest, |(_, said)| said.trim_start()).to_string()
+    })
+}
+
 /// Does the newest user turn of an upstream conversation contain `needle`?
 fn last_user_has(convo: &[Value], needle: &str) -> bool {
     convo.iter().rev().find(|m| m["role"] == "user").is_some_and(|m| match &m["content"] {
@@ -5633,7 +5673,7 @@ impl Run {
 
     /// Lands the streamed text of the current step as a text part.
     fn flush_text(&mut self, voice: Option<(bool, usize)>) {
-        let text = strip_quiet_marker(&std::mem::take(&mut self.text));
+        let text = strip_quiet_marker(&strip_brain_said(&std::mem::take(&mut self.text)));
         if !text.is_empty() {
             let text = match voice {
                 Some((true, max)) => sanitize_for_speech(&text, max),

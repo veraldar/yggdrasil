@@ -220,9 +220,9 @@ async fn offer_library_turn_on_and_each_answers_its_shape() {
     let row = req("GET", &format!("{url}/mods"), &[], None).await.1["mods"][0].clone();
     assert_eq!((row["state"].as_str(), row["roots"].clone()), (Some("installed"), json!({ "home": { "sha256": sha } })));
     assert_eq!(req("GET", &format!("{url}/mods/offers?root=home"), &[], None).await.1["offers"][0]["state"], "on");
-    // the same choice again changes nothing and says nothing
+    // the same choice again changes nothing
     turn_on(&url, "home", "kanban", &sha).await;
-    assert_eq!(lines(&st, &main), ["kanban turned on for home, from your phone"]);
+    assert_eq!(req("GET", &format!("{url}/root/mods"), &[], None).await.1["rev"], 1);
     assert_eq!(req("GET", &format!("{url}/root"), &[], None).await.1["caps"]["mods"], 1);
 
     // a newer pack is an update; a root that takes it keeps the grants the new pack still asks for
@@ -241,8 +241,7 @@ async fn offer_library_turn_on_and_each_answers_its_shape() {
     // off drops the grants with the app
     let r = put_mods(&url, "", json!({ "op": "off", "id": "kanban" })).await;
     assert_eq!(r.1["mods"], json!({}));
-    assert_eq!(lines(&st, &main).last().unwrap(), "kanban turned off for home, from your phone");
-    assert_eq!(lines(&st, &main).len(), 4, "on, allowed, updated, off: {:?}", lines(&st, &main));
+    assert_eq!(lines(&st, &main), [""; 0], "on, allowed, updated, off: none of it is told in MAIN (R1228-7)");
 
     // "use kanban" again: the library's own pack, built by the root that built it
     let r = req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "id": "kanban", "for": "home" }))).await;
@@ -254,21 +253,33 @@ async fn offer_library_turn_on_and_each_answers_its_shape() {
     assert_eq!(req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "id": "nothing", "for": "home" }))).await.0, 404);
 }
 
-/// The line in MAIN starts no turn and never reads as the owner's words.
+/// R1228-7 (12-27 22:18): the owner turned an app off and on, MAIN's chat got a line for each, and they asked not to be
+/// told. Every change is stored and announced to the open pages; none is a message in MAIN, and none starts a turn.
 #[tokio::test]
-async fn the_line_in_main_starts_no_turn_and_is_not_the_owners() {
+async fn a_change_to_an_app_puts_nothing_in_main() {
     let (st, url, main) = home("line").await;
+    let mut heard = st.bus.subscribe();
     let sha = offered(&url, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
-    assert!(messages(&st, &main).is_empty(), "an offer says nothing: the card is drawn from the record");
-    turn_on(&url, "", "kanban", &sha).await;
-    let m = messages(&st, &main);
-    assert_eq!(m.len(), 1);
-    assert_eq!((m[0]["info"]["role"].as_str(), m[0]["info"]["meta"]["brain_said"].as_str()), (Some("assistant"), Some("apps")));
-    assert!(m[0]["info"]["time"]["completed"].is_number());
-    assert!(!crate::asks::is_owner_turn(&m[0]));
+    let next = offered(&url, &card("kanban", "0.2.0", &["sessions.read"], &[])).await;
+    for op in [
+        json!({ "op": "on", "id": "kanban", "sha256": sha }),
+        json!({ "op": "grant", "id": "kanban", "perm": "sessions.read" }),
+        json!({ "op": "revoke", "id": "kanban", "perm": "sessions.read" }),
+        json!({ "op": "on", "id": "kanban", "sha256": next }),
+        json!({ "op": "off", "id": "kanban" }),
+    ] {
+        let r = put_mods(&url, "", op.clone()).await;
+        assert_eq!(r.0, 200, "{op}: {:?}", r.1);
+        assert_eq!(lines(&st, &main), [""; 0], "{op}");
+    }
+    assert_eq!(req("GET", &format!("{url}/root/mods"), &[], None).await.1["rev"], 5, "all five were stored");
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(st.running.lock().unwrap().is_empty(), "no turn");
-    assert_eq!(messages(&st, &main).len(), 1);
+    assert!(st.running.lock().unwrap().is_empty() && messages(&st, &main).is_empty(), "no turn, no message");
+    let mut told = Vec::new();
+    while let Ok(e) = heard.try_recv() {
+        told.push(format!("{e:?}"));
+    }
+    assert_eq!(told.iter().filter(|e| e.contains("mods.updated") && e.contains("rev")).count(), 5, "the open pages hear each: {told:?}");
 }
 
 // ── G2 · a denied permission gets nothing ────────────────────────────────────
@@ -373,7 +384,7 @@ async fn a_joined_root_keeps_its_own_choice_and_answers_the_broker() {
     turn_on(&p.hurl, "lab", "kanban", &sha).await;
     assert!(mods_file(&p.home).is_none(), "home stores nothing of lab's choice as its own");
     assert!(!p.lab.data_dir.join("mods").exists(), "lab keeps the choice, not the bytes");
-    assert_eq!(lines(&p.lab, &p.lab_main), ["kanban turned on for lab, from your phone"], "the line is in that root's MAIN");
+    assert_eq!(lines(&p.lab, &p.lab_main), [""; 0], "that root's MAIN is told nothing either (R1228-7)");
     let s = req("GET", &format!("{}/root/lab/mods", p.hurl), &[], None).await;
     assert_eq!((s.0, s.1["root"].as_str(), s.1["mods"]["kanban"]["sha256"].as_str()), (200, Some("lab"), Some(sha.as_str())), "{:?}", s.1);
     assert_eq!(req("GET", &format!("{}/mods", p.hurl), &[], None).await.1["mods"][0]["roots"], json!({ "lab": { "sha256": sha } }));
