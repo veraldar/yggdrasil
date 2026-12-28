@@ -16682,7 +16682,9 @@ mod claim_guard_tests {
                     let msgs = body["messages"].as_array().cloned().unwrap_or_default();
                     // a child's card digest (tree.rs) rides the same upstream: answer it, never count it
                     if msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.starts_with(&crate::tree::DIGEST_SYSTEM[..40]))) {
-                        return Json(says("{}"));
+                        // a reply that ends while its tests run is "working" to the model (R1228-3)
+                        let runs = msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("its tests run now")));
+                        return Json(says(if runs { r#"{"status":"working"}"# } else { "{}" }));
                     }
                     // only the coordinator follows the script; a child or a lead answers plainly
                     let door = msgs.iter().any(|m| m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains("[agent: coordinator]")));
