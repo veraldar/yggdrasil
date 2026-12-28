@@ -329,6 +329,9 @@ async function splitDoor(cut: (html: string) => number) {
   };
 }
 
+// Five of the six are red on a page that lets the browser paint too early. The sixth, /roots cut after
+// next-themes' script, is a control: home's page wears the app's world, painted by then, so it is
+// green on the old page too — it shows that the door by itself turns nothing red.
 for (const [where, cut] of Object.entries(CUTS)) {
   for (const [path, world] of [
     ['/roots/lab', LAB_WORLD],
