@@ -2,7 +2,8 @@
 """replay.py — a thinking level is replayed over real messages before a root lives with it.
 
 Each message of a private set is asked again on a sandboxed copy of the brain, as MAIN's sessions were at that moment,
-once per arm; an arm is the coordinator's level, set the way the phone sets it. The model server is the real one, one
+once per arm; an arm is the coordinator's level, set the way the phone sets it, or `<level>+first`: a decision model
+reads the message first and settles context, answer or delegate, and short or long thinking (decide.py). The model server is the real one, one
 turn at a time, and the live MAIN's own turn always goes first. No live session is read during a run or written ever.
 
     replay.py build SET                      SET/labels.json → SET/cases, SET/meta.json (from the live session store)
@@ -20,6 +21,7 @@ orders nothing · O orders work · I is a new idea. The gate compares the two ar
     first word, median     NEW is not slower than BASE
 and the quality is read blind from `pack` (a judge, or you): not below BASE by more than 0.2 of 5.
 """
+import decide
 import argparse, collections, glob, http.server, json, os, random, shutil, socketserver, statistics as st, subprocess, sys, threading, time, urllib.request
 
 H = os.path.expanduser('~')
@@ -111,6 +113,12 @@ def door(up, key, log):
             b['stream_options'] = {'include_usage': True}
             t = time.time()
             try:
+                if STATE['arm'].endswith('+first'):  # decided once per turn; its seconds are part of the first word
+                    if 'first' not in STATE:
+                        with ask(decide.body(b['model'], STATE['text'], STATE['ctx'])) as x: STATE['first'] = decide.parse(json.load(x)['choices'][0]['message']['content'])
+                        STATE['first_s'] = round(time.time() - t, 2)
+                    rec['first'] = STATE['first']
+                    if STATE['first']: decide.apply(b, STATE['first']); rec['budget'] = b['thinking_budget']
                 r = ask(b)
                 self.send_response(200); self.send_header('content-type', 'text/event-stream'); self.end_headers()
                 for line in r:
@@ -167,8 +175,8 @@ def one(D, c, m, arm, model, bin_, port):
         for _ in range(80):
             try: call(B, 'GET', '/session/status', timeout=2); break
             except OSError: time.sleep(.25)
-        if arm != 'warm': call(B, 'PUT', '/root/replay/agent/coordinator', {'variant': arm})
-        STATE.update(case=c, arm=arm)
+        if arm != 'warm': call(B, 'PUT', '/root/replay/agent/coordinator', {'variant': arm.removesuffix('+first')})
+        STATE.clear(); STATE.update(case=c, arm=arm, text=m['text'], ctx=decide.context(m['before']))
         b = {'parts': [{k: v for k, v in x.items() if k in ('type', 'text', 'url', 'mime', 'filename')} for x in m['parts']], 'meta': {'key': 'replay-' + c}}
         if m['modality']: b['modality'] = m['modality']
         t = time.time(); call(B, 'POST', f"/session/{m['main']}/message?async=1", b, 60)
@@ -178,6 +186,7 @@ def one(D, c, m, arm, model, bin_, port):
             u = [x['info']['id'] for x in ms if (x['info'].get('meta') or {}).get('key') == 'replay-' + c]
             out = next((x for x in ms if u and x['info'].get('parentID') == u[-1] and x['info']['time'].get('latency')), None)
         r = {'case': c, 'kind': m['kind'], 'arm': arm, 'phase': 'unfinished'}
+        if 'first' in STATE: r.update(decision=STATE['first'], decision_s=STATE['first_s'])
         if out:
             L = out['info']['time']['latency']
             r.update(phase=L['phase'], first=L['ttfb_ms'] / 1000, done=L['total_ms'] / 1000, calls=L['upstream_calls'], reply='\n'.join(q.get('text', '') for q in out['parts'] if q.get('type') == 'text'), acts=[[q['tool'], q['state'].get('input'), str(q['state'].get('output'))[:300]] for q in out['parts'] if q.get('type') == 'tool'])
@@ -196,7 +205,7 @@ def run(D, arms, only, bin_, model, up, key):
             except Exception as e: print(c, a, 'RIG', repr(e)[:200], flush=True); continue
             if a == 'warm': continue
             with open(log, 'a') as f: f.write(json.dumps(r) + '\n')
-            print(c, r['kind'], a, r['phase'], 'first', r.get('first'), 'done', r.get('done'), [x[0] for x in r.get('acts', [])], flush=True)
+            print(c, r['kind'], a, *(r.get('decision') or {}).values(), r['phase'], 'first', r.get('first'), 'done', r.get('done'), [x[0] for x in r.get('acts', [])], flush=True)
 
 
 def rows(D):
