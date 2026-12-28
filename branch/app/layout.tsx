@@ -8,6 +8,7 @@ import { FreshReload } from '@/components/fresh-reload';
 import { PinStateLine } from '@/components/pin-state';
 import { SkinProvider } from '@/components/skin/skin-provider';
 import { ThemeColor } from '@/components/theme-color';
+import { AppWorldExpect, AppWorldMark } from '@/components/world-prepaint';
 import { BOOT_CHUNK_GUARD } from '@/lib/chunk-recover';
 import { HOME_ROOT_KEY } from '@/lib/home-path-of';
 import { skinPaintScript } from '@/lib/skin/paint';
@@ -57,6 +58,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         {/* with the cookie: a browser asks for the manifest without it, and behind the sign-in door that is a 401 and no app icon on Android */}
         <link rel="manifest" href="/manifest.json" crossOrigin="use-credentials" />
+        {/* no frame before next-themes' script below has named the world (components/world-prepaint.tsx) */}
+        <AppWorldExpect />
         <script dangerouslySetInnerHTML={{ __html: BOOT }} />
         <script dangerouslySetInnerHTML={{ __html: BOOT_CHUNK_GUARD }} />
         <script dangerouslySetInnerHTML={{ __html: SKIN_PAINT }} />
@@ -80,6 +83,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           // suppressed for the swap frame
           disableTransitionOnChange
         >
+          <AppWorldMark />
           <ThemeColor />
           <DiagBoot />
           {/* devices mode: a 401 reauth hint → one refresh + retry, or /pair (tailnet: inert) */}
