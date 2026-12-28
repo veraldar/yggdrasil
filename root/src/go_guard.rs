@@ -139,6 +139,12 @@ fn possessive_grant(m: &str) -> Option<String> {
             (None, _) => low.push(c),
         }
     }
+    // R1228-4 (12-27 #9869: "the day's releases and their branches go into the roll-up" refused 21 starts). A bare "s"
+    // says "is" only after one of these ("that's his go"); after any other word it is a possessive ("the day's …")
+    const IS_AFTER: &[&str] = &["that", "this", "it", "he", "she", "here", "there", "what", "one", "answer"];
+    // … and "go" is a verb, not his go, when a plural noun before it does the going: "their branches go into …"
+    const INTO: &[&str] = &["into", "onto", "through", "via", "under"];
+    const DETERMINERS: &[&str] = &["the", "a", "an", "this", "that", "these", "those", "his", "her", "its", "their", "your", "our"];
     // a noun before one of these names a mechanism, not his yes ("no separate approval round-trip", "approval gates")
     const MECHANISM: &[&str] = &["gate", "gates", "step", "steps", "flow", "round", "roundtrip", "prompt", "prompts", "screen", "dialog", "button", "card", "process", "path", "stage", "policy", "check", "checks", "rule", "rules", "request", "requests", "question", "questions"];
     // R1225-13 (12-24 #8841 "Your yes is in — …"): his / their / your stand for the owner's too. MAIN's "your" also
@@ -198,6 +204,13 @@ fn possessive_grant(m: &str) -> Option<String> {
         }
         let tw = |i: usize| t.get(i).map(|x| x.0.as_str()).unwrap_or_default();
         let said = |a: usize, b: usize| m[t[a].1..t[b].2].to_string();
+        let states = |b: usize| STATES.contains(&tw(b)) && (tw(b) != "s" || (b > 0 && IS_AFTER.contains(&tw(b - 1))));
+        // "<possessive> branches go into …", "… go to the …": words `first..p` hold a plural noun and a place follows
+        let verb_go = |first: usize, p: usize| {
+            tw(p) == "go"
+                && (first..p).any(|k| tw(k).len() > 2 && tw(k).ends_with('s') && !tw(k).ends_with("ss") && !tw(k).ends_with("us"))
+                && (INTO.contains(&tw(p + 1)) || (tw(p + 1) == "to" && DETERMINERS.contains(&tw(p + 2))))
+        };
         for i in 0..t.len() {
             // the possessive and the first word after it: "owner's" / "user's" (two tokens), "his" / "their" / "your"
             let first = match tw(i) {
@@ -217,6 +230,9 @@ fn possessive_grant(m: &str) -> Option<String> {
                     if stop(tw(p)) || STATES.contains(&tw(p)) {
                         break;
                     }
+                    if verb_go(first, p) {
+                        break;
+                    }
                     if NOUNS.contains(&tw(p)) {
                         // "approval gates"; "builder asks are now your approval to give" hands a call over, it grants none
                         if MECHANISM.contains(&tw(p + 1)) || (tw(p + 1) == "to" && matches!(tw(p + 2), "give" | "grant" | "make" | "decide" | "take")) {
@@ -229,7 +245,7 @@ fn possessive_grant(m: &str) -> Option<String> {
                         if tw(p + 1) == ":" {
                             return Some(said(i, p + 1));
                         }
-                        if let Some(&(b, _)) = before.iter().find(|(_, w)| STATES.contains(w)) {
+                        if let Some(&(b, _)) = before.iter().find(|(b, _)| states(*b)) {
                             return Some(said(b, p));
                         }
                         if let Some(a) = after {

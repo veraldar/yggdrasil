@@ -2451,9 +2451,6 @@ fn agent_required(st: &AppState) -> String {
 
 fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     let Some(brief) = input["brief"].as_str().filter(|b| !b.trim().is_empty()) else { return err("brief required".into()) };
-    if relays_unquoted_approval(st, caller, brief) {
-        return err(relay_refusal(brief));
-    }
     let Some(raw) = asked_agent(input) else { return err(agent_required(st)) };
     let Some(prof) = crate::agent(st, raw) else {
         let agents = st.config.profiles.read().unwrap();
@@ -2490,6 +2487,11 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
         over_cap = counted.len() >= st.config.tree.max_children;
         unique_title(&sessions, input["title"].as_str().unwrap_or("work"))
     };
+    // R1228-6 (12-27 #9869): the brief's wording is read after the cap. Read first, it hid the cap: MAIN reworded one
+    // brief 21 times while no slot was free
+    if relays_unquoted_approval(st, caller, brief) {
+        return err(relay_refusal(brief));
+    }
     let variant = input["variant"].as_str().filter(|v| !v.is_empty());
     // the role's settings pick the engine and model, never the caller (owner 11-30)
     let picks = crate::caller_engine_picks(caller, &profile, input["engine"].as_str(), input["model"].as_str(), Some(raw));

@@ -22,6 +22,32 @@ fn the_third_identical_call_is_refused_and_a_different_input_is_not() {
     assert!(g.before("edit", r#"{ "b": 2, "a": 1 }"#).is_some());
 }
 
+/// R1228-5 (12-27 #9869): one refused start ran again and again with only its `feel` changed.
+#[test]
+fn a_new_feel_does_not_make_a_hand_off_a_new_call() {
+    let call = |tool: &str, feel: &str| match tool {
+        "session_start" => json!({ "agent": "fix", "title": "Fix: roll-up", "brief": "fix the roll-up", "feel": feel }).to_string(),
+        _ => json!({ "id": "ses_x", "message": "go on", "feel": feel }).to_string(),
+    };
+    for tool in ["session_start", "session_send"] {
+        let mut g = RepeatGuard::default();
+        for feel in ["focused", "calm"] {
+            assert!(g.before(tool, &call(tool, feel)).is_none(), "{tool}: the first two run");
+            g.after(tool, &call(tool, feel), false);
+        }
+        assert!(g.before(tool, &call(tool, "determined")).is_some(), "{tool}: the 3rd is the same call");
+        // other words are another call, and a slot freed in between lets the same start run again
+        assert!(g.before(tool, &call(tool, "calm").replace("fix the roll-up", "fix the list").replace("go on", "stop")).is_none(), "{tool}: a new text runs");
+        g.after("session_close", r#"{"id":"ses_y"}"#, true);
+        assert!(g.before(tool, &call(tool, "curious")).is_none(), "{tool}: after a close it runs again");
+    }
+    // only the hand-offs carry a colour: in any other tool `feel` is input like the rest
+    let mut g = RepeatGuard::default();
+    for feel in ["a", "b", "c", "d"] {
+        assert!(g.before("grep", &json!({ "feel": feel }).to_string()).is_none(), "{feel}");
+    }
+}
+
 #[test]
 fn failing_identical_calls_count_too() {
     // 12-17 manga run 2: 691 identical `edit`s, all "oldString not found"
