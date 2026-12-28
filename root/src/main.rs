@@ -87,6 +87,7 @@ mod asks;
 #[cfg(test)]
 mod build_id;
 mod claims;
+mod close_ask;
 mod context;
 mod door;
 mod ext;
@@ -2269,8 +2270,13 @@ fn is_quiet(text: &str) -> bool {
 
 /// Is `w` one insertion, deletion, substitution or adjacent swap away from "quiet"?
 fn near_quiet(w: &str) -> bool {
-    let (a, b): (Vec<char>, Vec<char>) = (w.chars().collect(), "quiet".chars().collect());
-    if a.len().abs_diff(b.len()) > 1 || a.iter().any(|c| !c.is_ascii_alphabetic()) {
+    w.chars().all(|c| c.is_ascii_alphabetic()) && one_edit(w, "quiet")
+}
+
+/// The same word, or one insertion, deletion, substitution or adjacent swap away from it.
+pub(crate) fn one_edit(x: &str, y: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (x.chars().collect(), y.chars().collect());
+    if a.len().abs_diff(b.len()) > 1 {
         return false;
     }
     if a == b {
@@ -4724,6 +4730,13 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     });
     if stored.is_none() {
         return Err(not_found(id));
+    }
+    // R1228-2: a turn that runs in a closed session (its own self-wake, a job's, the owner's) opens it again. Test
+    // traffic and automatic turns do not (a close cuts the runs it waited for, and their endings are posted to it), and
+    // a turn queued before the close still never runs (RE)
+    if !auto_turn && user_msg["info"]["meta"]["internal"] != true && tree::reopen_family(st, id) {
+        eprintln!("TREE {id}: closed, but a new turn runs in it — open again");
+        publish(st, "tree.updated", json!({ "sessionID": id, "archived": false }));
     }
     if !internal {
         publish(st, "message.updated", json!({ "info": user_msg["info"] }));
@@ -16757,7 +16770,9 @@ mod claim_guard_tests {
                     let msgs = body["messages"].as_array().cloned().unwrap_or_default();
                     // a child's card digest (tree.rs) rides the same upstream: answer it, never count it
                     if msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.starts_with(&crate::tree::DIGEST_SYSTEM[..40]))) {
-                        return Json(says("{}"));
+                        // a reply that ends while its tests run is "working" to the model (R1228-3)
+                        let runs = msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("its tests run now")));
+                        return Json(says(if runs { r#"{"status":"working"}"# } else { "{}" }));
                     }
                     // only the coordinator follows the script; a child or a lead answers plainly
                     let door = msgs.iter().any(|m| m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains("[agent: coordinator]")));

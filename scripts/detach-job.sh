@@ -21,6 +21,9 @@ UNIT=${UNIT%.service}
 props=()
 # 12-18: the session's id rides along (hub-units.sh's hold check reads it; systemd-run starts a clean env)
 [ -z "${YGGDRASIL_SESSION_ID:-}" ] || props+=(--setenv="YGGDRASIL_SESSION_ID=$YGGDRASIL_SESSION_ID")
+# R1228-3: and whose job it is, also when the caller unset the id for its tests (the brain shows the session as waiting)
+JOB=${YGG_JOB_SESSION:-${YGGDRASIL_SESSION_ID:-}}
+[ -z "$JOB" ] || props+=(--setenv="YGG_JOB_SESSION=$JOB")
 [ -n "$LOG" ] && props+=(-p "StandardOutput=append:$LOG" -p "StandardError=append:$LOG")
 systemd-run --user --unit "$UNIT" --collect -q -p WorkingDirectory="$PWD" "${props[@]}" -- "$@"
 for _ in $(seq 1 20); do

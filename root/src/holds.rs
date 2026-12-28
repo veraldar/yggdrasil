@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 
 /// The env var a session's shells carry (not `YGG_…`: those are stripped from every shell).
 pub const SESSION_ENV: &str = "YGGDRASIL_SESSION_ID";
+/// The env var that only says whose job a process is (R1228-3, `tree::background_jobs`): no hold is checked by it and no
+/// test reads it, so it stays where a release's tests unset the session id. `scripts/heavy.sh` and `detach-job.sh` set it.
+pub const JOB_ENV: &str = "YGG_JOB_SESSION";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hold {

@@ -547,7 +547,17 @@ def questions(main_id, say):
         wait(lambda: any("MUTE-LIVE" in t for t in chat()[n:]), 20)
         a, b = asks(q, n), [t for t in chat()[n:] if "MUTE-LIVE" in t]
         check("a result beside a question: the question alone, then the result", len(a) == 1 and "MUTE-LIVE" not in a[0] and len(b) == 1 and q not in b[0], [t[:200] for t in chat()[n:]])
-        say(tool([["session_close", {"id": "voice lead", "reason": "e2e", "cancel": True}]]))
+        # R1228-1: a lead goes only when the owner's message asks for it, cancel or not
+        shut = lambda words: [p for p in say(words + "\n" + tool([["session_close", {"id": "voice lead", "reason": "e2e", "cancel": True}]]))["parts"] if p["type"] == "tool"][0]["state"]["output"]
+        out = shut("the new voice sounds nice, what is next")
+        check("a lead stays open on a message that does not ask to close it, cancel=true or not", "not closed" in out and not tree(HOME_PORT)["voice lead"]["archived"], out)
+        out = shut("close the voice lead")
+        check("\"close the voice lead\" closes it", tree(HOME_PORT)["voice lead"]["archived"], out)
+        # R1228-2: it wakes itself (scripts/self-wake.sh's post) and MAIN sees it again
+        req(HOME_PORT, "POST", f"/session/{lead}/message?async=1&origin=none", {"parts": [{"type": "text", "text": "[self-wake] Reply with exactly: BACK"}], "meta": {"from": {"session": lead, "title": "self-wake timer"}}}, 30)
+        check("a closed lead that wakes itself is open again", bool(wait(lambda: not tree(HOME_PORT)["voice lead"]["archived"], 10)), tree(HOME_PORT)["voice lead"])
+        wait(lambda: not tree(HOME_PORT)["voice lead"]["busy"], 20)
+        shut("close the voice lead")
     part_of("questions: a live result", live)
     req(MOCK_PORT, "GET", "/digest?on=0")
 
@@ -820,7 +830,7 @@ def main():
         t = tree(HOME_PORT)
         check("the lead's family settles before the close (its wake on the grandchild's report ran and ended)", bool(settled),
               {k: (t[k]["busy"], t[k]["inbox"]) for k in ("beta", "beta-1")})
-        r = say(tool([["session_close", {"id": "beta", "reason": "e2e"}]]))
+        r = say("close beta\n" + tool([["session_close", {"id": "beta", "reason": "e2e"}]]))
         t = tree(HOME_PORT)
         check("session_close archives the family", t["beta"]["archived"] and t["beta-1"]["archived"], (t["beta"]["archived"], t["beta-1"]["archived"]))
 
