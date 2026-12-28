@@ -70,7 +70,8 @@ kill -TERM $w; wait $w; rc=$?
 
 # 8. everything a job starts says whose it is (R1228-3), with the session id unset like a release's gates do it; a job in
 #    a unit of its own that nobody claims is refused, and runs once it is claimed
-marks='sleep 20 & tr "\0" "\n" </proc/$!/environ | grep -E "^(YGG_JOB_SESSION|YGGDRASIL_SESSION_ID)=" | sort | tr "\n" " "; kill $!'
+#    (the child is read once it IS sleep: during its exec the environ is empty or refused, 29 reads of 300 on 12-28)
+marks='sleep 20 & p=$!; for _ in $(seq 200); do e=; [ "$(cat /proc/$p/comm 2>/dev/null)" != sleep ] || e=$({ tr "\0" "\n" </proc/$p/environ; } 2>/dev/null); [ -z "$e" ] || break; sleep 0.05; done; grep -E "^(YGG_JOB_SESSION|YGGDRASIL_SESSION_ID)=" <<<"$e" | sort | tr "\n" " "; kill $p'
 got=$(env -u YGG_JOB_SESSION YGGDRASIL_SESSION_ID=ses_hvt "$H" -- env -u YGGDRASIL_SESSION_ID bash -c "$marks" 2>&1)
 [ "$got" = "YGG_JOB_SESSION=ses_hvt " ]; t "a job's children say whose they are, the session id unset" $? "$got"
 got=$(env -u YGG_JOB_SESSION YGGDRASIL_SESSION_ID=ses_hvt bash -c 'unset YGGDRASIL_SESSION_ID; "$0" -- bash -c "$1"; true' "$H" "$marks" 2>&1)
