@@ -39,6 +39,9 @@ const GLOBAL = {
   '.oz-bar': 'H7 ⋮ bar (rev 2.9 B4): the plain bar, flag off too; class only on that nav',
   '.oz-bar .oz-k': 'H7 ⋮ bar: its keys',
   '.oz-bar .oz-ic': 'H7 ⋮ bar: its icons',
+  // ── a key that waits (owner 12-28): the class is only on a "hear it" key in settings, from the tap to the first sound
+  '.oz-k.wait': 'hear it: its key while the voice is being made',
+  '.oz-k.wait::after': 'hear it: the line that moves along that key',
   // ── hands-free B (owner 12-26): the line under the figure; the class is only on that element, which exists only while a skin is worn
   '.oz-freeline': 'hands-free B: the line under the figure',
   '.oz-freeline.card': 'hands-free B: the line as the button that opens the speech card',

@@ -1299,6 +1299,13 @@ html[data-ui='edge'] [data-slot='bubble-content'] { border-radius: 0; clip-path:
   }
   .oz-conv [data-on='true'] { color: var(--oz-active); font-weight: 700; }
   .oz-conv .bar { opacity: .5; }
+  /* a key that was tapped and waits for what it asked ("hear it" in settings): the rail's glide along its lower edge */
+  .oz-k.wait { overflow: hidden; border-color: color-mix(in srgb, var(--oz-success) 60%, transparent); color: var(--oz-text); }
+  .oz-k.wait::after {
+    content: ''; position: absolute; bottom: 0; left: 0; width: 38%; height: 2px; pointer-events: none;
+    background: linear-gradient(90deg, transparent, var(--oz-success), transparent); animation: oz-glide 1.2s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) { .oz-k.wait::after { left: 31%; } }
 }
 
 /* apps (ygg-mod/1, wireframes D1–D12) — every class from here on is only on elements the apps markup draws: with no app on,
