@@ -629,7 +629,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
               />
               {shows('variant') && (
                 <div className="oz-chips pt-0">
-                  {['high', 'low', 'off'].map((v) => (
+                  {['high', 'medium', 'low', 'off'].map((v) => (
                     <button
                       key={v}
                       aria-pressed={draft.variant === v}

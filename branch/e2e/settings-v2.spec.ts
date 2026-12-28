@@ -331,6 +331,20 @@ test('models: what is loaded, what could be, how fast; an old and an off root in
   await expect(mac.getByTestId('server-perf')).toContainText('34 GB of 78 GB');
   await expect(mac.getByTestId('server-perf')).toContainText('43 tokens/s');
   await expect(page.getByTestId('server-error')).toHaveText('10.0.0.9:11434 is not answering');
+  // how long MAIN thinks: its own setting, saved on that root's coordinator and on nothing else
+  const think = page.getByTestId('thinking');
+  await expect(think.getByRole('button')).toHaveText(['off', 'short', 'medium', 'long']);
+  await expect(think.getByRole('button', { name: 'long' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('thinking-note')).toContainText('no limit');
+  await think.getByRole('button', { name: 'short' }).click();
+  await expect(think).toHaveAttribute('data-level', 'low');
+  await expect(page.getByTestId('thinking-note')).toHaveText('it thinks for up to 300 tokens, then it answers');
+  await expect(think.getByRole('button', { name: 'short' })).toHaveAttribute('aria-pressed', 'true');
+  const saves = (await brainLog(page)).filter((l) => l.startsWith('PUT') && l.includes('/agent/coordinator'));
+  expect(saves).toHaveLength(1);
+  expect(saves[0]).toContain('/root/omarchy-lab/agent/coordinator');
+  await page.reload();
+  await expect(think).toHaveAttribute('data-level', 'low');
   await noOverflow(page, 'models');
   await shot(page, 'models-lab');
 
@@ -338,6 +352,9 @@ test('models: what is loaded, what could be, how fast; an old and an off root in
   await expect(page.getByTestId('model-server')).toHaveCount(1);
   await expect(page.getByTestId('model-server')).toContainText('glm-5.3-flash');
   await expect(page.getByTestId('server-perf')).toHaveCount(0);
+  // its model's server takes no level: nothing to press, and it says so
+  await expect(page.getByTestId('thinking').getByRole('button', { name: 'short' })).toBeDisabled();
+  await expect(page.getByTestId('thinking-note')).toContainText('takes no thinking level');
 
   await page.goto('/roots/thor-old/models');
   await expect(page.getByTestId('models-error')).toHaveText('thor-old needs an update for this');

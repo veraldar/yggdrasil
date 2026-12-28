@@ -13,9 +13,8 @@
 //!   YGG_MAX_TOKENS         anthropic dialect's required `max_tokens` (default 16384); in both dialects also the
 //!                          ceiling of the coordinator's replies (at most 8192 on openai) and of a roll-up's summary
 //!   YGG_DEFAULT_VARIANT    thinking variant stamped on every NEW session as `info.model.variant`:
-//!                          `high` (default) | `low` | `off`. Anthropic dialect only: `high` adds
-//!                          `thinking:{type:enabled,budget_tokens:YGG_THINK_HIGH}` to the body, low/off
-//!                          omit it. Resolved once at session create (cache law: constant for the
+//!                          `high` (default) | `medium` | `low` | `off`. Anthropic dialect: a `thinking` budget
+//!                          (`high` = YGG_THINK_HIGH). OpenAI dialect: think.rs (`high` sends nothing). Resolved once at session create (cache law: constant for the
 //!                          session's life; a model switch keeps it; unstamped legacy sessions follow
 //!                          this default, so `off` here is the one-line rollback for them too)
 //!   YGG_THINK_HIGH         thinking budget_tokens for `high` (default 8192; must be < YGG_MAX_TOKENS)
@@ -212,6 +211,9 @@ mod shipped_1227_tests;
 #[cfg(test)]
 mod linked_1227_tests;
 mod switch;
+mod think;
+#[cfg(test)]
+mod think_tests;
 mod tools;
 mod transcript_pull;
 mod tree;
@@ -607,7 +609,7 @@ struct Config {
     /// Voice-first mode: speech-shaped system prompt + speech sanitizer on stored text.
     voice: bool,
     voice_max_words: usize,
-    /// variant stamped on new sessions (high|low|off) + the `high` thinking budget
+    /// variant stamped on new sessions (high|medium|low|off) + the `high` thinking budget
     default_variant: String,
     think_high: u64,
 }
@@ -616,16 +618,16 @@ struct Config {
 fn resolve_variant(raw: &str) -> Result<String, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" => Ok("high".into()),
-        v @ ("high" | "low" | "off") => Ok(v.into()),
-        other => Err(format!("YGG_DEFAULT_VARIANT: unknown variant {other:?} (high | low | off)")),
+        v if think::is_level(v) => Ok(v.into()),
+        other => Err(format!("YGG_DEFAULT_VARIANT: unknown variant {other:?} ({})", think::LEVELS.join(" | "))),
     }
 }
 
-/// A role's or session's variant as the ROOT engine reads it: `high | low | off` only. The word may
+/// A role's or session's variant as the ROOT engine reads it: `high | medium | low | off` only. The word may
 /// be a codex effort (`ultra`, ...) a role pinned for its codex turns — meaningless to the root's
 /// thinking budget, so it counts as no stamp there.
 fn root_variant(v: Option<String>) -> Option<String> {
-    v.filter(|v| matches!(v.as_str(), "high" | "low" | "off"))
+    v.filter(|v| think::is_level(v))
 }
 
 /// What a variant word may be at all: the root's thinking level or a codex effort.
@@ -3579,6 +3581,13 @@ async fn switch_model(State(st): State<AppState>, Path(id): Path<String>, Json(b
         _ => (mid, None),
     };
     let mut model = json!({ "id": mid, "providerID": pid });
+    // MAIN's level is the coordinator's setting: a pick on its own page is saved there
+    if let Some(l) = &level
+        && st.sessions.lock().unwrap().get(&id).is_some_and(|s| is_main_title(s.info["title"].as_str().unwrap_or_default()))
+        && let Err(e) = st.config.profiles.write().unwrap().upsert("coordinator", &json!({ "variant": l }))
+    {
+        return bad_request(&e);
+    }
     match with_session(&st, &id, |s| {
         // an explicit level re-stamps thinking; otherwise the stamp survives the model switch
         match &level {
@@ -3976,6 +3985,9 @@ pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<Strin
         Ok(()) => {
             let name = profiles::Profiles::resolve(&name).to_string();
             follow_role_model(&st, &name, old_model.as_deref());
+            if name == "coordinator" && body.get("variant").is_some() {
+                stamp_main_level(&st);
+            }
             publish(&st, "agent.updated", json!({ "name": name }));
             get_agent(State(st), Path(name)).await
         }
@@ -4021,6 +4033,41 @@ fn follow_role_model(st: &AppState, role: &str, old: Option<&str>) {
     for info in moved {
         publish(st, "session.updated", json!({ "info": info }));
     }
+}
+
+/// MAIN shows the coordinator's thinking level (`session_upstream` sends the role's): its stamp follows a save.
+fn stamp_main_level(st: &AppState) {
+    let level = agent(st, "coordinator").and_then(|p| root_variant(p.variant)).unwrap_or_else(|| st.config.default_variant.clone());
+    let mut moved = Vec::new();
+    for (id, s) in st.sessions.lock().unwrap().iter_mut() {
+        let main = is_main_title(s.info["title"].as_str().unwrap_or_default()) && !s.info["remote"].is_object() && !roots::is_root_main(s);
+        if main && s.info["model"].is_object() && s.info["model"]["variant"] != level.as_str() {
+            s.info["model"]["variant"] = json!(level);
+            persist(&st.data_dir, id, s);
+            moved.push(s.info.clone());
+        }
+    }
+    for info in moved {
+        publish(st, "session.updated", json!({ "info": info }));
+    }
+}
+
+/// The coordinator's thinking level for `GET /root/models`: what is set, what can be, and whether its model's server
+/// takes one at all (`settable`). It is set with `PUT /agent/coordinator {"variant": …}`.
+pub(crate) async fn coordinator_level(st: &AppState) -> Value {
+    let role = agent(st, "coordinator");
+    let level = role.as_ref().and_then(|p| root_variant(p.variant.clone())).unwrap_or_else(|| st.config.default_variant.clone());
+    let model = role.and_then(|p| p.model).filter(|m| root_serves(st, m)).unwrap_or_else(|| st.config.model.clone());
+    let up = ups_for(st, &model).ok().and_then(|u| u.into_iter().next());
+    let anthropic = up.as_ref().is_some_and(|u| u.dialect == Dialect::Anthropic);
+    let settable = match &up {
+        Some(u) if !anthropic => think::takes(&st.http, &u.base_url, u.key.as_deref(), &u.model).await,
+        Some(_) => true,
+        None => false,
+    };
+    let tokens = |l: &str| if anthropic { anthropic::thinking_for(Some(l), st.config.think_high).and_then(|t| t["budget_tokens"].as_u64()) } else { think::budget(l) };
+    let levels: Vec<Value> = think::LEVELS.iter().map(|l| json!({ "id": l, "tokens": tokens(l) })).collect();
+    json!({ "level": level, "settable": settable, "levels": levels })
 }
 
 /// Claude Code's models: its own aliases, strongest first (each its family's latest; `opus` =
@@ -8886,7 +8933,10 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
         .map(|s| (s.info["model"]["id"].as_str().map(String::from), s.info["model"]["variant"].as_str().map(String::from)))
         .unwrap_or((None, None));
     let model = model.filter(|m| root_serves(st, m)).unwrap_or_else(|| st.config.model.clone());
-    let variant = root_variant(stamp).or(root_variant(prof.variant.clone())).unwrap_or_else(|| st.config.default_variant.clone());
+    // the coordinator's setting is MAIN's only knob, as for its model (follow_role_model): the role before the stamp
+    let role = root_variant(prof.variant.clone());
+    let variant = if prof.name == "coordinator" { role.or(root_variant(stamp)) } else { root_variant(stamp).or(role) };
+    let variant = variant.unwrap_or_else(|| st.config.default_variant.clone());
     let lite = model_tier(st, &model) == "lite";
     let tools = st.config.tools_enabled.then(|| {
         // a lite model gets the lean set: shell + files (and the tree tools if it manages)
@@ -9297,6 +9347,9 @@ async fn relay_openai(
             eprintln!("LAT-CUT session={session_id} the reply reached its limit of {cap} tokens");
         }
     };
+    let variant = if run.think_off { "off" } else { variant };
+    // `high` is no limit: nothing to send, nobody to ask
+    run.think = if variant != "high" && think::takes(&st.http, &up.base_url, up.key.as_deref(), model).await { think::put(&mut body, variant) } else { 0 };
     // G1: the exact wire body, captured before the key joins (the key rides headers, never here)
     context::capture(st, session_id, run.upstream_calls as usize + 1, model, variant, "openai", &body, run.dropped.clone());
     let _permit = st.upstream.acquire().await.map_err(|e| e.to_string())?;
@@ -9574,7 +9627,7 @@ fn models_catalog(default: &str, models: &[String], tiers: &HashMap<String, &'st
         // the tier rides the name, so the session's model picker says which prompt a model gets
         let name = tiers.get(m).map_or(m.clone(), |t| format!("{m} · {t}"));
         ms.insert(m.clone(), json!({ "id": m, "name": name, "providerID": "yggdrasil" }));
-        for l in ["high", "low", "off"] {
+        for l in think::LEVELS {
             let d = format!("{m}-think-{l}");
             ms.insert(d.clone(), json!({ "id": d, "name": format!("{m} (think {l})"), "providerID": "yggdrasil" }));
         }

@@ -2,7 +2,7 @@
 //!
 //! `GET /root/models` — every model server this root's providers name, asked now: which models it holds, which are in
 //! memory, what it uses and how fast it is. Reading only: nothing is loaded, unloaded or changed, and no key is in the
-//! answer. `GET /root/{name}/models` (roots.rs) is the same of another root, asked by home.
+//! answer. `thinking`: how long the coordinator's model may think (think.rs). `GET /root/{name}/models` (roots.rs) is the same of another root, asked by home.
 //!
 //! What a server says depends on what it is:
 //! - oMLX (`GET {base}/models/status`, `GET /api/status`): everything. Both take the key the root already calls it with.
@@ -26,7 +26,8 @@ pub async fn get_self(State(st): State<AppState>) -> Response {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "no provider registry on this root" }))).into_response();
     };
     let reg = ps.current();
-    Json(json!({ "root": st.config.peers.me, "model": reg.default.model, "servers": servers(&st.http, &reg).await })).into_response()
+    let (servers, thinking) = tokio::join!(servers(&st.http, &reg), crate::coordinator_level(&st));
+    Json(json!({ "root": st.config.peers.me, "model": reg.default.model, "servers": servers, "thinking": thinking })).into_response()
 }
 
 /// One row per address: a root often names the same server twice (its own upstream, and a provider).

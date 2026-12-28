@@ -96,6 +96,11 @@ const MAC = {
     { id: 'big-120b', loaded: false, size: 90 * G, type: 'llm', load_s: 46, fits: 'no' },
   ],
 };
+// how long the coordinator's model may think (root/src/think.rs); hub runs on a service that takes no level
+const thinkingOf = (name, root) => ({
+  level: root.roles.coordinator.variant || 'high', settable: name !== 'hub',
+  levels: [{ id: 'high', tokens: null }, { id: 'medium', tokens: 1024 }, { id: 'low', tokens: 300 }, { id: 'off', tokens: null }],
+});
 const HOSTED = { kind: 'hosted', host: 'api.z.ai', place: 'remote', names: ['z.ai'], error: null, models: [{ id: 'glm-5.3-flash', used: true, loaded: null, listed: false }] };
 const OFF = { kind: null, host: '10.0.0.9:11434', place: 'lan', names: ['old box'], error: 'is not answering', models: [{ id: 'qwen3.8:27b', used: true, loaded: null, listed: false }] };
 
@@ -315,7 +320,7 @@ export function startBrain(port) {
     }
     if (rest === 'models' && method === 'GET') {
       if (root.old) return oldPeer();
-      return json(res, 200, { root: name, model: 'qwen4-35b-uncensored', servers: name === 'hub' ? [HOSTED] : [MAC, HOSTED, OFF] });
+      return json(res, 200, { root: name, model: 'qwen4-35b-uncensored', servers: name === 'hub' ? [HOSTED] : [MAC, HOSTED, OFF], thinking: thinkingOf(name, root) });
     }
     if (rest === 'harness' && method === 'GET') {
       if (root.old) return oldPeer();

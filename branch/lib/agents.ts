@@ -24,7 +24,7 @@ export type AgentDetail = {
   removable?: boolean;
   harness: string; // root | claude | opencode | codex | antigravity
   model: string | null;
-  variant: string | null; // high | low | off | null (model default)
+  variant: string | null; // high | medium | low | off | null (model default)
   prompt: string | null;
   prompt_lite?: string | null; // what lite models read instead (null = the prompt)
   steps: number | null;

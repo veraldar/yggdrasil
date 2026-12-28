@@ -63,7 +63,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "title": s("short topic title, 2-6 words, unique"), "agent": s(&format!("the role, from the work — its settings pick the engine and model (the owner's), never you — {}", offer.join(" · "))),
                   "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"), "feel": feel.clone(),
                   "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view. Only the home root's MAIN places work on another root: a joined root's MAIN is a read-only peer there (it reads that root's sessions and messages its MAIN, never starts or drives work on it)"),
-                  "variant": s("optional thinking: high | low | off"),
+                  "variant": s("optional thinking: high | medium | low | off"),
                   "related_ok": { "type": "boolean", "description": "true = start anyway after a 'related work first' refusal, when this really is new work" },
                   "attach": { "type": "boolean", "description": "true = the files in the user's current message (screenshots, documents) go to this session, unedited" },
                   "from": s("optional: start as a COPY of this conversation — a terminal session (term:…) or a session here on Claude Code/opencode/Antigravity — with its whole context; the original is never written (use it when the owner has it open in their terminal)") }), &["title", "agent", "brief", "feel"]),

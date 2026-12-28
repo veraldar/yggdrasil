@@ -511,7 +511,8 @@ pub fn builtins() -> Vec<Profile> {
         true,
         allow_only(&["read", "glob", "grep", "webfetch", "todowrite"]),
     );
-    coordinator.variant = Some("off".into());
+    // short, not off: on 30 of the owner's messages (12-27) no thinking gave 14 bad answers, short thinking 4
+    coordinator.variant = Some("low".into());
     coordinator.pinned = true;
     coordinator.prompt_lite = Some(COORDINATOR_LITE.into());
     // the suggested chains (v10, owner: "the latest fallback harness proposition is good"): every
@@ -1465,10 +1466,10 @@ impl Profiles {
         if body.get("variant").is_some() {
             p.variant = match body["variant"].as_str().unwrap_or("") {
                 "" => None,
-                v @ ("high" | "low" | "off") => Some(v.into()),
+                v if crate::think::is_level(v) => Some(v.into()),
                 // a codex effort: the root ignores it, a codex turn of this role runs at it
                 v if crate::harness::codex_effort(v).is_some() => Some(v.to_ascii_lowercase().trim().into()),
-                other => return Err(format!("unknown thinking level {other:?} (high | low | off, or on codex: {})", crate::harness::CODEX_EFFORTS.join(" | "))),
+                other => return Err(format!("unknown thinking level {other:?} ({}, or on codex: {})", crate::think::LEVELS.join(" | "), crate::harness::CODEX_EFFORTS.join(" | "))),
             };
         }
         if let Some(t) = body["prompt"].as_str() {
