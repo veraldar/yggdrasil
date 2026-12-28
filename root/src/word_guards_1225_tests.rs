@@ -86,6 +86,40 @@ async fn r1225_4_a_comma_stops_the_possessive_grant() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
+// ── R1228-4: "the day's releases and their branches go into the roll-up" is no grant ─────────────
+
+#[tokio::test]
+async fn r1228_4_a_possessive_s_and_a_verb_go_are_no_grant() {
+    let st = tree_state("w1228-4");
+    setup(&st, vec![owner_msg("how is the roll-up going?", now_ms() - 20 * MIN)], "Roll-up lead", json!({ "status": "working" }));
+    for n in [
+        "Fix: the day's releases and their branches go into the roll-up",
+        // each half alone: the possessive "s", then the verb after a real "is"
+        "The day's list and their approval page are out of date.",
+        "What is missing: it is their branches go into the roll-up, not the titles.",
+        "This is where their commits go to the integrator.",
+    ] {
+        assert_eq!(crate::go_guard::interpretive_grant(&n.to_lowercase()), None, "no grant: {n}");
+        assert!(!relays_unquoted_approval(&st, "main", n), "{n}");
+    }
+    let out = start(&st, "main", &json!({ "agent": "fix", "title": "Fix: roll-up", "brief": "Fix: the day's releases and their branches go into the roll-up" }));
+    assert!(out.ok && out.output.starts_with("STARTED"), "{}", out.output);
+    // what grants still does, contracted or not, with a plural beside the go too
+    for g in [
+        "That's their go: ship it.",
+        "That’s the owner's go, release it.",
+        "It's his yes.",
+        "Here's their approval, deploy it.",
+        "That is the owner's skins go.",
+        "You have the owner's skins go to ship it.",
+        "You have their go to the release.",
+        "That is his previous go to the plan.",
+    ] {
+        assert!(crate::go_guard::interpretive_grant(&g.to_lowercase()).is_some(), "a grant: {g}");
+    }
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
 // ── R1225-5: the refusal names the words that matched ────────────────────────────────────────────
 
 #[tokio::test]
