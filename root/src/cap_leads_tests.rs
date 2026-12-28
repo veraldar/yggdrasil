@@ -136,9 +136,17 @@ fn a_tree_full_of_leads_and_questions_refuses_and_names_nobody() {
     assert!(!t.contains("(id=") && !t.contains("After closing, call session_start again"), "{t}");
 }
 
-/// A lead is closed only on the owner's own turn; MAIN's wake, report or no turn gets the reason.
+/// MAIN answers this message of the owner's.
+fn owner_says(st: &AppState, text: &str) {
+    answering(st, json!({}));
+    let mut m = st.sessions.lock().unwrap();
+    m.get_mut("main").unwrap().messages.iter_mut().find(|x| x["info"]["id"] == "u1").unwrap()["parts"] = json!([{ "type": "text", "text": text }]);
+}
+
+/// A lead is closed only when the owner's message asks for it (R1228-1); MAIN's wake, a report, no turn, or a message
+/// about something else gets the reason, with cancel=true or without. BASE: any message of the owner's closed it.
 #[test]
-fn a_lead_closes_only_on_the_owners_turn() {
+fn a_lead_closes_only_when_the_owners_message_asks_for_it() {
     for (tag, meta) in [("auto", Some(json!({"auto": true, "internal": true}))), ("origin", Some(json!({"origin": "ses_x"}))), ("none", None)] {
         let st = full_with_leads(&format!("capl-close-{tag}"));
         if let Some(m) = meta {
@@ -150,8 +158,23 @@ fn a_lead_closes_only_on_the_owners_turn() {
         // a plain finished fix still closes
         assert!(close(&st, "main", &json!({"id": "fixb"})).ok, "{tag}");
     }
+    // #9943: comments on a plan page, and the lead went to free a slot
+    let st = full_with_leads("capl-close-other");
+    owner_says(&st, "Comments on /api/artifact/plan.html  Point 1: the voice was slow this morning, maybe the deploy. Point 3: yes, they go to build too quickly");
+    st.running.lock().unwrap().insert("iot".into(), std::sync::Arc::new(tokio::sync::Notify::new()));
+    for input in [json!({"id": "iot"}), json!({"id": "iot", "cancel": true, "reason": "frees a slot"})] {
+        let out = close(&st, "main", &input);
+        assert!(!out.ok, "{input}: {}", out.output);
+        assert!(!is_archived(st.sessions.lock().unwrap().get("iot").unwrap()), "{input}");
+    }
+    st.running.lock().unwrap().clear();
+    let out = close(&st, "main", &json!({"id": "iot"}));
+    assert!(!out.ok && out.output.contains("ask them in one line (\"Close Iot lead r2?\")"), "{}", out.output);
+    assert!(close(&st, "main", &json!({"id": "fixb"})).ok, "a plain finished fix still closes");
+    // another lead's name closes that one only
     let st = full_with_leads("capl-close-owner");
-    answering(&st, json!({}));
+    owner_says(&st, "close the iot lead");
+    assert!(!close(&st, "main", &json!({"id": "vera"})).ok);
     let out = close(&st, "main", &json!({"id": "iot"}));
     assert!(out.ok && out.output.contains("closed \"Iot lead r2\" and 7 sub-session(s)"), "{}", out.output);
     assert!(is_archived(st.sessions.lock().unwrap().get("iot").unwrap()));
@@ -320,4 +343,41 @@ async fn reopening_a_lead_reopens_its_family() {
     assert!(send(&st2, "main", &json!({"id": "lead", "message": "back"})).ok);
     let m = st2.sessions.lock().unwrap();
     assert!(!is_archived(m.get("a").unwrap()) && is_archived(m.get("b").unwrap()), "a closed with it, b an hour before");
+}
+
+/// R1228-2: a closed session that wakes itself is open again, with what was closed with it and the closed ones above it;
+/// automatic and test turns open nothing. BASE: it ran and stayed out of [tree], so its next order went elsewhere.
+#[tokio::test]
+async fn a_closed_session_that_wakes_itself_is_open_again() {
+    let turn = |sid: &str, auto_turn: bool, internal: bool| Turn {
+        parts: vec![text_part("[self-wake] the gates are done")],
+        modality: None,
+        auto_turn,
+        internal,
+        origin: None,
+        completes: None,
+        from: (!auto_turn).then(|| json!({ "session": sid, "title": "self-wake timer" })),
+        digest_hint: None,
+    };
+    let st = tree_of("capl-selfwake", &[kid("ship", "Release integrator 12-24", Some("lead"), json!({"status": "stalled", "headline": "tests run"}), 1), kid("other", "Other lead", Some("lead"), json!({"status": "done"}), 1)]);
+    sub(&st, "helper", "ship", json!({"status": "done"}));
+    sub(&st, "early", "ship", json!({"status": "done"}));
+    let open = |id: &str| !is_archived(st.sessions.lock().unwrap().get(id).unwrap());
+    archive_family(&st, "early", "done");
+    archive_family(&st, "ship", "frees a slot");
+    archive_family(&st, "other", "frees a slot");
+    assert!(!snapshot(&st, "main").contains("(id=ship)"));
+    for (auto, internal) in [(true, true), (true, false), (false, true)] {
+        assert!(crate::submit(&st, "ship", turn("ship", auto, internal)).is_ok());
+        assert!(!open("ship"), "auto {auto}, internal {internal}: opens nothing");
+    }
+    assert!(crate::submit(&st, "ship", turn("ship", false, false)).is_ok());
+    let v = snapshot(&st, "main");
+    assert!(v.contains("(id=ship)") && v.contains("(id=helper)"), "{v}");
+    assert!(!v.contains("(id=early)") && !v.contains("(id=other)"), "{v}");
+    // closed again, it is the sub-session that wakes: it is seen under its lead
+    archive_family(&st, "ship", "again");
+    assert!(crate::submit(&st, "early", turn("early", false, false)).is_ok());
+    let v = snapshot(&st, "main");
+    assert!(v.contains("(id=ship)") && v.contains("(id=early)") && !v.contains("(id=helper)"), "{v}");
 }

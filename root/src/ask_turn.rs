@@ -38,7 +38,7 @@ const VERBS: &[&str] = &[
 ];
 
 /// Words that open a clause without saying what it does ("ok do during the night", "also put the tree").
-const FILLERS: &[&str] = &["ok", "okay", "also", "now", "please", "pls", "plz", "uh", "uhm", "um", "well", "just", "first", "good", "great", "nice", "hey", "hello", "no", "and", "but", "so", "then", "maybe", "yes", "yeah", "yep"];
+pub(crate) const FILLERS: &[&str] = &["ok", "okay", "also", "now", "please", "pls", "plz", "uh", "uhm", "um", "well", "just", "first", "good", "great", "nice", "hey", "hello", "no", "and", "but", "so", "then", "maybe", "yes", "yeah", "yep"];
 
 /// He doubts, muses or asks where it stands — with or without a "?".
 const DOUBTS: &[&str] = &[
@@ -47,7 +47,7 @@ const DOUBTS: &[&str] = &[
 ];
 
 /// The sentences of `t`, each with whether it ends in "?". A "." inside a word (a file name, a host) ends none.
-fn sentences(t: &str) -> Vec<(String, bool)> {
+pub(crate) fn sentences(t: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut chars = t.chars().peekable();
@@ -76,7 +76,7 @@ fn sentences(t: &str) -> Vec<(String, bool)> {
 }
 
 /// Lower-cased words; an apostrophe (typed or not: "don t", "don't", "dont") joins its word.
-fn words(s: &str) -> Vec<String> {
+pub(crate) fn words(s: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in s.to_lowercase().replace(['\'', '’'], "").split(|c: char| !c.is_alphanumeric()) {
         if w.is_empty() {
@@ -92,7 +92,7 @@ fn words(s: &str) -> Vec<String> {
 }
 
 /// The clauses of a sentence: cut at commas, colons, dashes, brackets and at "and / then / but / so".
-fn clauses(s: &str) -> Vec<Vec<String>> {
+pub(crate) fn clauses(s: &str) -> Vec<Vec<String>> {
     s.split([',', ';', ':', '(', ')', '—', '–'])
         .flat_map(|p| words(p).split(|w| matches!(w.as_str(), "and" | "or" | "then" | "but" | "so")).map(<[String]>::to_vec).collect::<Vec<_>>())
         .filter(|c| !c.is_empty())

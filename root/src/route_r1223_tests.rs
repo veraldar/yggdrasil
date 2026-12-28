@@ -149,6 +149,10 @@ impl Job {
     fn start(sid: &str) -> Job {
         Job(std::process::Command::new("sleep").arg("120").env(crate::holds::SESSION_ENV, sid).spawn().expect("sleep"))
     }
+    /// A release's test (R1228-3): the session id is unset, the marker says whose it is.
+    fn marked(sid: &str) -> Job {
+        Job(std::process::Command::new("sleep").arg("120").env_remove(crate::holds::SESSION_ENV).env("YGG_JOB_SESSION", sid).spawn().expect("sleep"))
+    }
     fn stop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -200,5 +204,44 @@ async fn a_session_waiting_on_its_own_background_job_is_not_closed_as_done() {
     job.stop();
     let o = tree::run(&m.st, &main, "session_close", &json!({ "id": ap1, "reason": "done" })).await;
     assert!(o.ok, "{}", o.output);
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R1228-3: the integrator's tests run with the session id unset and only the marker on them. They count as its
+/// background job: a close waits, and its report "the tests run now, I deploy when they are green" is shown as waiting,
+/// never as stalled with "send it what it waits for" (12-27: MAIN pushed it five times). Without the job it is stalled.
+/// BASE: closed as done; "(stalled)" either way.
+#[tokio::test]
+async fn a_release_test_that_only_says_whose_it_is_counts_as_its_job() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let ship = m.session("Release integrator", "build", Some(&main));
+    let idle = m.session("Second integrator", "build", Some(&main));
+    mark_done(&m, &ship);
+    let _job = Job::marked(&ship);
+    let o = tree::run(&m.st, &main, "session_close", &json!({ "id": ship, "reason": "done" })).await;
+    assert!(!o.ok && o.output.contains("waiting"), "closed while its tests run: {}", o.output);
+
+    let mut wakes = Vec::new();
+    for sid in [&ship, &idle] {
+        let mut reply = crate::make_message(sid, "assistant", vec![crate::text_part("The release is cut and its tests run now. If all is green I deploy hub-brain, hub-app and hub-app-tailnet.")]);
+        reply["info"]["time"]["completed"] = json!(crate::now_ms());
+        tree::on_turn_end(&m.st, sid, tree::Target::Local(main.clone()), Ok(reply));
+        let t0 = std::time::Instant::now();
+        let ev = loop {
+            let found = m.st.sessions.lock().unwrap()[&main].inbox.iter().find(|e| e["from"] == json!(sid)).cloned();
+            if let Some(e) = found {
+                break e;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(20), "no report from {sid}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(ev["status"], "stalled", "{ev}");
+        wakes.push((tree::door_wake_text(&[ev.clone()]), tree::inbox_line(&ev)));
+    }
+    let (waits, stalls) = (&wakes[0], &wakes[1]);
+    assert!(waits.0.contains("(waiting (its own background job runs") && waits.0.contains("send it nothing for that") && !waits.0.contains("stalled") && !waits.0.contains("send it what it waits for"), "{}", waits.0);
+    assert!(waits.1.contains("waiting (its own background job runs"), "{}", waits.1);
+    assert!(stalls.0.contains("(stalled)") && stalls.0.contains("send it what it waits for") && stalls.1.contains("(stalled,"), "{} {}", stalls.0, stalls.1);
     let _ = std::fs::remove_dir_all(&m.dir);
 }

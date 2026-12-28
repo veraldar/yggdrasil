@@ -608,6 +608,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             if st.sessions.lock().unwrap().get(&target).is_some_and(crate::roots::is_root_main) {
                 return Some(err(format!("that is {lbl}'s MAIN — it is never closed from another root")));
             }
+            if let Some(no) = close_refusal(st, caller, &target) {
+                return Some(err(no));
+            }
             let reason = input["reason"].as_str().unwrap_or("closed");
             // another root's own work (adopted, or placed there by a third root): closed here only
             let theirs = st.sessions.lock().unwrap().get(&target).is_some_and(|s| s.info["card"]["adopted"] == true || s.info["card"]["placed_by"].is_object());
@@ -2224,7 +2227,8 @@ fn status_word(s: &Session, running: bool) -> String {
 /// session: (pid, command name). Asked only for sessions with no run in flight, so what is found is
 /// the session's own background job — a ladder, a deploy, the self-wake that will start its next turn.
 /// 12-22 #8486: trunk-ap1's turn had ended while its ladder ran under a self-wake; it read "done" and
-/// MAIN closed it. One scan of /proc (≈20 ms) for all sessions; a view reuses it for 3 s, a close
+/// MAIN closed it. R1228-3: `YGG_JOB_SESSION` counts the same (`holds::JOB_ENV`): the tests of a release run with the
+/// session id unset, and only say whose they are. One scan of /proc (≈20 ms) for all sessions; a view reuses it for 3 s, a close
 /// (`fresh`) scans again.
 pub(crate) fn background_jobs(fresh: bool) -> HashMap<String, Vec<(u32, String)>> {
     static CACHE: std::sync::Mutex<Option<(std::time::Instant, HashMap<String, Vec<(u32, String)>>)>> = std::sync::Mutex::new(None);
@@ -2234,7 +2238,7 @@ pub(crate) fn background_jobs(fresh: bool) -> HashMap<String, Vec<(u32, String)>
         }
     }
     let me = std::process::id();
-    let key = format!("{}=", crate::holds::SESSION_ENV);
+    let keys = [format!("{}=", crate::holds::SESSION_ENV), format!("{}=", crate::holds::JOB_ENV)];
     let mut out: HashMap<String, Vec<(u32, String)>> = HashMap::new();
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
@@ -2242,14 +2246,21 @@ pub(crate) fn background_jobs(fresh: bool) -> HashMap<String, Vec<(u32, String)>
             continue;
         }
         let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
-        let Some(sid) = env.split(|b| *b == 0).find_map(|v| std::str::from_utf8(v).ok()?.strip_prefix(key.as_str()).map(String::from)) else { continue };
+        let mut sids: Vec<String> = env.split(|b| *b == 0).filter_map(|v| std::str::from_utf8(v).ok()).filter_map(|v| keys.iter().find_map(|k| v.strip_prefix(k.as_str()))).filter(|s| !s.is_empty()).map(String::from).collect();
+        sids.sort();
+        sids.dedup();
+        if sids.is_empty() {
+            continue;
+        }
         // a zombie is no job
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        if sid.is_empty() || stat.rsplit_once(") ").is_none_or(|(_, rest)| rest.starts_with('Z')) {
+        if stat.rsplit_once(") ").is_none_or(|(_, rest)| rest.starts_with('Z')) {
             continue;
         }
         let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.trim().to_string()).unwrap_or_default();
-        out.entry(sid).or_default().push((pid, comm));
+        for sid in sids {
+            out.entry(sid).or_default().push((pid, comm.clone()));
+        }
     }
     *CACHE.lock().unwrap() = Some((std::time::Instant::now(), out.clone()));
     out
@@ -2739,6 +2750,8 @@ const STALL_WORKING_MS: u64 = 24 * 3_600_000;
 /// A blocked card this old is stalled too.
 const STALL_BLOCKED_MS: u64 = 3 * 24 * 3_600_000;
 
+const HOLDS_QUESTION: &str = "it holds a question for the owner";
+
 /// Why `s` is not the cap's (or MAIN's) to close: it is a lead (or marked standing/pinned), or its
 /// card holds a question for the owner. `None` = closable.
 fn protected_why(st: &AppState, s: &Session) -> Option<&'static str> {
@@ -2748,7 +2761,7 @@ fn protected_why(st: &AppState, s: &Session) -> Option<&'static str> {
     if crate::profile_name_of(st, &s.info) == "lead" {
         return Some("lead — owner's word only");
     }
-    holds_question(s).then_some("it holds a question for the owner")
+    holds_question(s).then_some(HOLDS_QUESTION)
 }
 
 /// The card carries a question for the owner (the brain's own wake-budget note is no question).
@@ -2900,10 +2913,13 @@ fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>,
 fn owner_turn(sessions: &HashMap<String, Session>, sid: &str) -> bool {
     let Some(s) = sessions.get(sid) else { return false };
     let Some(parent) = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_null()).and_then(|m| m["info"]["parentID"].as_str()) else { return false };
-    s.messages.iter().find(|m| m["info"]["id"] == parent).is_some_and(|m| {
-        let meta = &m["info"]["meta"];
-        m["info"]["role"] == "user" && meta["auto"] != true && meta["internal"] != true && meta["origin"].is_null() && meta["from"].is_null()
-    })
+    s.messages.iter().find(|m| m["info"]["id"] == parent).is_some_and(owner_wrote_it)
+}
+
+/// The message itself is the owner's own (`owner_turn`).
+pub(crate) fn owner_wrote_it(m: &Value) -> bool {
+    let meta = &m["info"]["meta"];
+    m["info"]["role"] == "user" && meta["auto"] != true && meta["internal"] != true && meta["origin"].is_null() && meta["from"].is_null()
 }
 
 // ── what only the owner gives (11-18) ────────────────────────────────────────────────────────
@@ -3067,17 +3083,22 @@ pub(crate) fn peer_approval_refusal(st: &AppState, m: &str) -> Option<String> {
     Some(format!("{RELAY_REFUSED} (matched: \u{201c}{}\u{201d}) — another root's word for it does not count here: the user says it on this root himself. Send the work news without it.", clip(&said, 120)))
 }
 
-/// 12-17 (#7560): a send to an archived lead un-archived only the lead; the sub-sessions closed with
-/// it stayed closed. They come back with it: the ones `archive_family` marked `closed_with` it, and
-/// (for a family closed before the mark) the ones archived within 10 s of it. A sub-session closed
-/// on its own earlier stays closed. Their cards go back to what they said before the close.
-fn reopen_family(st: &AppState, target: &str) {
+/// Opens a closed session again; `false` = it was open. 12-17 (#7560): a send to an archived lead un-archived only the
+/// lead; the sub-sessions closed with it stayed closed. They come back with it: the ones `archive_family` marked
+/// `closed_with` it, and (for a family closed before the mark) the ones archived within 10 s of it. A sub-session
+/// closed on its own earlier stays closed. Their cards go back to what they said before the close.
+///
+/// R1228-2 (12-27 11:19: the closed integrator woke itself, shipped a release and stayed out of MAIN's [tree] until a
+/// send at 12:05, so its next order went to another session): every turn that runs in a closed session opens it
+/// (`submit`), not only a send. The closed sessions above it open too, alone: under a closed one it stays unseen,
+/// and its report would go to a session that no longer wakes.
+pub(crate) fn reopen_family(st: &AppState, target: &str) -> bool {
     let ids: Vec<String> = {
         let sessions = st.sessions.lock().unwrap();
-        let Some(t) = sessions.get(target) else { return };
+        let Some(t) = sessions.get(target).filter(|t| is_archived(t)) else { return false };
         let at = t.info["time"]["archived"].as_u64();
         let kids = children_map(&sessions);
-        below(&sessions, &kids, target)
+        let mut ids: Vec<String> = below(&sessions, &kids, target)
             .into_iter()
             .filter(|d| {
                 sessions.get(d).is_some_and(|s| {
@@ -3088,15 +3109,21 @@ fn reopen_family(st: &AppState, target: &str) {
                         }
                 })
             })
-            .collect()
+            .collect();
+        ids.push(target.to_string());
+        let mut up = parent_of(t);
+        while let Some(p) = up.filter(|p| !ids.contains(p)) {
+            let Some(s) = sessions.get(&p) else { break };
+            up = parent_of(s);
+            if is_archived(s) {
+                ids.push(p);
+            }
+        }
+        ids
     };
-    let mut ids = ids;
-    ids.push(target.to_string());
     for sid in ids {
         with_session(st, &sid, |s| {
-            if sid != target {
-                s.info["archived"] = json!(false);
-            }
+            s.info["archived"] = json!(false);
             if let Some(o) = s.info.as_object_mut() {
                 o.remove("closed_with");
             }
@@ -3110,6 +3137,7 @@ fn reopen_family(st: &AppState, target: &str) {
             }
         });
     }
+    true
 }
 
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
@@ -3157,17 +3185,7 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
         Err(o) => return o,
     };
     let busy = st.running.lock().unwrap().contains_key(&target);
-    let reopened = with_session(st, &target, |s| {
-        let was = is_archived(s);
-        if was {
-            s.info["archived"] = json!(false);
-        }
-        was
-    })
-    .unwrap_or(false);
-    if reopened {
-        reopen_family(st, &target);
-    }
+    reopen_family(st, &target);
     let kept = hand_over(st, caller, &target, message);
     // eval 12-16 F3: the child is told its question is still open, so it does not take MAIN's words for the user's
     let mut parts = parts;
@@ -3369,6 +3387,25 @@ fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
     ))
 }
 
+/// 12-17: a lead, a pinned session and one that holds a question for the owner are closed only on the owner's own word
+/// (the owner can drop a lead; MAIN's cap bookkeeping cannot). R1228-1 (12-27 10:58 #9943: MAIN closed the release
+/// integrator with a train in its tests while it answered his comments on a plan page): his word is a message that
+/// ASKS for that close (`close_ask`), not any message of his — with cancel=true or without.
+fn close_refusal(st: &AppState, caller: &str, target: &str) -> Option<String> {
+    let sessions = st.sessions.lock().unwrap();
+    let kids = children_map(&sessions);
+    let (pid, why) = protected_in_family(st, &sessions, &kids, target, false)?;
+    let question = why == HOLDS_QUESTION;
+    if owner_turn(&sessions, caller) && crate::close_ask::asked(&sessions, caller, target, question) {
+        return None;
+    }
+    let title = sessions.get(target).map(title_of).unwrap_or_default();
+    let who = if pid == target { format!("\"{title}\"") } else { format!("\"{}\" under it", sessions.get(&pid).map(title_of).unwrap_or_default()) };
+    Some(format!(
+        "not closed: {who} — {why}. It closes only when the user's message in this turn asks for that close, cancel=true or not; never close a lead, a pinned session or one waiting on the owner to free a slot. If it should go, ask them in one line (\"Close {title}?\"): their yes closes it."
+    ))
+}
+
 fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     let target = match target_of(st, caller, input) {
         Ok(t) => t,
@@ -3430,19 +3467,8 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     if let Some(w) = waiting.as_deref().filter(|_| input["cancel"] != true) {
         return err(format!("\"{title}\" is {w} — leave it; close it only if the user wants it cancelled (cancel=true)"));
     }
-    // 12-17: a lead, a pinned session and one that holds a question for the owner are closed only
-    // on the owner's own turn (the owner can drop a lead; MAIN's cap bookkeeping cannot)
-    {
-        let sessions = st.sessions.lock().unwrap();
-        if !owner_turn(&sessions, caller) {
-            let kids = children_map(&sessions);
-            if let Some((pid, why)) = protected_in_family(st, &sessions, &kids, &target, false) {
-                let who = if pid == target { format!("\"{title}\"") } else { format!("\"{}\" under it", sessions.get(&pid).map(title_of).unwrap_or_default()) };
-                return err(format!(
-                    "not closed: {who} — {why}. Closing it takes the owner's own word in this turn; never close a lead, a pinned session or one waiting on the owner to free a slot (the user can tell you to drop it)."
-                ));
-            }
-        }
+    if let Some(no) = close_refusal(st, caller, &target) {
+        return err(no);
     }
     let n = archive_family(st, &target, input["reason"].as_str().unwrap_or("closed")).unwrap_or(1);
     ok(format!(
@@ -4495,6 +4521,13 @@ pub fn on_turn_end_to(st: &AppState, sid: &str, targets: Vec<Target>, forced: bo
         take_back_question(&st, &sid, &mut ev);
         keep_owner_question(&st, &sid, &mut ev);
         write_card(&st, &sid, &ev);
+        // R1228-3 (12-27, #9889, #9982, #10134: "(stalled)" while its release tests ran, and MAIN pushed it each time): it
+        // stopped to wait for its own job. The card keeps its word: a job that ends without a wake leaves it stalled
+        if ev["status"] == "stalled" {
+            if let Some(w) = waiting_on(std::slice::from_ref(&sid), true) {
+                ev["job"] = json!(w);
+            }
+        }
         // L6: the hop count rides with the report, so the wake it causes keeps counting
         let hops = crate::roots::hops_here(&st, &sid);
         if hops > 0 {
@@ -5667,6 +5700,9 @@ pub(crate) const STAYS_WITH_USER_ALSO: &str = " A question marked as put to the 
 /// R1227-27: a question the user was asked is off.
 const WITHDRAWN_ASK: &str = " A question above that the user was asked is withdrawn by the session that asked it: tell them once, in one sentence, that it is off and they need do nothing for it. After that never list it as open or waiting.";
 
+/// R1228-3: a session whose own job runs.
+const JOB_ASK: &str = " A session marked waiting runs its own job and wakes itself when it ends: send it nothing for that.";
+
 /// R1227-25: a session whose link dropped.
 const UNKNOWN_ASK: &str = " A session marked unknown has not failed: the link to its root dropped and it may still be running there. Start nothing in its place, send nothing again, and never tell the user it failed or died: you hear how it stands when the link is back.";
 
@@ -5699,6 +5735,16 @@ pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
 pub(crate) fn ask_wake_text(events: &[Value], line: &str) -> String {
     let ask = if events.iter().any(answered_untold) { crate::door_asks::ASK_STILL_THEIRS } else { crate::door_asks::ASK_ALONE };
     format!("{}{ask}\n{line}", wake_lines(&events.iter().collect::<Vec<_>>()))
+}
+
+/// The status a report is shown with: a stalled session whose own job runs waits for it (R1228-3).
+fn status_shown(e: &Value) -> &str {
+    e["job"].as_str().or(e["status"].as_str()).unwrap_or("?")
+}
+
+/// The session stopped and needs something from outside.
+fn stopped(e: &Value) -> bool {
+    matches!(e["status"].as_str(), Some("stalled" | "blocked")) && !e["job"].is_string()
 }
 
 /// The reports of a door wake, as MAIN reads them.
@@ -5735,7 +5781,7 @@ fn wake_lines(events: &[&Value]) -> String {
         t.push_str(&format!(
             "- \"{}\" ({}{}): {}{} (id={})\n",
             e["title"].as_str().unwrap_or("?"),
-            e["status"].as_str().unwrap_or("?"),
+            status_shown(e),
             if e["told_before"] == true { ", told before" } else { "" },
             e["headline"].as_str().unwrap_or_default(),
             question.unwrap_or_default(),
@@ -5813,9 +5859,9 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
         if events.iter().any(|e| new_link(e) && e["status"] == "working" && e["running_kids"].as_u64().unwrap_or(0) > 0) {
             t.push_str(LINK_RUNNING);
         }
-    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && !ask_with_user(e) && waits_on_owner_go(e)) {
+    } else if events.iter().any(|e| stopped(e) && !ask_with_user(e) && waits_on_owner_go(e)) {
         t.push_str(WAITS_ON_OWNER_GO);
-    } else if events.iter().any(|e| matches!(e["status"].as_str(), Some("stalled" | "blocked")) && !ask_with_user(e)) {
+    } else if events.iter().any(|e| stopped(e) && !ask_with_user(e)) {
         t.push_str("A session above stopped without asking anything new: send it what it waits for, or ask it to finish. Tell the user only what they must act on, or reply exactly (quiet).");
     } else if events.iter().any(ask_with_user) {
         t.push_str(STAYS_WITH_USER);
@@ -5827,6 +5873,9 @@ pub(crate) fn door_wake_text(events: &[Value]) -> String {
     }
     if events.iter().any(withdrew_put) {
         t.push_str(WITHDRAWN_ASK);
+    }
+    if events.iter().any(|e| e["job"].is_string()) {
+        t.push_str(JOB_ASK);
     }
     if events.iter().any(|e| e["status"] == "unknown" && e["peer_main"] != true) {
         t.push_str(UNKNOWN_ASK);
@@ -5856,7 +5905,7 @@ fn lead_wake_text(events: &[Value]) -> String {
         t.push_str(&format!(
             "\n### \"{}\" — {} (id={})\n{}\n",
             e["title"].as_str().unwrap_or("?"),
-            e["status"].as_str().unwrap_or("?"),
+            status_shown(e),
             e["from"].as_str().unwrap_or("?"),
             e["body"].as_str().unwrap_or_default()
         ));
@@ -5889,7 +5938,7 @@ pub(crate) fn inbox_line(e: &Value) -> String {
     format!(
         "\"{}\" ({}, {}): {}{}{}{}{}",
         e["title"].as_str().unwrap_or("?"),
-        e["status"].as_str().unwrap_or("?"),
+        status_shown(e),
         e["relevance"].as_str().unwrap_or("?"),
         headline,
         news.map(|n| format!(" — result: {n}")).unwrap_or_default(),

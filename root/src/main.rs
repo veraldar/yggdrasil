@@ -87,6 +87,7 @@ mod asks;
 #[cfg(test)]
 mod build_id;
 mod claims;
+mod close_ask;
 mod context;
 mod door;
 mod ext;
@@ -2269,8 +2270,13 @@ fn is_quiet(text: &str) -> bool {
 
 /// Is `w` one insertion, deletion, substitution or adjacent swap away from "quiet"?
 fn near_quiet(w: &str) -> bool {
-    let (a, b): (Vec<char>, Vec<char>) = (w.chars().collect(), "quiet".chars().collect());
-    if a.len().abs_diff(b.len()) > 1 || a.iter().any(|c| !c.is_ascii_alphabetic()) {
+    w.chars().all(|c| c.is_ascii_alphabetic()) && one_edit(w, "quiet")
+}
+
+/// The same word, or one insertion, deletion, substitution or adjacent swap away from it.
+pub(crate) fn one_edit(x: &str, y: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (x.chars().collect(), y.chars().collect());
+    if a.len().abs_diff(b.len()) > 1 {
         return false;
     }
     if a == b {
@@ -4684,6 +4690,13 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     });
     if stored.is_none() {
         return Err(not_found(id));
+    }
+    // R1228-2: a turn that runs in a closed session (its own self-wake, a job's, the owner's) opens it again. Test
+    // traffic and automatic turns do not (a close cuts the runs it waited for, and their endings are posted to it), and
+    // a turn queued before the close still never runs (RE)
+    if !auto_turn && user_msg["info"]["meta"]["internal"] != true && tree::reopen_family(st, id) {
+        eprintln!("TREE {id}: closed, but a new turn runs in it — open again");
+        publish(st, "tree.updated", json!({ "sessionID": id, "archived": false }));
     }
     if !internal {
         publish(st, "message.updated", json!({ "info": user_msg["info"] }));

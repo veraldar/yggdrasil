@@ -11,6 +11,7 @@ N=hvt$$
 H=$T/heavy.sh
 sed -e "s/app-heavy\.slice/app-$N.slice/g; s/ygg-heavy\.scope/$N.scope/g; s/ygg-heavy\.lock/$N.lock/g" "${HEAVY:-$HERE/../scripts/heavy.sh}" >"$H"; chmod +x "$H"
 unset YGG_HEAVY YGG_HEAVY_MEM YGG_HEAVY_SWAP
+export YGG_JOB_SESSION=none # this test's own jobs, also when it runs in a unit (8. tests the marker)
 trap 'systemctl --user stop "$N.scope" "app-$N.slice" 2>/dev/null; systemctl --user revert "app-$N.slice" 2>/dev/null; rm -rf "$T" "$XDG_RUNTIME_DIR/$N.lock" "$XDG_RUNTIME_DIR/$N.lock.by"' EXIT
 bad=0
 t() { if [ "$2" = 0 ]; then echo "PASS $1"; else bad=$((bad + 1)); echo "FAIL $1${3:+  [$3]}"; fi; }
@@ -66,5 +67,21 @@ timeout 20 "$H" -- true 2>"$T/after"; rc=$?
 for _ in $(seq 50); do [ -s "$T/term" ] && break; sleep 0.1; done
 kill -TERM $w; wait $w; rc=$?
 [ $rc != 0 ] && ! kill -0 "$(cat "$T/term")" 2>/dev/null; t "SIGTERM to the wrapper ends the job" $? "rc $rc"
+
+# 8. everything a job starts says whose it is (R1228-3), with the session id unset like a release's gates do it; a job in
+#    a unit of its own that nobody claims is refused, and runs once it is claimed
+marks='sleep 20 & tr "\0" "\n" </proc/$!/environ | grep -E "^(YGG_JOB_SESSION|YGGDRASIL_SESSION_ID)=" | sort | tr "\n" " "; kill $!'
+got=$(env -u YGG_JOB_SESSION YGGDRASIL_SESSION_ID=ses_hvt "$H" -- env -u YGGDRASIL_SESSION_ID bash -c "$marks" 2>&1)
+[ "$got" = "YGG_JOB_SESSION=ses_hvt " ]; t "a job's children say whose they are, the session id unset" $? "$got"
+got=$(env -u YGG_JOB_SESSION YGGDRASIL_SESSION_ID=ses_hvt bash -c 'unset YGGDRASIL_SESSION_ID; "$0" -- bash -c "$1"; true' "$H" "$marks" 2>&1)
+[ "$got" = "YGG_JOB_SESSION=ses_hvt " ]; t "…also when the caller unset it before the job" $? "$got"
+unit() { systemd-run --user --wait --pipe -q --collect "$@" 2>&1 </dev/null; }
+got=$(unit "$H" -n lost -- echo ran); rc=$?
+[ $rc = 64 ] && ! grep -qx ran <<<"$got" && grep -q "lost not started: .*YGG_JOB_SESSION" <<<"$got"; t "a job in a unit nobody claims is refused, and it says what to add" $? "rc $rc $got"
+got=$(unit --setenv=YGG_JOB_SESSION=ses_hvt "$H" -- bash -c "$marks"); rc=$?
+[ $rc = 0 ] && [ "$got" = "YGG_JOB_SESSION=ses_hvt " ]; t "claimed, it runs and its children say so" $? "rc $rc $got"
+env -u YGG_JOB_SESSION YGGDRASIL_SESSION_ID=ses_hvt "$HERE/../scripts/detach-job.sh" -o "$T/dj" "$N-dj" -- "$H" -- bash -c "$marks; sleep 1" >/dev/null 2>&1
+for _ in $(seq 100); do grep -q ses_hvt "$T/dj" 2>/dev/null && break; sleep 0.1; done
+grep -q "YGG_JOB_SESSION=ses_hvt" "$T/dj"; t "detach-job.sh claims its unit for the session" $? "$(cat "$T/dj" 2>/dev/null)"
 
 [ $bad = 0 ] && echo "heavy-test: GREEN" || { echo "heavy-test: RED ($bad)"; exit 1; }

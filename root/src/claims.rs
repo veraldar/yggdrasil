@@ -433,7 +433,7 @@ const HEDGE_WORDS: &[&str] = &[
     "running", "building", "started", "starting", "progress",
 ];
 /// Words a title shares with every session; they bind no topic.
-const GENERIC_TITLE_WORDS: &[&str] = &[
+pub(crate) const GENERIC_TITLE_WORDS: &[&str] = &[
     "lead", "build", "builder", "fix", "fixes", "session", "release", "integrator", "research", "review", "main", "with", "from", "that", "this", "your", "the", "and", "for", "voice-agent", "plan", "check", "test", "tests",
     "report", "work", "task", "new", "root", "hub", "home", "ses",
 ];

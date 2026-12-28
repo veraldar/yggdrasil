@@ -13,6 +13,10 @@
 # (its units are in hub.slice, scripts/hub-units.sh).
 #
 #   -m / YGG_HEAVY_MEM · -s / YGG_HEAVY_SWAP   the limits        -n   the name the ones waiting see
+#   YGG_JOB_SESSION    whose job it is (R1228-3): the brain shows that session as waiting for its job, not as stalled, and
+#                      does not close it. Set here from the session id of this shell or of one above it, on everything
+#                      the job starts, so a gate may unset YGGDRASIL_SESSION_ID. A bare `systemd-run` starts with no
+#                      id at all: there the job is refused until it says whose it is ("none" = nobody's).
 #   nested (a gate that runs another gate)     no second lock: it is inside the first one's limit already
 #   no user systemd (CI, a VM, macOS)          no limit to give: the job runs as it is, said on stderr
 # When the job ends, what it left running in the scope is stopped: a rig that must stay up does not go through here.
@@ -41,6 +45,19 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 if ! command -v systemd-run >/dev/null || ! command -v flock >/dev/null || ! systemctl --user show-environment >/dev/null 2>&1; then
   say "no user systemd here — $NAME runs with no memory limit and no lock"
   YGG_HEAVY=1 exec "$@"
+fi
+
+# whose job (12-27: a release's gates ran for hours in units with no id, and the coordinator pushed their "stalled" session five times)
+p=$$
+while [ -z "${YGG_JOB_SESSION:-}" ] && [ "${p:-0}" -gt 1 ]; do
+  YGG_JOB_SESSION=$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^\(YGG_JOB_SESSION\|YGGDRASIL_SESSION_ID\)=\(..*\)/\2/p' | head -n 1)
+  p=$(sed 's/^.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f2)
+done
+if [ -n "${YGG_JOB_SESSION:-}" ]; then
+  export YGG_JOB_SESSION
+elif [ ! -t 0 ] && grep -qE '/user@[0-9]+\.service/.*\.service$' /proc/self/cgroup; then
+  say "$NAME not started: it runs in a unit of its own and nothing says which session it belongs to, so the brain would call that session stalled while this runs. Start the unit with --setenv=YGG_JOB_SESSION=<session id> (scripts/detach-job.sh does), or put YGG_JOB_SESSION=<session id> in front of heavy.sh; YGG_JOB_SESSION=none when it is nobody's"
+  exit 64
 fi
 
 LOCK=$XDG_RUNTIME_DIR/ygg-heavy.lock
