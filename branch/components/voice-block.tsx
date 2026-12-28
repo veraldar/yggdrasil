@@ -3,7 +3,7 @@
 /** The voice block of a root's settings page (skin-spec §13.6): which voice this root speaks in, per language. A root that picked none
  *  speaks in home's; home that picked none speaks in the app's own ("default"). The choice is kept on that root (`PUT /api/roots/<root>/voice`),
  *  nothing on this device. "hear it" says one fixed line in the row's voice through the one player (lib/speech.ts): it stops with everything
- *  else, sends no turn and marks nothing heard. */
+ *  else, sends no turn and marks nothing heard. Its key shows it is waiting from the tap until the first sound (or until there will be none). */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 type Lang = 'en' | 'fr';
@@ -53,7 +53,17 @@ export function VoiceBlock({
 
   // the line being heard ends with the page
   const heard = useRef<(() => void) | null>(null);
-  useEffect(() => () => heard.current?.(), []);
+  const [wait, setWait] = useState<Lang | null>(null); // tapped, no sound yet
+  const unwatch = useRef<(() => void) | null>(null);
+  const tap = useRef(0);
+  useEffect(
+    () => () => {
+      tap.current++;
+      unwatch.current?.();
+      heard.current?.();
+    },
+    []
+  );
 
   const save = async (voice: Partial<Record<Lang, string | null>> | null) => {
     if (busy || !data) return;
@@ -90,10 +100,25 @@ export function VoiceBlock({
 
   const hear = async (l: Lang) => {
     const id = offered(l, own[l]) ? own[l]! : offered(l, data?.home[l]) ? data!.home[l]! : data?.today[l];
-    const m = await import('@/lib/speech');
+    const mine = ++tap.current;
+    unwatch.current?.(); // the line before this one: its end is not this one's
+    unwatch.current = null;
+    setWait(l);
+    const m = await import('@/lib/speech').catch(() => null);
+    if (mine !== tap.current) return; // the other key was tapped meanwhile, or the page is gone
+    if (!m) return setWait(null);
     heard.current = m.stopSpeech;
     // a voice the list does not have (the app's own on a small speech server) needs no naming: it is what speaks anyway
     m.startSpeech(line(l, rootName), '', { root: '', sample: { voice: offered(l, id) ? id! : '', lang: l } });
+    // 'loading' until the first sound; it plays, or it failed or was stopped: either way the wait is over
+    const over = () => {
+      if (m.getSpeech().phase === 'loading') return;
+      unwatch.current?.();
+      unwatch.current = null;
+      setWait(null);
+    };
+    unwatch.current = m.subscribeSpeech(over);
+    over();
   };
 
   return (
@@ -172,9 +197,10 @@ export function VoiceBlock({
                 </span>
                 <button
                   type="button"
-                  className="oz-k"
+                  className={wait === l ? 'oz-k wait' : 'oz-k'}
                   style={{ flex: 'none', padding: '0 8px', fontSize: 11 }}
                   disabled={!data}
+                  aria-busy={wait === l}
                   aria-label={`hear it · ${label}`}
                   data-testid={`voice-hear-${l}`}
                   onClick={() => void hear(l)}

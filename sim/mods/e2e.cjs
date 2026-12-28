@@ -758,6 +758,8 @@ async function groupQ() {
   await offEverything();
   await on(HOME, 'weather');
   await on(HOME, 'leads');
+  // no city: with one (h and d store Oslo) weather asks for its site, and that sheet covers the key tapped below (12-28: red after every full run)
+  await api('/api/mods/weather/call', 'POST', { root: HOME, call: 'store.put', args: { value: {} } });
   await wear('edge', HOME);
   const { ctx, page } = await phone();
   await go(page, MAIN());

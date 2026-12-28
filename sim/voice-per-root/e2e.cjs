@@ -180,7 +180,10 @@ const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'in
   check('C1 a save that fails goes back, with its line', (await now(p, 'en')) === 'bf_emma' && (await p.getByTestId('voice-note').innerText()) === 'lab did not answer', await now(p, 'en'));
   await p.unroute('**/api/roots/lab/voice');
   await door({ refuse: ['bf_emma'] });
-  check('C2 the door refuses the voice: the words are said in today\'s', JSON.stringify([(await spoken(p, 'lab', 'Refused once.')).voice, (await reqs()).at(-1).voice]) === '["bf_emma","af_heart"]');
+  // the second request comes after the first one's refusal: wait for it, the first alone says nothing yet
+  const refused = (await spoken(p, 'lab', 'Refused once.')).voice;
+  const again = await until(async () => { const x = (await reqs()).at(-1); return x.input === 'Refused once.' && x.voice !== refused && x.voice; });
+  check('C2 the door refuses the voice: the words are said in today\'s', refused === 'bf_emma' && again === 'af_heart', { refused, again });
   await door({ refuse: [], voices: ALL.filter((v) => v !== 'bf_emma') });
   await sleep(61_000); // the app reads the server's list again after a minute
   check('C3 the voice is gone from the server: lab speaks in home\'s', (await spoken(p, 'lab', 'Gone now.')).voice === 'af_heart');
