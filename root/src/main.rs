@@ -2340,6 +2340,46 @@ fn strip_quiet_marker(text: &str) -> String {
     if joined.trim().is_empty() { text.to_string() } else if joined.len() == text.len() { text.to_string() } else { joined.trim_end().to_string() }
 }
 
+/// R1228-10 (12-27 22:19, #10145): `BRAIN_SAID_MARK` is for the model's eyes, on the lines the brain wrote into the
+/// chat. MAIN copied it into its own reply, with two lines the brain never wrote, and the owner read them. From the
+/// mark to the end of its line goes; a reply that is nothing else keeps its words, without the mark and its
+/// "(what): ". A mark quoted in a sentence or in code (right after a quote or a backtick) is somebody writing about it.
+fn strip_brain_said(text: &str) -> String {
+    let find = |l: &str| l.match_indices(BRAIN_SAID_MARK).map(|(i, _)| i).find(|&i| !l[..i].ends_with(['"', '\'', '`', '“', '‘']));
+    if !text.lines().any(|l| find(l).is_some()) {
+        return text.to_string();
+    }
+    let without = |copied: &dyn Fn(&str) -> String| {
+        let mut out: Vec<String> = Vec::new();
+        for l in text.lines() {
+            let kept = match find(l) {
+                None => l.to_string(),
+                Some(i) => {
+                    let line = format!("{}{}", &l[..i], copied(&l[i + BRAIN_SAID_MARK.len()..]));
+                    // (a bullet or a bold mark that opened the copied line goes with it)
+                    if line.chars().all(|c| c.is_whitespace() || matches!(c, '-' | '*' | '>' | '•' | '_')) {
+                        continue;
+                    }
+                    line.trim_end().to_string()
+                }
+            };
+            // the blank lines on both sides of a dropped one are one
+            if !(kept.trim().is_empty() && out.last().is_none_or(|p| p.trim().is_empty())) {
+                out.push(kept);
+            }
+        }
+        out.join("\n").trim_end().to_string()
+    };
+    let left = without(&|_| String::new());
+    if !left.is_empty() {
+        return left;
+    }
+    without(&|rest| {
+        let rest = rest.trim_start();
+        rest.strip_prefix('(').and_then(|r| r.split_once("):")).map_or(rest, |(_, said)| said.trim_start()).to_string()
+    })
+}
+
 /// Does the newest user turn of an upstream conversation contain `needle`?
 fn last_user_has(convo: &[Value], needle: &str) -> bool {
     convo.iter().rev().find(|m| m["role"] == "user").is_some_and(|m| match &m["content"] {
@@ -5545,12 +5585,25 @@ fn find_words(s: &str, want: &str) -> Option<usize> {
 }
 
 /// The same for the owner's numbered answer ("1 not on the computer … 2 why? 3 yes …", the numbers run on
-/// in his message): `[his items: 1 …; 2 …]`, each head the first words of that item.
+/// in his message): `[his items: 1 …; 2 …]`, each item whole, as he wrote it.
+///
+/// R1228-11 (12-27 #9942, an answer of 12 points): each item kept its first 10 words, without punctuation. A point
+/// that asked for work ended after "… no? improve the" with its question mark gone, and the next roll-up read it as
+/// "no improvement needed". Only an answer of many thousand characters is cut now, and the cut is said.
 fn list_heads_of_answer(text: &str) -> Option<String> {
-    let words = tree::plain_words(text);
-    let items = tree::numbered_items(&words)?;
-    let heads: Vec<String> = items.iter().enumerate().map(|(i, it)| format!("{} {}", i + 1, it.iter().take(10).copied().collect::<Vec<_>>().join(" "))).collect();
-    Some(format!("[his items: {}]", heads.join("; ")))
+    const ALL_ITEMS: usize = 6000;
+    let items = tree::numbered_texts(text)?;
+    let total: usize = items.iter().map(|t| t.chars().count()).sum();
+    let width = if total > ALL_ITEMS { ALL_ITEMS / items.len() } else { usize::MAX };
+    let whole: Vec<String> = items
+        .iter()
+        .enumerate()
+        .map(|(i, t)| match t.char_indices().nth(width) {
+            Some((at, _)) => format!("{} {}… [cut: the rest is in his message]", i + 1, t[..at].trim_end()),
+            None => format!("{} {t}", i + 1),
+        })
+        .collect();
+    Some(format!("[his items: {}]", whole.join("; ")))
 }
 
 fn is_compaction(msg: &Value) -> bool {
@@ -5633,7 +5686,7 @@ impl Run {
 
     /// Lands the streamed text of the current step as a text part.
     fn flush_text(&mut self, voice: Option<(bool, usize)>) {
-        let text = strip_quiet_marker(&std::mem::take(&mut self.text));
+        let text = strip_quiet_marker(&strip_brain_said(&std::mem::take(&mut self.text)));
         if !text.is_empty() {
             let text = match voice {
                 Some((true, max)) => sanitize_for_speech(&text, max),
@@ -7546,6 +7599,8 @@ async fn agent_loop(
     let mut sent_this_turn = false;
     // R1225-7: the sessions this turn's sends and starts went through to, by title
     let mut sent_titles: Vec<String> = Vec::new();
+    // R1228-12: what those calls handed off (title, brief, message), for the promises of the reply
+    let mut handed: Vec<String> = Vec::new();
     // R1225-6: a send or start of this turn was refused (the status-like hand-off forms are read then)
     let mut refused_this_turn = false;
     let mut claim_nudged = false;
@@ -7704,25 +7759,30 @@ async fn agent_loop(
             let unreported = claims::done_claim(&run.text, &open);
             // 12-17 (#7608): "closed" about a session that is open
             let still_open = claims::closed_claim(&run.text, &open);
-            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() {
+            // R1228-12: "I'll build 4 after 2" beside sends that went through; the turn's earlier lines count too,
+            // once (they are shown already: after the retry only the new text is read)
+            let promise = claims::unbacked_promise(&run.text, &handed).or_else(|| (!claim_nudged).then(|| claims::unbacked_promise(&said_before(run), &handed)).flatten());
+            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() || promise.is_some() {
                 if !claim_nudged && !run.voice_note {
                     claim_nudged = true;
                     eprintln!(
-                        "TREE claim-without-call session={id} claim={:?} missing={missing:?} unreported={:?} — retrying once",
+                        "TREE claim-without-call session={id} claim={:?} missing={missing:?} unreported={:?} promise={promise:?} — retrying once",
                         claim.as_deref().unwrap_or(""),
                         unreported.as_ref().map(|u| &u.1)
                     );
                     let said = std::mem::take(&mut run.text);
                     convo.push(json!({ "role": "assistant", "content": said }));
-                    let mut ask = match claim.as_deref() {
-                        Some(c) if sent_this_turn => claims::unsent_retry_text(c, &sent_titles, &missing),
+                    let mut ask = match (claim.as_deref(), &promise) {
+                        (Some(c), _) if sent_this_turn => claims::unsent_retry_text(c, &sent_titles, &missing),
+                        (None, Some(p)) if missing.is_empty() => claims::promise_retry_text(p, &sent_titles, false),
+                        (_, Some(p)) => format!("{} {}", claims::retry_text(claim.as_deref(), &missing), claims::promise_retry_text(p, &sent_titles, false)),
                         _ => claims::retry_text(claim.as_deref(), &missing),
                     };
                     if let Some((sent, title, status)) = &unreported {
-                        ask = if claim.is_some() || !missing.is_empty() { format!("{ask} {}", claims::done_retry_text(sent, title, status)) } else { claims::done_retry_text(sent, title, status) };
+                        ask = if claim.is_some() || !missing.is_empty() || promise.is_some() { format!("{ask} {}", claims::done_retry_text(sent, title, status)) } else { claims::done_retry_text(sent, title, status) };
                     }
                     if let Some((sent, title, status)) = &still_open {
-                        ask = if claim.is_some() || !missing.is_empty() || unreported.is_some() { format!("{ask} {}", claims::closed_retry_text(sent, title, status)) } else { claims::closed_retry_text(sent, title, status) };
+                        ask = if claim.is_some() || !missing.is_empty() || unreported.is_some() || promise.is_some() { format!("{ask} {}", claims::closed_retry_text(sent, title, status)) } else { claims::closed_retry_text(sent, title, status) };
                     }
                     convo.push(json!({ "role": "user", "content": ask }));
                     continue;
@@ -7730,6 +7790,9 @@ async fn agent_loop(
                 eprintln!("TREE claim-without-call session={id} — still unbacked after the retry: marked");
                 if claim.is_some() || !missing.is_empty() {
                     run.text = claims::mark_unbacked(&run.text, claim.is_some(), &missing);
+                }
+                if let Some(p) = &promise {
+                    run.text = claims::mark_promise(&run.text, p);
                 }
                 if let Some((_, title, status)) = &unreported {
                     run.text = claims::mark_unreported(&run.text, title, status);
@@ -7805,7 +7868,11 @@ async fn agent_loop(
             let h = handoff_of(&call.name, &output);
             match h {
                 // a send to another root names no title: `*` (its targets cannot be checked)
-                Handoff::Sent => sent_titles.push(output.split('"').nth(1).unwrap_or("*").to_string()),
+                Handoff::Sent => {
+                    let title = output.split('"').nth(1).unwrap_or("*").to_string();
+                    handed.push(handed_text(&call.arguments, &title));
+                    sent_titles.push(title);
+                }
                 Handoff::Refused => refused_this_turn = true,
                 _ => {}
             }
@@ -7852,6 +7919,15 @@ async fn agent_loop(
                     continue;
                 }
             }
+            // R1228-12: a promise in the line that ends the turn here is checked against these calls too
+            if door && !run.voice_note && !claim_nudged && max.is_none_or(|m| step < m) {
+                if let Some(p) = claims::unbacked_promise(&said_before(run), &handed) {
+                    claim_nudged = true;
+                    eprintln!("LAT-DISPATCH-PROMISE session={id} promise={p:?} — one more step");
+                    convo.push(json!({ "role": "user", "content": claims::promise_retry_text(&p, &sent_titles, true) }));
+                    continue;
+                }
+            }
             // R1220-17 (12-19 #7790–#7793, friction-vanta-scope-queued-orders): a QUEUED send counted as the hand-off
             // that ends the turn, so the "session_hold" hint in its result was never read and three overturned
             // orders waited behind a running turn for 2 h. The turn gets ONE more step to say how many orders
@@ -7888,7 +7964,7 @@ async fn agent_loop(
 /// as at the last one) is not given again: the model has had its say.
 #[allow(clippy::too_many_arguments)]
 fn owed_route_nudge(st: &AppState, id: &str, run: &Run, route_turn: &str, (route_extra, route_cap, last): (&mut usize, &mut Option<usize>, &mut Vec<String>), room: bool, end: bool, when: &str) -> Option<String> {
-    let said_so_far = run.msg["parts"].as_array().map(|ps| ps.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    let said_so_far = said_before(run);
     let owed_items = ledger::owed_in_turn(st, id, route_turn, &said_so_far);
     if owed_items.is_empty() || !room {
         return None;
@@ -7922,6 +7998,18 @@ async fn note_stop(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &mut 
 fn step_cap(st: &AppState, id: &str, prof: &profiles::Profile) -> Option<usize> {
     let own = st.sessions.lock().unwrap().get(id).and_then(|s| s.info["steps"].as_u64()).filter(|n| *n > 0);
     own.map(|n| n as usize).or(prof.steps).or((st.config.max_steps > 0).then_some(st.config.max_steps))
+}
+
+/// The texts this turn's message holds already (each stored before a call).
+fn said_before(run: &Run) -> String {
+    run.msg["parts"].as_array().map(|ps| ps.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+}
+
+/// R1228-12: what a `session_start` / `session_send` that went through handed off: its target's title and the text
+/// of its arguments.
+fn handed_text(arguments: &str, title: &str) -> String {
+    let input = parsed_input_for_ledger(arguments);
+    ["title", "brief", "message"].iter().filter_map(|k| input[*k].as_str()).chain([title]).collect::<Vec<_>>().join("\n")
 }
 
 /// The target's title in a `QUEUED — "title" (id=…)` result.
@@ -8696,7 +8784,7 @@ async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
     let mut res = res;
     res.output = secrets::scrub(&res.output);
     if call.name == "librarian_remember" && res.ok && res.output.starts_with("kept under ") && prof_is_door(st, id) {
-        if let Some(note) = ledger::remembered(st, id, &parsed_input_for_ledger(&call.arguments)) {
+        if let Some(note) = ledger::remembered_with(st, id, &parsed_input_for_ledger(&call.arguments), &ledger::wrong_facts_left(st, id).await) {
             res.output = format!("{}\n{note}", res.output);
         }
     }

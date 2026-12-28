@@ -382,3 +382,17 @@ def test_a_fact_on_the_subject_of_a_kept_one_is_refused_and_shows_it():
     man = json.load(urllib.request.urlopen(f"{base}/manifest"))
     rem = next(t for t in man["tools"] if t["name"] == "remember")
     assert rem["parameters"]["properties"]["replaces"]["type"] == "array"
+
+
+def test_active_says_which_facts_recall_still_shows():
+    """R1228-13: the brain asks before it lets a "retire fact #514" item go. An internal call: agents are not offered it."""
+    d = tempfile.mkdtemp()
+    lib = librarian.Library(os.path.join(d, "lib.db"))
+    base = serve(librarian.handler_for(lib))
+    ids = [fact_id(call(base, "remember", topic=t, fact=f)["output"]) for t, f in (("ports", "the brain listens on 4101"), ("cats", "Rex sleeps at noon"), ("trains", "the 7:12 is late"))]
+    assert call(base, "active", ids=ids + [999])["output"] == ", ".join(f"#{i}" for i in ids)
+    call(base, "forget", id=ids[0])
+    call(base, "supersede", id=ids[1], by=ids[2])
+    assert call(base, "active", ids=ids)["output"] == f"#{ids[2]}"
+    assert call(base, "active", ids=ids[:2])["output"] == "" and call(base, "active")["output"] == ""
+    assert all(t["name"] != "active" for t in librarian.MANIFEST["tools"])

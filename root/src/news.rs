@@ -6,6 +6,8 @@
 //! report's first paragraph that states it: "The mute key is live since 19:35", "… went live at 18:18", "the bug
 //! is fixed and live". Tried on the 10 563 finished replies on this root up to 12-26.
 
+use std::collections::HashSet;
+
 /// Before "live" in its sentence, one of these says it is not so, not yet, or no news ("still live").
 const NOT_NEWS: &[&str] =
     &["not", "no", "nothing", "never", "none", "neither", "nor", "without", "cannot", "yet", "still", "if", "when", "once", "until", "unless", "before", "whether", "soon"];
@@ -31,6 +33,74 @@ pub fn news_in(reply: &str) -> Option<String> {
         lines.iter().flat_map(|l| sentences(l)).find(|s| says_live(s))
     })?;
     Some(crate::tree::one_line(&said, 300))
+}
+
+/// R1228-9: was the user told already that this release is live, in other words? (12-28 00:12, #10160: "It went live at
+/// 00:08; I've already checked and reported it" counted as new and was ordered told again.) `news` is the report's
+/// (`news_in`), `body` the report, `told` the news of the same session's earlier reports, `roots` the other roots'
+/// names. The release is matched by its commit, and where it is live by the place: "live on all six roots" is news
+/// after "live at home". News that names no release, here or in what stands ahead of it, is never matched.
+pub fn release_told(news: &str, body: &str, told: &[&str], roots: &[String]) -> bool {
+    let mut ids = releases(&statement(news));
+    if ids.is_empty() {
+        ids = named_ahead(news, body);
+    }
+    if ids.is_empty() {
+        return false;
+    }
+    let of_these: Vec<(HashSet<String>, HashSet<String>)> =
+        told.iter().map(|t| statement(t)).map(|t| (releases(&t), places(&t, roots))).filter(|(r, _)| !r.is_disjoint(&ids)).collect();
+    let known = |p: &String| of_these.iter().any(|(_, at)| at.contains(p));
+    let everywhere = known(&ROOTS.to_string());
+    ids.iter().all(|i| of_these.iter().any(|(r, _)| r.contains(i))) && places(&statement(news), roots).iter().all(|p| known(p) || (everywhere && p != HOME))
+}
+
+/// The sentences of the news that say it is live; the whole of it when none does (a `RESULT:` line in other words).
+/// What follows them is about something else: "Train 18 is live at home. The six joined roots still run the old one."
+fn statement(news: &str) -> String {
+    let live: Vec<String> = sentences(&news.replace(['*', '`'], "")).into_iter().filter(|s| says_live(s)).collect();
+    if live.is_empty() { news.to_string() } else { live.join(" ") }
+}
+
+/// The releases a text names, by commit: `20261227-0130-8147db27`, `8147db27`, `v1.2.2-686-g8158e658`.
+fn releases(text: &str) -> HashSet<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter_map(|w| {
+            let last = w.trim_matches('-').rsplit('-').next()?;
+            let sha = last.strip_prefix('g').unwrap_or(last);
+            // eight digits alone are a date, unless a release id ends in them
+            let is_sha = sha.len() == 8 && sha.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) && (sha.contains(|c: char| c.is_ascii_alphabetic()) || w.matches('-').count() == 2);
+            is_sha.then(|| sha.to_string())
+        })
+        .collect()
+}
+
+/// The release that "it" means: the ones named ahead of the news in its own paragraph ("the late notice for the
+/// weather release (20261227-2256-85b12104). It went live at 00:08"). Not one named after it: that may be the next.
+fn named_ahead(news: &str, body: &str) -> HashSet<String> {
+    let news = news.trim_end_matches('…');
+    body.split("\n\n").map(|p| crate::tree::one_line(&p.replace(['*', '`'], ""), usize::MAX)).find_map(|p| p.find(news).map(|i| releases(&p[..i]))).unwrap_or_default()
+}
+
+const HOME: &str = "home";
+const ROOTS: &str = "roots";
+
+/// Where the news says it is live: home (also when it names no place), roots by name, or "the roots".
+fn places(text: &str, roots: &[String]) -> HashSet<String> {
+    let mut at: HashSet<String> = HashSet::new();
+    for w in text.to_lowercase().split(|c: char| !(c.is_alphanumeric() || c == '-')) {
+        match w {
+            HOME => at.extend([HOME.to_string()]),
+            ROOTS => at.extend([ROOTS.to_string()]),
+            "everywhere" => at.extend([HOME.to_string(), ROOTS.to_string()]),
+            _ if roots.iter().any(|r| r == w) => at.extend([w.to_string()]),
+            _ => {}
+        }
+    }
+    if at.is_empty() {
+        at.insert(HOME.to_string());
+    }
+    at
 }
 
 /// Cut after `.` `!` `?` `;` before a space, so a version or a file name stays whole.

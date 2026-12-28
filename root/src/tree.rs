@@ -369,10 +369,16 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
         "session_close" => close(st, caller, input),
         "session_hold" => hold(st, caller, input),
         "switch_root" => switch_root(st, caller, input),
-        "route_skip" => match crate::ledger::skip(st, caller, input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default(), at_cap(st, caller)) {
-            Ok(m) => ok(m),
-            Err(e) => err(e),
-        },
+        "route_skip" => {
+            let (id, reason) = (input["id"].as_str().unwrap_or_default(), input["reason"].as_str().unwrap_or_default());
+            if let Some(no) = crate::ledger::retire_refusal(st, caller, id, reason).await {
+                return err(no);
+            }
+            match crate::ledger::skip(st, caller, id, reason, at_cap(st, caller)) {
+                Ok(m) => ok(m),
+                Err(e) => err(e),
+            }
+        }
         "route_answered" => match crate::ledger::answered(st, caller, input["id"].as_str().unwrap_or_default(), input["quote"].as_str().unwrap_or_default()) {
             Ok(m) => ok(m),
             Err(e) => err(e),
@@ -1984,6 +1990,51 @@ pub(crate) fn numbered_items(o: &str) -> Option<Vec<Vec<&str>>> {
     }
     let ends: Vec<usize> = starts.iter().skip(1).copied().chain(std::iter::once(tokens.len())).collect();
     Some(starts.iter().zip(ends).map(|(&a, b)| tokens[a + 1..b].to_vec()).collect())
+}
+
+/// R1228-11: `numbered_items` in the owner's own text: each item whole, with its punctuation, its line breaks as
+/// spaces. A heading word that stands before every number ("Point 1: … Point 2: …") belongs to no item.
+pub(crate) fn numbered_texts(text: &str) -> Option<Vec<String>> {
+    // the words of `plain_words`, each with its place in `text`
+    let mut words: Vec<(String, usize, usize)> = Vec::new();
+    let mut open = false;
+    for (at, c) in text.char_indices() {
+        if matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '«' | '»' | '`') {
+            continue; // joins its word, as there
+        }
+        if c.is_alphanumeric() || c == '-' {
+            if !open {
+                words.push((String::new(), at, at));
+            }
+            let w = words.last_mut().expect("a word is open");
+            w.0.extend(c.to_lowercase());
+            w.2 = at + c.len_utf8();
+        }
+        open = c.is_alphanumeric() || c == '-';
+    }
+    let plain = words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
+    let items = numbered_items(&plain)?;
+    // where each number stands, from the lengths of the items (the last one runs to the end)
+    let mut end = words.len();
+    let mut at: Vec<usize> = items.iter().rev().map(|it| { end -= it.len() + 1; end }).collect();
+    at.reverse();
+    let head = |k: usize| at[k].checked_sub(1).map(|p| words[p].0.as_str());
+    let heading = head(0).filter(|h| (1..at.len()).all(|k| head(k) == Some(*h)));
+    Some(
+        (0..at.len())
+            .map(|k| {
+                let to = match at.get(k + 1) {
+                    Some(&n) => words[if heading.is_some() { n - 1 } else { n }].1,
+                    None => text.len(),
+                };
+                let t = text[words[at[k]].2..to].split_whitespace().collect::<Vec<_>>().join(" ");
+                // the number's own mark ("1.", "2)", "3:", "4 -") and the list mark of the next one
+                let t = t.trim_start_matches(['.', ')', ':', ' ']);
+                let t = ["- ", "– ", "— "].iter().find_map(|m| t.strip_prefix(m)).unwrap_or(t);
+                t.trim_end_matches(['*', '#', '(', ' ']).trim_end_matches(" -").to_string()
+            })
+            .collect(),
+    )
 }
 
 /// Length of the longest common run-in-order of words (not necessarily adjacent).
@@ -4932,6 +4983,8 @@ fn post_alert_lines(st: &AppState, parent: &str, alerts: &[Value]) {
 /// "worse" read "told before" because eight other release checks came in the same wake.) What a wake
 /// carries still counts as a change of state between an older report and a newer one.
 fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
+    // the other roots, by id and by name: a release told live at home is news again when it is live there
+    let roots: Vec<String> = st.config.peers.names().into_iter().flat_map(|r| [st.config.peers.label(&r), r]).map(|r| r.to_lowercase()).collect();
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(parent) else { return };
     let owner_since = |t: u64| s.messages.iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
@@ -4981,11 +5034,17 @@ fn mark_repeat_asks(st: &AppState, parent: &str, events: &mut [Value]) {
                 e["links_told"] = json!(true);
             }
         }
-        // the same sentence again ("The mute key is live since 19:35" opens the lead's next status too)
-        if let Some(n) = e["news"].as_str().map(plain_words) {
-            if s.inbox.iter().any(|o| {
-                o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at && o["news"].as_str().is_some_and(|on| plain_words(on) == n)
-            }) {
+        // the same sentence again ("The mute key is live since 19:35" opens the lead's next status too), or the
+        // same release in other words (R1228-9)
+        if let Some(n) = e["news"].as_str() {
+            let told: Vec<&str> = s
+                .inbox
+                .iter()
+                .filter(|o| o["id"] != e["id"] && o["delivered"] == true && same_source(o, e) && o["at"].as_u64().unwrap_or(u64::MAX) < at)
+                .filter_map(|o| o["news"].as_str())
+                .collect();
+            let words = plain_words(n);
+            if told.iter().any(|o| plain_words(o) == words) || crate::news::release_told(n, e["body"].as_str().unwrap_or_default(), &told, &roots) {
                 e["news_told"] = json!(true);
             }
         }
@@ -5233,6 +5292,14 @@ fn worse_first(events: &[Value]) -> Vec<&Value> {
 /// An automation's "✓ …" report (the trunk watcher's "✓ release 2331"): routine, never forced.
 fn routine_check_line(e: &Value) -> bool {
     e["from"] == "external" && [&e["body"], &e["title"]].iter().any(|v| v.as_str().is_some_and(|t| starts_with_check(t)))
+}
+
+/// R1228-8: a release check that found nothing ("[trunk] ✓ release <id>: no worse in its first hour (…) — report only",
+/// scripts/trunk-report.py). 12-28 00:48, 01:10 and 01:29 each one woke MAIN, and MAIN told the owner the night's
+/// releases again. Only a report that is that one line: with anything beside it, it is filed as any other.
+fn green_check(text: &str) -> bool {
+    let text = text.trim();
+    starts_with_check(text) && text.ends_with("report only") && !text.contains('\n')
 }
 
 /// "✓ …" or "[trunk] ✓ …": a leading `[tag] ` does not hide the mark (eval 12-09 SF: five trunk
@@ -5969,6 +6036,11 @@ pub fn external_report(st: &AppState, door: &str, text: &str) {
         let mut ev = digest(&st, &door, &f).await;
         ev["title"] = json!(one_line(text.lines().next().unwrap_or("automation"), 60));
         ev["from"] = json!("external");
+        if green_check(&text) {
+            // on record, and handed to no turn: neither a wake nor the owner's next message
+            ev["relevance"] = json!("routine");
+            ev["delivered"] = json!(true);
+        }
         deliver(&st, &door, ev);
     });
 }
@@ -6408,6 +6480,10 @@ mod word_guards_1225_tests;
 #[cfg(test)]
 #[path = "guards_1226_tests.rs"]
 mod guards_1226_tests;
+
+#[cfg(test)]
+#[path = "tells_1228_tests.rs"]
+mod tells_1228_tests;
 
 #[cfg(test)]
 #[path = "ask_turn_tests.rs"]

@@ -1466,7 +1466,10 @@ fn says_sent(reason: &str) -> bool {
 /// R1225-21 (12-24 07:51): the id alone closed it, whatever the fact said — #514 named R1224-21 "asked once" on
 /// the subject its item recorded as R1223-21 "never asked". The fact must carry the item's own words
 /// (`fact_carries`) and every route id the item names; else the item stays open and the answer says why.
-pub fn remembered(st: &AppState, door: &str, input: &Value) -> Option<String> {
+///
+/// R1228-13: `active` — the facts its open items call wrong and recall still shows (`wrong_facts_left`): an item that
+/// names one of them stays open.
+pub fn remembered_with(st: &AppState, door: &str, input: &Value, active: &[u64]) -> Option<String> {
     let fact = format!("{} {}", input["topic"].as_str().unwrap_or_default(), input["fact"].as_str().unwrap_or_default());
     let now = now_ms();
     edit(st, door, |d| {
@@ -1476,18 +1479,27 @@ pub fn remembered(st: &AppState, door: &str, input: &Value) -> Option<String> {
             if !mentions_id(&fact, &i.id) {
                 continue;
             }
+            let left: Vec<u64> = facts_to_retire(&i.text).into_iter().filter(|n| active.contains(n)).collect();
             match fact_carries(&i.id, &i.text, &fact) {
+                Ok(()) if !left.is_empty() => {
+                    open.push(format!("{} stays open: it calls {} wrong, and recall still shows it: librarian_supersede (by = the fact just kept) or librarian_forget, then route_skip {} with what you did", i.id, fact_list(&left), i.id));
+                }
                 Ok(()) => {
                     i.state = "closed".into();
                     i.closed_by = Some(ClosedBy { how: "remembered".into(), at: now, ..Default::default() });
                     any = true;
                 }
-                Err(why) => open.push(format!("{} stays open: {why}. It asks: \u{201c}{}\u{201d}", i.id, remember_words(&i.text))),
+                Err(why) => open.push(format!("{} stays open: {why}. It asks: \u{201c}{}\u{201d} — keep the item's own fact (supersede or forget this one if it is wrong)", i.id, remember_words(&i.text))),
             }
         }
-        let note = (!open.is_empty()).then(|| format!("[route] {} — keep the item's own fact (supersede or forget this one if it is wrong)", open.join("; ")));
+        let note = (!open.is_empty()).then(|| format!("[route] {}", open.join("; ")));
         (note, any)
     })
+}
+
+#[cfg(test)]
+pub fn remembered(st: &AppState, door: &str, input: &Value) -> Option<String> {
+    remembered_with(st, door, input, &[])
 }
 
 /// R1227-29 (12-26 07:45): MAIN kept #530–#533, "… (R1226-1, told 12-26 07:45)", before it had told the owner anything;
@@ -1625,6 +1637,82 @@ fn owner_no(his: &[Value], reason: &str) -> bool {
     crate::go_guard::quoted_spans(reason)
         .iter()
         .any(|q| tokens(q).iter().any(|w| NO.contains(&w.as_str())) && crate::tree::owner_wrote(his, &format!("\"{}\"", q.replace('"', "'")), 0))
+}
+
+/// R1228-13: the facts (`#514`) an item asks MAIN to retire: those after "retire", "supersede" or "forget" in the
+/// same clause, and those it calls wrong ("#516 and #517 are wrong"). "#512 stands" is none.
+fn facts_to_retire(text: &str) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for clause in text.to_lowercase().split([';', '.', ':', '(', ')', '—', '–']) {
+        let w: Vec<&str> = clause.split(|c: char| c.is_whitespace() || c == ',').filter(|x| !x.is_empty()).collect();
+        let fact = |x: &str| x.strip_prefix('#').and_then(|n| n.parse::<u64>().ok());
+        let asks = w.iter().position(|x| matches!(*x, "retire" | "supersede" | "forget"));
+        let wrong = w.windows(2).position(|p| matches!(p[0], "is" | "are") && matches!(p[1], "wrong" | "false"));
+        for (k, x) in w.iter().enumerate() {
+            let Some(id) = fact(x) else { continue };
+            // the run of facts right before "is wrong"
+            let called_wrong = wrong.is_some_and(|e| k < e && w[k..e].iter().all(|x| fact(x).is_some() || matches!(*x, "and" | "to" | "both" | "facts")));
+            // "supersede #496 by #510": the newer one stays
+            let newer = k > 0 && matches!(w[k - 1], "by" | "with");
+            if (asks.is_some_and(|a| a < k) && !newer || called_wrong) && !out.contains(&id) {
+                // "#530 to #533": the ones between them too
+                if let Some(from) = (k >= 2 && w[k - 1] == "to").then(|| fact(w[k - 2])).flatten().filter(|f| id > *f && id - f <= 20) {
+                    out.extend((from + 1..id).filter(|n| !out.contains(n)).collect::<Vec<_>>());
+                }
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// Which of the facts `ids` recall still shows, as the librarian says (`active`, an internal call). `Err`: it could
+/// not be asked. No librarian here, or one from before this call: nothing to hold a skip on.
+async fn still_active(st: &AppState, ids: &[u64]) -> Result<Vec<u64>, String> {
+    match st.config.ext.call_internal(st, "librarian", "active", &serde_json::json!({ "ids": ids })).await {
+        Ok(out) => Ok(out.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).filter(|n| ids.contains(n)).collect()),
+        Err(e) if e.contains("is not configured") || e.contains("no tool active") => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The facts the door's open items ask to retire that are still active (none when the librarian cannot say).
+pub async fn wrong_facts_left(st: &AppState, door: &str) -> Vec<u64> {
+    let ids: Vec<u64> = items(st, door).iter().filter(|i| i.is_open() && i.kind == "MAIN itself").flat_map(|i| facts_to_retire(&i.text)).collect();
+    if ids.is_empty() { ids } else { still_active(st, &ids).await.unwrap_or_default() }
+}
+
+/// `#514, #516`
+fn fact_list(ids: &[u64]) -> String {
+    ids.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")
+}
+
+/// R1228-13 (12-28, R1228-35 "retire facts #514, #516, #517 and #534", skipped "the 24-session cap is full"; before it
+/// R1222-59/60 and R1225-36/37): an item that asks to retire facts is not let go while one of them is active — it
+/// takes one librarian call and no session, and every later search still reads the wrong fact. The owner's own no,
+/// quoted, still drops it.
+pub async fn retire_refusal(st: &AppState, door: &str, id: &str, reason: &str) -> Option<String> {
+    let item = items(st, door).into_iter().find(|i| i.id.eq_ignore_ascii_case(id.trim()) && i.is_open() && i.kind == "MAIN itself")?;
+    let facts = facts_to_retire(&item.text);
+    if facts.is_empty() {
+        return None;
+    }
+    let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
+    if owner_no(&his, reason) {
+        return None;
+    }
+    match still_active(st, &facts).await {
+        Ok(on) if on.is_empty() => None,
+        Ok(on) => Some(format!(
+            "{} is not skipped: {} still active, and it asks to retire {} ({}). Do it now, no session is needed: librarian_supersede (id = the wrong fact, by = the one that replaces it), or librarian_forget when nothing replaces it. Then route_skip {} with what you did.",
+            item.id,
+            if on.len() == 1 { format!("fact {} is", fact_list(&on)) } else { format!("facts {} are", fact_list(&on)) },
+            if on.len() == 1 { "it" } else { "them" },
+            clip(&item.text, 120),
+            item.id
+        )),
+        Err(e) => Some(format!("{} is not skipped: it asks to retire {}, and whether that is done cannot be checked now ({e}). Try again when the librarian answers.", item.id, fact_list(&facts))),
+    }
 }
 
 /// Does a skip's reason put it down to the session cap ("cap", "slot", "limit")?
@@ -2045,4 +2133,27 @@ fn clip(s: &str, n: usize) -> String {
     let mut out: String = t.chars().take(n).collect();
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod retire_tests {
+    use super::facts_to_retire;
+
+    /// R1228-13: the route lines that asked for it, 12-22 to 12-28, and lines that only name a fact.
+    #[test]
+    fn the_facts_an_item_retires_are_read_from_its_words() {
+        for (line, want) in [
+            ("retire facts #514, #516, #517 and #534; they are wrong and still active — librarian_supersede", vec![514, 516, 517, 534]),
+            ("supersede librarian #496: the 19:03 line is not the skins line — librarian_supersede", vec![496]),
+            ("supersede #496 by #510", vec![496]),
+            ("remember: a lead stays on the list; #516 and #517 are wrong — librarian_remember", vec![516, 517]),
+            ("remember: #514 is wrong (wrong id); #512 stands — librarian_remember", vec![514]),
+            ("remember: the mute key is live 19:35; fact #523 is wrong, never ask for it again", vec![523]),
+            ("forget #530 to #533", vec![530, 531, 532, 533]),
+            ("remember: \"never mind\" was about one question, #518 stands — librarian_remember", vec![]),
+            ("remember: roll-ups of 12-22 are wrong there, see #56, #72 and #82", vec![]),
+        ] {
+            assert_eq!(facts_to_retire(line), want, "{line}");
+        }
+    }
 }

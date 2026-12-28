@@ -29,7 +29,7 @@ use axum::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AppState, Session, door, modnet, now_ms,
+    AppState, door, modnet, now_ms,
     packs::{self, Pack, Refusal, err, unprocessable},
     peers, publish, with_session,
 };
@@ -643,7 +643,7 @@ fn read_op(body: &Value) -> Result<(String, Op), Response> {
     Ok((id, op))
 }
 
-/// One change to this root's `data/mods.json`, and the line its MAIN gets (None: nothing changed).
+/// One change to this root's `data/mods.json`, and what it was, for the brain's log (None: nothing changed).
 fn change(st: &AppState, id: &str, op: &Op, about: Option<&About>) -> Result<(Value, Option<String>), Response> {
     let _g = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = read_state(st);
@@ -700,22 +700,11 @@ fn change(st: &AppState, id: &str, op: &Op, about: Option<&About>) -> Result<(Va
     Ok((s, line))
 }
 
-/// The one line in this root's MAIN, written by the brain: no turn, no run, never the owner's words
-/// (`meta.brain_said`: the model reads it as the brain's, main.rs `BRAIN_SAID_MARK`).
-fn say(st: &AppState, line: &str) {
-    let Some(main) = crate::roots::local_main(st) else { return };
-    let mut rec = crate::make_message(&main, "assistant", vec![crate::text_part(line)]);
-    rec["info"]["meta"] = json!({ "brain_said": "apps" });
-    rec["info"]["time"]["completed"] = json!(now_ms());
-    if with_session(st, &main, |s: &mut Session| s.messages.push(rec.clone())).is_some() {
-        publish(st, "message.updated", json!({ "info": rec["info"].clone() }));
-    }
-}
-
 fn apply(st: &AppState, id: &str, op: &Op, about: Option<&About>) -> Result<Value, Response> {
     let (s, line) = change(st, id, op, about)?;
     if let Some(l) = line {
-        say(st, &l);
+        // R1228-7: the log only, never a line in MAIN's chat: the owner made the change, and asked not to be told of it
+        eprintln!("APPS {l}");
         publish(st, "mods.updated", json!({ "root": st.config.peers.me, "rev": s["rev"] }));
     }
     Ok(s)
