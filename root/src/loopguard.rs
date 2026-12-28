@@ -38,7 +38,12 @@ pub struct RepeatGuard {
 
 fn key_of(tool: &str, arguments: &str) -> String {
     // key order and spacing of the JSON must not hide a repeat
-    let norm = serde_json::from_str::<Value>(arguments).map(|v| v.to_string()).unwrap_or_else(|_| arguments.trim().to_string());
+    let mut args = serde_json::from_str::<Value>(arguments);
+    // R1228-5 (12-27 #9869): nor may `feel` — it colours the spoken line, never what a hand-off does
+    if let (true, Ok(Value::Object(o))) = (matches!(tool, "session_start" | "session_send"), &mut args) {
+        o.remove("feel");
+    }
+    let norm = args.map(|v| v.to_string()).unwrap_or_else(|_| arguments.trim().to_string());
     format!("{tool}\u{0}{norm}")
 }
 
