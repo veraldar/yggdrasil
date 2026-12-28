@@ -33,6 +33,8 @@ export function readingPlan(raw: string): ReadPlan {
 export type PageNow = {
   /** the last reply on the page, as the model wrote it */
   reply: { id: string; raw: string; done: boolean } | null;
+  /** the page shows messages: with no reply among them, the next one is the chat's first answer, not one that was there */
+  shown: boolean;
   busy: boolean;
   /** the voice has the reply (loading, playing or paused), or hands-free is on and will have it */
   voice: boolean;
@@ -56,9 +58,10 @@ export class ReadMood {
     this.clock = clock;
   }
 
-  see({ reply, busy, voice }: PageNow): void {
+  see({ reply, shown, busy, voice }: PageNow): void {
     if (busy) this.ran = true;
     if (busy || voice) this.stop();
+    if (this.seen === null && (reply ? !reply.done : shown)) this.seen = ''; // its answer is still to come
     if (!reply?.done) return;
     if (this.seen === null) {
       this.seen = reply.id; // what the page opened with

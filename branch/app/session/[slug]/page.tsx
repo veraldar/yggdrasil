@@ -5629,6 +5629,7 @@ export default function SessionView({
             reply: lastAssistant?.id
               ? { id: lastAssistant.id, raw: lastAssistant.text, done: !!lastAssistant.done }
               : null,
+            shown: msgs.length > 0,
             filesIn: attachments.length,
             title: 'MAIN',
             voice: {

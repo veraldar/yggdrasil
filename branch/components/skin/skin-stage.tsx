@@ -124,6 +124,7 @@ export type PageSignals = Pick<Signals, 'busy' | 'error' | 'filesIn' | 'voice'> 
   failedRun?: string;
   /** the last reply as the model wrote it: a live figure shows its feelings while it is read (lib/skin/read-mood.ts) */
   reply?: PageNow['reply'];
+  shown?: boolean;
 };
 
 /** the caps the snapshot reports: what the root's brain says it sends, plus what the app can still poll for
@@ -238,10 +239,11 @@ function useReadMood(on: boolean, page: PageSignals) {
     };
   }, [on]);
   const { id = '', raw = '', done = false } = page.reply ?? {};
+  const shown = !!page.shown;
   const voice = page.voice.speech !== 'idle' || page.voice.mode === 'free';
   useEffect(() => {
-    reader.current?.see({ reply: id ? { id, raw, done } : null, busy: page.busy, voice });
-  }, [on, id, raw, done, page.busy, voice]);
+    reader.current?.see({ reply: id ? { id, raw, done } : null, shown, busy: page.busy, voice });
+  }, [on, id, raw, done, shown, page.busy, voice]);
 }
 
 /** the on-screen keyboard is open: the visual viewport is clearly shorter than the layout viewport (spec §3.1 `kbd`) */

@@ -1,5 +1,5 @@
 // A typed turn on MAIN's page: the answer arrives as text, nobody asks to hear it, and the live figure beside it still shows the
-// feelings the model gave it, in their order, then lets the face go. Opening the page again shows none. On sim/skins/rig.sh.
+// feelings the model gave it, in their order, then lets the face go. On a rig just started it is the chat's first answer (FIRST=1 checks that). Opening the page again shows none. On sim/skins/rig.sh.
 //   node read-mood.cjs    env: PW · SLOT · RIG · PACKS · APP=<url> (default the candidate; the rig's BASE_WT app is :4304 + 100·SLOT)
 //   PACK=<name in PACKS> or PACK_DIR=<folder with pack/ and PACK.sha256> + SHOTS=<dir>: a real pack instead of the one that echoes
 const { chromium, devices } = require(process.env.PW || 'playwright');
@@ -51,11 +51,13 @@ const send = (u, o) => fetch(u, { ...o, headers: { 'content-type': 'application/
   p.on('pageerror', (e) => { if (!/sandbox|serviceWorker|localStorage/i.test(String(e))) errs.push(String(e).slice(0, 200)); });
   const open = async () => {
     await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
-    await p.waitForSelector('[data-testid="skin-text-spot"] [data-testid="skin-main"][data-state="ready"]', { timeout: 60000 });
+    await p.waitForSelector('[data-testid="skin-text-spot"]', { state: 'attached', timeout: 60000 });
+    await p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 }); // it lies over the spot, not in it
   };
   const shot = async (n) => { if (process.env.SHOTS) { fs.mkdirSync(process.env.SHOTS, { recursive: true }); await p.screenshot({ path: path.join(process.env.SHOTS, `${n}.png`) }).catch((e) => console.log(`  no picture ${n}: ${String(e).slice(0, 80)}`)); } };
   await open();
   for (let k = 0; k < 4; k++) { const d = p.locator('button', { hasText: /^(dismiss|fine|ok, got it)$/ }); if (!(await d.count())) break; await d.first().click({ timeout: 2000 }).catch(() => {}); await p.waitForTimeout(200); }
+  if (process.env.FIRST) check('the chat has no answer yet', !(await (await send(`${BRAIN}/session/${fs.readFileSync(path.join(RIG, 'main-id'), 'utf8').trim()}/message`)).json()).some((x) => (x.info?.role ?? x.role) === 'assistant'));
   await p.locator('textarea').last().fill(say);
   await p.getByRole('button', { name: 'send', exact: true }).click();
   await p.getByText('The build is green again').first().waitFor({ timeout: 60000 });

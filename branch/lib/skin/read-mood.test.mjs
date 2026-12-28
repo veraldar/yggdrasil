@@ -35,7 +35,7 @@ function rig() {
     }
     now = end;
   };
-  const see = (reply, o = {}) => m.see({ reply, busy: false, voice: false, ...o });
+  const see = (reply, o = {}) => m.see({ reply, shown: !!reply, busy: false, voice: false, ...o });
   return { see, wait, told };
 }
 
@@ -66,6 +66,33 @@ test('a typed turn: its answer is felt once, then the face is let go', () => {
   r.see(said('new'));
   r.wait(30000);
   assert.equal(r.told.length, 3);
+});
+
+test('the first answer of an empty chat is felt; so is one the page opened in the middle of', () => {
+  const empty = rig();
+  empty.see(null); // opened, nothing on the page
+  empty.see(null, { shown: true }); // the typed message
+  empty.see(null, { shown: true, busy: true });
+  empty.see(said('first'), { busy: true }); // whole at once, the run not closed yet
+  empty.see(said('first'));
+  empty.wait(0);
+  assert.deepEqual(empty.told, ['proud']);
+
+  const half = rig();
+  half.see(null);
+  half.see(said('now', 'The build is', false), { busy: true });
+  half.see(said('now'));
+  half.wait(0);
+  assert.deepEqual(half.told, ['proud']);
+
+  // a message sent before the old ones are loaded: the old reply is not taken for its answer
+  const quick = rig();
+  quick.see(null, { shown: true, busy: true });
+  quick.see(said('old', 'Old. [mood:sad] Bad news.'), { busy: true });
+  quick.see(said('new'), { busy: true });
+  quick.see(said('new'));
+  quick.wait(0);
+  assert.deepEqual(quick.told, ['proud']);
 });
 
 test('the page may close the run before it shows the answer', () => {
