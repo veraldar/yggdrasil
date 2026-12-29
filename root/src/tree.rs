@@ -304,9 +304,11 @@ pub(crate) fn may_read(st: &AppState, sessions: &HashMap<String, Session>, reade
 
 /// The session a tool call names (`id` = id or exact title) — if the caller may act on it.
 fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> {
+    // what the caller may see (perms.rs: an incognito root's sessions are not there)
+    let view = crate::perms::View::now(st);
     let sessions = st.sessions.lock().unwrap();
     let key = input["id"].as_str().unwrap_or_default();
-    let t = resolve(&sessions, key).ok_or_else(|| err(no_such_session(st, &sessions, caller, key)))?;
+    let t = resolve(&sessions, key).filter(|t| sessions.get(t).is_some_and(|s| view.session(&s.info))).ok_or_else(|| err(no_such_session(st, &sessions, &view, caller, key)))?;
     if t == caller {
         return Err(err("that is you".into()));
     }
@@ -324,14 +326,14 @@ const NEAR_PREFIX: usize = 12;
 /// session" — 25 such misses in MAIN's record. The miss now names the session in the caller's view that
 /// shares the longest start with the key (at least `NEAR_PREFIX` characters), with what would stop the
 /// call there, and does nothing: the caller calls again with the exact id.
-fn no_such_session(st: &AppState, sessions: &HashMap<String, Session>, caller: &str, key: &str) -> String {
+fn no_such_session(st: &AppState, sessions: &HashMap<String, Session>, view: &crate::perms::View, caller: &str, key: &str) -> String {
     let key = key.trim();
     // (typed without its `ses_`, a key is compared as if it had it)
     let full = if key.starts_with(ID_PREFIX) { key.to_string() } else { format!("{ID_PREFIX}{key}") };
     let shared = |id: &str| id.chars().zip(full.chars()).take_while(|(a, b)| a == b).count();
     let near = sessions
         .iter()
-        .filter(|(id, _)| id.as_str() != caller && shared(id) >= NEAR_PREFIX && in_scope(st, sessions, caller, id))
+        .filter(|(id, s)| id.as_str() != caller && shared(id) >= NEAR_PREFIX && view.session(&s.info) && in_scope(st, sessions, caller, id))
         .max_by_key(|(id, s)| (shared(id), !is_archived(s), s.info["time"]["updated"].as_u64().unwrap_or(0)));
     let Some((id, s)) = near else { return "no such session — use sessions_find".into() };
     let why = protected_why(st, s).map(|w| format!(" ({w})")).or_else(|| is_archived(s).then(|| " (closed)".to_string())).unwrap_or_default();
@@ -511,7 +513,8 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         let root = root.as_str();
         let lbl = st.config.peers.label(root);
         let (title, brief) = (input["title"].as_str().unwrap_or("work"), input["brief"].as_str().unwrap_or_default());
-        if let Some(no) = peer_main_refusal(st, caller, &lbl, "start work") {
+        // the root's own rules may let this one's sessions start work there (perms.rs)
+        if let Some(no) = peer_main_refusal(st, caller, &lbl, "start work").filter(|_| !crate::perms::granted_post_all(st, root)) {
             return Some(err(no));
         }
         let Some(asked) = asked_agent(input) else { return Some(err(agent_required(st))) };
@@ -559,7 +562,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             }
             // its MAIN may be messaged; no other session there is driven from a joined root's MAIN
             if !st.sessions.lock().unwrap().get(&target).is_some_and(crate::roots::is_root_main) {
-                if let Some(no) = peer_main_refusal(st, caller, &lbl, "drive work") {
+                if let Some(no) = peer_main_refusal(st, caller, &lbl, "drive work").filter(|_| !crate::perms::granted_post_all(st, &root)) {
                     return Some(err(no));
                 }
             }
@@ -600,6 +603,9 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
         }
         "session_read" => {
             let local = read(st, caller, input).output;
+            if !crate::perms::current().is_owner() && crate::perms::peer_incognito(st, &root) {
+                return Some(ok(local));
+            }
             match crate::peers::call(st, &root, "GET", &format!("/session/{rid}/message"), None, 20).await {
                 Ok(v) => {
                     let last = v.as_array().into_iter().flatten().rev().find(|m| m["info"]["role"] == "assistant").map(message_text).unwrap_or_default();
@@ -2444,6 +2450,7 @@ fn find(st: &AppState, caller: &str, input: &Value) -> Out {
     let query = input["query"].as_str().unwrap_or_default();
     let limit = input["limit"].as_u64().unwrap_or(8).clamp(1, 25) as usize;
     let archived = input["archived"].as_bool().unwrap_or(false);
+    let view = crate::perms::View::now(st);
     let sessions = st.sessions.lock().unwrap();
     let pool: Vec<String> = if sees_whole_tree(st, &sessions, caller) {
         sessions.keys().filter(|k| k.as_str() != caller).cloned().collect()
@@ -2454,7 +2461,7 @@ fn find(st: &AppState, caller: &str, input: &Value) -> Out {
         .into_iter()
         .filter_map(|id| {
             let s = sessions.get(&id)?;
-            if (is_archived(s) && !archived) || is_test(s) {
+            if (is_archived(s) && !archived) || is_test(s) || !view.session(&s.info) {
                 return None;
             }
             let sc = score(query, s);
@@ -3285,6 +3292,7 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         Ok(t) => t,
         Err(o) => return o,
     };
+    let view = crate::perms::View::now(st);
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(&t) else { return err("gone".into()) };
     let busy = st.running.lock().unwrap().contains_key(&t);
@@ -3297,7 +3305,7 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         .get(&t)
         .into_iter()
         .flatten()
-        .filter_map(|k| sessions.get(k).map(|ks| card_line(st, k, ks, 1)))
+        .filter_map(|k| sessions.get(k).filter(|ks| view.session(&ks.info)).map(|ks| card_line(st, k, ks, 1)))
         .collect();
     // what effectively runs it (the pair that served, never the requested engine beside another's model)
     let runs = crate::runs_view(st, s, busy);
@@ -3323,6 +3331,11 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     }
     if let Some(n) = card["needs"].as_str().filter(|n| !n.is_empty()) {
         out.push_str(&format!("needs: {n}\n"));
+    }
+    // an incognito root's words stay there; what it reported is on the card above (perms.rs)
+    if !view.transcript(&s.info) {
+        out.push_str("(it runs on a root that is incognito: only its reports reach this one)\n");
+        return ok(out);
     }
     out.push_str(&format!("last request: {}\nlast reply:\n{}\n", clip(&last_user, 500), clip(&last_reply, 3000)));
     // R1227-14: a cut run read as an empty reply; it says when and why it ended, and what it had done
@@ -3621,6 +3634,7 @@ const TREE_LINES: usize = 40;
 /// audit: a lead's ~20 sub-sessions filled the 40 lines and hid up to 12 of MAIN's own sessions,
 /// exactly the idle ones to close.)
 pub fn snapshot(st: &AppState, caller: &str) -> String {
+    let view = crate::perms::View::now(st);
     let sessions = st.sessions.lock().unwrap();
     let door = crate::profile_name_of(st, sessions.get(caller).map(|s| &s.info).unwrap_or(&Value::Null)) == "coordinator";
     let kids = children_map(&sessions);
@@ -3629,7 +3643,7 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     // depth-first below one of the caller's sessions, open sessions only (closed ones collapse to
     // a count); past `room` lines a session and everything open under it go into `hidden`
     #[allow(clippy::too_many_arguments)]
-    fn walk(st: &AppState, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, id: &str, indent: usize, room: usize, lines: &mut Vec<String>, closed: &mut usize, hidden: &mut usize) {
+    fn walk(st: &AppState, view: &crate::perms::View, sessions: &HashMap<String, Session>, kids: &HashMap<String, Vec<String>>, id: &str, indent: usize, room: usize, lines: &mut Vec<String>, closed: &mut usize, hidden: &mut usize) {
         let mut ks: Vec<&String> = kids.get(id).map(|v| v.iter().collect()).unwrap_or_default();
         ks.sort_by_key(|k| std::cmp::Reverse(sessions.get(*k).map(|s| s.info["time"]["updated"].as_u64().unwrap_or(0)).unwrap_or(0)));
         for k in ks {
@@ -3638,12 +3652,15 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
                 *closed += 1;
                 continue;
             }
+            if !view.session(&s.info) {
+                continue;
+            }
             if lines.len() >= room {
                 *hidden += 1 + below(sessions, kids, k).iter().filter(|d| sessions.get(*d).is_some_and(|x| !is_archived(x) && !is_test(x))).count();
                 continue;
             }
             lines.push(card_line(st, k, s, indent));
-            walk(st, sessions, kids, k, indent + 1, room, lines, closed, hidden);
+            walk(st, view, sessions, kids, k, indent + 1, room, lines, closed, hidden);
         }
     }
     let mut counted = counted_kids(&sessions, &kids, caller);
@@ -3651,17 +3668,18 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
     let proxies = main_proxies(&sessions, &kids, caller);
     let mut closed = kids.get(caller).map(|v| v.len()).unwrap_or(0) - counted.len() - proxies.len();
     for (i, k) in counted.iter().enumerate() {
-        let Some(s) = sessions.get(k) else { continue };
+        let Some(s) = sessions.get(k).filter(|s| view.session(&s.info)) else { continue };
         lines.push(card_line(st, k, s, 0));
         // room below this one: the budget less one line for each of the caller's sessions still to come
         let room = TREE_LINES.saturating_sub(counted.len() - i - 1);
         let mut hidden = 0usize;
-        walk(st, &sessions, &kids, k, 1, room, &mut lines, &mut closed, &mut hidden);
+        walk(st, &view, &sessions, &kids, k, 1, room, &mut lines, &mut closed, &mut hidden);
         if hidden > 0 {
             lines.push(format!("  (+{hidden} more open sub-session(s) under it, not shown; none of them count toward your limit)"));
         }
     }
     // other roots' MAINs under the caller: not counted, never closed from here — one line
+    let proxies: Vec<_> = proxies.into_iter().filter(|id| sessions.get(id).is_some_and(|s| view.session(&s.info))).collect();
     if !proxies.is_empty() {
         let names: Vec<String> = proxies.iter().filter_map(|id| sessions.get(id).map(|s| card_line(st, id, s, 0).trim().to_string())).collect();
         lines.push(format!("other roots' MAINs here ({}; they do not count toward your limit and are never closed from here): {}", names.len(), names.join(" | ")));
@@ -3678,6 +3696,7 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
                     && !is_archived(s)
                     && s.info["time"]["updated"].as_u64().unwrap_or(0) >= cutoff
                     && !crate::is_main_title(&title_of(s))
+                    && view.session(&s.info)
             })
             .collect();
         other.sort_by_key(|(_, s)| std::cmp::Reverse(s.info["time"]["updated"].as_u64().unwrap_or(0)));

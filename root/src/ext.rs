@@ -208,6 +208,9 @@ pub async fn call(st: &AppState, caller: &str, name: &str, input: &Value) -> Too
     let ask = |peer: String| {
         let (body, path) = (body.clone(), path.clone());
         async move {
+            if crate::perms::peer_incognito(st, &peer) {
+                return Ok("incognito: not searched".to_string());
+            }
             let v = crate::peers::call(st, &peer, "POST", &path, Some(body), PEER_TIMEOUT_S).await?;
             match (v["output"].as_str(), v["error"].as_str()) {
                 (Some(o), _) => Ok(o.to_string()),
@@ -277,7 +280,14 @@ async fn call_local(st: &AppState, caller: &str, name: &str, f: &Found, input: &
     };
     match reply["error"].as_str() {
         Some(e) => fail(e.to_string()),
-        None => ToolResult { ok: true, title: name.to_string(), output: reply["output"].as_str().unwrap_or_default().to_string(), metadata: json!({ "extension": f.ext }) },
+        None => {
+            let mut output = reply["output"].as_str().unwrap_or_default().to_string();
+            // the memory holds what was indexed before a root closed (perms.rs)
+            if f.ext == "librarian" && matches!(f.tool.as_str(), "search" | "recent") {
+                output = crate::perms::scrub_hits(st, &crate::perms::current(), &output, f.tool == "search");
+            }
+            ToolResult { ok: true, title: name.to_string(), output, metadata: json!({ "extension": f.ext }) }
+        }
     }
 }
 
@@ -302,9 +312,26 @@ pub async fn peer_route(State(st): State<AppState>, Path(name): Path<String>, he
     let mut input = if body["input"].is_object() { body["input"].clone() } else { json!({}) };
     input.as_object_mut().map(|o| o.remove("roots"));
     let fallback = name == "librarian" && tool == "search";
+    // the gate let this in as a read of sessions; what writes into this root's memory, and what
+    // tells facts gathered from any session, asks for more (perms.rs)
+    let who = crate::perms::current();
+    if who.is_peer() && name == "librarian" {
+        use crate::perms::{Kind, Scope, Verb};
+        let cells = crate::perms::cells_for(&st, &who);
+        let may = |v| cells.get(Kind::Sessions, v) == Scope::All;
+        let may = match tool {
+            "search" | "recent" => true,
+            "recall" | "active" => may(Verb::Get),
+            _ => may(Verb::Post) && may(Verb::Patch),
+        };
+        if !may {
+            return answer(StatusCode::FORBIDDEN, json!({ "error": format!("{name}_{tool} is not allowed to another root here") }));
+        }
+    }
     let x = &st.config.ext;
     match x.scope(&name, tool).as_deref() {
         Some("self") => match x.call_internal(&st, &name, tool, &input).await {
+            Ok(output) if name == "librarian" && matches!(tool, "search" | "recent") => answer(StatusCode::OK, json!({ "output": crate::perms::scrub_hits(&st, &who, &output, tool == "search") })),
             Ok(output) => answer(StatusCode::OK, json!({ "output": output })),
             Err(e) if fallback => {
                 eprintln!("ext: peer search: the librarian failed ({e}) — searching the sessions");
@@ -321,8 +348,9 @@ pub async fn peer_route(State(st): State<AppState>, Path(name): Path<String>, he
 /// The search of a root with no librarian: `input.query`, `input.limit` over its own sessions.
 fn search_sessions(st: &AppState, input: &Value) -> String {
     let limit = input["limit"].as_u64().unwrap_or(8).clamp(1, 25) as usize;
+    let view = crate::perms::View::now(st);
     let sessions = st.sessions.lock().unwrap();
-    find_in_sessions(sessions.values(), input["query"].as_str().unwrap_or_default(), limit)
+    find_in_sessions(sessions.values().filter(|s| view.transcript(&s.info)), input["query"].as_str().unwrap_or_default(), limit)
 }
 
 /// Every session (never a test one) whose title + one message's text hold all the words of

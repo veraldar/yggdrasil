@@ -459,11 +459,6 @@ pub fn cells_for(st: &AppState, who: &Who) -> Cells {
     }
 }
 
-/// The table for the current caller.
-pub fn cells(st: &AppState) -> Cells {
-    cells_for(st, &current())
-}
-
 pub fn incognito(st: &AppState) -> bool {
     load(&st.data_dir).is_ok_and(|r| r.incognito)
 }
@@ -519,6 +514,57 @@ pub fn peer_incognito(st: &AppState, name: &str) -> bool {
 /// (it was granted `sessions.post: all`)?
 pub fn granted_post_all(st: &AppState, name: &str) -> bool {
     st.config.peers.snapshots.lock().unwrap().get(name).and_then(|s| Cells::parse(&s["grant"])).is_some_and(|c| c.get(Kind::Sessions, Verb::Post) == Scope::All)
+}
+
+/// The session ids a line of a search answer names (`… id=ses_x): …`).
+fn ids_in(line: &str) -> impl Iterator<Item = &str> {
+    line.match_indices("id=").map(|(at, m)| {
+        let rest = &line[at + m.len()..];
+        &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len())]
+    })
+}
+
+/// The librarian's answer without the lines the caller may not see: one hit is one line, and it
+/// names its session (`id=…`) or its file (`- artifact NAME (`). `said`: the hit quotes what was
+/// said (search); false = a card (recent), which stays where the session is still listed.
+pub fn scrub_hits(st: &AppState, who: &Who, text: &str, said: bool) -> String {
+    if who.is_owner() {
+        return text.to_string();
+    }
+    let view = View::of(st, who.clone());
+    let hidden_files = hidden_roots(st, Kind::Artifacts);
+    if view.all() && hidden_files.is_empty() {
+        return text.to_string();
+    }
+    let unseen: HashSet<String> = st
+        .sessions
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|s| !if said { view.transcript(&s.info) } else { view.session(&s.info) })
+        .filter_map(|s| s.info["id"].as_str().map(str::to_string))
+        .collect();
+    let artifact = |line: &str| line.strip_prefix("- artifact ").and_then(|r| r.split(' ').next()).map(str::to_string);
+    let mut names = HashSet::new();
+    if text.lines().any(|l| artifact(l).is_some()) {
+        if !hidden_files.is_empty() {
+            names = crate::artifact_owners::only_of(st, &hidden_files);
+        }
+        // a root asking here without `get all` sees only the files it made
+        if who.is_peer() && cells_for(st, who).get(Kind::Artifacts, Verb::Get) != Scope::All {
+            let own = cells_for(st, who).get(Kind::Artifacts, Verb::Get) == Scope::Own;
+            names.extend(text.lines().filter_map(artifact).filter(|n| !own || !crate::artifact_edit::maker_of(st, n).is_some_and(|m| made_by(st, who, &m))));
+        }
+    }
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| !ids_in(l).any(|id| unseen.contains(id)) && !artifact(l).is_some_and(|n| names.contains(&n)))
+        .collect();
+    let left = kept.iter().any(|l| l.starts_with("- "));
+    if !left && text.lines().any(|l| l.starts_with("- ")) {
+        return "nothing found".into();
+    }
+    kept.join("\n")
 }
 
 /// What the current caller may see of this root's sessions and lists. Built before the sessions lock
@@ -643,6 +689,9 @@ pub enum Need<'a> {
     Blob(&'a str),
     /// the rules themselves: the owner's alone
     Permissions,
+    /// a kind and a verb too, but no other root may call it (as before the rules): home's alone, and
+    /// a list with no filter of its own asks for `all`
+    HomesRule(Kind, Verb, Thing<'a>),
     /// this root's own settings and everything else: home's and the owner's, never another root's
     Home,
 }
@@ -670,15 +719,19 @@ pub fn need<'a>(method: &str, path: &'a str) -> Need<'a> {
         ("GET" | "PATCH", ["permissions"]) | ("GET" | "PATCH", ["root", _, "permissions"]) => Need::Permissions,
         ("POST", ["tree", "report"]) => Need::Report,
         ("POST", ["event", "feed"]) => Need::Feed,
-        ("GET", ["session"] | ["session", "status"] | ["tree"] | ["event"] | ["asks"] | ["harness", "claude", "sessions"]) => Rule(Sessions, Get, Thing::Any),
-        ("GET", ["session", id] | ["session", id, "message" | "context" | "todo" | "inbox" | "notice"]) => Rule(Sessions, Get, Thing::Session(id)),
+        ("GET", ["session"] | ["session", "status"]) => Rule(Sessions, Get, Thing::Any),
+        ("GET", ["tree"] | ["event"] | ["asks"] | ["harness", "claude", "sessions"]) => Need::HomesRule(Sessions, Get, Thing::Any),
+        ("GET", ["session", id] | ["session", id, "message" | "context"]) => Rule(Sessions, Get, Thing::Session(id)),
+        ("GET", ["session", id, "todo" | "inbox" | "notice"]) => Need::HomesRule(Sessions, Get, Thing::Session(id)),
         ("POST", ["ext", _, "call"]) => Rule(Sessions, Get, Thing::Any),
         ("POST", ["session"] | ["tree", "placed"]) => Rule(Sessions, Post, Thing::Any),
         ("POST", ["session", id, "message"]) => Rule(Sessions, Post, Thing::Message(id)),
         ("PATCH", ["session", id]) => Rule(Sessions, Patch, Thing::Session(id)),
-        ("POST", ["session", id, "close" | "abort" | "switch-line"] | ["api", "session", id, "model" | "agent" | "engine"]) => Rule(Sessions, Patch, Thing::Session(id)),
+        ("POST", ["session", id, "close" | "abort"] | ["api", "session", id, "model" | "agent" | "engine"]) => Rule(Sessions, Patch, Thing::Session(id)),
+        ("POST", ["session", id, "switch-line"]) => Need::HomesRule(Sessions, Patch, Thing::Session(id)),
         ("DELETE", ["session", id]) => Rule(Sessions, Delete, Thing::Session(id)),
-        ("GET", ["file", "artifacts"] | ["artifacts"] | ["artifacts", "copies"]) | ("POST", ["file", "artifact"]) => Rule(Artifacts, Get, Thing::Any),
+        ("GET", ["file", "artifacts"]) | ("POST", ["file", "artifact"]) => Rule(Artifacts, Get, Thing::Any),
+        ("GET", ["artifacts"] | ["artifacts", "copies"]) => Need::HomesRule(Artifacts, Get, Thing::Any),
         ("GET", ["file", "upload", _]) => Need::Home,
         ("GET", ["file", hash] | ["file", hash, "info"]) => Need::Blob(hash),
         ("POST", ["artifacts"] | ["mods", "offer"]) => Rule(Artifacts, Post, Thing::Any),
@@ -764,6 +817,7 @@ pub fn admit(st: &AppState, who: &Who, method: &str, path: &str) -> Result<(), R
     }
     let cells = cells_for(st, who);
     let refuse = |k, v, own| Err(refusal(st, who, k, v, own));
+    let need_of = self::need(method, path);
     match need {
         Need::Identity | Need::Report | Need::Feed | Need::Permissions => Ok(()),
         Need::NotClosed if who.is_peer() && cells.closed() => refuse(Kind::Sessions, Verb::Get, false),
@@ -773,22 +827,25 @@ pub fn admit(st: &AppState, who: &Who, method: &str, path: &str) -> Result<(), R
             // a file this root sent out itself (a report, a message) is fetched by it even when closed
             if who.is_peer() && none && !p.sent_file(who, hash) { refuse(Kind::Artifacts, Verb::Get, false) } else { Ok(()) }
         }
+        Need::Home | Need::HomesRule(..) if matches!(who, Who::Root(_)) => {
+            let mut r = refusal(st, who, Kind::Sessions, if method == "GET" { Verb::Get } else { Verb::Patch }, false);
+            r.error = "another root may not ask this here".into();
+            r.tell = false;
+            eprintln!("perms: {method} {path} from {} is home's alone", r.by);
+            Err(r)
+        }
         Need::Home => match who {
-            Who::Root(n) => {
-                let mut r = refusal(st, who, Kind::Sessions, if method == "GET" { Verb::Get } else { Verb::Patch }, false);
-                r.error = "another root may not ask this here".into();
-                r.tell = false;
-                eprintln!("perms: {method} {path} from {} is home's alone", n.as_deref().unwrap_or("another root"));
-                Err(r)
-            }
             // settings are no artifact and no session: only incognito (or unreadable rules) shuts them
             Who::Home(_) if !load(&st.data_dir).is_ok_and(|r| !r.incognito) => refuse(Kind::Sessions, if method == "GET" { Verb::Get } else { Verb::Patch }, false),
             _ => Ok(()),
         },
-        Need::Rule(k, v, thing) => {
+        Need::Rule(k, v, thing) | Need::HomesRule(k, v, thing) => {
             let scope = cells.get(k, v);
             if scope == Scope::None {
                 return refuse(k, v, false);
+            }
+            if who.is_peer() && scope != Scope::All && thing == Thing::Any && matches!(need_of, Need::HomesRule(..)) {
+                return refuse(k, v, true);
             }
             if !who.is_peer() || scope == Scope::All {
                 return Ok(());
@@ -1195,3 +1252,6 @@ pub async fn patch_root_permissions(State(st): State<AppState>, Path(name): Path
 /// Lines said to MAIN, by (who, kind, verb).
 pub type Told = Mutex<HashMap<(String, &'static str, &'static str), u64>>;
 
+#[cfg(test)]
+#[path = "perms_tests.rs"]
+mod tests;

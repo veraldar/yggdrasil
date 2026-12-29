@@ -835,6 +835,11 @@ fn view(me: &str, peers: &[(String, String)], seen: &HashMap<String, (u64, Value
         // the owner's name for it (the trunk's), never the trunk id; session_start takes either
         let shown = labels.get(name).map(String::as_str).unwrap_or(name);
         match seen.get(name) {
+            // closed to this root, or incognito (perms.rs): nothing of what it runs is told on
+            Some((at, r)) if now.saturating_sub(*at) < 180_000 && (r["incognito"] == true || r["closed"] == true) => {
+                let why = if r["incognito"] == true { "incognito" } else { "closed to this root" };
+                out.push_str(&format!("- {shown}: {why} — nothing can be read or started there (work already running there still reports)\n"))
+            }
             Some((at, r)) if now.saturating_sub(*at) < 180_000 => {
                 let mut r = r.clone();
                 r["name"] = json!(shown);

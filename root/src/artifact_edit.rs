@@ -471,3 +471,7 @@ pub async fn remove_root(State(st): State<AppState>, Path((name, file)): Path<(S
     on_root(&st, &name, "DELETE", Some(&file), None).await
 }
 
+
+#[cfg(test)]
+#[path = "artifact_edit_tests.rs"]
+mod tests;

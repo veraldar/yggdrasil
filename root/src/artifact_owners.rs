@@ -129,6 +129,14 @@ fn settled(st: &AppState) -> (Vec<Shelf>, Vec<Copy>) {
     (shelves, copies)
 }
 
+/// The names that are a `roots` root's own and in no other shelf: what an incognito root's copies
+/// here must not be named by (perms.rs).
+pub(crate) fn only_of(st: &AppState, roots: &HashSet<String>) -> HashSet<String> {
+    let (shelves, _) = settled(st);
+    let elsewhere: HashSet<&str> = shelves.iter().filter(|s| !roots.contains(&s.root)).flat_map(|s| &s.rows).filter_map(|r| r["name"].as_str()).collect();
+    shelves.iter().filter(|s| roots.contains(&s.root)).flat_map(|s| &s.rows).filter_map(|r| r["name"].as_str()).filter(|n| !elsewhere.contains(n)).map(str::to_string).collect()
+}
+
 fn name_size(row: &Value) -> (&str, u64) {
     (row["name"].as_str().unwrap_or_default(), row["size"].as_u64().unwrap_or(0))
 }
