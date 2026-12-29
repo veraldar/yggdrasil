@@ -1380,7 +1380,7 @@ html[data-ui='edge'] .oz-offer { clip-path: var(--oz-cut-12); }
 .oz-k.oz-inc.lit, html[data-ui] .oz-k.oz-inc.lit, html[data-ui] .oz-bar .oz-k.oz-inc.lit { background: var(--oz-text); border-color: var(--oz-text); color: var(--oz-bg); }
 .oz-k.oz-inc.lit:hover { color: var(--oz-bg); }
 .oz-k.oz-inc[aria-busy='true'] { animation: oz-inc-wait 1s ease-in-out infinite; }
-.oz-k.oz-inc[aria-pressed='mixed'] { border: 1px dashed var(--oz-text); }
+.oz-k.oz-inc[aria-pressed='mixed'], html[data-ui] .oz-k.oz-inc[aria-pressed='mixed'], html[data-ui] .oz-bar .oz-k.oz-inc[aria-pressed='mixed'] { border: 1px dashed var(--oz-text); }
 @keyframes oz-inc-wait { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .oz-k.oz-inc[aria-busy='true'] { animation: none; opacity: .5; } }
 .oz-k.oz-inc-mark { vertical-align: middle; margin-right: 8px; }

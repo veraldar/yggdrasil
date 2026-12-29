@@ -695,6 +695,31 @@ test('screenshots', async ({ browser }) => {
       await open(page, '/roots/thor/artifacts');
       await fileKey(page, 'thor-bench.html').click();
       await shot('16-file-off');
+      // a save whose answer is lost: the mark and the key are not sure
+      await ctl({ roots: { loki: { rules: { incognito: true }, save: 'dropped' } } });
+      await open(page, '/session/probe-run');
+      await bar(page);
+      await byId(page, 'incognito-key').click();
+      await expect(byId(page, 'incognito-mark')).toHaveAttribute('data-state', 'unsure');
+      await shot('17-unsure');
+      await ctl({ reset: true });
+      homeFiles();
+      await ctl({
+        roots: {
+          loki: { rules: { phone: { delete_artifacts: true } }, held: ['loki-notes.html'] },
+        },
+      });
+      await open(page, '/roots/loki/artifacts');
+      await fileKey(page, 'loki-notes.html').click();
+      await byId(page, 'file-delete').click();
+      await expect(byId(page, 'file-confirm')).toContainText('a copy stays on');
+      await shot('18-copy');
+      await byId(page, 'file-keep').click();
+      await ctl({ roots: { loki: { write: 'never' } } });
+      await byId(page, 'file-delete').click();
+      await byId(page, 'file-delete-yes').click();
+      await expect(byId(page, 'file-lost')).toBeVisible();
+      await shot('19-lost');
       await context.close();
     }
   }
@@ -894,3 +919,19 @@ test('three failed reads in a row: the incognito mark says it is not sure', asyn
   await expect(mark).toHaveAttribute('data-state', 'on');
   await expect(mark).toHaveClass(/\blit\b/);
 });
+
+for (const ui of ['plain', 'soft', 'edge'] as const) {
+  test(`not sure looks not sure, on the mark and on the key (${ui})`, async ({ page }) => {
+    await wear(page, ui);
+    await ctl({ roots: { loki: { rules: { incognito: true }, save: 'dropped' } } });
+    await open(page, '/session/probe-run');
+    const key = await bar(page);
+    await expect(key).toHaveAttribute('data-state', 'on');
+    await key.click();
+    await expect(key).toHaveAttribute('data-state', 'unsure');
+    for (const el of [key, byId(page, 'incognito-mark')]) {
+      await expect(el).toHaveCSS('border-top-style', 'dashed');
+      await expect(el).toHaveCSS('border-top-width', '1px');
+    }
+  });
+}
