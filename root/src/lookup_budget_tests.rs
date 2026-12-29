@@ -199,3 +199,18 @@ fn the_coordinator_prompts_say_the_budget_and_ask_the_session() {
         assert!(t.contains("goes to that session") && t.contains("`session_send`"), "{name} prompt: ask the session that runs the thing");
     }
 }
+
+/// R1228-14: the prompt said "look, then answer" beside "route it", and the note every role reads said "look … yourself".
+/// One instruction now, in the full text, the lite text and the shared note: send a session to look.
+#[test]
+fn the_coordinator_sends_a_session_to_look() {
+    use crate::profiles::{COORDINATOR_LITE, COORDINATOR_PROMPT, INTENT_NOTE};
+    for (name, t) in [("full", COORDINATOR_PROMPT), ("lite", COORDINATOR_LITE)] {
+        assert!(t.contains("send a session to look") && t.contains("do not look yourself"), "{name} prompt says who looks");
+        for old in ["at most three lookups", "you can check yourself", "look, then answer"] {
+            assert!(!t.contains(old), "{name} prompt still says {old:?}");
+        }
+    }
+    // every other role still looks itself
+    assert!(INTENT_NOTE.contains("look at exactly what they look at yourself (the coordinator sends a session to look)"));
+}

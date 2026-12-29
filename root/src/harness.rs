@@ -1207,7 +1207,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let dir = tmp("oom-score");
         std::fs::create_dir_all(&dir).unwrap();
         let mut cmd = tokio::process::Command::new("sh");
-        cmd.arg("-c").arg(format!("sleep 0.1; (cat /proc/self/oom_score_adj) > {}/score", dir.display()));
+        cmd.arg("-c").arg(format!("{}; (cat /proc/self/oom_score_adj) > {}/score", crate::oom::WAIT_MARKED, dir.display()));
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let _ = drive(Kind::Claude, cmd, None, None, std::future::pending::<()>, |_| {}).await;
         let score = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap().trim().parse::<i32>().unwrap();
