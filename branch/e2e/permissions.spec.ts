@@ -399,6 +399,19 @@ test('the key never says incognito when the save failed', async ({ page }) => {
   await expect(key).toHaveAttribute('aria-pressed', 'mixed');
 });
 
+test('a refused incognito says why in the root’s own words and stays off', async ({ page }) => {
+  await ctl({ roots: { loki: { save: 'unmarked' } } });
+  await open(page, '/session/probe-run');
+  const key = await bar(page);
+  await key.click();
+  await expect(byId(page, 'perms-note')).toContainText(
+    'so incognito would shut your phone out of this root: update home first'
+  );
+  await expect(key).toHaveAttribute('data-state', 'off');
+  await expect(key).toHaveAttribute('aria-pressed', 'false');
+  await expect(byId(page, 'incognito-mark')).toHaveCount(0);
+});
+
 test('the key shows "saving" and has not switched until the root answered', async ({ page }) => {
   await open(page, '/session/main');
   const key = await bar(page);

@@ -60,7 +60,7 @@ function mkState() {
     /** false: home never read its rules */
     read_before: true,
     seen: Date.now(),
-    /** what a PATCH of its rules does: ok | refuse | hang | ignore */
+    /** what a PATCH of its rules does: ok | refuse | hang | ignore | unmarked */
     save: 'ok',
     /** what a GET of its rules does: ok | fail | hang */
     read: 'ok',
@@ -281,6 +281,12 @@ export function start(port, door, artifactsDir) {
             error: `${r.label} needs an update for permissions`,
           });
         if (r.save === 'hang') return;
+        // a joined root whose home cannot mark its calls yet refuses incognito, in its own words
+        if (r.save === 'unmarked' && body?.incognito === true)
+          return send(res, 409, {
+            error:
+              'the home root cannot mark your calls yet, so incognito would shut your phone out of this root: update home first',
+          });
         if (r.save === 'refuse')
           return send(res, 500, { error: 'the permissions were not saved: disk full' });
         if (r.save !== 'ignore') {
