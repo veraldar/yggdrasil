@@ -325,3 +325,44 @@ async fn a_v1_join_learns_which_root_is_home() {
     crate::roots::record_peer_root(&st, "thor", crate::now_ms(), &root("thor", false));
     assert_eq!((theme("home").await, theme("thor").await), (200, 200));
 }
+
+/// The same session, its id spelled with a %-escape: the check read the path as written and the handler decoded, so a
+/// root renamed, closed and wrote to work that was not its own.
+#[tokio::test]
+async fn an_escaped_id_is_the_same_id() {
+    let (st, url, _) = home_with(&[]).await;
+    let (ours, labs) = (session(&st, "ours", None), session(&st, "labs", Some("lab")));
+    let esc = |id: &str| format!("%{:02x}{}", id.as_bytes()[0], &id[1..]);
+    let h = wg("lab");
+    for spelled in [ours.clone(), esc(&ours), format!("{}%5F{}", &ours[..3], &ours[4..])] {
+        for (m, tail, body) in [
+            ("PATCH", "", json!({ "title": "taken" })),
+            ("POST", "/message?async=1&origin=none", json!({ "parts": [{ "type": "text", "text": "do it" }] })),
+            ("POST", "/abort", json!({})),
+            ("POST", "/close", json!({})),
+        ] {
+            let r = req(m, &format!("{url}/session/{spelled}{tail}"), &h, Some(body)).await;
+            assert_eq!(r.0, 403, "{m} {spelled}{tail}: {:?}", r.1);
+        }
+    }
+    assert_eq!(st.sessions.lock().unwrap()[&ours].info["title"], "ours");
+    assert_eq!(last_user(&st, &ours), Value::Null);
+    // its own work answers to both spellings
+    for id in [labs.clone(), esc(&labs)] {
+        let r = req("PATCH", &format!("{url}/session/{id}"), &h, Some(json!({ "title": "labs again" }))).await;
+        assert_eq!(r.0, 200, "{id}: {:?}", r.1);
+    }
+    let r = req("GET", &format!("{url}/session/x%2Fmessage"), &h, None).await;
+    assert_eq!(r.0, 403, "{:?}", r.1);
+}
+
+#[test]
+fn a_path_is_read_once_as_the_routes_read_it() {
+    let f = crate::peers::as_routed;
+    assert_eq!(f("/session/ses_1/message").as_deref(), Some("/session/ses_1/message"));
+    assert_eq!(f("/session/%73es%5f1").as_deref(), Some("/session/ses_1"));
+    assert_eq!(f("/a%2573").as_deref(), Some("/a%73"));
+    assert_eq!(f("/a%zz%4").as_deref(), Some("/a%zz%4"));
+    assert_eq!(f("/a%2Fb"), None);
+    assert_eq!(f("/a%ff"), None);
+}

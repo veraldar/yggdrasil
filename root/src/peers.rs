@@ -474,6 +474,32 @@ fn peer_refusal(st: &AppState, name: Option<&str>, method: &str, path: &str) -> 
     }
 }
 
+/// The path with its %-escapes read once, as the routes' `Path` reads them (a `%` that is no escape stays). The
+/// check looked `%73es_x` up as written, found no such session and let the call through to the handler, which found it.
+/// None: an escaped slash (it would move the segments the check goes by) or bytes that are not UTF-8.
+pub fn as_routed(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16));
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                let c = (h * 16 + l) as u8;
+                if c == b'/' {
+                    return None;
+                }
+                out.push(c);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// L8: a call from another root must carry this root's peer token — on every route. A call that
 /// is not from a peer (the app, a tool on this box) passes untouched.
 pub async fn gate(
@@ -501,7 +527,12 @@ pub async fn gate(
         return (axum::http::StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": why }))).into_response();
     }
     if let Caller::Root(name) = p.caller(h) {
-        if let Some(why) = peer_refusal(&st, name.as_deref(), req.method().as_str(), req.uri().path()) {
+        // checked as the route will read it: `/session/%73es_x` is ses_x to the handler
+        let refusal = match as_routed(req.uri().path()) {
+            Some(path) => peer_refusal(&st, name.as_deref(), req.method().as_str(), &path),
+            None => Some("a path with an escaped slash or bytes that are no text"),
+        };
+        if let Some(why) = refusal {
             eprintln!("peers: refused {} {} from {}: {why}", req.method(), req.uri().path(), name.as_deref().unwrap_or("another root"));
             return (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({ "error": why }))).into_response();
         }
