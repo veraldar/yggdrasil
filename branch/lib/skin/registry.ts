@@ -18,6 +18,18 @@ export const pickName = (l: RegistryLine): string => l.name?.trim() || l.id;
 export const picksOf = (lines: RegistryLine[], installed: { sha256: string }[]): RegistryLine[] =>
   lines.filter((l) => !installed.some((s) => s.sha256 === l.sha256));
 
+/** the rows of the skin list: an update is a pack of its own beside the one it replaces, so of each skin only the pack installed last
+ *  is shown, and the worn one while it is an older one (it is what the root wears until the new one is tapped) */
+export const rowsOf = <T extends { id: string; sha256: string; installed?: number }>(
+  packs: T[],
+  worn?: string | null
+): T[] =>
+  packs.filter(
+    (p) =>
+      p.sha256 === worn ||
+      !packs.some((o) => o.id === p.id && (o.installed ?? 0) > (p.installed ?? 0))
+  );
+
 /** what stands where the picks would be, when there is none to show */
 export function noPicks(reg: { available: boolean; reason: string } | null): string {
   if (!reg) return 'reading the skin list…';
