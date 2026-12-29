@@ -162,7 +162,8 @@ async function brain(name: 'home' | 'lab', bin = BIN) {
     .toBe(200);
 }
 
-test.describe.configure({ mode: 'serial' });
+// E2E_PERMS_EACH: every test on its own (a failure gets a fresh pair of roots), for the red arm
+test.describe.configure({ mode: process.env.E2E_PERMS_EACH ? 'default' : 'serial' });
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
