@@ -141,3 +141,50 @@ test('a failed save says what is true now, or that it cannot tell', () => {
     'loki did not save it. no'
   );
 });
+
+test('a lost answer is never "nothing was saved"; only the root being off says that', () => {
+  const o = P.writeOutcome;
+  assert.equal(o(200, {}), 'done');
+  assert.equal(o(503, { offline: true }), 'off');
+  assert.equal(o(502, { unknown: true }), 'unknown');
+  assert.equal(o(503, { offline: true, unknown: true }), 'unknown');
+  assert.equal(o(502, { error: 'the brain did not answer' }), 'unknown');
+  assert.equal(o(504, null), 'unknown');
+  assert.equal(o(null, null), 'unknown');
+  assert.equal(o(503, { draining: true }), 'refused');
+  for (const status of [400, 403, 409, 500]) assert.equal(o(status, {}), 'refused');
+
+  const off = { kind: 'off', seen: 0 };
+  const lost = (change, now) => P.saveFailed('loki', change, '', now, 'unknown');
+  const cannot = 'loki did not answer — cannot tell if it was saved.';
+  for (const now of [off, null, { kind: 'error', why: 'x' }, { ...ok(), off: { seen: 1 } }]) {
+    assert.equal(lost({ incognito: false }, now), cannot);
+    assert.equal(lost({ every: { preset: 'closed' } }, now), cannot);
+  }
+  assert.equal(
+    lost({ incognito: true }, ok()),
+    `${cannot} Read just now: it is NOT incognito, other roots can still see it.`
+  );
+  assert.equal(
+    lost({ incognito: false }, ok({ incognito: true })),
+    `${cannot} Read just now: it is incognito.`
+  );
+  assert.equal(
+    P.saveFailed('loki', { incognito: true }, '', off, 'off'),
+    'loki is off — nothing was saved.'
+  );
+});
+
+test('the line under a cell is plain English for every verb and value', () => {
+  const say = (kind, value, verb) => P.cellMeans(kind, value, verb, 'thor', 'loki');
+  assert.equal(say('sessions', 'none', 'get'), 'none: thor cannot look at any of loki’s sessions.');
+  assert.equal(say('artifacts', 'own', 'get'), 'own: thor can look only at what it made on loki.');
+  assert.equal(say('artifacts', 'all', 'get'), 'all: thor can look at any of loki’s files.');
+  assert.equal(say('artifacts', 'none', 'post'), 'none: thor cannot add files to loki.');
+  assert.equal(
+    say('sessions', 'none', 'post'),
+    'none: thor cannot start work on loki, or write to any session there.'
+  );
+  assert.equal(say('artifacts', 'none', 'patch'), 'none: thor cannot change any of loki’s files.');
+  assert.equal(say('sessions', 'own', 'delete'), 'own: thor can delete only what it made on loki.');
+});

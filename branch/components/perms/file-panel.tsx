@@ -3,12 +3,13 @@
 /** One artifact's keys (the artifacts page): open · link · rename · delete, whose it is and what other
  *  roots may do with it. Rename and delete are the root's own brain's doing (lib/permissions.ts):
  *  delete is there only once it is turned on for that root, and asks first; a root that is off is
- *  read-only, and nothing waits to happen later. A change shows only once the root did it. */
-import { useState } from 'react';
+ *  read-only, and nothing waits to happen later. A change shows only once the root did it; one whose
+ *  answer is lost is never said as "nothing happened" — the page reads the list again. */
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { LineIcon } from '@/components/line-icon';
 import { useCopyLink } from '@/lib/copy-link';
-import { othersMay, seenAgo } from '@/lib/permissions';
+import { othersMay, seenAgo, writeOutcome } from '@/lib/permissions';
 import { usePermissions } from '@/lib/permissions-client';
 
 export type PanelFile = {
@@ -35,19 +36,21 @@ export function FilePanel({
   onOpen,
   onRenamed,
   onDeleted,
-  onUnknown,
+  onLost,
 }: {
   file: PanelFile;
   src: string;
   onOpen: () => void;
   onRenamed: (name: string) => void;
   onDeleted: () => void;
-  /** a change went unanswered: the list is read again */
-  onUnknown: () => void;
+  /** a change went unanswered (`to`: the new name of a rename): the page reads the list again and
+   *  says what it shows, also when this file is no longer there to hold the line */
+  onLost: (to?: string) => void;
 }) {
   const { answer } = usePermissions(file.root);
   const p = answer?.kind === 'ok' ? answer.p : null;
-  const offAnswer = answer?.kind === 'off' ? answer.seen : answer?.kind === 'ok' ? answer.off?.seen : null;
+  const offAnswer =
+    answer?.kind === 'off' ? answer.seen : answer?.kind === 'ok' ? answer.off?.seen : null;
   const off = file.off || offAnswer != null;
   const old = answer?.kind === 'unsupported';
   const { copied, copy } = useCopyLink(src);
@@ -58,11 +61,31 @@ export function FilePanel({
   const can = !off && !old && !file.builtin && !!p && !busy;
   const mayDelete = !!p?.phone.delete_artifacts;
   const url = `/api/roots/${encodeURIComponent(file.root)}/artifacts/${encodeURIComponent(file.name)}`;
+  /** does home hold a copy of this file? asked when the confirm or the rename box opens */
+  const [homeCopy, setHomeCopy] = useState<{ held: boolean | null; label: string } | null>(null);
+  const changing = ask || name !== null;
+  useEffect(() => {
+    if (!changing) return;
+    let live = true;
+    setHomeCopy(null);
+    fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8_000) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (live && d) setHomeCopy(d);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [changing, url]);
+  const kept = homeCopy?.held === true ? homeCopy.label : '';
 
   async function send(method: 'PATCH' | 'DELETE', body?: { name: string }) {
     setBusy(true);
     setError('');
     const verb = method === 'DELETE' ? 'deleted' : 'renamed';
+    let status: number | null = null;
+    let d: { error?: unknown; unsupported?: unknown } | null = null;
     try {
       const r = await fetch(url, {
         method,
@@ -70,27 +93,25 @@ export function FilePanel({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }),
-        signal: AbortSignal.timeout(20_000),
+        // longer than the app's own route waits
+        signal: AbortSignal.timeout(40_000),
       });
-      if (r.ok) return true;
-      const d = (await r.json().catch(() => null)) as {
-        error?: unknown;
-        offline?: unknown;
-        unsupported?: unknown;
-      } | null;
-      setError(
-        d?.offline === true
-          ? `${file.label} is off — nothing was ${verb}.`
-          : d?.unsupported === true
-            ? `${file.label} needs an update for this.`
-            : `Not ${verb}: ${typeof d?.error === 'string' && d.error ? d.error : `${file.label} refused it (${r.status})`}`
-      );
+      status = r.status;
+      d = await r.json().catch(() => null);
     } catch {
-      setError(`${file.label} did not answer — cannot tell if it was ${verb}.`);
-      onUnknown();
+      /* no answer: it may or may not have been done */
     } finally {
       setBusy(false);
     }
+    const outcome = writeOutcome(status, d);
+    if (outcome === 'done') return true;
+    if (outcome === 'unknown') onLost(body?.name);
+    else if (outcome === 'off') setError(`${file.label} is off — nothing was ${verb}.`);
+    else if (d?.unsupported === true) setError(`${file.label} needs an update for this.`);
+    else
+      setError(
+        `Not ${verb}: ${typeof d?.error === 'string' && d.error ? d.error : `${file.label} refused it (${status})`}`
+      );
     return false;
   }
 
@@ -105,7 +126,12 @@ export function FilePanel({
   };
 
   return (
-    <div className="oz-file" data-testid="file-panel" data-name={file.name} data-off={off ? '' : undefined}>
+    <div
+      className="oz-file"
+      data-testid="file-panel"
+      data-name={file.name}
+      data-off={off ? '' : undefined}
+    >
       <div>
         <p className="who" data-testid="file-root">
           {file.label} · {off ? `last seen ${seenAgo(offAnswer || 0) || 'never'}` : 'on'}
@@ -120,7 +146,13 @@ export function FilePanel({
 
       {name === null ? (
         <div className={`keys ${off ? 'oz-gone' : ''}`}>
-          <button type="button" className="oz-k" disabled={off} data-testid="file-open" onClick={onOpen}>
+          <button
+            type="button"
+            className="oz-k"
+            disabled={off}
+            data-testid="file-open"
+            onClick={onOpen}
+          >
             <LineIcon name="external" size={14} />
             open
           </button>
@@ -188,20 +220,47 @@ export function FilePanel({
             }}
           />
           <div className="keys">
-            <button type="submit" className="oz-k ok" disabled={busy || off} data-testid="file-save">
+            <button
+              type="submit"
+              className="oz-k ok"
+              disabled={busy || off}
+              data-testid="file-save"
+            >
               {busy ? 'saving…' : 'save'}
             </button>
-            <button type="button" className="oz-k" disabled={busy} data-testid="file-cancel" onClick={() => setName(null)}>
+            <button
+              type="button"
+              className="oz-k"
+              disabled={busy}
+              data-testid="file-cancel"
+              onClick={() => setName(null)}
+            >
               cancel
             </button>
           </div>
+          {kept && (
+            <p className="why" data-testid="file-copy">
+              A copy stays on {kept} under the old name.
+            </p>
+          )}
         </form>
       )}
 
       {ask && mayDelete && !off && (
-        <div className="oz-box p-3" role="alertdialog" aria-label={`Delete ${file.name}?`} data-testid="file-confirm">
+        <div
+          className="oz-box p-3"
+          role="alertdialog"
+          aria-label={`Delete ${file.name}?`}
+          data-testid="file-confirm"
+        >
           <p className="mb-2.5 text-[12.5px] [overflow-wrap:anywhere]">
-            Delete {file.name}? It is gone for good.
+            Delete {file.name}?{' '}
+            {kept
+              ? `It goes from ${file.label}; a copy stays on ${kept}.`
+              : // "for good" without saying where only once home said it has no copy
+                homeCopy?.held === false
+                ? 'It is gone for good.'
+                : `It is gone from ${file.label} for good.`}
           </p>
           <div className="flex gap-1.5">
             <button
@@ -216,7 +275,13 @@ export function FilePanel({
             >
               {busy ? 'deleting…' : 'Delete'}
             </button>
-            <button type="button" className="oz-k flex-1" disabled={busy} data-testid="file-keep" onClick={() => setAsk(false)}>
+            <button
+              type="button"
+              className="oz-k flex-1"
+              disabled={busy}
+              data-testid="file-keep"
+              onClick={() => setAsk(false)}
+            >
               Keep
             </button>
           </div>

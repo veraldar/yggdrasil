@@ -16,9 +16,9 @@ import {
   HOME_DEFAULT,
   KINDS,
   type Kind,
-  type PairRule,
   PRESETS,
   PRESET_WORD,
+  type PairRule,
   type Permissions,
   type PermsChange,
   type Preset,
@@ -38,15 +38,7 @@ import { useRootWorld } from '@/lib/worlds';
 
 type Open = { kind: Kind; verb: Verb } | null;
 
-function Presets({
-  rule,
-  off,
-  onPick,
-}: {
-  rule: Rule;
-  off: boolean;
-  onPick: (p: Preset) => void;
-}) {
+function Presets({ rule, off, onPick }: { rule: Rule; off: boolean; onPick: (p: Preset) => void }) {
   return (
     <div className="oz-chips oz-perm-chips" role="group" aria-label="presets">
       {PRESETS.map((p) => (
@@ -169,7 +161,11 @@ function RuleBlock({
           <h3 className="oz-cell-title">
             {cell.verb.toUpperCase()} · {cell.kind}
           </h3>
-          <div className="oz-chips oz-perm-chips" role="group" aria-label={`${cell.verb} ${cell.kind}`}>
+          <div
+            className="oz-chips oz-perm-chips"
+            role="group"
+            aria-label={`${cell.verb} ${cell.kind}`}
+          >
             {choices(cell.kind, cell.verb).map((c: Scope) => (
               <button
                 key={c}
@@ -215,7 +211,8 @@ export function PermissionsScreen({
   useSkinScope(!home ? undefined : root === home ? null : root);
   const { answer, saving, error, unsure, save, dismiss } = usePermissions(root);
   const p: Permissions | null = answer?.kind === 'ok' ? answer.p : null;
-  const offline = answer?.kind === 'off' ? { seen: answer.seen } : (answer?.kind === 'ok' ? answer.off : null);
+  const offline =
+    answer?.kind === 'off' ? { seen: answer.seen } : answer?.kind === 'ok' ? answer.off : null;
   const row: PairRule | null = pair ? (p?.roots.find((r) => r.id === pair) ?? null) : null;
   const disabled = !!offline || !!saving || unsure;
   const change = (c: PermsChange) => void save(c, label);
@@ -253,6 +250,9 @@ export function PermissionsScreen({
             ? `${label} is off — its rules were never read here.`
             : `${label} is off${offline.seen ? ` · last seen ${seenAgo(offline.seen)}` : ''} · read-only`
         )}
+      {unsure &&
+        !offline &&
+        banner('unsure', `No answer from ${label} — what is shown may be out of date.`, true)}
       {p?.state === 'unreadable' &&
         banner(
           'unreadable',
@@ -268,7 +268,12 @@ export function PermissionsScreen({
         )}
       {/* the same line the header says it in (IncognitoMark), here where the tap was */}
       {error && (
-        <button type="button" className="oz-banner bad text-left" data-testid="perms-error" onClick={dismiss}>
+        <button
+          type="button"
+          className="oz-banner bad text-left"
+          data-testid="perms-error"
+          onClick={dismiss}
+        >
           {error}
         </button>
       )}
@@ -383,7 +388,11 @@ function Phone({
       {open && !off && (
         <div className="oz-cell-open" data-testid="phone-open">
           <h3>delete artifacts · your phone</h3>
-          <div className="oz-chips oz-perm-chips" role="group" aria-label="delete artifacts from your phone">
+          <div
+            className="oz-chips oz-perm-chips"
+            role="group"
+            aria-label="delete artifacts from your phone"
+          >
             <button
               type="button"
               aria-pressed={!on}

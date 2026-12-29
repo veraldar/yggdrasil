@@ -64,7 +64,7 @@ export function IncognitoKey({ root, label }: { root: string; label: string }) {
       aria-busy={state === 'saving' || undefined}
       data-testid="incognito-key"
       data-state={state}
-      className={`oz-k sm oz-inc ${on ? 'lit' : ''} ${grey ? 'oz-gone' : ''}`}
+      className={`oz-k sm oz-inc ${on && state !== 'unsure' ? 'lit' : ''} ${grey ? 'oz-gone' : ''}`}
       onClick={tap}
     >
       <LineIcon name="mist" size={15} />
@@ -73,17 +73,23 @@ export function IncognitoKey({ root, label }: { root: string; label: string }) {
 }
 
 export function IncognitoMark({ root, label }: { root: string; label: string }) {
-  const { state, on, tap, error, dismiss } = useIncognito(root, label);
+  const { state, on, tap, error, dismiss, unsureIncognito } = useIncognito(root, label);
+  const unsure = state === 'unsure';
   return (
     <>
-      {on && (
+      {(on || (unsure && unsureIncognito)) && (
         <button
           type="button"
-          aria-label={`${label} is incognito — turn it off`}
+          aria-label={
+            unsure
+              ? `not sure whether ${label} is incognito — read it again`
+              : `${label} is incognito — turn it off`
+          }
+          aria-pressed={unsure ? 'mixed' : undefined}
           aria-busy={state === 'saving' || undefined}
           data-testid="incognito-mark"
           data-state={state}
-          className="oz-k sm oz-inc lit oz-inc-mark"
+          className={`oz-k sm oz-inc oz-inc-mark ${unsure ? '' : 'lit'}`}
           onClick={tap}
         >
           <LineIcon name="mist" size={15} />

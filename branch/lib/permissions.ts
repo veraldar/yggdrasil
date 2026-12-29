@@ -195,7 +195,9 @@ export function pairWord(row: PairRule): string {
   // the home root starts wider than the others, so it always says what it has
   if (!row.set && !row.home) return 'as above';
   const word = row.preset ? PRESET_WORD[row.preset] : 'custom';
-  return row.home && row.cells.artifacts.delete === 'none' ? `${word} · deletes no artifacts` : word;
+  return row.home && row.cells.artifacts.delete === 'none'
+    ? `${word} · deletes no artifacts`
+    : word;
 }
 
 /** the home root's default for itself on another root: open, artifacts never deleted */
@@ -205,25 +207,29 @@ export const HOME_DEFAULT: Cells = {
 };
 
 /** the line under an open cell: what the chosen value lets `who` do on `root` */
-export function cellMeans(
-  kind: Kind,
-  value: Scope,
-  verb: Verb,
-  who: string,
-  root: string
-): string {
+export function cellMeans(kind: Kind, value: Scope, verb: Verb, who: string, root: string): string {
   const things = kind === 'artifacts' ? 'files' : 'sessions';
-  if (value === 'none') return `none: ${who} cannot ${VERB_WORD[verb]} any of ${root}’s ${things}.`;
+  // "look" takes "at" in a sentence; adding is not something done to what is already there
+  const does = verb === 'get' ? 'look at' : VERB_WORD[verb];
+  if (value === 'none') {
+    if (verb !== 'post') return `none: ${who} cannot ${does} any of ${root}’s ${things}.`;
+    return kind === 'artifacts'
+      ? `none: ${who} cannot add files to ${root}.`
+      : `none: ${who} cannot start work on ${root}, or write to any session there.`;
+  }
   if (value === 'yes') return `yes: ${who} can add new files to ${root}.`;
   if (verb === 'post')
     return value === 'own'
       ? `own: ${who} can start work on ${root}, and write to what it started.`
       : `all: ${who} can write to any session on ${root}.`;
-  if (value === 'own') return `own: ${who} can ${VERB_WORD[verb]} only what it made on ${root}.`;
+  if (value === 'own')
+    return verb === 'get'
+      ? `own: ${who} can look only at what it made on ${root}.`
+      : `own: ${who} can ${does} only what it made on ${root}.`;
   const many = `any of ${root}’s ${things}`;
   return verb === 'delete'
     ? `all: ${who} could delete ${many}, for good.`
-    : `all: ${who} can ${VERB_WORD[verb]} ${many}.`;
+    : `all: ${who} can ${does} ${many}.`;
 }
 
 /** what other roots may do with ONE file `root` made (so "own" of theirs never applies to it) */
@@ -253,24 +259,50 @@ export function seenAgo(seen: number, now = Date.now()): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
-/** why a save did not happen, in the sentence on the screen. `now`: the answer read back after the
- *  failure (null: that read failed too — the state is unknown, and said so) */
+/** what became of a write. `off`: the root was off and nothing was sent to it, so nothing changed.
+ *  `unknown`: it may have reached the root and the answer is lost — never said as "nothing changed".
+ *  `refused`: something said no. `done`: a 2xx. */
+export type WriteOutcome = 'done' | 'off' | 'unknown' | 'refused';
+
+/** `status` null = no answer at all (the request failed, or took too long) */
+export function writeOutcome(status: number | null, body: unknown): WriteOutcome {
+  if (status === null) return 'unknown';
+  const o = obj(body) ?? {};
+  if (o.unknown === true) return 'unknown';
+  // only this says for certain that nothing was sent
+  if (status === 503 && o.offline === true) return 'off';
+  if (status === 502 || status === 504) return 'unknown';
+  return status >= 200 && status < 300 ? 'done' : 'refused';
+}
+
+/** why a save did not happen, or that nobody can say, in the sentence on the screen. `now`: the
+ *  answer read back after the failure (null: that read failed too) */
 export function saveFailed(
   root: string,
   change: PermsChange,
   why: string,
-  now: PermsAnswer | null
+  now: PermsAnswer | null,
+  outcome: Exclude<WriteOutcome, 'done'> = 'refused'
 ): string {
   const incognito = change.incognito;
+  if (outcome === 'off') return `${root} is off — nothing was saved.`;
+  const live = now?.kind === 'ok' && !now.off ? now.p : null;
+  if (outcome === 'unknown') {
+    // the root's last known copy says nothing about a change that may just have landed
+    const cannot = `${root} did not answer — cannot tell if it was saved.`;
+    if (incognito === undefined || !live) return cannot;
+    return live.incognito
+      ? `${cannot} Read just now: it is incognito.`
+      : `${cannot} Read just now: it is NOT incognito, other roots can still see it.`;
+  }
   if (!now || now.kind === 'error') {
     return incognito === undefined
       ? `${root} did not answer — cannot tell if it was saved.`
       : `${root} did not answer — cannot tell if it is incognito.`;
   }
-  if (now.kind === 'off' || (now.kind === 'ok' && now.off))
-    return `${root} is off — nothing was saved.`;
-  if (incognito !== undefined && now.kind === 'ok') {
-    return now.p.incognito
+  if (!live) return `${root} is off — nothing was saved.`;
+  if (incognito !== undefined) {
+    return live.incognito
       ? `Not saved: ${root} is still incognito. ${why}`.trim()
       : `Not saved: ${root} is NOT incognito, other roots can still see it. ${why}`.trim();
   }

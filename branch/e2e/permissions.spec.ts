@@ -695,3 +695,198 @@ test('screenshots', async ({ browser }) => {
     }
   }
 });
+
+/* ---------------- a lost answer is never "nothing was changed" ---------------- */
+
+/** read a root's rules now, as coming back to the page does */
+async function readAgain(page: Page, root: string) {
+  const answered = page.waitForResponse((r) => r.url().includes(`/api/roots/${root}/permissions`));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await (await answered).finished();
+  await page.waitForTimeout(300);
+}
+
+test('incognito turned off, the answer lost: never “nothing was saved”, the mark is not sure', async ({
+  page,
+}) => {
+  await ctl({ roots: { loki: { rules: { incognito: true }, save: 'dropped' } } });
+  await open(page, '/session/probe-run');
+  const key = await bar(page);
+  await expect(key).toHaveAttribute('data-state', 'on');
+  await key.click();
+  const note = byId(page, 'perms-note');
+  await expect(note).toHaveText('loki did not answer — cannot tell if it was saved.');
+  await expect(key).toHaveAttribute('data-state', 'unsure');
+  await expect(key).toHaveAttribute('aria-pressed', 'mixed');
+  const mark = byId(page, 'incognito-mark');
+  await expect(mark).toHaveAttribute('aria-pressed', 'mixed');
+  await expect(mark).not.toHaveClass(/\blit\b/);
+  // home's copy of it (still "incognito") settles nothing
+  await readAgain(page, 'loki');
+  await expect(key).toHaveAttribute('data-state', 'unsure');
+  // the root itself does: it saved it, and the line is gone
+  await ctl({ roots: { loki: { offline: false, save: 'ok' } } });
+  await readAgain(page, 'loki');
+  await expect(key).toHaveAttribute('data-state', 'off');
+  await expect(mark).toHaveCount(0);
+  await expect(note).toHaveCount(0);
+});
+
+test('a lost rule change is read again: shown if it landed, “cannot tell” if not', async ({
+  page,
+}) => {
+  await open(page, '/roots/loki/permissions');
+  const error = byId(page, 'perms-error');
+  const pressed = (name: string) =>
+    expect(byId(page, `preset-${name}`)).toHaveAttribute('aria-pressed', 'true');
+  await pressed('own');
+  // done, answer lost (marked unknown) / done, connection closed (a plain 502): both read back
+  for (const [save, preset] of [
+    ['lost', 'closed'],
+    ['cut', 'look'],
+  ]) {
+    await ctl({ roots: { loki: { save } } });
+    await byId(page, `preset-${preset}`).click();
+    await pressed(preset);
+    await expect(byId(page, 'permissions-page')).not.toHaveAttribute('data-saving', '');
+    await expect(error).toHaveCount(0);
+  }
+  await ctl({ roots: { loki: { save: 'never' } } });
+  await byId(page, 'preset-open').click();
+  await expect(error).toHaveText('loki did not answer — cannot tell if it was saved.');
+  await pressed('look');
+  await error.click();
+  // the gateway gave up, or the request never came back: the same words
+  for (const fail of ['504', 'abort']) {
+    await page.route('**/api/roots/loki/permissions', (route) => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      return fail === 'abort' ? route.abort() : route.fulfill({ status: 504, body: 'timeout' });
+    });
+    await byId(page, 'preset-open').click();
+    await expect(error).toHaveText('loki did not answer — cannot tell if it was saved.');
+    await error.click();
+    await page.unroute('**/api/roots/loki/permissions');
+  }
+  // only “it is off, nothing was sent” says nothing was saved
+  await ctl({ roots: { loki: { save: 'ok' } } });
+  await page.route('**/api/roots/loki/permissions', (route) =>
+    route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 503, json: { offline: true, error: 'loki is off' } })
+      : route.continue()
+  );
+  await byId(page, 'preset-open').click();
+  await expect(error).toHaveText('loki is off — nothing was saved.');
+});
+
+test('a lost rename or delete: the list is read again and says what is there', async ({ page }) => {
+  await ctl({ roots: { loki: { rules: { phone: { delete_artifacts: true } } } } });
+  await open(page, '/roots/loki/artifacts');
+  const note = byId(page, 'file-lost');
+  const del = async (name: string) => {
+    await fileKey(page, name).click();
+    await byId(page, 'file-delete').click();
+    await byId(page, 'file-delete-yes').click();
+  };
+  // not done: it cannot tell, and the file is still there
+  await ctl({ roots: { loki: { write: 'never' } } });
+  await del('loki-notes.html');
+  await expect(note).toHaveText(
+    'loki did not answer — cannot tell if loki-notes.html was deleted.'
+  );
+  await expect(byId(page, 'file-error')).toHaveCount(0);
+  await note.click();
+
+  // renamed, answer lost: the panel goes with the old name, the line stays
+  await ctl({ roots: { loki: { write: 'lost' } } });
+  await byId(page, 'file-rename').click();
+  await byId(page, 'file-name').fill('notes.html');
+  await byId(page, 'file-save').click();
+  await expect(note).toHaveText('loki did not answer, but its list now shows notes.html.');
+  await expect(fileKey(page, 'notes.html')).toBeVisible();
+  await note.click();
+
+  // deleted, connection closed
+  await ctl({ roots: { loki: { write: 'cut' } } });
+  await del('notes.html');
+  await expect(note).toHaveText('loki did not answer, but notes.html is no longer in its list.');
+  await expect(fileKey(page, 'notes.html')).toHaveCount(0);
+  await note.click();
+
+  // the request never came back at all
+  await page.route('**/api/roots/loki/artifacts/**', (route) =>
+    route.request().method() === 'DELETE' ? route.abort() : route.continue()
+  );
+  await del('probe-results.html');
+  await expect(note).toHaveText(
+    'loki did not answer — cannot tell if probe-results.html was deleted.'
+  );
+});
+
+test('a root found off before anything was sent: “nothing was renamed”', async ({ page }) => {
+  await open(page, '/roots/loki/artifacts');
+  await fileKey(page, 'loki-notes.html').click();
+  await byId(page, 'file-rename').click();
+  await byId(page, 'file-name').fill('notes.html');
+  await ctl({ roots: { loki: { offline: true } } });
+  await byId(page, 'file-save').click();
+  await expect(byId(page, 'file-error')).toHaveText('loki is off — nothing was renamed.');
+});
+
+/* ---------------- a copy on home stays ---------------- */
+
+test('delete and rename say that a copy stays on home, under home’s own name', async ({ page }) => {
+  await ctl({
+    homeLabel: 'workshop',
+    roots: { loki: { rules: { phone: { delete_artifacts: true } }, held: ['loki-notes.html'] } },
+  });
+  await open(page, '/roots/loki/artifacts');
+  await fileKey(page, 'loki-notes.html').click();
+  await byId(page, 'file-delete').click();
+  const confirm = byId(page, 'file-confirm');
+  await expect(confirm).toContainText(
+    'Delete loki-notes.html? It goes from loki; a copy stays on workshop.'
+  );
+  await expect(confirm).not.toContainText('for good');
+  await byId(page, 'file-keep').click();
+  await byId(page, 'file-rename').click();
+  await expect(byId(page, 'file-copy')).toHaveText('A copy stays on workshop under the old name.');
+  await byId(page, 'file-cancel').click();
+
+  // home says it holds none: gone for good, and nothing about copies
+  await ctl({ roots: { loki: { held: [] } } });
+  await byId(page, 'file-delete').click();
+  await expect(confirm).toContainText('Delete loki-notes.html? It is gone for good.');
+  await byId(page, 'file-keep').click();
+
+  // home cannot say: no promise beyond the root itself
+  await page.route('**/api/roots/loki/artifacts/**', (route) =>
+    route.request().method() === 'GET' ? route.abort() : route.continue()
+  );
+  await byId(page, 'file-delete').click();
+  await expect(confirm).toContainText('It is gone from loki for good.');
+});
+
+/* ---------------- reads that keep failing ---------------- */
+
+test('three failed reads in a row: the incognito mark says it is not sure', async ({ page }) => {
+  await ctl({ roots: { loki: { rules: { incognito: true } } } });
+  // only the reads this test asks for
+  await page.addInitScript(() => {
+    window.setInterval = (() => 0) as unknown as typeof window.setInterval;
+  });
+  await open(page, '/session/probe-run');
+  const mark = byId(page, 'incognito-mark');
+  await expect(mark).toHaveAttribute('data-state', 'on');
+  await ctl({ roots: { loki: { read: 'fail' } } });
+  await readAgain(page, 'loki');
+  await readAgain(page, 'loki');
+  await expect(mark).toHaveAttribute('data-state', 'on');
+  await readAgain(page, 'loki');
+  await expect(mark).toHaveAttribute('data-state', 'unsure');
+  await expect(mark).toHaveAttribute('aria-pressed', 'mixed');
+  await expect(mark).not.toHaveClass(/\blit\b/);
+  await ctl({ roots: { loki: { read: 'ok' } } });
+  await readAgain(page, 'loki');
+  await expect(mark).toHaveAttribute('data-state', 'on');
+  await expect(mark).toHaveClass(/\blit\b/);
+});

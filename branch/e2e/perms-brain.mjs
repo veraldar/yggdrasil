@@ -60,10 +60,16 @@ function mkState() {
     /** false: home never read its rules */
     read_before: true,
     seen: Date.now(),
-    /** what a PATCH of its rules does: ok | refuse | hang | ignore | unmarked */
+    /** what a PATCH of its rules does: ok | refuse | hang | ignore | unmarked, or a lost answer:
+     *  lost (done, 502 unknown) · never (not done, 502 unknown) · dropped (done, the root then
+     *  out of reach, home still holding the old rules) · cut (done, the connection closes) */
     save: 'ok',
     /** what a GET of its rules does: ok | fail | hang */
     read: 'ok',
+    /** what a rename or delete does: ok | lost | never | cut */
+    write: 'ok',
+    /** files of this root that home holds a copy of */
+    held: [],
     rules: rules(),
     files: [],
     ...o,
@@ -154,6 +160,11 @@ export function start(port, door, artifactsDir) {
   }
 
   const homeDir = (name) => path.join(artifactsDir, name);
+  /** home's answer for a call that left and got none back */
+  const gone = (r) => ({
+    unknown: true,
+    error: `${r.label} did not answer: the change may or may not have been made`,
+  });
   const artifactRow = ({ text: _text, ...rest }) => rest;
   const shelf = (r, owner) => ({
     root: r.id,
@@ -225,6 +236,7 @@ export function start(port, door, artifactsDir) {
     if (p === '/_log') return send(res, 200, state.log);
     if (p === '/_ctl') {
       if (body?.reset) state = mkState();
+      if (body?.homeLabel) state.homeLabel = body.homeLabel;
       for (const [id, patch] of Object.entries(body?.roots ?? {})) {
         const r = state.roots[id];
         const { rules: ruled, files, ...rest } = patch;
@@ -304,10 +316,18 @@ export function start(port, door, artifactsDir) {
           });
         if (r.save === 'refuse')
           return send(res, 500, { error: 'the permissions were not saved: disk full' });
+        if (r.save === 'never') return send(res, 502, gone(r));
+        const before = view(r);
         if (r.save !== 'ignore') {
           const why = apply(r, body ?? {});
           if (why) return send(res, 409, { error: why });
         }
+        if (r.save === 'cut') return res.socket.destroy();
+        if (r.save === 'dropped') {
+          r.offline = true;
+          r.stale = before;
+        }
+        if (r.save === 'lost' || r.save === 'dropped') return send(res, 502, gone(r));
         return send(res, 200, view(r));
       }
       if (r.read === 'hang') return;
@@ -321,7 +341,7 @@ export function start(port, door, artifactsDir) {
             label: r.label,
             error: `${r.label} is off, and its permissions were never read here`,
           });
-        return send(res, 200, { ...view(r), offline: true, seen_ms: r.seen });
+        return send(res, 200, { ...(r.stale ?? view(r)), offline: true, seen_ms: r.seen });
       }
       return send(res, 200, view(r));
     }
@@ -334,7 +354,13 @@ export function start(port, door, artifactsDir) {
         copies: {},
       });
     }
-    if (p === '/artifacts/copies') return send(res, 200, { root: 'hub', label: 'hub', copies: {} });
+    if (p === '/artifacts/copies') {
+      const copies = Object.fromEntries(
+        Object.values(state.roots).flatMap((r) => r.held.map((n) => [n, r.id]))
+      );
+      // the home root's own word for itself, which need not be its id
+      return send(res, 200, { root: 'hub', label: state.homeLabel ?? 'hub', copies });
+    }
     const list = p.match(/^\/root\/([^/]+)\/artifacts$/);
     if (list && method === 'GET') {
       const r = state.roots[list[1]];
@@ -362,17 +388,23 @@ export function start(port, door, artifactsDir) {
       const i = r.files.findIndex((f) => f.name === name);
       if (mine ? !existsSync(homeDir(name)) : i < 0)
         return send(res, 404, { error: `no artifact ${name}` });
+      if (r.write === 'never') return send(res, 502, gone(r));
+      /** done as asked; the answer may still be lost on the way back */
+      const answer = (ok) => {
+        if (r.write === 'cut') return res.socket.destroy();
+        return r.write === 'lost' ? send(res, 502, gone(r)) : send(res, 200, ok);
+      };
       if (method === 'DELETE') {
         if (mine) rmSync(homeDir(name));
         else r.files.splice(i, 1);
-        return send(res, 200, { deleted: name });
+        return answer({ deleted: name });
       }
       const to = String(body?.name ?? '');
       if (mine ? existsSync(homeDir(to)) : r.files.some((f) => f.name === to))
         return send(res, 409, { error: `${to} is taken` });
       if (mine) renameSync(homeDir(name), homeDir(to));
       else r.files[i] = { ...r.files[i], name: to };
-      return send(res, 200, { name: to });
+      return answer({ name: to });
     }
 
     // a joined root's file, fetched through home

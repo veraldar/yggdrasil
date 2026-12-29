@@ -21,6 +21,7 @@
  *  wait behind one line. A file's ⋮ key opens its own keys (components/perms/file-panel): open,
  *  link, rename, and delete once that is turned on for its root. */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { Streamdown } from 'streamdown';
 import { ColdSeed } from '@/components/cold-seed';
@@ -471,6 +472,28 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
   const [picked, setPicked] = useState<string | null>(null);
   const file = picked ? (files.find((f) => seenName(f) === picked) ?? null) : null;
   useOverlayEntry(!!file, () => setPicked(null));
+  // a rename or delete whose answer was lost: said from the list as read again, not from a guess
+  const [lost, setLost] = useState<{
+    there: string | null;
+    label: string;
+    name: string;
+    to?: string;
+  } | null>(null);
+  const lostLine = () => {
+    if (!lost) return '';
+    const shelf = shelves.find((s) => s.there === lost.there);
+    const names = shelf && !shelf.off && !failed ? shelf.files.map((f) => f.name) : null;
+    const gone = !!names && !names.includes(lost.name);
+    const cannot = `${lost.label} did not answer — cannot tell if ${lost.name} was`;
+    if (!lost.to) {
+      return gone
+        ? `${lost.label} did not answer, but ${lost.name} is no longer in its list.`
+        : `${cannot} deleted.`;
+    }
+    return gone && names!.includes(lost.to)
+      ? `${lost.label} did not answer, but its list now shows ${lost.to}.`
+      : `${cannot} renamed.`;
+  };
   /** the root did it: the list says so at once, and is read again */
   const changeFiles = (of: Row, to: Entry[]) => {
     changedRef.current += 1;
@@ -602,10 +625,12 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
           }}
           src={srcOf(file)}
           onOpen={() => {
+            setLost(null);
             setPicked(null);
             openArtifact(file);
           }}
           onRenamed={(to) => {
+            setLost(null);
             const next = { ...file, name: to };
             markSeen(seenName(next), file.mtime);
             changeFiles(file, [
@@ -614,10 +639,17 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
             setPicked(seenName(next));
           }}
           onDeleted={() => {
+            setLost(null);
             setPicked(null);
             changeFiles(file, []);
           }}
-          onUnknown={() => void load()}
+          onLost={(to) => {
+            setLost({ there: file.there, label: file.label, name: file.name, to });
+            // a list asked before the write says nothing about it: read a fresh one
+            changedRef.current += 1;
+            loadInFlightRef.current = '';
+            void load();
+          }}
         />
       ) : open ? (
         <div className="flex flex-col gap-2" data-testid="artifact-viewer">
@@ -737,6 +769,19 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
           })()}
         </ul>
       )}
+      {lost &&
+        createPortal(
+          <button
+            type="button"
+            role="alert"
+            data-testid="file-lost"
+            className="oz-perms-note"
+            onClick={() => setLost(null)}
+          >
+            {lostLine()}
+          </button>,
+          document.body
+        )}
     </main>
   );
 }

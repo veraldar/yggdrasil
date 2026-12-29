@@ -6,14 +6,15 @@
  *  unanswered save reads the root again and says what is true, or that it cannot tell. */
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { HOME_ROOT_KEY } from '@/lib/home-path';
-import { rootLabel, rowsOfTree } from '@/lib/root-names';
 import {
   type PermsAnswer,
   type PermsChange,
   holds,
   readAnswer,
   saveFailed,
+  writeOutcome,
 } from '@/lib/permissions';
+import { rootLabel, rowsOfTree } from '@/lib/root-names';
 
 export type PermsState = {
   answer: PermsAnswer | null;
@@ -21,12 +22,23 @@ export type PermsState = {
   saving: PermsChange | null;
   /** why the last change did not happen */
   error: string;
-  /** a save went unanswered and the root cannot be read: what is shown may be wrong */
+  /** what is shown may be wrong: a save went unanswered and the root itself cannot be read, or
+   *  several reads in a row failed */
   unsure: boolean;
+  /** the unanswered save was about incognito: the mark shows it, whatever was last read */
+  unsureIncognito: boolean;
 };
 
 const POLL_MS = 10_000;
-const EMPTY: PermsState = { answer: null, saving: null, error: '', unsure: false };
+/** this many failed reads in a row and the last answer is no longer vouched for */
+const MISSES_TO_DOUBT = 3;
+const EMPTY: PermsState = {
+  answer: null,
+  saving: null,
+  error: '',
+  unsure: false,
+  unsureIncognito: false,
+};
 
 type Store = {
   state: PermsState;
@@ -35,13 +47,25 @@ type Store = {
   /** bumped by every save: a read that left before it must not paint over its answer */
   seq: number;
   reading: Promise<void> | null;
+  /** failed reads in a row */
+  misses: number;
+  /** a lost save not yet settled: only the root itself settles it, not home's copy of it */
+  lost: PermsChange | null;
 };
 const stores = new Map<string, Store>();
 
 function storeOf(root: string): Store {
   let s = stores.get(root);
   if (!s) {
-    s = { state: EMPTY, subs: new Set(), timer: null, seq: 0, reading: null };
+    s = {
+      state: EMPTY,
+      subs: new Set(),
+      timer: null,
+      seq: 0,
+      reading: null,
+      misses: 0,
+      lost: null,
+    };
     stores.set(root, s);
   }
   return s;
@@ -65,6 +89,23 @@ async function ask(root: string): Promise<PermsAnswer> {
   }
 }
 
+/** one read that was answered: what it settles */
+function answered(s: Store, a: PermsAnswer, more: Partial<PermsState> = {}) {
+  s.misses = 0;
+  // the root itself, not the copy home keeps of one it cannot reach
+  const live = (a.kind === 'ok' && !a.off) || a.kind === 'unsupported';
+  // the lost save landed after all: its line is no longer true
+  const landed = !!s.lost && a.kind === 'ok' && !a.off && holds(a.p, s.lost);
+  if (live) s.lost = null;
+  set(s, {
+    answer: a,
+    unsure: !!s.lost,
+    unsureIncognito: s.lost?.incognito !== undefined,
+    ...(landed ? { error: '' } : {}),
+    ...more,
+  });
+}
+
 function read(root: string): Promise<void> {
   const s = storeOf(root);
   if (s.reading) return s.reading;
@@ -72,9 +113,11 @@ function read(root: string): Promise<void> {
   s.reading = ask(root)
     .then((a) => {
       if (seq !== s.seq || s.state.saving) return;
-      // one missed read does not blank what was read before
-      if (a.kind === 'error' && s.state.answer && s.state.answer.kind !== 'error') return;
-      set(s, { answer: a, ...(a.kind === 'error' ? {} : { unsure: false }) });
+      if (a.kind !== 'error') return answered(s, a);
+      s.misses += 1;
+      if (!s.state.answer || s.state.answer.kind === 'error') return set(s, { answer: a });
+      // one missed read does not blank what was read before; several stop vouching for it
+      if (s.misses >= MISSES_TO_DOUBT) set(s, { unsure: true });
     })
     .finally(() => {
       s.reading = null;
@@ -86,8 +129,10 @@ async function save(root: string, label: string, change: PermsChange): Promise<b
   const s = storeOf(root);
   if (s.state.saving) return false;
   s.seq += 1;
+  s.lost = null;
   set(s, { saving: change, error: '' });
-  let why = '';
+  let status: number | null = null;
+  let body: unknown = null;
   try {
     const r = await fetch(url(root), {
       method: 'PATCH',
@@ -95,31 +140,50 @@ async function save(root: string, label: string, change: PermsChange): Promise<b
       body: JSON.stringify(change),
       signal: AbortSignal.timeout(15_000),
     });
-    const body = (await r.json().catch(() => null)) as { error?: unknown } | null;
-    if (r.ok) {
-      const a = readAnswer(r.status, body);
-      // "saved" only when the answer holds what was asked
-      if (a.kind === 'ok' && !a.off && holds(a.p, change)) {
-        s.seq += 1;
-        set(s, { answer: a, saving: null, unsure: false });
-        return true;
-      }
-    } else if (typeof body?.error === 'string') why = body.error;
+    status = r.status;
+    body = await r.json().catch(() => null);
   } catch {
-    /* no answer: it may or may not have landed — the read below says */
+    /* no answer: it may or may not have landed */
+  }
+  const sent = writeOutcome(status, body);
+  if (sent === 'done') {
+    const a = readAnswer(status!, body);
+    // "saved" only when the answer holds what was asked
+    if (a.kind === 'ok' && !a.off && holds(a.p, change)) {
+      s.seq += 1;
+      answered(s, a, { saving: null });
+      return true;
+    }
   }
   const now = await ask(root);
   s.seq += 1;
+  const live = now.kind === 'ok' && !now.off;
   if (now.kind === 'ok' && !now.off && holds(now.p, change)) {
-    set(s, { answer: now, saving: null, unsure: false });
+    answered(s, now, { saving: null });
     return true;
   }
+  // a 2xx that did not say what was asked, with the root out of reach, is as lost as no answer
+  const outcome =
+    sent === 'off'
+      ? 'off'
+      : sent === 'unknown' || (sent === 'done' && !live)
+        ? 'unknown'
+        : 'refused';
+  const why = (body as { error?: unknown } | null)?.error;
+  s.lost = outcome === 'unknown' && !live ? change : null;
   const unread = now.kind === 'error';
   set(s, {
     ...(unread ? {} : { answer: now }),
     saving: null,
-    unsure: unread,
-    error: saveFailed(label, change, why, now),
+    unsure: !!s.lost || (unread && outcome !== 'off'),
+    unsureIncognito: s.lost?.incognito !== undefined,
+    error: saveFailed(
+      label,
+      change,
+      sent === 'refused' && typeof why === 'string' ? why : '',
+      now,
+      outcome
+    ),
   });
   return false;
 }
