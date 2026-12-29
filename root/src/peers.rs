@@ -467,6 +467,32 @@ pub enum Caller {
     Root(Option<String>),
 }
 
+/// The path with its %-escapes read once, as the routes' `Path` reads them (a `%` that is no escape stays). The
+/// check looked `%73es_x` up as written, found no such session and let the call through to the handler, which found it.
+/// None: an escaped slash (it would move the segments the check goes by) or bytes that are not UTF-8.
+pub fn as_routed(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16));
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                let c = (h * 16 + l) as u8;
+                if c == b'/' {
+                    return None;
+                }
+                out.push(c);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// L8: a call from another root must carry this root's peer token — on every route. A call that
 /// is not from a peer (the app, a tool on this box) passes untouched.
 pub async fn gate(
@@ -495,9 +521,19 @@ pub async fn gate(
     }
     // what the caller may do here: one place, perms.rs (R1227-2's list became its table)
     let who = crate::perms::who(&st.config.peers, h, req.uri().query());
-    let (method, path) = (req.method().as_str().to_string(), req.uri().path().to_string());
+    let raw = req.uri().path().to_string();
+    // a HEAD is answered by the GET route: the same rule
+    let method = match req.method().as_str() {
+        "HEAD" => "GET".to_string(),
+        m => m.to_string(),
+    };
+    // checked as the route will read it, whoever asks: `/session/%73es_x` is ses_x to the handler
+    let Some(path) = as_routed(&raw) else {
+        eprintln!("peers: refused {method} {raw}: an escaped slash or bytes that are no text");
+        return (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({ "error": "a path with an escaped slash or bytes that are no text" }))).into_response();
+    };
     if let Err(r) = crate::perms::admit(&st, &who, &method, &path) {
-        eprintln!("peers: refused {method} {path} from {}: {}", r.by, r.error);
+        eprintln!("peers: refused {method} {raw} from {}: {}", r.by, r.error);
         crate::perms::tell(&st, &r, &method, &path);
         return r.response();
     }
