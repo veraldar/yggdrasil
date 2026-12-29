@@ -229,7 +229,9 @@ export function ArtifactCommentsScreen() {
   /** the frame has the page: put the boxes in */
   const dress = useCallback(() => {
     const doc = frame.current?.contentDocument;
-    if (!doc?.body || !name) return;
+    // half a page (a slow line, a busy phone): boxes put in now would leave the points still to come
+    // without one for good. The timer and the load event come back.
+    if (!doc?.body || !name || doc.readyState === 'loading') return;
     const marked = [...doc.querySelectorAll<HTMLElement>('[data-comment]')];
     if (!marked.length || doc.querySelector('.ygg-c')) return;
     store.current = mergeStores(parseStore(localStorage.getItem(storeKey(name))), kept.current);

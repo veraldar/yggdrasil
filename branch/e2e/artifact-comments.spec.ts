@@ -1,6 +1,8 @@
 /** Comments on an artifact page: a box under each point, kept over a reload, "send back" posts the
  *  owner's words to the session. Run against a twin (playwright.artifact-comments.config.ts). */
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import * as http from 'http';
+import type { AddressInfo } from 'net';
 import path from 'path';
 import { type Page, expect, test } from '@playwright/test';
 
@@ -228,5 +230,55 @@ test('the plan page: twelve boxes, its own look kept', async ({ page }) => {
     await expect(f.locator('textarea')).toHaveCount(12);
     await page.waitForTimeout(700);
     await page.screenshot({ path: `test-results/plan-${scheme}.png`, fullPage: true });
+  }
+});
+
+test('a page that comes in two pieces has a box under every point, not only the first ones', async ({
+  page,
+}) => {
+  // the app behind a door that holds the second half of the page for 1.5 s (six ticks of the screen's timer)
+  const app = new URL(test.info().project.use.baseURL || 'http://127.0.0.1:8250');
+  let held = 0;
+  const door = http.createServer((req, res) => {
+    const headers = { ...req.headers, 'accept-encoding': 'identity' };
+    const up = http.request(
+      { host: app.hostname, port: app.port, path: req.url, method: req.method, headers },
+      (r) => {
+        if (!req.url?.startsWith(`/api/artifact/${NAME}?plain`)) {
+          res.writeHead(r.statusCode ?? 502, r.headers);
+          r.pipe(res);
+          return;
+        }
+        const parts: Buffer[] = [];
+        r.on('data', (d: Buffer) => parts.push(d));
+        r.on('end', () => {
+          const all = Buffer.concat(parts);
+          const cut = all.indexOf('<details data-comment="2"');
+          const h = { ...r.headers };
+          delete h['content-length'];
+          res.writeHead(r.statusCode ?? 502, h);
+          res.write(all.subarray(0, cut));
+          held++;
+          setTimeout(() => res.end(all.subarray(cut)), 1500);
+        });
+      }
+    );
+    up.on('error', () => res.destroy());
+    req.pipe(up);
+  });
+  await new Promise<void>((ok) => door.listen(0, '127.0.0.1', ok));
+  try {
+    const base = `http://127.0.0.1:${(door.address() as AddressInfo).port}`;
+    await page.goto(`${base}/artifacts/comments?name=${NAME}`);
+    await expect(box(page, '1')).toBeVisible();
+    await expect(page.frameLocator('[data-testid=comments-page]').locator('#end')).toBeVisible();
+    await page.waitForTimeout(600);
+    await expect(page.frameLocator('[data-testid=comments-page]').locator('textarea')).toHaveCount(
+      3
+    );
+    expect(held, 'the page really came in two pieces').toBeGreaterThan(0);
+  } finally {
+    door.closeAllConnections();
+    door.close();
   }
 });
