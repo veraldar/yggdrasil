@@ -12,7 +12,7 @@
  */
 import { NextResponse } from 'next/server';
 import { fetch as undiciFetch } from 'undici';
-import { OC, PIN_HEADER, resolveId, sessionGone } from '@/lib/oc';
+import { OC, PIN_HEADER, doorHeaders, resolveId, sessionGone } from '@/lib/oc';
 
 export const dynamic = 'force-dynamic';
 
@@ -51,7 +51,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       r = await undiciFetch(`${OC}/session/${encodeURIComponent(sid)}/switch-line`, {
         method: 'POST',
         body: JSON.stringify(ask),
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...doorHeaders() },
         signal: AbortSignal.timeout(HOLD_MS),
       });
       text = await r.text();

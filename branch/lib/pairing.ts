@@ -8,7 +8,7 @@
  */
 import { NextResponse } from 'next/server';
 import { type Issued, REFRESH_TTL_MS } from '@/lib/devices';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 import { bustCache } from '@/lib/oc-cache';
 import { slugify } from '@/lib/slug';
 
@@ -57,7 +57,9 @@ export const MAIN_TITLE = process.env.BIFROST_MAIN_TITLE || 'main';
 export async function ensureMain(): Promise<{ id: string; slug: string } | null> {
   const slug = slugify(MAIN_TITLE);
   try {
-    const list = (await (await fetch(`${OC}/session`, { cache: 'no-store' })).json()) as Array<{
+    const list = (await (
+      await fetch(`${OC}/session`, { cache: 'no-store', headers: doorHeaders() })
+    ).json()) as Array<{
       id: string;
       title?: string;
     }>;
@@ -65,7 +67,7 @@ export async function ensureMain(): Promise<{ id: string; slug: string } | null>
     if (!s) {
       const r = await fetch(`${OC}/session`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...doorHeaders() },
         body: JSON.stringify({ title: MAIN_TITLE }),
       });
       s = (await r.json()) as { id: string; title?: string };

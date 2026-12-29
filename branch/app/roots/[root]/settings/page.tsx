@@ -20,6 +20,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MainBlock } from '@/components/app/main-block';
 import { AppsBlock } from '@/components/apps/apps-block';
+import { IncognitoMark } from '@/components/perms/incognito';
+import { PermsRow } from '@/components/perms/perms-row';
 import { useRootIdentity } from '@/components/root-identity';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
@@ -329,6 +331,7 @@ function RootSettings({ rootId }: { rootId: string }) {
       {/* the header: the title only — no roots key, no back key, no ⋮ (back is the phone's) */}
       <header className="oz-head oz-head2" data-testid="settings-head">
         <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
+          <IncognitoMark root={rootId} label={rootName} />
           settings
           <span className="text-[var(--oz-dim)]">
             {' '}
@@ -502,6 +505,9 @@ function RootSettings({ rootId }: { rootId: string }) {
             <Link href={`/roots/${hs}/models`} data-testid="models-link" className="oz-k bar">
               <span className="truncate">models ›</span>
             </Link>
+          </li>
+          <li className="prow">
+            <PermsRow root={rootId} slug={hs} />
           </li>
         </ul>
       </section>

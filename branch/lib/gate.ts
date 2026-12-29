@@ -188,7 +188,11 @@ export async function deviceGate(req: NextRequest): Promise<NextResponse> {
 
   // the box's own console (loopback behind server.mjs) or the admin token
   // presents no device credential and needs none — the /api/pair rule. It
-  // grants nothing new: opencode itself is unauthenticated on loopback.
+  // does grant something: the brain is open on loopback, but to it a local
+  // caller is an agent, while the app's routes call it with the door header
+  // (lib/oc), so a program on this computer that comes this way reads what an
+  // incognito root shows the phone alone. The routes that change permissions
+  // or artifacts ask for a device all the same (lib/roots-route gate).
   if (!req.cookies.get('bifrost_device')?.value && adminOk(req)) {
     return NextResponse.next();
   }

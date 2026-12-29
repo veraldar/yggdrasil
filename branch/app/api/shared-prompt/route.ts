@@ -1,7 +1,7 @@
 /** /api/shared-prompt → the brain's /shared-prompt: the system prompt every agent reads first,
  *  stored once. GET it; PUT {prompt} edits it for every agent (empty = the default). */
 import { NextResponse } from 'next/server';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,7 +10,7 @@ async function relay(method: string, body?: unknown) {
     const r = await fetch(`${OC}/shared-prompt`, {
       method,
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...doorHeaders() },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const d = await r.json().catch(() => null);

@@ -5,7 +5,7 @@
  *  (docs/open-questions.md OG-ctx). Asked of the brain itself, never read
  *  off its port: only yggdrasil serves its triad map (`GET /session/state`)
  *  as JSON — opencode answers unknown paths with its web app's HTML. */
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -13,7 +13,10 @@ export const runtime = 'nodejs';
 export async function GET() {
   let dialect = 'opencode';
   try {
-    const r = await fetch(`${OC}/session/state`, { signal: AbortSignal.timeout(5_000) });
+    const r = await fetch(`${OC}/session/state`, {
+      headers: doorHeaders(),
+      signal: AbortSignal.timeout(5_000),
+    });
     const body = r.ok ? await r.json().catch(() => null) : null;
     if (body && typeof body === 'object' && !Array.isArray(body)) dialect = 'yggdrasil';
   } catch {

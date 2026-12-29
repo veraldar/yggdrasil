@@ -4,13 +4,13 @@
  *  the session settings' "runs on" read it. A brain without /engine (an older root) answers its
  *  404: the pages then fall back to what they know. */
 import { NextResponse } from 'next/server';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    const r = await fetch(`${OC}/engine`, { cache: 'no-store' });
+    const r = await fetch(`${OC}/engine`, { cache: 'no-store', headers: doorHeaders() });
     const d = await r.json().catch(() => null);
     if (!r.ok) {
       const why = d?.error || `brain ${r.status} on /engine`;

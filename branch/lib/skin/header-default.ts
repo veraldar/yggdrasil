@@ -4,7 +4,7 @@
  *  first key, ⋮ after its last), `row2` is the ⋮ bar. The session lists keep their own keys (C3): LIST_DEFAULT below. */
 export const HEADER_DEFAULT = {
   row1: ['roots', 'artifacts', 'search', 'sessions'],
-  row2: ['log', 'context'],
+  row2: ['incognito', 'log', 'context'],
 } as const;
 
 export type HeaderKey = (typeof HEADER_DEFAULT.row1)[number] | (typeof HEADER_DEFAULT.row2)[number];

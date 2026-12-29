@@ -9,7 +9,7 @@
  *
  *  Server only. */
 import { fetch as undiciFetch } from 'undici';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 import { type Voice, type VoiceLang, voicesOffered } from '@/lib/voices';
 
 export type Choice = { en?: string; fr?: string };
@@ -47,7 +47,7 @@ let epoch = 0; // a save makes an answer already on its way an old one
 function ask(now: () => number): Promise<void> {
   if (asking) return asking;
   const mine = epoch;
-  const p = undiciFetch(`${OC}/root`, { signal: AbortSignal.timeout(ASK_MS) })
+  const p = undiciFetch(`${OC}/root`, { headers: doorHeaders(), signal: AbortSignal.timeout(ASK_MS) })
     .then(async (r) => {
       const d = r.ok ? ((await r.json()) as Record<string, unknown>) : null;
       if (d && typeof d === 'object' && mine === epoch) kept = { at: now(), c: choicesIn(d) };

@@ -18,13 +18,13 @@ const { defaultLayout, parseLayout, serializeLayout, shown, trayKeys, moveKey, r
 const { HEADER_DEFAULT, LIST_DEFAULT } = await import('./header-default.ts');
 
 const ALL = new Set(KEY_IDS);
-const MAIN = new Set(['roots', 'artifacts', 'sessions', 'requests', 'refresh', 'search', 'log', 'context']);
+const MAIN = new Set(['roots', 'artifacts', 'sessions', 'requests', 'refresh', 'search', 'log', 'context', 'incognito']);
 const SESS = new Set([...MAIN].filter((x) => x !== 'sessions'));
 const LIST = new Set(['roots', 'artifacts', 'requests', 'refresh']);
 const mk = (row1, row2) => ({ v: 1, row1, row2 });
 
 test('the defaults are the app\'s constants: a session starts from HEADER_DEFAULT (addendum 22 C1), a list from LIST_DEFAULT', () => {
-  assert.deepEqual(defaultLayout('session'), mk(['roots', 'artifacts', 'search', 'sessions'], ['log', 'context']));
+  assert.deepEqual(defaultLayout('session'), mk(['roots', 'artifacts', 'search', 'sessions'], ['incognito', 'log', 'context']));
   assert.deepEqual(defaultLayout('session'), mk([...HEADER_DEFAULT.row1], [...HEADER_DEFAULT.row2]));
   assert.deepEqual(defaultLayout('list'), mk(['roots', 'requests', 'artifacts', 'refresh'], []));
   assert.deepEqual(defaultLayout('list'), mk([...LIST_DEFAULT.row1], [...LIST_DEFAULT.row2]));
@@ -42,8 +42,8 @@ test('the store key is per skin and kind', () => {
 
 test('shown: the page\'s keys only — not-applicable skipped (kept in storage), each once, row 1 ≤ 4, row 2 ≤ 6', () => {
   const d = defaultLayout('session');
-  assert.deepEqual(shown(d, MAIN), { row1: ['roots', 'artifacts', 'search', 'sessions'], row2: ['log', 'context'] });
-  assert.deepEqual(shown(d, SESS), { row1: ['roots', 'artifacts', 'search'], row2: ['log', 'context'] });
+  assert.deepEqual(shown(d, MAIN), { row1: ['roots', 'artifacts', 'search', 'sessions'], row2: ['incognito', 'log', 'context'] });
+  assert.deepEqual(shown(d, SESS), { row1: ['roots', 'artifacts', 'search'], row2: ['incognito', 'log', 'context'] });
   assert.deepEqual(shown(defaultLayout('list'), LIST), { row1: ['roots', 'requests', 'artifacts', 'refresh'], row2: [] });
   const dup = mk(['roots', 'roots', 'artifacts'], ['artifacts', 'log']);
   assert.deepEqual(shown(dup, ALL), { row1: ['roots', 'artifacts'], row2: ['log'] });
@@ -65,13 +65,13 @@ test('move: within a row, between rows, to the end; the key stays once', () => {
   const l = defaultLayout('session');
   let c = moveKey(l, MAIN, 'search', 1, 1); // inside a full row 1: an order change, not "over the limit"
   assert.ok(c.ok);
-  assert.deepEqual(c.layout, mk(['roots', 'search', 'artifacts', 'sessions'], ['log', 'context']));
+  assert.deepEqual(c.layout, mk(['roots', 'search', 'artifacts', 'sessions'], ['incognito', 'log', 'context']));
   c = moveKey(c.layout, MAIN, 'roots', 1, 3);
   assert.deepEqual(c.layout.row1, ['search', 'artifacts', 'sessions', 'roots']);
   c = moveKey(l, MAIN, 'artifacts', 2, 99);
-  assert.deepEqual(c.layout, mk(['roots', 'search', 'sessions'], ['log', 'context', 'artifacts']));
-  c = moveKey(c.layout, MAIN, 'log', 2, 2); // log → the end of row 2
-  assert.deepEqual(c.layout.row2, ['context', 'artifacts', 'log']);
+  assert.deepEqual(c.layout, mk(['roots', 'search', 'sessions'], ['incognito', 'log', 'context', 'artifacts']));
+  c = moveKey(c.layout, MAIN, 'log', 2, 3); // log → the end of row 2
+  assert.deepEqual(c.layout.row2, ['incognito', 'context', 'artifacts', 'log']);
 });
 
 test('limits: a 5th key in row 1 and a 7th in row 2 are refused with no change', () => {
@@ -96,12 +96,12 @@ test('remove: the key goes (every copy); the tray then lists it; add puts it at 
   const l = defaultLayout('session');
   const r = removeKey(l, 'log');
   assert.ok(r.ok);
-  assert.deepEqual(r.layout.row2, ['context']);
+  assert.deepEqual(r.layout.row2, ['incognito', 'context']);
   assert.ok(trayKeys(r.layout, MAIN).includes('log'));
   assert.ok(!trayKeys(l, MAIN).includes('log'));
   const a = addKey(r.layout, MAIN, 'log', 2);
   assert.ok(a.ok);
-  assert.deepEqual(a.layout.row2, ['context', 'log']);
+  assert.deepEqual(a.layout.row2, ['incognito', 'context', 'log']);
   assert.ok(!trayKeys(a.layout, MAIN).includes('log'));
   // a key shown already is not added twice
   assert.equal(addKey(l, MAIN, 'context', 2).ok, false);
@@ -141,7 +141,7 @@ test('⋮ shows only while row 2 has a key that applies', () => {
   assert.equal(showsMore(shown(defaultLayout('list'), LIST)), false);
   assert.equal(showsMore(shown(mk(['roots'], ['log']), LIST)), false); // log does not apply on a list
   let l = defaultLayout('session');
-  for (const id of ['log', 'context']) l = removeKey(l, id).layout;
+  for (const id of ['incognito', 'log', 'context']) l = removeKey(l, id).layout;
   assert.equal(showsMore(shown(l, MAIN)), false);
 });
 
@@ -233,7 +233,7 @@ test('only a well-formed app id is a key', () => {
 // 12-27: the owner turned weather on and saw it nowhere: its key was only in the + tray
 test('an app that is on and named nowhere stands at the end of the ⋮ bar, on a session and on a list', () => {
   const { withApps } = L;
-  assert.deepEqual(shown(withApps(defaultLayout('session'), APPS), APPS).row2, ['log', 'context', 'mod:kanban', 'mod:leads']);
+  assert.deepEqual(shown(withApps(defaultLayout('session'), APPS), APPS).row2, ['incognito', 'log', 'context', 'mod:kanban', 'mod:leads']);
   const list = new Set([...LIST, 'mod:kanban']);
   const s = shown(withApps(defaultLayout('list'), list), list);
   assert.deepEqual(s.row2, ['mod:kanban']);
@@ -254,7 +254,7 @@ test('an app key taken out with × stays out, until it is added from the tray or
   const read = (l) => parseLayout(serializeLayout(l), defaultLayout('session'));
   const out = read(removeKey(withApps(defaultLayout('session'), APPS), 'mod:kanban', APPS).layout);
   assert.deepEqual(out.off, ['mod:kanban']);
-  assert.deepEqual(shown(withApps(out, APPS), APPS).row2, ['log', 'context', 'mod:leads']);
+  assert.deepEqual(shown(withApps(out, APPS), APPS).row2, ['incognito', 'log', 'context', 'mod:leads']);
   assert.ok(trayKeys(withApps(out, APPS), APPS).includes('mod:kanban'));
   // moving another key does not bring it back
   assert.deepEqual(moveKey(out, APPS, 'log', 2, 1).layout.off, ['mod:kanban']);
@@ -263,6 +263,38 @@ test('an app key taken out with × stays out, until it is added from the tray or
   assert.ok(back.row2.includes('mod:kanban'));
   assert.ok(withApps(forgetOff(out, 'mod:kanban'), APPS).row2.includes('mod:kanban'));
   // one of today's keys taken out is not remembered: the stored form is unchanged
-  assert.equal(serializeLayout(removeKey(defaultLayout('session'), 'log').layout), '{"v":1,"row1":["roots","artifacts","search","sessions"],"row2":["context"]}');
+  assert.equal(serializeLayout(removeKey(defaultLayout('session'), 'log').layout), '{"v":1,"row1":["roots","artifacts","search","sessions"],"row2":["incognito","context"]}');
   assert.equal('off' in parseLayout('{"v":1,"row1":[],"row2":[],"off":["log",7,"mod:../x"]}', out), false);
+});
+
+// incognito arrived after phones had saved their own headers
+const { withLate } = L;
+test('a saved header that does not name incognito gets it at the front of row 2; taken out with × it stays out', () => {
+  const base = defaultLayout('session');
+  const old = parseLayout('{"v":1,"row1":["roots","artifacts"],"row2":["context","log"]}', base);
+  assert.deepEqual(shown(withLate(old, base, MAIN), MAIN).row2, ['incognito', 'context', 'log']);
+  // no root known yet (the page cannot draw it): nothing changes
+  assert.equal(withLate(old, base, new Set([...MAIN].filter((x) => x !== 'incognito'))), old);
+  // the owner put it in the header row: it stays there, not twice
+  const moved = moveKey(removeKey(base, 'search').layout, MAIN, 'incognito', 1, 0).layout;
+  assert.deepEqual(shown(withLate(moved, base, MAIN), MAIN).row2, ['log', 'context']);
+  // × is remembered across a reload; adding it from the tray brings it back
+  const out = parseLayout(serializeLayout(removeKey(withLate(old, base, MAIN), 'incognito').layout), base);
+  assert.deepEqual(out.off, ['incognito']);
+  assert.deepEqual(shown(withLate(out, base, MAIN), MAIN).row2, ['context', 'log']);
+  assert.ok(trayKeys(out, MAIN).includes('incognito'));
+  const back = addKey(out, MAIN, 'incognito', 2).layout;
+  assert.equal('off' in back, false);
+  assert.ok(back.row2.includes('incognito'));
+  // a full bar takes no more: it waits in the tray
+  const full = mk([], ['log', 'context', 'search', 'refresh', 'requests', 'sessions']);
+  assert.equal(withLate(full, base, MAIN), full);
+});
+
+test('a list header never grows a ⋮ for it: incognito is in its tray only', () => {
+  const list = new Set([...LIST, 'incognito']);
+  const base = defaultLayout('list');
+  assert.equal(withLate(base, base, list), base);
+  assert.equal(showsMore(shown(withLate(base, base, list), list)), false);
+  assert.deepEqual(trayKeys(base, list), ['incognito']);
 });

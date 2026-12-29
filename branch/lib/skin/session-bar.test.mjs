@@ -21,8 +21,15 @@ test('the bar is one nav, labelled "session keys", that draws row 2 by key id �
   assert.doesNotMatch(bar, /<(a|Link|span|small)\b/);
 });
 
-test('the default row 2 is exactly log · context (addendum 22: search is in row 1), each one <button type="button" aria-label> with one LineIcon and no text', () => {
-  assert.deepEqual([...HEADER_DEFAULT.row2], ['log', 'context']);
+test('the default row 2 is exactly incognito · log · context (addendum 22: search is in row 1), each one <button type="button" aria-label> with one LineIcon and no text', () => {
+  assert.deepEqual([...HEADER_DEFAULT.row2], ['incognito', 'log', 'context']);
+  // the incognito key is its own component (components/perms/incognito), drawn by the same rule
+  assert.ok(draws.includes('incognito: () => <IncognitoKey'));
+  const inc = readFileSync(join(root, 'components/perms/incognito.tsx'), 'utf8');
+  const incKey = inc.slice(inc.indexOf('export function IncognitoKey'), inc.indexOf('</button>', inc.indexOf('export function IncognitoKey')) + 9);
+  assert.match(incKey, /type="button"/);
+  assert.match(incKey, /aria-label="incognito"/);
+  assert.equal((incKey.match(/<LineIcon\b/g) || []).length, 1);
   assert.ok(HEADER_DEFAULT.row1.includes('search'));
   const parts = readFileSync(join(root, 'components/app/header-parts.tsx'), 'utf8');
   const searchKey = parts.slice(parts.indexOf('export function SearchKey'), parts.indexOf('</button>', parts.indexOf('export function SearchKey')) + 9);
