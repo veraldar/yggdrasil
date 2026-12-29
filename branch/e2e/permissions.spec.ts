@@ -638,6 +638,8 @@ test('screenshots', async ({ browser }) => {
 
       await open(page, '/roots/loki/settings');
       await expect(byId(page, 'permissions-rule')).toHaveText('its own');
+      // a reachable root: nothing around the row is greyed
+      await expect(byId(page, 'root-settings')).toHaveAttribute('data-reachable', 'on');
       await settle();
       await shot('01-settings');
       await open(page, '/roots/loki/permissions');

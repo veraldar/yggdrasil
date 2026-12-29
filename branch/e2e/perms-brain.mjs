@@ -241,6 +241,21 @@ export function start(port, door, artifactsDir) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       return res.write(': open\n\n');
     }
+    // a root's settings page: reachable or not (its other blocks are not this rig's)
+    const settingsOf = /^\/root\/([^/]+)\/settings$/.exec(p);
+    if (settingsOf && method === 'GET') {
+      const r = state.roots[decodeURIComponent(settingsOf[1])];
+      if (!r) return send(res, 404, { error: 'no such root' });
+      return send(res, 200, {
+        root: r.id,
+        home: r.id === 'hub',
+        reachable: !r.offline,
+        seen: r.seen,
+        hardware: { os: 'linux', arch: 'x86_64', cpus: 8, mem_gb: 32 },
+        models: ['sonnet'],
+        has_model: true,
+      });
+    }
     if (p === '/root' && method === 'GET') {
       return send(res, 200, {
         name: 'hub',
