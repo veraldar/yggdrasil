@@ -952,7 +952,7 @@ html[data-ui='soft'] :is([data-testid='session-head'], .oz-listhead) :is(.oz-hl,
 }
 /* ⋮ (rev 2.9, addendum 17 B1–B6): the session bar — icon keys only, the header row's next sibling, in the flow (never absolute / fixed),
    closed by default. plain: square line keys, right-aligned, a rule under it. soft: round keys on a tinted pill tray, centred. edge: a
-   2 × 1fr grid of cut-corner keys with a 3 px info edge. The functions are the same in every set; only the set draws. */
+   1fr grid of cut-corner keys, all on one line, with a 3 px info edge. The functions are the same in every set; only the set draws. */
 .oz-bar {
   position: relative; display: flex; flex: none; justify-content: flex-end; align-items: center; gap: 6px;
   padding: 0 0 8px; border-bottom: 1px solid var(--oz-border);
@@ -967,6 +967,9 @@ html[data-ui='soft'] .oz-bar .oz-k {
   height: 34px; min-width: 44px; padding: 0; border: 0; border-radius: 999px; background: var(--oz-surface);
   box-shadow: 0 2px 6px rgba(42, 34, 69, .1);
 }
+/* seven keys stay on one line of a 360 px phone */
+html[data-ui='soft'] .oz-bar:has(> :nth-child(7)) { gap: 6px; }
+html[data-ui='soft'] .oz-bar:has(> :nth-child(7)) .oz-k { min-width: 38px; }
 html[data-ui='soft'] .oz-bar .oz-k.on { background: color-mix(in srgb, var(--oz-info) 18%, var(--oz-surface)); }
 html[data-ui='soft'] .oz-bar .oz-ic { stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 html[data-ui='edge'] .oz-bar { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; padding: 0 0 8px; border-bottom: 0; }
@@ -975,6 +978,7 @@ html[data-ui='edge'] .oz-bar:has(> :nth-child(3)) { grid-template-columns: repea
 html[data-ui='edge'] .oz-bar:has(> :nth-child(4)) { grid-template-columns: repeat(4, 1fr); }
 html[data-ui='edge'] .oz-bar:has(> :nth-child(5)) { grid-template-columns: repeat(5, 1fr); }
 html[data-ui='edge'] .oz-bar:has(> :nth-child(6)) { grid-template-columns: repeat(6, 1fr); }
+html[data-ui='edge'] .oz-bar:has(> :nth-child(7)) { grid-template-columns: repeat(7, 1fr); }
 html[data-ui='edge'] .oz-bar::before { content: ''; position: absolute; left: 0; top: 0; bottom: 8px; width: 3px; background: var(--oz-info); z-index: 1; }
 html[data-ui='edge'] .oz-bar .oz-k { width: 100%; padding: 0; background: color-mix(in srgb, var(--oz-surface) 88%, transparent); }
 html[data-ui='edge'] .oz-bar .oz-ic { stroke-width: 1.25; }

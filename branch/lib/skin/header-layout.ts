@@ -35,7 +35,8 @@ export type Layout = { v: 1; row1: string[]; row2: string[]; /** app keys and la
 
 /** the title is beside row 1's keys, never one of them */
 export const MAX_ROW1 = 4;
-export const MAX_ROW2 = 6;
+/** the three default keys and four apps */
+export const MAX_ROW2 = 7;
 export const maxOf = (row: 1 | 2): number => (row === 1 ? MAX_ROW1 : MAX_ROW2);
 
 export const isKeyId = (id: unknown): id is KeyId =>

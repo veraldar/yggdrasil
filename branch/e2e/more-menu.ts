@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
 
-/** rev 3.0: ⋮ opens the session bar (log · context: icon keys, aria-labels, no text), the header row's next sibling.
+/** rev 3.0: ⋮ opens the session bar (incognito · log · context: icon keys, aria-labels, no text), the header row's next sibling.
  *  These open it (if it is closed) and press one of its keys (click: works with and without touch); a key folds the bar.
  *  Search is a key of the header row (addendum 22 C1), not of the bar. */
 export async function openMore(page: Page) {

@@ -2377,7 +2377,7 @@ async function groupX(b) {
   let want = 0;
   for (let i = 0; i < 40 && !want; i++) { want = await asksNow(); if (!want) await sleep(1000); }
   check('x', 'setup: a session on home asks (the brain card says so)', want >= 1, `asks ${want}`);
-  const barIds = ['head-toggle', 'ctx-key']; // rev 3.0: no settings key (the name is the way into a session's settings); addendum 22: search is in the row
+  const barIds = ['incognito-key', 'head-toggle', 'ctx-key']; // rev 3.0: no settings key (the name is the way into a session's settings); addendum 22: search is in the row
   const ROW1 = ['roots-key', 'title', 'artifacts-key', 'search-key', 'sessions-key-header', 'more-key']; // addendum 22 C1
   const xs = async (p, ids) => {
     const out = {};
@@ -2387,7 +2387,7 @@ async function groupX(b) {
   const inOrder = (m, ids) => ids.every((id, i) => m[id] != null && (i === 0 || m[id] > m[ids[i - 1]]));
   // ── rev 2.9 (addendum 17 B1–B6): the ⋮ bar. Written against roles (aria-expanded / aria-controls, the nav by its name, the keys by aria-label), never text.
   const BARLOOK = {};
-  // (b1, b2, b4-look, b6) on a page that has ⋮ (MAIN): toggles, two labelled icon buttons without text, no dropdown, the set's own look
+  // (b1, b2, b4-look, b6) on a page that has ⋮ (MAIN): toggles, three labelled icon buttons without text, no dropdown, the set's own look
   const barKeys = async (p, chk, { set }) => {
     const k = p.getByTestId('more-key');
     const c0 = { count: await BAR(p).count(), exp: await k.getAttribute('aria-expanded'), ctl: await k.getAttribute('aria-controls') };
@@ -2411,9 +2411,9 @@ async function groupX(b) {
       };
     });
     chk('(b1) ⋮ opens it: aria-expanded=true, aria-controls = the bar\'s id, ⋮ shows `on`', !!o && o.exp === 'true' && o.ctl === o.id && o.on, JSON.stringify(o && { exp: o.exp, ctl: o.ctl, id: o.id, on: o.on }));
-    chk('(b1) exactly 2 <button type="button"> in the bar, each with an aria-label and one icon', !!o && o.kids.length === 2 && o.kids.every((x) => x === 'button:button') && o.labels.every((x) => x && x.length > 2) && o.svgs.every((n) => n === 1), JSON.stringify(o && { kids: o.kids, labels: o.labels, svgs: o.svgs }));
-    const want = ['show details', 'what this session knows'];
-    chk(`(b1) the labels are ${want.join(' · ')}, with the two test ids, in that order; no settings key, no search key`, !!o && JSON.stringify(o.labels) === JSON.stringify(want) && JSON.stringify(o.ids) === JSON.stringify(barIds), JSON.stringify(o && { labels: o.labels, ids: o.ids }));
+    chk('(b1) exactly 3 <button type="button"> in the bar, each with an aria-label and one icon', !!o && o.kids.length === 3 && o.kids.every((x) => x === 'button:button') && o.labels.every((x) => x && x.length > 2) && o.svgs.every((n) => n === 1), JSON.stringify(o && { kids: o.kids, labels: o.labels, svgs: o.svgs }));
+    const want = ['incognito', 'show details', 'what this session knows'];
+    chk(`(b1) the labels are ${want.join(' · ')}, with their test ids, in that order; no settings key, no search key`, !!o && JSON.stringify(o.labels) === JSON.stringify(want) && JSON.stringify(o.ids) === JSON.stringify(barIds), JSON.stringify(o && { labels: o.labels, ids: o.ids }));
     chk('(b1) the bar\'s innerText is empty: no text node, no title, no tooltip', !!o && o.inner.trim() === '' && o.text === '' && !o.title, JSON.stringify(o && { inner: o.inner, text: o.text, title: o.title }));
     const dd = await p.evaluate(() => [...document.querySelectorAll('[role="menu"], [role="menuitem"], [role="listbox"], .oz-mn, .oz-mshade, [data-testid="more-menu"], [data-testid="more-shade"], [aria-haspopup]:not([aria-haspopup="false"])')].map((e) => e.outerHTML.slice(0, 160)));
     chk('(b2) no dropdown anywhere while the bar is open: no role=menu / menuitem / listbox, no aria-haspopup, no old menu or shade', dd.length === 0, JSON.stringify(dd));
@@ -2442,9 +2442,9 @@ async function groupX(b) {
     const ok = set === 'soft'
       ? look.justify === 'center' && look.h === 46 && look.keyW === 44 && look.keyH === 34 && look.keyBorder === '0px' && look.stroke === '1.75px' && look.cap === 'round' && look.bg !== 'rgba(0, 0, 0, 0)' && parseFloat(look.radius) >= 20
       : set === 'edge'
-        ? look.display === 'grid' && look.cols === 2 && new Set(look.widths).size === 1 && look.edge === '3px' && /8px/.test(look.keyClip) && look.stroke === '1.25px' && look.cap === 'square' && look.borderB === '0px'
+        ? look.display === 'grid' && look.cols === 3 && new Set(look.widths).size === 1 && look.edge === '3px' && /8px/.test(look.keyClip) && look.stroke === '1.25px' && look.cap === 'square' && look.borderB === '0px'
         : look.display === 'flex' && look.justify === 'flex-end' && look.borderB === '1px' && look.keyBorder === '1px' && look.stroke === '1.5px' && look.cap === 'square' && look.keyRadius === '0px' && look.lastRight <= 2;
-    chk(`(b6) the bar wears ${set}: ${set === 'soft' ? 'centred round 34×44 keys on a 46 px tinted tray, stroke 1.75 round' : set === 'edge' ? 'a 2×1fr grid of equal cut-8 keys, a 3 px edge, stroke 1.25 square' : 'right-aligned square line keys, a 1 px rule under it, stroke 1.5 square'}`, ok, JSON.stringify({ ...look, box: undefined }));
+    chk(`(b6) the bar wears ${set}: ${set === 'soft' ? 'centred round 34×44 keys on a 46 px tinted tray, stroke 1.75 round' : set === 'edge' ? 'a 3×1fr grid of equal cut-8 keys, a 3 px edge, stroke 1.25 square' : 'right-aligned square line keys, a 1 px rule under it, stroke 1.5 square'}`, ok, JSON.stringify({ ...look, box: undefined }));
   };
   // (b3) in the flow: the bar is the header row's next sibling, not absolute / fixed; it pushes the rail and the first message down by its own height; nothing overlaps
   const barFlow = async (p, chk, { set }) => {
@@ -3158,11 +3158,11 @@ async function groupX(b) {
     chk('(c1) MAIN header, left to right: roots · title … artifacts · search · sessions · ⋮', inOrder(mx, ROW1), JSON.stringify(mx));
     chk('(n1) MAIN: no back key of any shape in the page', (await backCount(p)) === 0, String(await backCount(p)));
     const vis0 = await none(barIds);
-    chk('⋮ is closed by default: neither of its keys is visible, no bar', vis0.length === 0 && (await BAR(p).count()) === 0, JSON.stringify(vis0));
+    chk('⋮ is closed by default: none of its keys is visible, no bar', vis0.length === 0 && (await BAR(p).count()) === 0, JSON.stringify(vis0));
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-closed.png`) });
     await barKeys(p, chk, { set });
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-main-open.png`) });
-    chk('(c1) ⋮ open: the bar holds log · context and nothing else — no search key, no settings key', (await none(barIds)).length === 2 && (await BAR(p).locator('button, a').count()) === 2 && (await BAR(p).locator('[data-testid="search-key"]').count()) === 0 && (await p.getByTestId('settings-key').count()) === 0, JSON.stringify(await BAR(p).locator('button, a').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')))));
+    chk('(c1) ⋮ open: the bar holds incognito · log · context and nothing else — no search key, no settings key', (await none(barIds)).length === 3 && (await BAR(p).locator('button, a').count()) === 3 && (await BAR(p).locator('[data-testid="search-key"]').count()) === 0 && (await p.getByTestId('settings-key').count()) === 0, JSON.stringify(await BAR(p).locator('button, a').evaluateAll((es) => es.map((e) => e.getAttribute('data-testid')))));
     // (b4) each of the two does what its old key did, and folds the bar
     await p.getByTestId('head-toggle').click();
     chk('(b4) show details opens the session\'s details', await p.getByTestId('head-more').waitFor({ timeout: 5000 }).then(() => true, () => false));
@@ -3227,7 +3227,7 @@ async function groupX(b) {
     chk('(r1) a session\'s name → its session settings', await urlIs(p, new RegExp(`^/session/${sid}/settings/?$`)), pathOf(p));
     await p.goBack();
     await settle();
-    chk('(b1) a session\'s bar: log · context, no "session settings" key, no search', await openMore(p).then(async () => (await BAR(p).getByRole('button', { name: /settings|search/i }).count()) === 0 && (await BAR(p).getByRole('button').count()) === 2));
+    chk('(b1) a session\'s bar: incognito · log · context, no "session settings" key, no search', await openMore(p).then(async () => (await BAR(p).getByRole('button', { name: /settings|search/i }).count()) === 0 && (await BAR(p).getByRole('button').count()) === 3));
     await p.getByTestId('more-key').click();
     await p.screenshot({ path: path.join(OUT, `x-${label.replace(/\W+/g, '-')}-session.png`) });
     // (b3) on a session with messages: the first message moves down by the bar's height
@@ -4461,7 +4461,7 @@ async function groupZ(b) {
   };
   const editing = (p) => p.locator('header[data-hedit]').count();
   const store = (p) => p.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('ygg.hdr.')).map((k) => [k, localStorage.getItem(k)])));
-  const KEYIDS = ['roots-key', 'artifacts-key', 'sessions-key-header', 'requests-key', 'refresh-key', 'search-key', 'head-toggle', 'ctx-key'];
+  const KEYIDS = ['roots-key', 'artifacts-key', 'sessions-key-header', 'requests-key', 'refresh-key', 'search-key', 'incognito-key', 'head-toggle', 'ctx-key'];
   const rowIds = (p) =>
     p.evaluate((known) => {
       const ids = (root) => [...root.querySelectorAll('a[data-testid], button[data-testid]')].map((e) => e.getAttribute('data-testid')).filter((t) => known.includes(t));
@@ -4479,9 +4479,9 @@ async function groupZ(b) {
   };
   // the default of a session header (lib/skin/header-default.ts HEADER_DEFAULT) as test ids
   const DEF_HEAD = ['roots-key', 'artifacts-key', 'search-key', 'sessions-key-header'];
-  const DEF_BAR = ['head-toggle', 'ctx-key'];
+  const DEF_BAR = ['incognito-key', 'head-toggle', 'ctx-key'];
   const same_ = (a, b_) => JSON.stringify(a) === JSON.stringify(b_);
-  const SESSION_ID = { roots: 'roots-key', artifacts: 'artifacts-key', sessions: 'sessions-key-header', requests: 'requests-key', refresh: 'refresh-key', search: 'search-key', log: 'head-toggle', context: 'ctx-key' };
+  const SESSION_ID = { roots: 'roots-key', artifacts: 'artifacts-key', sessions: 'sessions-key-header', requests: 'requests-key', refresh: 'refresh-key', search: 'search-key', incognito: 'incognito-key', log: 'head-toggle', context: 'ctx-key' };
   const wrapOf = (p, key) => p.locator(`.oz-hkw[data-hkey="${key}"]`);
   /** a drag with pointer events: down on the key, a few moves, (the slot is read mid-way), up at the target */
   const dragTo = async (p, from, to, { slot = false, release = true, back = false } = {}) => {
@@ -4607,7 +4607,7 @@ async function groupZ(b) {
     const p = await c.newPage();
     await gotoMain(p);
     let ids = await rowIds(p);
-    chk(`${S.set}: the default layout is today's — row 1 roots · artifacts · search · sessions, ⋮, bar log · context`, same_(ids.head, DEF_HEAD) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
+    chk(`${S.set}: the default layout is today's — row 1 roots · artifacts · search · sessions, ⋮, bar incognito · log · context`, same_(ids.head, DEF_HEAD) && (await p.getByTestId('more-key').count()) === 1, JSON.stringify(ids));
     // a short tap on ⋮ opens its bar and is no long press
     await p.getByTestId('more-key').click();
     await p.waitForTimeout(300);
@@ -4639,14 +4639,14 @@ async function groupZ(b) {
           keys: seen(document.querySelector('header.oz-head2 .oz-k')),
         };
       });
-      chk(`${S.set}: YE1 — the keys tilt (±4°), the × is a light badge, ✓ is filled, no rule between the rows, the page under them is dimmed`, look.tilt.length === 6 && look.tilt.every((d) => Math.abs(d) === 4) && new Set(look.tilt).size === 2 && look.badge && look.done && look.rule === 'none' && look.below === 0.45 && look.keys === 1, JSON.stringify(look));
+      chk(`${S.set}: YE1 — the keys tilt (±4°), the × is a light badge, ✓ is filled, no rule between the rows, the page under them is dimmed`, look.tilt.length === 7 && look.tilt.every((d) => Math.abs(d) === 4) && new Set(look.tilt).size === 2 && look.badge && look.done && look.rule === 'none' && look.below === 0.45 && look.keys === 1, JSON.stringify(look));
       if (S.set === 'edge') {
         const bar = await p.evaluate(() => { const n = document.querySelector('nav[aria-label="session keys"]'); const w = [...n.children].map((c) => c.getBoundingClientRect()); return { display: getComputedStyle(n).display, w: w.map((r) => Math.round(r.width)), lines: new Set(w.map((r) => Math.round(r.top + r.height / 2))).size, span: Math.round(Math.max(...w.map((r) => r.right)) - Math.min(...w.map((r) => r.left))), room: Math.round(n.clientWidth) }; });
         chk(`edge: YE1 — row 2 keeps its grid in edit mode (keys and "+" share the width, one line)`, bar.display === 'grid' && bar.lines === 1 && Math.max(...bar.w) - Math.min(...bar.w) <= 2 && bar.span >= bar.room - 40, JSON.stringify(bar));
       }
     }
     const hx = await p.locator('.oz-hx').count();
-    chk(`${S.set}: an × badge on each of the 6 keys; row 1 starts full, so only row 2 offers a "+" (C4)`, hx === 6 && (await p.getByTestId('hplus-1').count()) === 0 && (await p.getByTestId('hplus-2').count()) === 1, `× ${hx}`);
+    chk(`${S.set}: an × badge on each of the 7 keys; row 1 starts full, so only row 2 offers a "+" (C4)`, hx === 7 && (await p.getByTestId('hplus-1').count()) === 0 && (await p.getByTestId('hplus-2').count()) === 1, `× ${hx}`);
     chk(`${S.set}: keys do not navigate in edit mode, and the long press itself did not follow the key's link`, await (async () => { await p.getByTestId('artifacts-key').click({ force: true }).catch(() => {}); await p.getByTestId('roots-key').click({ force: true }).catch(() => {}); await p.waitForTimeout(500); return /\/session\/main$/.test(new URL(p.url()).pathname) && (await editing(p)) === 1; })(), new URL(p.url()).pathname);
     const geo = await p.evaluate(() => {
       const r = (e) => { const b = e.getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; };
@@ -4734,16 +4734,16 @@ async function groupZ(b) {
     const slotMid = await dragTo(p, wrapOf(p, 'search'), p.getByTestId('hplus-2'), { slot: true, back: RED === 'nodrag' });
     chk(`${S.set}: while a key is dragged its drop slot shows live`, slotMid === 1, `slots ${slotMid}`);
     ids = await rowIds(p);
-    chk(`${S.set}: dropped: search has left row 1 and is the last key of the bar`, same_(ids.head, ['roots-key', 'artifacts-key', 'sessions-key-header']) && same_(ids.bar, ['head-toggle', 'ctx-key', 'search-key']), JSON.stringify(ids));
+    chk(`${S.set}: dropped: search has left row 1 and is the last key of the bar`, same_(ids.head, ['roots-key', 'artifacts-key', 'sessions-key-header']) && same_(ids.bar, ['incognito-key', 'head-toggle', 'ctx-key', 'search-key']), JSON.stringify(ids));
     chk(`${S.set}: C4 — a key has left row 1: its "+" shows now`, (await p.getByTestId('hplus-1').count()) === 1);
     await dragTo(p, wrapOf(p, 'context'), p.getByTestId('hplus-1'));
     ids = await rowIds(p);
-    chk(`${S.set}: context dragged from the bar to the end of row 1; row 1 is full again (no "+")`, same_(ids.head, ['roots-key', 'artifacts-key', 'sessions-key-header', 'ctx-key']) && same_(ids.bar, ['head-toggle', 'search-key']) && (await p.getByTestId('hplus-1').count()) === 0, JSON.stringify(ids));
+    chk(`${S.set}: context dragged from the bar to the end of row 1; row 1 is full again (no "+")`, same_(ids.head, ['roots-key', 'artifacts-key', 'sessions-key-header', 'ctx-key']) && same_(ids.bar, ['incognito-key', 'head-toggle', 'search-key']) && (await p.getByTestId('hplus-1').count()) === 0, JSON.stringify(ids));
     // × and the tray
     await p.getByTestId('hx-log').click();
     await p.waitForTimeout(200);
     ids = await rowIds(p);
-    chk(`${S.set}: × takes the key out of the header`, same_(ids.bar, ['search-key']), JSON.stringify(ids));
+    chk(`${S.set}: × takes the key out of the header`, same_(ids.bar, ['incognito-key', 'search-key']), JSON.stringify(ids));
     if (RED !== 'notray') await p.getByTestId('hplus-2').click();
     await p.waitForTimeout(250);
     await p.screenshot({ path: path.join(OUT, `z-${S.set}-tray.png`) }); // to be looked at beside the frames YE1–YE4
@@ -4761,7 +4761,7 @@ async function groupZ(b) {
     await p.getByTestId('htray-log').click({ timeout: 4000 }).catch(() => {});
     await p.waitForTimeout(250);
     ids = await rowIds(p);
-    chk(`${S.set}: a tap on a tray key puts it at the end of that row (log is back)`, same_(ids.bar, ['search-key', 'head-toggle']) && (await p.getByTestId('hedit-tray').count()) === 0, JSON.stringify(ids));
+    chk(`${S.set}: a tap on a tray key puts it at the end of that row (log is back)`, same_(ids.bar, ['incognito-key', 'search-key', 'head-toggle']) && (await p.getByTestId('hedit-tray').count()) === 0, JSON.stringify(ids));
     // ✓ saves, a reload keeps it
     await p.getByTestId('hedit-done').click();
     await p.waitForTimeout(300);
@@ -4769,8 +4769,8 @@ async function groupZ(b) {
     const stKey = `ygg.hdr.${own || 'none'}.session`;
     const stored = st[stKey] ? JSON.parse(st[stKey]) : null;
     const MOVED_HEAD = ['roots-key', 'artifacts-key', 'sessions-key-header', 'ctx-key'];
-    const MOVED_BAR = ['search-key', 'head-toggle'];
-    chk(`${S.set}: ✓ leaves edit mode and the layout is saved under ${stKey}`, (await editing(p)) === 0 && !!stored && stored.v === 1 && same_(stored.row1, ['roots', 'artifacts', 'sessions', 'context']) && same_(stored.row2, ['search', 'log']), JSON.stringify({ st, stKey }));
+    const MOVED_BAR = ['incognito-key', 'search-key', 'head-toggle'];
+    chk(`${S.set}: ✓ leaves edit mode and the layout is saved under ${stKey}`, (await editing(p)) === 0 && !!stored && stored.v === 1 && same_(stored.row1, ['roots', 'artifacts', 'sessions', 'context']) && same_(stored.row2, ['incognito', 'search', 'log']), JSON.stringify({ st, stKey }));
     if (RED === 'persist') await p.evaluate(() => localStorage.clear()); // red: the phone forgot the layout
     await reload(p);
     await until(async () => same_((await rowIds(p)).head, MOVED_HEAD), RED === 'persist' ? 2500 : 25000);
@@ -4779,7 +4779,7 @@ async function groupZ(b) {
     await p.getByTestId('more-key').click();
     await p.waitForTimeout(250);
     ids = await rowIds(p);
-    chk(`${S.set}: …and ⋮ opens that bar: search · log`, same_(ids.bar, MOVED_BAR), JSON.stringify(ids));
+    chk(`${S.set}: …and ⋮ opens that bar: incognito · search · log`, same_(ids.bar, MOVED_BAR), JSON.stringify(ids));
     await p.getByTestId('more-key').click();
     // another skin keeps its own layout (the plain run wears softface for a moment)
     if (S.set === 'plain') {
@@ -4836,16 +4836,25 @@ async function groupZ(b) {
     await p.getByTestId('htray-requests').click();
     await p.waitForTimeout(250);
     ids = await rowIds(p);
-    chk(`${S.set}: row 2 filled to 6 keys (three dragged down, one added from the tray): its "+" is hidden`, ids.bar.length === 6 && (await p.getByTestId('hplus-2').count()) === 0, JSON.stringify(ids));
-    const st6 = JSON.stringify(await store(p));
+    chk(`${S.set}: row 2 filled to 7 keys (three dragged down, one added from the tray): its "+" is hidden`, ids.bar.length === 7 && (await p.getByTestId('hplus-2').count()) === 0, JSON.stringify(ids));
+    const stFull = JSON.stringify(await store(p));
     const over2 = await dragTo(p, wrapOf(p, 'sessions'), p.locator('nav[aria-label="session keys"] .oz-hkw').last(), { slot: true });
     const shook2 = await p.waitForFunction(() => document.querySelector('nav[aria-label="session keys"]')?.classList.contains('oz-hshake'), null, { timeout: 1500 }).then(() => true, () => false);
     ids = await rowIds(p);
-    chk(`${S.set}: a 7th key in row 2 is refused with a shake, no gap and no change`, over2 === 0 && shook2 && ids.bar.length === 6 && ids.head.length === 1 && JSON.stringify(await store(p)) === st6, JSON.stringify({ over2, shook2, ids }));
+    chk(`${S.set}: an 8th key in row 2 is refused with a shake, no gap and no change`, over2 === 0 && shook2 && ids.bar.length === 7 && ids.head.length === 1 && JSON.stringify(await store(p)) === stFull, JSON.stringify({ over2, shook2, ids }));
+    // the full bar as it is used: seven keys on one line, none past the screen's edge
+    await p.getByTestId('hedit-done').click();
+    await p.waitForTimeout(300);
+    await p.getByTestId('more-key').click();
+    await p.waitForTimeout(300);
+    const line = await p.evaluate(() => { const r = [...document.querySelectorAll('nav[aria-label="session keys"] > *')].map((e) => e.getBoundingClientRect()); return { n: r.length, tops: new Set(r.map((x) => Math.round(x.top))).size, left: Math.round(Math.min(...r.map((x) => x.left))), right: Math.round(Math.max(...r.map((x) => x.right))), least: Math.round(Math.min(...r.map((x) => x.width))), vw: innerWidth }; });
+    await p.screenshot({ path: path.join(OUT, `z-${S.set}-seven.png`) });
+    chk(`${S.set}: seven keys stand on one line of the open bar, none off the screen, each at least 33 px wide`, line.n === 7 && line.tops === 1 && line.left >= 0 && line.right <= line.vw && line.least >= 33, JSON.stringify(line));
+    await hold(p, p.getByTestId('sessions-key-header'));
     await p.getByTestId('hplus-1').click();
     await p.getByTestId('htray-reset').click();
     await p.waitForTimeout(250);
-    for (const k of ['log', 'context']) await p.getByTestId(`hx-${k}`).click();
+    for (const k of ['incognito', 'log', 'context']) await p.getByTestId(`hx-${k}`).click();
     await p.waitForTimeout(250);
     chk(`${S.set}: with row 2 emptied the bar still shows in edit mode (a "+" and no key)`, (await p.locator('nav[aria-label="session keys"] .oz-hkw').count()) === 0 && (await p.getByTestId('hplus-2').count()) === 1);
     await p.getByTestId('hedit-done').click();

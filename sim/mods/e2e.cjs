@@ -201,8 +201,8 @@ async function groupA() {
     const { ctx, page } = await phone();
     await go(page, origin + url);
     await page.waitForTimeout(5000);
-    // what later releases added on purpose, taken out before the comparison: the settings pages' "models ›" row (12-27)
-    const added = await page.evaluate(() => [...document.querySelectorAll('[data-testid="models-link"]')].map((e) => (e.closest('li') || e).remove()).length);
+    // what later releases added on purpose, taken out before the comparison: the settings pages' "models ›" row (12-27) and "permissions ›" row (12-29)
+    const added = await page.evaluate(() => [...document.querySelectorAll('[data-testid="models-link"], [data-testid="permissions-link"]')].map((e) => (e.closest('li') || e).remove()).length);
     const dom = await page.evaluate(() => [...document.querySelectorAll('main')].map((m) => m.outerHTML).join('\n'));
     // masked: the tree band (it walks) and the about block (the two builds are stamped with different versions)
     const png = await page.screenshot({ animations: 'disabled', caret: 'hide', mask: [page.locator('.oz-band'), page.locator('[data-testid="settings-about"]')] });
@@ -230,7 +230,7 @@ async function groupA() {
       fs.writeFileSync(path.join(OUT, `a-${name.replace(/\W+/g, '-')}-after.png`), after.png);
     }
     check(g, `${name}: pixel for pixel the same`, same);
-    check(g, `${name}: the "models ›" row is ${/settings$/.test(url) ? 'there once' : 'not there'}`, before.added === 0 && after.added === (/settings$/.test(url) ? 1 : 0), `${before.added} → ${after.added}`);
+    check(g, `${name}: the "models ›" and "permissions ›" rows are ${/settings$/.test(url) ? 'there, once each' : 'not there'}`, before.added === 0 && after.added === (/settings$/.test(url) ? 2 : 0), `${before.added} → ${after.added}`);
   }
   // the arm can go red: with an app in the library the same settings page is not the same
   await offer('kanban');
