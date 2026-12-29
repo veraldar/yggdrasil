@@ -452,7 +452,7 @@ async fn on_root(st: &AppState, root: &str, method: &str, file: Option<&str>, bo
         // `off` is only for a call that certainly never left: these may have been done
         Ok((code @ (200 | 502..=504), _)) => perms::lost_answer(&label, &format!("status {code}")),
         Ok((code, v)) => (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), Json(v)).into_response(),
-        Err(e) if e.not_sent => off(),
+        Err(e) if peers::surely_unsent(&e) => off(),
         Err(e) => perms::lost_answer(&label, &e.msg),
     }
 }

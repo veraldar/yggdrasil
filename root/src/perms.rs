@@ -1246,7 +1246,7 @@ async fn far(st: &AppState, name: &str, method: &str, body: Option<Value>) -> Fa
         Ok((404 | 405, _)) => Far::Old,
         Ok((code @ 502..=504, _)) => lost(format!("status {code}")),
         Ok((200, _)) if method != "GET" => Far::Lost("an answer with no rules in it".into()),
-        Err(e) if e.not_sent => Far::Off,
+        Err(e) if peers::surely_unsent(&e) => Far::Off,
         Err(e) => lost(e.msg),
         Ok((code, v)) => Far::Refused(code, v),
     }

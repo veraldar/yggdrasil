@@ -84,7 +84,7 @@ class Door(threading.Thread):
         super().__init__(daemon=True)
         self.src, self.port, self.dst = src, port, dst_port
         # (method, path prefix, what happens to that call): unlinked = refused before it is sent on;
-        # drop / away / hang = the far brain gets it and answers, the answer never arrives
+        # drop / away / died / hang = the far brain gets it and answers, the answer never arrives
         self.fault = None
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -135,7 +135,8 @@ class Door(threading.Thread):
                 try:
                     up = socket.create_connection(("127.0.0.1", self.dst), 3)
                 except OSError:
-                    c.sendall(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    # what the far node says when its brain is not there (trunk/src/switch.rs)
+                    refuse("local brain unreachable: Connection Failed: Connect error: Connection refused")
                     return
                 with up:
                     up.settimeout(None)
@@ -148,6 +149,8 @@ class Door(threading.Thread):
                             c.sendall(got)
                     if fault == "away":
                         refuse("root 'lab' went away mid-call")
+                    elif fault == "died":
+                        refuse("local brain unreachable: Network Error: Connection reset by peer")
                     elif fault == "hang":
                         time.sleep(12)
             except OSError:
@@ -636,7 +639,7 @@ def lost(rig, ctx):
     rig.rules({"incognito": False})
     code, v = faulted("unlinked", "PATCH", "/permissions", lambda: rig.rules({"incognito": True}))
     check("never sent: 503 offline, and nothing changed", code == 503 and v.get("offline") is True and not incognito_on_disk(), (code, v))
-    for kind, want in (("drop", True), ("away", False), ("hang", True)):
+    for kind, want in (("drop", True), ("away", False), ("died", True), ("hang", False)):
         code, v = faulted(kind, "PATCH", "/permissions", lambda: rig.rules({"incognito": want}))
         check(f"{kind}: lab has the new rule", wait(lambda: incognito_on_disk() is want, 10))
         honest(f"{kind}, rules", code, v)

@@ -956,6 +956,9 @@ async fn a_change_whose_answer_is_lost_is_not_called_off() {
         (broken_door(String::new()).await, false),
         (broken_door(gateway(502, "root 'lab' went away mid-call")).await, false),
         (broken_door(gateway(504, "did not answer in time")).await, false),
+        // the node's words for a brain that died holding the call, and for one that is not there
+        (broken_door(gateway(502, "local brain unreachable: http://b/x: Network Error: Connection reset by peer")).await, false),
+        (broken_door(gateway(502, "local brain unreachable: http://b/x: Connection Failed: Connect error: Connection refused")).await, true),
         (broken_door(gateway(502, "root 'lab' not linked")).await, true),
         (nobody, true),
     ];

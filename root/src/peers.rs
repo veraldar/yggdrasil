@@ -687,6 +687,13 @@ fn refusal_text(body: &str) -> String {
     }
 }
 
+/// [`CallErr::not_sent`], held to what is certain: a node says `local brain unreachable` also when its brain died
+/// after it took the call, so those words count only with a connection that never opened.
+pub fn surely_unsent(e: &CallErr) -> bool {
+    let msg = e.msg.to_ascii_lowercase();
+    e.not_sent && (!msg.contains("local brain unreachable") || msg.contains("connection refused") || msg.contains("connection failed"))
+}
+
 /// One exchange with a peer root: its status and body text, whatever the status.
 async fn exchange(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout_ms: u64) -> Result<(u16, String), CallErr> {
     let p = &st.config.peers;
