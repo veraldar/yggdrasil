@@ -23,9 +23,17 @@ Every root's brain checks each call from another root itself, against rules the 
 
 - **Defaults.** Another root looks and adds, and changes only its own work; the home root may change everything there is but delete artifacts; deleting artifacts is off for everybody, the phone included, until the owner turns it on. A call that no rule names (prompts, roles, engines, providers, restarts) is home's and the owner's alone.
 - **Incognito** closes a root to every other root, home's agents, search and librarian included. The owner's phone still reaches it, and work it was already given still reports.
-- **No go-between.** Serving one root, a brain asks no third root anything and hands out nothing of a third root's words.
+- **No go-between.** Serving one root, a brain asks no third root anything and hands out nothing of a third root's words: not their lists, and not the copies of their files it knows it holds (`root/src/artifact_owners.rs`; a copy made since it last read that root's list is not known yet).
 - **The brain says who wrote a message, never the message itself** (`root/src/sender.rs`): another root by the tunnel it came in, a local session by this brain's own list. An approval of yours relayed by another root is refused; you give it on this root.
-- **Which root is home:** a joined root trusts `local` (the v0.9 hub tunnel), `YGG_HOME_ROOT`, or else the first root that said `is_home` in its `GET /root`, kept in `<data>/home-root`; it lets that one go only when it says itself it is not home, or leaves the tree (`root/src/peers.rs`, `learn_home`). The trunk names no home, so on a fresh join with no `YGG_HOME_ROOT` another root that claims it before the real home ever answers is believed.
+- **Which root is home:** a joined root trusts `local` (the v0.9 hub tunnel), `YGG_HOME_ROOT`, or else the first root that said `is_home` in its `GET /root`, kept in `<data>/home-root`; it lets that one go only when it says itself it is not home, or leaves the tree (`root/src/peers.rs`, `learn_home`). The trunk names no home, so on a fresh join with no `YGG_HOME_ROOT` another root that claims it before the real home ever answers is believed. And when two roots claim it before either was kept, neither is taken: every call of the real home is refused, the phone's included.
+
+#### A joined root that took the wrong home, or none
+
+On that root's computer, write home's root id (the `id` in the list at its `YGG_PEERS_FROM`, not the name the phone shows) into `<data>/home-root`, then restart that brain. `<data>` is `YGG_DATA_DIR` in its `brain.env`. A `YGG_HOME_ROOT` line there does the same and wins over the file.
+
+#### A program on the home computer, through the app
+
+The brain takes a program on its own computer for an agent. The app does not: the private-network app asks nobody who they are, and the signed-in app lets a loopback call without a cookie through as this computer's console. Both then call the brain as your phone. So such a program **counts as your phone**: it reads what an incognito root shows the phone alone. On the private-network app it can also change permissions and files; the signed-in app refuses those two without a signed-in device.
 
 #### Recovering the phone when home is rolled back
 

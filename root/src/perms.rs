@@ -902,6 +902,23 @@ fn hidden_here(st: &AppState, who: &Who, method: &str, path: &str) -> Result<(),
             tell: false,
         })
     };
+    // another root is told nothing about a third one through this one: not the list kept here, and not by a
+    // call made with the owner's rights to fill it (`mods-data` and `peers` are words, not roots)
+    if who.is_peer()
+        && let ["root", name, rest, ..] = segs.as_slice()
+        && !matches!(*name, "mods-data" | "peers")
+        && p.canon(name) != p.me
+    {
+        let l = p.label(&p.canon(name));
+        return Err(Refusal {
+            error: format!("{} does not answer for {l} to another root: ask {l} directly.", p.label(&p.me)),
+            root: p.canon(name),
+            by: maker_name(who).unwrap_or_else(|| "a local agent".into()),
+            kind: if *rest == "artifacts" { Kind::Artifacts } else { Kind::Sessions },
+            verb: if method == "GET" { Verb::Get } else if method == "DELETE" { Verb::Delete } else { Verb::Patch },
+            tell: false,
+        });
+    }
     let (id, deeper) = match segs.as_slice() {
         ["session", id] if *id != "status" => (*id, false),
         ["session", id, _] => (*id, true),
@@ -1205,18 +1222,32 @@ fn fill_in(st: &AppState, name: &str, v: &mut Value) {
     v["label"] = json!(p.label(name));
 }
 
+/// A change was sent to `label` and no usable answer came back: it may or may not have been made.
+/// Never "off, nothing was changed" (the contract's `unknown`): the app reads again and shows what is true.
+pub(crate) fn lost_answer(label: &str, why: &str) -> Response {
+    eprintln!("perms: a change sent to {label} got no answer: {why}");
+    (StatusCode::BAD_GATEWAY, Json(json!({ "unknown": true, "error": format!("{label} did not answer: the change may or may not have been made") }))).into_response()
+}
+
 enum Far {
     Answer(Value),
+    /// the call never left, or it asked for nothing to change
     Off,
+    /// a change that left and got no usable answer
+    Lost(String),
     Old,
     Refused(u16, Value),
 }
 
 async fn far(st: &AppState, name: &str, method: &str, body: Option<Value>) -> Far {
+    let lost = |why: String| if method == "GET" { Far::Off } else { Far::Lost(why) };
     match peers::call_raw(st, name, method, "/permissions", body, 8_000).await {
         Ok((200, v)) if v["every"].is_object() => Far::Answer(v),
         Ok((404 | 405, _)) => Far::Old,
-        Ok((502..=504, _)) | Err(_) => Far::Off,
+        Ok((code @ 502..=504, _)) => lost(format!("status {code}")),
+        Ok((200, _)) if method != "GET" => Far::Lost("an answer with no rules in it".into()),
+        Err(e) if e.not_sent => Far::Off,
+        Err(e) => lost(e.msg),
         Ok((code, v)) => Far::Refused(code, v),
     }
 }
@@ -1242,7 +1273,8 @@ pub async fn get_root_permissions(State(st): State<AppState>, Path(name): Path<S
             keep(&st, &name, &v);
             Json(v).into_response()
         }
-        Far::Off => {
+        // a read changes nothing: `far` calls a lost one `Off`
+        Far::Off | Far::Lost(_) => {
             let snap = st.config.peers.snapshots.lock().unwrap().get(&name).cloned().unwrap_or(Value::Null);
             match snap["permissions"].as_object() {
                 Some(o) => {
@@ -1279,6 +1311,7 @@ pub async fn patch_root_permissions(State(st): State<AppState>, Path(name): Path
             Json(v).into_response()
         }
         Far::Off => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "offline": true, "error": format!("{label} is off: nothing was changed, and nothing waits to be") }))).into_response(),
+        Far::Lost(why) => lost_answer(&label, &why),
         Far::Old => (StatusCode::NOT_FOUND, Json(json!({ "unsupported": true, "error": format!("{label} needs an update for permissions") }))).into_response(),
         Far::Refused(code, v) => (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), Json(v)).into_response(),
     }

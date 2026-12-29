@@ -257,6 +257,7 @@ fn snapshot_file(st: &AppState, name: &str) -> std::path::PathBuf {
 /// At start: loads persisted peer snapshots (`data/roots/<name>.json`) so an offline computer keeps
 /// its last-seen time, world, hardware, sessions, artifacts, roles and engines across a restart.
 pub fn load_snapshots(st: &AppState) {
+    st.config.peers.load_sent(st.data_dir.join("sent-files.json"));
     if let Some(gone) = std::fs::read(gone_file(st)).ok().and_then(|raw| serde_json::from_slice::<HashMap<String, Value>>(&raw).ok()) {
         *st.config.peers.gone.lock().unwrap() = gone;
     }

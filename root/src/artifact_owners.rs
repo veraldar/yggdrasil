@@ -255,6 +255,20 @@ fn copies_here(st: &AppState, copies: Vec<Copy>) -> HashMap<String, String> {
     copies.into_iter().filter(|c| c.at == st.config.peers.me).map(|c| (c.name, c.owner)).collect()
 }
 
+/// The files in this root's folders that are known to be a root's other than this one and `who` (another
+/// root): a copy of a third root's page is not handed on.
+pub(crate) fn thirds(st: &AppState, who: &crate::perms::Who) -> HashSet<String> {
+    use crate::perms::Who;
+    let p = &st.config.peers;
+    let callers = |owner: &str| match who {
+        Who::Root(Some(n)) => p.canon(n) == owner,
+        Who::Home(id) => p.is_home(owner) || p.home_id().as_deref() == Some(owner) || id.as_deref().is_some_and(|i| p.canon(i) == owner),
+        _ => false,
+    };
+    let copies = settled(st).1;
+    copies_here(st, copies).into_iter().filter(|(_, owner)| !callers(owner)).map(|(name, _)| name).collect()
+}
+
 /// Changes with any file of this root's folders: a copy may keep an old time (`cp -p`), so the newest one says nothing.
 fn folder_mark(st: &AppState) -> u64 {
     let mut rows: Vec<String> = files::artifact_files(st).into_iter().map(|(_, r)| r.to_string()).collect();

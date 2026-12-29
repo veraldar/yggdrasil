@@ -617,6 +617,10 @@ pub async fn list_artifacts(
         let own = who.is_peer() && crate::perms::cells_for(&st, &who).get(crate::perms::Kind::Artifacts, crate::perms::Verb::Get) == crate::perms::Scope::Own;
         let sum: std::collections::HashSet<&str> = q.get("sum").map(|s| s.split(',').collect()).unwrap_or_default();
         let mut files = artifact_files(&st);
+        if who.is_peer() {
+            let thirds = crate::artifact_owners::thirds(&st, &who);
+            files.retain(|(_, r)| !r["name"].as_str().is_some_and(|n| thirds.contains(n)));
+        }
         if own {
             files.retain(|(_, r)| r["name"].as_str().is_some_and(|n| crate::artifact_edit::maker_of(&st, n).is_some_and(|m| crate::perms::made_by(&st, &who, &m))));
         }
@@ -675,6 +679,13 @@ pub async fn share_artifact(State(st): State<AppState>, Json(b): Json<Value>) ->
     let who = crate::perms::current();
     if who.is_peer() && crate::perms::cells_for(&st, &who).get(crate::perms::Kind::Artifacts, crate::perms::Verb::Get) == crate::perms::Scope::Own {
         if !crate::artifact_edit::maker_of(&st, &name).is_some_and(|m| crate::perms::made_by(&st, &who, &m)) {
+            return err(StatusCode::NOT_FOUND, &format!("{name} is not on {}", st.config.peers.me));
+        }
+    }
+    if who.is_peer() {
+        let (st2, who2, asked) = (st.clone(), who.clone(), name.clone());
+        // (a listing that could not be made hides the name)
+        if tokio::task::spawn_blocking(move || crate::artifact_owners::thirds(&st2, &who2).contains(&asked)).await.unwrap_or(true) {
             return err(StatusCode::NOT_FOUND, &format!("{name} is not on {}", st.config.peers.me));
         }
     }

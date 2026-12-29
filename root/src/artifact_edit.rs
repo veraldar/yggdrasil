@@ -443,16 +443,17 @@ async fn on_root(st: &AppState, root: &str, method: &str, file: Option<&str>, bo
     let label = st.config.peers.label(&root);
     let off = || (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "offline": true, "error": format!("{label} is off: nothing was changed, and nothing waits to be") }))).into_response();
     match peers::call_raw(st, &root, method, &path, body, 30_000).await {
-        Ok((200, v)) => {
+        Ok((200, v)) if !v.is_null() => {
             perms::as_owner(crate::artifact_owners::refresh(st, &root)).await;
             Json(v).into_response()
         }
         // a brain without these routes: an unknown path or method, said with no words of its own
         Ok((404 | 405, v)) if v["error"].is_null() => (StatusCode::NOT_FOUND, Json(json!({ "unsupported": true, "error": format!("{label} needs an update to change its files") }))).into_response(),
-        Ok((502..=504, _)) => off(),
+        // `off` is only for a call that certainly never left: these may have been done
+        Ok((code @ (200 | 502..=504), _)) => perms::lost_answer(&label, &format!("status {code}")),
         Ok((code, v)) => (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), Json(v)).into_response(),
         Err(e) if e.not_sent => off(),
-        Err(e) => answer(Err(no(StatusCode::BAD_GATEWAY, format!("{label} did not answer: the change may or may not have been made ({})", e.msg)))),
+        Err(e) => perms::lost_answer(&label, &e.msg),
     }
 }
 

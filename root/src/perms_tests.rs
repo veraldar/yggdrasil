@@ -915,3 +915,160 @@ async fn incognito_is_refused_where_it_would_shut_the_phone_out() {
     heard(json!({ "name": "home", "is_home": true }));
     assert!(scoped(Who::OwnerViaHome, async { patch(&lab, &on) }).await.is_ok());
 }
+
+// ── the second review ────────────────────────────────────────────────────────
+
+/// A door to a root: reads each call, writes `answer` (nothing: the answer is lost) and closes.
+async fn broken_door(answer: String) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (l, url) = bind().await;
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let mut got = [0u8; 65536];
+            let _ = c.read(&mut got).await;
+            let _ = c.write_all(answer.as_bytes()).await;
+            let _ = c.shutdown().await;
+        }
+    });
+    url
+}
+
+fn gateway(code: u16, why: &str) -> String {
+    let body = json!({ "error": why }).to_string();
+    format!("HTTP/1.1 {code} Bad Gateway\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+}
+
+#[tokio::test]
+async fn a_change_whose_answer_is_lost_is_not_called_off() {
+    let changes = [
+        ("PATCH", "/root/lab/permissions", json!({ "incognito": true })),
+        ("POST", "/root/lab/artifacts", json!({ "name": "a.md", "content_b64": "eA==" })),
+        ("PATCH", "/root/lab/artifacts/a.md", json!({ "content_b64": "eQ==" })),
+        ("DELETE", "/root/lab/artifacts/a.md", Value::Null),
+    ];
+    let nobody = {
+        let (l, url) = bind().await;
+        drop(l);
+        url
+    };
+    // (the way to lab, whether the call certainly never got there)
+    let ways = [
+        (broken_door(String::new()).await, false),
+        (broken_door(gateway(502, "root 'lab' went away mid-call")).await, false),
+        (broken_door(gateway(504, "did not answer in time")).await, false),
+        (broken_door(gateway(502, "root 'lab' not linked")).await, true),
+        (nobody, true),
+    ];
+    for (i, (door, unsent)) in ways.iter().enumerate() {
+        let (l, home_url) = bind().await;
+        serve(l, state("perms-lost", peers_of("home", &format!("lab={door}"), Some(TOKEN)))).await;
+        for (method, path, body) in &changes {
+            let (code, v) = req(method, &format!("{home_url}{path}"), &phone(), (!body.is_null()).then(|| body.clone())).await;
+            let said = v["error"].as_str().unwrap_or_default();
+            if *unsent {
+                assert!(code == 503 && v["offline"] == true && said.contains("nothing was changed"), "way {i}, {method} {path}: {code} {v}");
+            } else {
+                assert!(code == 502 && v["unknown"] == true && v["offline"].is_null() && said.contains("may or may not"), "way {i}, {method} {path}: {code} {v}");
+            }
+        }
+        // a read changes nothing: off, either way
+        let (code, v) = req("GET", &format!("{home_url}/root/lab/permissions"), &phone(), None).await;
+        assert!(code == 503 && v["offline"] == true, "way {i}: {code} {v}");
+    }
+}
+
+#[tokio::test]
+async fn home_hands_no_root_its_copy_of_a_third_root_s_file() {
+    let (l, url) = bind().await;
+    let home = state("perms-copies", peers_of("home", "lab=http://127.0.0.1:1,thor=http://127.0.0.1:1", Some(TOKEN)));
+    serve(l, home.clone()).await;
+    let (copy, own) = (file_name("labs", &home), file_name("homes", &home));
+    crate::artifact_edit::create(&home, &copy, b"LABPLAN", None).unwrap();
+    crate::artifact_edit::create(&home, &own, b"homes", None).unwrap();
+    // lab had it first: what lies here is a copy
+    crate::roots::update_snapshot(&home, "lab", |s| s["artifacts"] = json!([{ "name": copy, "size": 7, "mtime": 1 }]));
+    let listed = |h: H| {
+        let url = format!("{url}/file/artifacts");
+        async move { req("GET", &url, &h, None).await.1.to_string() }
+    };
+    let asked = |h: H, name: &str| {
+        let (url, body) = (format!("{url}/file/artifact"), json!({ "name": name }));
+        async move { req("POST", &url, &h, Some(body)).await }
+    };
+    let rows = listed(wg("thor")).await;
+    assert!(!rows.contains(&copy) && rows.contains(&own), "{rows}");
+    let (code, v) = asked(wg("thor"), &copy).await;
+    assert_eq!((code, v["hash"].clone()), (404, Value::Null), "{v}");
+    assert_eq!(asked(wg("thor"), &own).await.0, 200);
+    for h in [wg("lab"), phone()] {
+        assert!(listed(h.clone()).await.contains(&copy), "{h:?}");
+        assert_eq!(asked(h.clone(), &copy).await.0, 200, "{h:?}");
+    }
+}
+
+#[test]
+fn another_root_is_told_nothing_of_a_third_one() {
+    let lab = world(true).st;
+    let home = || Who::Home(Some("home".into()));
+    let of_thor = [
+        ("GET", "/root/thor/sessions"),
+        ("GET", "/root/thor/artifacts"),
+        ("GET", "/root/thor/settings"),
+        ("GET", "/root/thor/mods"),
+        ("GET", "/root/thor/models"),
+        ("POST", "/root/thor/adopt"),
+        ("PUT", "/root/thor/theme"),
+        ("GET", "/root/home/sessions"),
+    ];
+    for who in [home(), Who::Home(None), Who::Root(Some("thor".into())), Who::Root(Some("home".into())), Who::Root(None)] {
+        for (method, path) in of_thor {
+            assert!(admit(&lab, &who, method, path).is_err(), "{who:?} {method} {path}");
+        }
+    }
+    // about this root itself and its own words, as before; this computer and the owner, about any root
+    assert!(admit(&lab, &home(), "GET", "/root/lab/sessions").is_ok());
+    assert!(admit(&lab, &home(), "GET", "/root/mods-data/an-app").is_ok());
+    for who in [Who::Local, Who::Owner, Who::OwnerViaHome] {
+        assert!(admit(&lab, &who, "GET", "/root/thor/sessions").is_ok(), "{who:?}");
+    }
+}
+
+#[test]
+fn what_was_sent_to_a_root_outlives_a_restart_and_is_bounded() {
+    let st = world(true).st;
+    crate::roots::load_snapshots(&st);
+    let hash = |n: usize| format!("{n:064x}");
+    let send = |n: usize| st.config.peers.note_sent("thor", &json!({ "parts": [{ "file": { "hash": hash(n) } }] }));
+    let restarted = || {
+        let p = peers_of("lab", "home=http://127.0.0.1:1,thor=http://127.0.0.1:1", Some(TOKEN));
+        p.load_sent(st.data_dir.join("sent-files.json"));
+        p
+    };
+    let thor = Who::Root(Some("thor".into()));
+    send(0);
+    assert!(restarted().sent_file(&thor, &hash(0)));
+    assert!(!restarted().sent_file(&Who::Root(Some("other".into())), &hash(0)), "only to whom it was sent");
+    (1..=peers::SENT_KEPT).for_each(send);
+    let p = restarted();
+    assert_eq!(p.sent.lock().unwrap().len(), peers::SENT_KEPT);
+    assert!(!p.sent_file(&thor, &hash(0)) && p.sent_file(&thor, &hash(peers::SENT_KEPT)), "the oldest went first");
+}
+
+/// SECURITY.md's way out for a joined root that took no home (two claimed at once), or the wrong one.
+#[test]
+fn home_written_by_hand_is_taken_at_the_next_start() {
+    let mut p = peers_of("lab", "home=http://127.0.0.1:1,thor=http://127.0.0.1:1", Some(TOKEN));
+    p.own_main = true;
+    let lab = state("perms-by-hand", p);
+    std::fs::create_dir_all(lab.data_dir.join("roots")).unwrap();
+    for n in ["home", "thor"] {
+        std::fs::write(lab.data_dir.join("roots").join(format!("{n}.json")), json!({ "seen": 1, "is_home": true }).to_string()).unwrap();
+    }
+    crate::roots::load_snapshots(&lab);
+    assert_eq!(lab.config.peers.home_id(), None, "two claims: neither");
+    assert_eq!(who(&lab.config.peers, &headers(&wg("home")), None), Who::Root(Some("home".into())));
+    std::fs::write(lab.data_dir.join("home-root"), "home\n").unwrap();
+    crate::roots::load_snapshots(&lab);
+    assert_eq!(lab.config.peers.home_id().as_deref(), Some("home"));
+    assert_eq!(who(&lab.config.peers, &headers(&wg("home")), None), Who::Home(Some("home".into())));
+}

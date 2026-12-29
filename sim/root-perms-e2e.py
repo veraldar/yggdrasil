@@ -14,7 +14,8 @@ content-type and x-ygg-peer cross, the query crosses, and the door names the sen
   off        a root that is off is read-only here, and nothing waits to be applied
   files      add / replace / delete on a joined root through home; deleting off until turned on
   encoded    an id or name written with a %-escape meets the same rule
-  gobetween  one joined root gets nothing of another's through home
+  gobetween  one joined root gets nothing of another's through home, nor home of a third through one
+  lost       a change whose answer is lost on the way back is never called "nothing was changed"
   claimed    a joined root saying it is home is not taken for it
   old        (--old BIN) an old joined root under a new home, and an old home over a new joined root
 
@@ -82,6 +83,9 @@ class Door(threading.Thread):
     def __init__(self, src, port, dst_port):
         super().__init__(daemon=True)
         self.src, self.port, self.dst = src, port, dst_port
+        # (method, path prefix, what happens to that call): unlinked = refused before it is sent on;
+        # drop / away / hang = the far brain gets it and answers, the answer never arrives
+        self.fault = None
         self.sock = socket.socket()
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("127.0.0.1", port))
@@ -116,6 +120,16 @@ class Door(threading.Thread):
                         return
                     body += got
                 passed = [f"{k}: {headers[k]}" for k in ("content-type", "x-ygg-peer") if k in headers]
+                method, path = lines[0].split()[:2]
+                fault = self.fault and method == self.fault[0] and path.startswith(self.fault[1]) and self.fault[2]
+
+                def refuse(why):
+                    text = json.dumps({"error": why}).encode()
+                    c.sendall(b"HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\ncontent-length: %d\r\nconnection: close\r\n\r\n" % len(text) + text)
+
+                if fault == "unlinked":
+                    refuse("root 'lab' not linked")
+                    return
                 new = [lines[0], f"host: 127.0.0.1:{self.dst}", f"content-length: {len(body)}", "connection: close",
                        "x-ygg-via: wg", f"x-ygg-from: {self.src}", *passed]
                 try:
@@ -129,8 +143,13 @@ class Door(threading.Thread):
                     while True:
                         got = up.recv(65536)
                         if not got:
-                            return
-                        c.sendall(got)
+                            break
+                        if not fault:
+                            c.sendall(got)
+                    if fault == "away":
+                        refuse("root 'lab' went away mid-call")
+                    elif fault == "hang":
+                        time.sleep(12)
             except OSError:
                 return
 
@@ -450,6 +469,45 @@ def gobetween(rig, ctx):
         check("2b: nothing of thor's live events reaches lab", "THORLIVE" not in seen, seen[:400])
     rig.rules({"incognito": False, "roots": {"lab": None}}, on="thor")
 
+    # home keeps a copy of a page of lab's: it is lab's, and home hands it to no third root
+    page = b"<p>LABPLAN</p>"
+    code, v = rig.phone("POST", "/root/lab/artifacts", {"name": "plan.html", "content_b64": base64.b64encode(page).decode()})
+    check("lab has a page", code == 200, (code, v))
+    folder = os.path.join(rig.tmp, "home", "work", "artifacts")
+    with open(os.path.join(folder, "plan.html"), "wb") as f:
+        f.write(page)
+    with open(os.path.join(folder, "homes-own.md"), "w") as f:
+        f.write("HOMES OWN")
+    check("home knows the copy is lab's", wait(lambda: rig.phone("GET", "/artifacts")[1].get("copies", {}).get("plan.html") == "lab", 30), rig.phone("GET", "/artifacts")[1].get("copies"))
+    rig.rules({"incognito": True})
+    code, rows = rig.peer("thor", "home", "GET", "/file/artifacts")
+    check("thor's list of home's files has home's own", code == 200 and "homes-own.md" in names(rows), (code, names(rows)))
+    check("and not the copy of lab's", "plan.html" not in names(rows), names(rows))
+    code, v = rig.peer("thor", "home", "POST", "/file/artifact", {"name": "plan.html"})
+    missing = rig.peer("thor", "home", "POST", "/file/artifact", {"name": "no-such.html"})
+    check("asked for by name it is as missing", code == 404 and missing[0] == 404, (code, v, missing))
+    got = rig.peer("thor", "home", "GET", f"/file/{v['hash']}")[1] if code == 200 else ""
+    check("nor its bytes", "LABPLAN" not in str(got), str(got)[:100])
+    code, rows = rig.peer("lab", "home", "GET", "/file/artifacts")
+    check("lab still sees its own copy on home", code == 200 and "plan.html" in names(rows), (code, names(rows)))
+    check("lab still gets it", rig.peer("lab", "home", "POST", "/file/artifact", {"name": "plan.html"})[0] == 200)
+    code, rows = rig.phone("GET", "/file/artifacts")
+    check("the phone sees it", code == 200 and "plan.html" in names(rows), (code, names(rows)))
+    rig.rules({"incognito": False})
+
+    # thor is closed to home and open to lab: a program at home does not read it through lab's copy
+    code, rows = rig.agent("GET", "/root/thor/sessions", root="lab")
+    check("lab's own agents list thor's sessions", code == 200 and "thors-private" in json.dumps(rows), (code, str(rows)[:200]))
+    code, v = rig.rules({"roots": {"home": {"preset": "closed"}}}, on="thor")
+    check("thor closes itself to home", code == 200 and rig.peer("home", "thor", "GET", "/session")[0] == 403, (code, v))
+    code, rows = rig.peer("home", "lab", "GET", "/root/thor/artifacts")
+    check("home gets no file names of thor's through lab", code == 403 and "thor-private.md" not in json.dumps(rows), (code, str(rows)[:300]))
+    code, rows = rig.peer("home", "lab", "GET", "/root/thor/sessions")
+    check("nor its session titles", code == 403 and "thors-private" not in json.dumps(rows), (code, str(rows)[:300]))
+    check("home still asks lab about lab itself", rig.peer("home", "lab", "GET", "/root/lab/sessions")[0] == 200)
+    check("lab's own agents still list thor's", rig.agent("GET", "/root/thor/sessions", root="lab")[0] == 200)
+    rig.rules({"roots": {"home": None}}, on="thor")
+
 
 def claimed(rig, ctx):
     section("a joined root that says it is home")
@@ -551,6 +609,58 @@ def files(rig, ctx):
     rig.rules({"phone": {"delete_artifacts": False}})
 
 
+def lost(rig, ctx):
+    section("an answer lost on the way back is never 'nothing was changed'")
+    door = rig.doors["home", "lab"]
+    b64 = lambda s: base64.b64encode(s.encode()).decode()  # noqa: E731
+    disk = os.path.join(rig.tmp, "lab", "work", "artifacts", "lost.md")
+
+    def incognito_on_disk():
+        try:
+            with open(os.path.join(rig.tmp, "lab", "data", "permissions.json")) as f:
+                return json.load(f).get("incognito") is True
+        except OSError:
+            return False
+
+    def faulted(kind, method, path, act):
+        door.fault = (method, path, kind)
+        try:
+            return act()
+        finally:
+            door.fault = None
+
+    def honest(what, code, v):
+        text = v.get("error", "") if isinstance(v, dict) else str(v)
+        check(f"{what}: 502, it may or may not have been made", code == 502 and v.get("unknown") is True and not v.get("offline") and "nothing was changed" not in text, (code, v))
+
+    rig.rules({"incognito": False})
+    code, v = faulted("unlinked", "PATCH", "/permissions", lambda: rig.rules({"incognito": True}))
+    check("never sent: 503 offline, and nothing changed", code == 503 and v.get("offline") is True and not incognito_on_disk(), (code, v))
+    for kind, want in (("drop", True), ("away", False), ("hang", True)):
+        code, v = faulted(kind, "PATCH", "/permissions", lambda: rig.rules({"incognito": want}))
+        check(f"{kind}: lab has the new rule", wait(lambda: incognito_on_disk() is want, 10))
+        honest(f"{kind}, rules", code, v)
+        code, v = rig.phone("GET", "/root/lab/permissions")
+        check(f"{kind}: read again, it shows what is true", code == 200 and v.get("incognito") is want, (code, v))
+    rig.rules({"incognito": False})
+
+    code, v = faulted("unlinked", "POST", "/artifacts", lambda: rig.phone("POST", "/root/lab/artifacts", {"name": "lost.md", "content_b64": b64("one")}))
+    check("a file never sent: 503 offline, and no file", code == 503 and v.get("offline") is True and not os.path.exists(disk), (code, v))
+    code, v = faulted("drop", "POST", "/artifacts", lambda: rig.phone("POST", "/root/lab/artifacts", {"name": "lost.md", "content_b64": b64("one")}))
+    check("add, answer dropped: lab has the file", os.path.isfile(disk))
+    honest("add", code, v)
+    code, v = faulted("away", "PATCH", "/artifacts/lost.md", lambda: rig.phone("PATCH", "/root/lab/artifacts/lost.md", {"content_b64": b64("two")}))
+    check("replace, link gone mid-call: lab has the new content", os.path.isfile(disk) and open(disk).read() == "two")
+    honest("replace", code, v)
+    rig.rules({"phone": {"delete_artifacts": True}})
+    code, v = faulted("drop", "DELETE", "/artifacts/lost.md", lambda: rig.phone("DELETE", "/root/lab/artifacts/lost.md"))
+    check("delete, answer dropped: lab's file is gone", not os.path.exists(disk))
+    honest("delete", code, v)
+    code, v = rig.phone("GET", "/root/lab/artifacts")
+    check("delete: the list read again shows it gone", code == 200 and "lost.md" not in json.dumps(v), (code, str(v)[:300]))
+    rig.rules({"phone": {"delete_artifacts": False}})
+
+
 def old(rig, ctx):
     home = ctx["home_main"]
     section("new home, old joined root")
@@ -608,7 +718,7 @@ def main():
         code, made = rig.phone("POST", "/session", {"title": "[MAIN]"})
         ctx = {"home_main": made["id"], "lab_main": rig.main_of("lab")}
         check("home knows lab and thor", wait(lambda: all(rig.phone("GET", f"/root/{n}/sessions")[0] == 200 for n in ("lab", "thor")), 45))
-        sections = [default, override, encoded, incognito, gobetween, corrupt, off, files, claimed] + ([old] if a.old else [])
+        sections = [default, override, encoded, incognito, gobetween, corrupt, off, files, lost, claimed] + ([old] if a.old else [])
         for s in sections:
             if a.only and s.__name__ != a.only:
                 continue

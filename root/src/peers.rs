@@ -93,7 +93,10 @@ pub struct Peers {
     pub labels: Mutex<HashMap<String, String>>,
     /// (root, sha256): stored files a call of ours named to that root — it may fetch them however
     /// closed this root is (a report's attachments still arrive: perms.rs)
-    pub sent: Mutex<HashSet<(String, String)>>,
+    /// Oldest first, at most SENT_KEPT; kept in `sent_path` over a restart.
+    pub sent: Mutex<Vec<(String, String)>>,
+    /// `data/sent-files.json` (roots.rs `load_snapshots`; unset in a test without a data folder)
+    pub sent_path: std::sync::OnceLock<std::path::PathBuf>,
     /// refusals already said to MAIN (perms::tell)
     pub told: crate::perms::Told,
     /// a joined root told no home (no YGG_HOME_ROOT): the first one it learnt (`data/home-root`, roots.rs)
@@ -190,6 +193,9 @@ pub fn forget_unlisted(learned: &mut Vec<(String, String)>, ids: &[String], remo
     gone
 }
 
+/// How many (root, hash) sends are remembered: the oldest go first.
+pub const SENT_KEPT: usize = 2000;
+
 impl Peers {
     pub fn load() -> Peers {
         let host = std::fs::read_to_string("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_else(|_| "root".into());
@@ -244,6 +250,7 @@ impl Peers {
             root_tokens: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
             sent: Default::default(),
+            sent_path: Default::default(),
             told: Default::default(),
             learnt_home: Default::default(),
             gone: Default::default(),
@@ -408,17 +415,46 @@ impl Peers {
     }
 
     /// Keeps what `body`, on its way to `root`, names by hash.
-    fn note_sent(&self, root: &str, body: &Value) {
-        match body {
-            Value::Array(a) => a.iter().for_each(|v| self.note_sent(root, v)),
-            Value::Object(o) => o.iter().for_each(|(k, v)| match v.as_str() {
-                Some(h) if k == "hash" && crate::files::valid_hash(h) => {
-                    self.sent.lock().unwrap().insert((root.to_string(), h.to_string()));
-                }
-                _ => self.note_sent(root, v),
-            }),
-            _ => {}
+    pub(crate) fn note_sent(&self, root: &str, body: &Value) {
+        fn hashes<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+            match v {
+                Value::Array(a) => a.iter().for_each(|v| hashes(v, out)),
+                Value::Object(o) => o.iter().for_each(|(k, v)| match v.as_str() {
+                    Some(h) if k == "hash" && crate::files::valid_hash(h) => out.push(h),
+                    _ => hashes(v, out),
+                }),
+                _ => {}
+            }
         }
+        let mut found = Vec::new();
+        hashes(body, &mut found);
+        if found.is_empty() {
+            return;
+        }
+        // written under the lock: a later list is never overwritten by an earlier one
+        let mut sent = self.sent.lock().unwrap();
+        for h in found {
+            let one = (root.to_string(), h.to_string());
+            sent.retain(|x| *x != one);
+            sent.push(one);
+        }
+        let over = sent.len().saturating_sub(SENT_KEPT);
+        sent.drain(..over);
+        let Some(path) = self.sent_path.get() else { return };
+        if let Err(e) = crate::packs::atomic_write(path, &serde_json::to_vec(&*sent).unwrap_or_default()) {
+            eprintln!("peers: what was sent is not kept on disk: {e}");
+        }
+    }
+
+    /// At start: what was sent before the restart, and where it is kept from now on.
+    pub fn load_sent(&self, path: std::path::PathBuf) {
+        let kept = std::fs::read(&path).ok().and_then(|raw| serde_json::from_slice::<Vec<(String, String)>>(&raw).ok());
+        if let Some(mut kept) = kept {
+            kept.retain(|(root, h)| valid_id(root) && crate::files::valid_hash(h));
+            kept.drain(..kept.len().saturating_sub(SENT_KEPT));
+            *self.sent.lock().unwrap() = kept;
+        }
+        let _ = self.sent_path.set(path);
     }
 
     /// Did this root send `hash` to the root `who` is?
