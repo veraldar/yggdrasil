@@ -2407,10 +2407,15 @@ pub(crate) mod tests {
             ("the home root, from a joined one", false, None, "lab", 403),
         ] {
             let (l, url) = bind().await;
-            let mut p = peers_of("me", "", Some(TOKEN));
+            // a v1 join is told no home: it is in the trunk's list, and says so itself
+            let mut p = peers_of("me", "home=http://127.0.0.1:1", Some(TOKEN));
             p.own_main = joined;
             p.home = told.map(String::from);
-            serve(l, state("model-guard", p)).await;
+            let st = state("model-guard", p);
+            if joined && told.is_none() {
+                record_peer_root(&st, "home", crate::now_ms(), &json!({ "name": "home", "is_home": true }));
+            }
+            serve(l, st).await;
             let r = req("PUT", &format!("{url}/root/model"), &wg(from), empty()).await;
             assert_eq!(r.0, code, "{what}: {:?}", r.1);
         }

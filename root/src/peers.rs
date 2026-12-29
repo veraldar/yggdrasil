@@ -550,7 +550,9 @@ pub async fn gate(
     // checked as the route will read it, whoever asks: `/session/%73es_x` is ses_x to the handler
     let Some(path) = as_routed(&raw) else {
         eprintln!("peers: refused {method} {raw}: an escaped slash or bytes that are no text");
-        return (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({ "error": "a path with an escaped slash or bytes that are no text" }))).into_response();
+        // another root is refused; this computer's own caller sent a bad request
+        let code = if who.is_peer() { axum::http::StatusCode::FORBIDDEN } else { axum::http::StatusCode::BAD_REQUEST };
+        return (code, axum::Json(json!({ "error": "a path with an escaped slash or bytes that are no text" }))).into_response();
     };
     if let Err(r) = crate::perms::admit(&st, &who, &method, &path) {
         eprintln!("peers: refused {method} {raw} from {}: {}", r.by, r.error);

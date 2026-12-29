@@ -695,8 +695,8 @@ async fn home_s_own_agents_spell_no_way_round_incognito() {
     assert_eq!(req("HEAD", &format!("{url}/session/{theirs}/message"), &vec![], None).await.0, 403);
     // an escaped slash moves the parts the rules go by, and bytes that are no text name nothing
     for p in ["/session/x%2Fmessage", "/session/%ff"] {
-        for h in [vec![], phone(), wg("lab")] {
-            assert_eq!(req("GET", &format!("{url}{p}"), &h, None).await.0, 403, "{p} {h:?}");
+        for (h, code) in [(vec![], 400), (phone(), 400), (wg("lab"), 403)] {
+            assert_eq!(req("GET", &format!("{url}{p}"), &h, None).await.0, code, "{p} {h:?}");
         }
     }
 }
