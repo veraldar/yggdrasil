@@ -35,6 +35,8 @@ export const envelopeCsp = (url: string) =>
 
 /** The document for `srcdoc`. `path` is the pack file's path on this origin; one that is not a plain pack path (it goes into
  *  a CSP and an attribute) gives an envelope with no stage in it — the slot then falls back as for any stage that never draws. */
+/* `color-scheme: normal` on the stage's frame: the envelope wears the page's scheme (skin-stage.tsx, `dress`), a stage mostly names none,
+ * and a browser paints a frame whose scheme is not its document's on an opaque white ground: a glow round the figure on a dark theme. */
 export function stageEnvelope(origin: string, path: string): string {
   const ok =
     /^https?:\/\/[A-Za-z0-9.:[\]-]+$/.test(origin) &&
@@ -45,7 +47,7 @@ export function stageEnvelope(origin: string, path: string): string {
     `<!doctype html><html><head><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${envelopeCsp(url || "'none'")}">` +
     `<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}` +
-    `iframe{display:block;width:100%;height:100%;border:0;background:transparent;pointer-events:none}</style></head>` +
+    `iframe{display:block;width:100%;height:100%;border:0;background:transparent;color-scheme:normal;pointer-events:none}</style></head>` +
     `<body><script>${RELAY_JS}</script>` +
     (ok
       ? `<iframe id="${STAGE_FRAME_ID}" sandbox="allow-scripts" referrerpolicy="no-referrer" tabindex="-1" src="${url}"></iframe>`
