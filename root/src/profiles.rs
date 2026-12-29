@@ -1466,7 +1466,7 @@ impl Profiles {
         if body.get("variant").is_some() {
             p.variant = match body["variant"].as_str().unwrap_or("") {
                 "" => None,
-                v if crate::think::is_level(v) => Some(v.into()),
+                v if crate::think::is_level(v) || (door && v == crate::think::AUTO) => Some(v.into()),
                 // a codex effort: the root ignores it, a codex turn of this role runs at it
                 v if crate::harness::codex_effort(v).is_some() => Some(v.to_ascii_lowercase().trim().into()),
                 other => return Err(format!("unknown thinking level {other:?} ({}, or on codex: {})", crate::think::LEVELS.join(" | "), crate::harness::CODEX_EFFORTS.join(" | "))),

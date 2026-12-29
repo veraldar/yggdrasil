@@ -21,6 +21,7 @@ import {
   placeLine,
   split,
   thinkNote,
+  thinkOrder,
   thinkWord,
 } from '@/lib/models-view';
 import { useRootBundle } from '@/lib/use-root-bundle';
@@ -119,8 +120,7 @@ function Think({
     <section className={`oz-blk ${stale ? 'oz-gone' : ''}`} data-testid="thinking" data-level={t.level}>
       <h2 className="hd">how long MAIN thinks</h2>
       <div className="oz-chips">
-        {/* the shortest first */}
-        {[...t.levels].reverse().map((l) => (
+        {thinkOrder(t.levels).map((l) => (
           <button
             key={l.id}
             aria-pressed={t.settable && now === l.id}

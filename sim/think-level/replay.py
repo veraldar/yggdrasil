@@ -3,7 +3,8 @@
 
 Each message of a private set is asked again on a sandboxed copy of the brain, as MAIN's sessions were at that moment,
 once per arm; an arm is the coordinator's level, set the way the phone sets it, or `<level>+first`: a decision model
-reads the message first and settles context, answer or delegate, and short or long thinking (decide.py). The model server is the real one, one
+reads the message first and settles context, answer or delegate, and short or long thinking (decide.py). The level
+`auto` is the brain's own first pass (first_pass.rs), with its refusal of a hand-off when context is missing. The model server is the real one, one
 turn at a time, and the live MAIN's own turn always goes first. No live session is read during a run or written ever.
 
     replay.py build SET                      SET/labels.json → SET/cases, SET/meta.json (from the live session store)
@@ -103,6 +104,8 @@ def door(up, key, log):
             except OSError: self.send_error(502)
         def do_POST(self):
             b = json.loads(self.rfile.read(int(self.headers['content-length'])))
+            if b['messages'][0]['content'] == decide.SYS:  # the brain's own first pass (the level `auto`)
+                with ask(b) as x: return self.js(json.load(x))
             if not (b.get('tools') and any(m['role'] == 'system' and 'You are the coordinator' in str(m['content']) for m in b['messages'])):
                 return self.js({'choices': [{'message': {'role': 'assistant', 'content': 'ok'}, 'finish_reason': 'stop'}]})
             if STATE['arm'] == 'warm':  # fills the server's prompt cache for this message, untimed, for every arm alike
@@ -187,6 +190,8 @@ def one(D, c, m, arm, model, bin_, port):
             out = next((x for x in ms if u and x['info'].get('parentID') == u[-1] and x['info']['time'].get('latency')), None)
         r = {'case': c, 'kind': m['kind'], 'arm': arm, 'phase': 'unfinished'}
         if 'first' in STATE: r.update(decision=STATE['first'], decision_s=STATE['first_s'])
+        mine = [x['info'].get('meta') or {} for x in ms if (x['info'].get('meta') or {}).get('key') == 'replay-' + c]
+        if arm == 'auto': r['decision'] = mine[-1].get('first') if mine else None
         if out:
             L = out['info']['time']['latency']
             r.update(phase=L['phase'], first=L['ttfb_ms'] / 1000, done=L['total_ms'] / 1000, calls=L['upstream_calls'], reply='\n'.join(q.get('text', '') for q in out['parts'] if q.get('type') == 'text'), acts=[[q['tool'], q['state'].get('input'), str(q['state'].get('output'))[:300]] for q in out['parts'] if q.get('type') == 'tool'])

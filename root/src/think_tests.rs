@@ -10,11 +10,11 @@ use tokio::sync::mpsc;
 use super::fallback_tests::fb_app;
 use super::*;
 
-type Bodies = Arc<Mutex<Vec<Value>>>;
+pub(super) type Bodies = Arc<Mutex<Vec<Value>>>;
 
 /// A model server that keeps what it is sent and says `replies` in turn (the last one again and again). `levels`: what
 /// its status page says of model `m`; `None` = it has no such page.
-async fn server(levels: Option<Value>, replies: &'static [&'static str]) -> (String, Bodies) {
+pub(super) async fn server(levels: Option<Value>, replies: &'static [&'static str]) -> (String, Bodies) {
     let seen: Bodies = Arc::default();
     let keep = seen.clone();
     let mut app = axum::Router::new().route(
@@ -39,7 +39,7 @@ async fn server(levels: Option<Value>, replies: &'static [&'static str]) -> (Str
     (url, seen)
 }
 
-fn omlx_levels() -> Option<Value> {
+pub(super) fn omlx_levels() -> Option<Value> {
     Some(json!(["off", "low", "high", "xhigh"]))
 }
 
@@ -51,11 +51,11 @@ async fn ask(st: &AppState, sid: &str, text: &str) {
     run_turn(st, sid, &tx, 0, false, &tid).await.expect("the turn runs");
 }
 
-fn main_of(st: &AppState) -> String {
+pub(super) fn main_of(st: &AppState) -> String {
     new_session(st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string()
 }
 
-async fn set(st: &AppState, body: Value) {
+pub(super) async fn set(st: &AppState, body: Value) {
     let r = put_agent(State(st.clone()), Path("coordinator".into()), Json(body)).await;
     assert_eq!(r.status(), StatusCode::OK);
 }

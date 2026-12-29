@@ -1,7 +1,7 @@
 // The words of the models page (lib/models-view.ts). Run: node --test lib/models-view.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fitsWord, gb, modelLine, modelName, normalizeServers, perfNote, normalizeThinking, perfRows, placeLine, split, thinkNote, thinkWord } from './models-view.ts';
+import { fitsWord, gb, modelLine, modelName, normalizeServers, perfNote, normalizeThinking, perfRows, placeLine, split, thinkNote, thinkOrder, thinkWord } from './models-view.ts';
 
 const G = 2 ** 30;
 const [mac] = normalizeServers({
@@ -66,5 +66,7 @@ test('how long MAIN thinks: the words, and a brain that has no such setting', ()
   assert.match(thinkNote(at('high')), /^no limit/);
   assert.match(thinkNote(at('off')), /answers are worse$/);
   assert.match(thinkNote(at('low', false)), /takes no thinking level/, 'a level that is not sent is never claimed');
+  assert.deepEqual(thinkOrder([...levels, { id: 'auto' }]).map((l) => l.id), ['off', 'low', 'medium', 'high', 'auto']);
+  assert.match(thinkNote(at('auto')), /asks and starts nothing$/);
   assert.equal(normalizeThinking({ servers: [] }), null);
 });

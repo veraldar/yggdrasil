@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
 const T = process.env.TWIN_DIR!;
 const BRAIN = 'http://127.0.0.1:4250';
 
-async function turn(page: Page): Promise<{ think: number; reasoned: number; first: number }> {
+async function turn(page: Page, text = 'Which is larger, 17 times 23 or 19 times 21? One line.', phone = false): Promise<{ think: number; reasoned: number; first: number }> {
   const door = readFileSync(`${T}/door-token`, 'utf8').trim();
   const all = await (await page.request.get(`${BRAIN}/session`)).json();
   const main = all.find((s: { title: string }) => s.title === '[MAIN]').id;
@@ -15,7 +15,8 @@ async function turn(page: Page): Promise<{ think: number; reasoned: number; firs
   const before = lines().length;
   const r = await page.request.post(`${BRAIN}/session/${main}/message`, {
     headers: { 'x-ygg-door': door },
-    data: { parts: [{ type: 'text', text: 'Which is larger, 17 times 23 or 19 times 21? One line.' }] },
+    // the app's send key marks the owner's own message: `auto` decides on those alone
+    data: { parts: [{ type: 'text', text }], ...(phone ? { meta: { key: `twin-${Date.now()}` } } : {}) },
     timeout: 240_000,
   });
   expect(r.ok()).toBe(true);
@@ -51,6 +52,11 @@ test('a tap on the models page changes what MAIN asks of the model', async ({ pa
   await tap('off', 'off');
   const off = await turn(page);
   expect(off.reasoned).toBe(0);
+  // auto: the first pass decides, on the real model; its decision is in the log
+  await tap('auto', 'auto');
+  expect((await turn(page, 'where is the invoice page at?', true)).think).toBe(300);
+  const log = () => readFileSync(`${T}/brain.log`, 'utf8').split('\n').filter((l) => l.includes('FIRST session='));
+  expect(log().at(-1)).toContain('"next":"answer"');
   await tap('long', 'high');
   expect((await turn(page)).think).toBe(0);
 });

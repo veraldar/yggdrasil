@@ -256,6 +256,11 @@ fn answering(s: &Session) -> Option<&Value> {
     s.messages.iter().find(|m| m["info"]["id"] == parent)
 }
 
+/// A resend after a restart is the message it repeats.
+fn original<'a>(s: &'a Session, m: &'a Value) -> &'a Value {
+    m["info"]["meta"]["resent_of"].as_str().and_then(|id| s.messages.iter().find(|x| x["info"]["id"] == id)).unwrap_or(m)
+}
+
 /// A question turn: what was asked.
 pub(crate) struct Asked {
     /// the message being answered, as stored
@@ -267,8 +272,7 @@ pub(crate) struct Asked {
 fn asked_in(s: &Session) -> Option<Asked> {
     let m = answering(s)?;
     let meta = &m["info"]["meta"];
-    // a resend after a restart is the message it repeats
-    let original = meta["resent_of"].as_str().and_then(|id| s.messages.iter().find(|x| x["info"]["id"] == id)).unwrap_or(m);
+    let original = original(s, m);
     let relayed = meta["asked"] == true || original["info"]["meta"]["asked"] == true;
     if !relayed && !(crate::asks::is_owner_turn(original) && kind(&crate::message_text(original)) == Kind::Question) {
         return None;
@@ -371,8 +375,12 @@ fn reported_commit(text: &str, reports: &str) -> bool {
 
 /// The check on a tree tool call of `caller`: the refusal, or `None`.
 pub(crate) fn refusal(st: &AppState, caller: &str, name: &str, input: &Value) -> Option<String> {
-    if !matches!(name, "session_start" | "session_send") {
-        return None;
+    let missing = st.sessions.lock().unwrap().get(caller).and_then(|s| {
+        let m = answering(s)?;
+        crate::first_pass::refusal(name, Some(original(s, m)))
+    });
+    if missing.is_some() || !matches!(name, "session_start" | "session_send") {
+        return missing;
     }
     let role = role_of(st, name, input)?;
     if READERS.contains(&role.as_str()) {

@@ -333,7 +333,7 @@ test('models: what is loaded, what could be, how fast; an old and an off root in
   await expect(page.getByTestId('server-error')).toHaveText('10.0.0.9:11434 is not answering');
   // how long MAIN thinks: its own setting, saved on that root's coordinator and on nothing else
   const think = page.getByTestId('thinking');
-  await expect(think.getByRole('button')).toHaveText(['off', 'short', 'medium', 'long']);
+  await expect(think.getByRole('button')).toHaveText(['off', 'short', 'medium', 'long', 'auto']);
   await expect(think.getByRole('button', { name: 'long' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('thinking-note')).toContainText('no limit');
   await think.getByRole('button', { name: 'short' }).click();
@@ -345,6 +345,8 @@ test('models: what is loaded, what could be, how fast; an old and an off root in
   expect(saves[0]).toContain('/root/omarchy-lab/agent/coordinator');
   await page.reload();
   await expect(think).toHaveAttribute('data-level', 'low');
+  await think.getByRole('button', { name: 'auto' }).click();
+  await expect(page.getByTestId('thinking-note')).toContainText('asks and starts nothing');
   await noOverflow(page, 'models');
   await shot(page, 'models-lab');
 

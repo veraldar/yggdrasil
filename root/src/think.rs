@@ -24,6 +24,8 @@ use crate::{Dialect, provider};
 
 /// Every level, longest first (the order the pickers show).
 pub(crate) const LEVELS: [&str; 4] = ["high", "medium", "low", "off"];
+/// The coordinator's fifth setting: a first pass picks `low` or `medium` for each message (first_pass.rs).
+pub(crate) const AUTO: &str = "auto";
 
 /// `low` on the OpenAI wire: what the 12-27 bench ran (30 of the owner's messages: as good as no limit, in less than
 /// half the time).

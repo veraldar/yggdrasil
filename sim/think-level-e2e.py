@@ -89,7 +89,9 @@ try:
     check('the models page is told so', (t.get('level'), t.get('settable')), ('off', False))
     level('low', model='m')
     t = call('GET', '/root/rig/models').get('thinking') or {}
-    check('the models page: level, settable, tokens', (t.get('level'), t.get('settable'), [(x['id'], x['tokens']) for x in t.get('levels', [])]), ('low', True, [('high', None), ('medium', 1024), ('low', 300), ('off', None)]))
+    check('the models page: level, settable, tokens', (t.get('level'), t.get('settable'), [(x['id'], x['tokens']) for x in t.get('levels', [])]), ('low', True, [('high', None), ('medium', 1024), ('low', 300), ('off', None), ('auto', None)]))
+    level('auto'); check('auto, a message that is not the phone\'s: low, and no first pass', ask(), [('m', 300, None)])
+    level('low')
     brain.send_signal(signal.SIGTERM); brain.wait(20)
     brain = subprocess.Popen([A.bin], env=env, stdout=log, stderr=subprocess.STDOUT)
     for _ in range(100):

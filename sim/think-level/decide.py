@@ -5,31 +5,10 @@ coordinator answer or hand over work, and does it think short or long. `apply` p
 the thinking budget, and a note at the end of the newest user message, so the server's prompt cache stays good.
 replay.py runs it as the arm `<level>+first`. The examples are made up: no message of the owner's is in here.
 """
+import os
 import re
 
-SYS = """You are the first pass in front of a coordinator. The owner of a software project wrote a message, fast, with typos, sometimes by voice. You decide how the coordinator handles it; you never answer it.
-The coordinator only talks: every piece of work is done by sessions it hands work to. It sees the conversation and the list of open sessions.
-Answer with JSON only: {"context":"...","next":"...","think":"..."}
-
-context: does the text below show what the message is about?
-- clear: the message says it itself (it names the thing, or links it), or the conversation just before shows what "it", "that", "yes", "the second one" stands for.
-- missing: the message points at something ("the other one", "change it back", "yes", "and for the mac?") and nothing below shows what.
-
-next: what the coordinator does.
-- answer: they want to know, not to have something done. Every question about how things are ("done?", "status on the export?", "is the invoice page its own project?", "who is on it?", "why did it stop?", "is it possible to ...?"), also with a link in front of it or a typo in it; doubt ("I don't know if this is better"); a remark or a correction. Nothing is built or changed. When it could be either, it is answer.
-- delegate: they want something done. An instruction ("make it shorter", "ask the lead to ..."), a "yes" or "go" to something proposed below, a wish ("it should also show ..."), and every report that something is broken, slow, missing or ugly ("the list is empty", "login takes forever", "the button does nothing"): a report is a request to fix it.
-- With context missing, next is always answer: the coordinator looks it up or asks what is meant, and starts nothing.
-
-think
-- long: three or more separate requests or questions in one message, or a choice between options that must be weighed.
-- short: everything else.
-
-Examples
-"the export button does nothing since this morning" -> {"context":"clear","next":"delegate","think":"short"}
-"is the export finished?" -> {"context":"clear","next":"answer","think":"short"}
-"https://host.example/invoice.html released to everyone?" -> {"context":"clear","next":"answer","think":"short"}
-"it should also show the date" (the conversation is about the invoice page) -> {"context":"clear","next":"delegate","think":"short"}
-"yes do that one" (nothing before it) -> {"context":"missing","next":"answer","think":"short"}"""
+with open(os.path.dirname(os.path.abspath(__file__)) + '/../../root/src/first_pass.txt') as f: SYS = f.read()  # the brain's own prompt (first_pass.rs)
 
 BUDGET = {'short': 300, 'long': 1024}
 NOTE = {
@@ -62,7 +41,7 @@ def parse(t):
 
 def apply(req, d):
     """Puts the decision into the coordinator's request."""
-    req['thinking_budget'] = BUDGET[d['think']]
+    req['thinking_budget'] = max(BUDGET[d['think']], req.get('thinking_budget') or 0)  # `medium+first`: short is medium there
     m = next(m for m in reversed(req['messages']) if m['role'] == 'user')
     note = '\n\n[' + NOTE['missing' if d['context'] == 'missing' else d['next']] + ']'
     m['content'] = m['content'] + note if isinstance(m['content'], str) else m['content'] + [{'type': 'text', 'text': note}]

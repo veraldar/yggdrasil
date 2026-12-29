@@ -63,7 +63,7 @@ pub fn thinking_for(variant: Option<&str>, budget: u64) -> Option<Value> {
     match variant {
         Some("high") => Some(json!({ "type": "enabled", "budget_tokens": budget })),
         Some("medium") => Some(json!({ "type": "enabled", "budget_tokens": budget.min(4096) })),
-        Some("low") => Some(json!({ "type": "enabled", "budget_tokens": budget.min(1024) })),
+        Some("low" | "auto") => Some(json!({ "type": "enabled", "budget_tokens": budget.min(1024) })),
         Some("off") => Some(json!({ "type": "disabled" })),
         _ => None,
     }

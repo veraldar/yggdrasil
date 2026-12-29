@@ -99,7 +99,7 @@ const MAC = {
 // how long the coordinator's model may think (root/src/think.rs); hub runs on a service that takes no level
 const thinkingOf = (name, root) => ({
   level: root.roles.coordinator.variant || 'high', settable: name !== 'hub',
-  levels: [{ id: 'high', tokens: null }, { id: 'medium', tokens: 1024 }, { id: 'low', tokens: 300 }, { id: 'off', tokens: null }],
+  levels: [{ id: 'high', tokens: null }, { id: 'medium', tokens: 1024 }, { id: 'low', tokens: 300 }, { id: 'off', tokens: null }, ...(name !== 'hub' ? [{ id: 'auto', tokens: null }] : [])],
 });
 const HOSTED = { kind: 'hosted', host: 'api.z.ai', place: 'remote', names: ['z.ai'], error: null, models: [{ id: 'glm-5.3-flash', used: true, loaded: null, listed: false }] };
 const OFF = { kind: null, host: '10.0.0.9:11434', place: 'lan', names: ['old box'], error: 'is not answering', models: [{ id: 'qwen3.8:27b', used: true, loaded: null, listed: false }] };

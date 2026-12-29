@@ -81,6 +81,7 @@ mod logline;
 mod anthropic;
 mod artifact_owners;
 mod ask_turn;
+mod first_pass;
 mod asks;
 // the root-part id is computed by build.rs (it includes the same file); here only its tests run
 #[cfg(test)]
@@ -214,6 +215,8 @@ mod switch;
 mod think;
 #[cfg(test)]
 mod think_tests;
+#[cfg(test)]
+mod first_pass_tests;
 mod tools;
 mod transcript_pull;
 mod tree;
@@ -624,10 +627,10 @@ fn resolve_variant(raw: &str) -> Result<String, String> {
 }
 
 /// A role's or session's variant as the ROOT engine reads it: `high | medium | low | off` only. The word may
-/// be a codex effort (`ultra`, ...) a role pinned for its codex turns — meaningless to the root's
+/// be `auto` (the coordinator's: first_pass.rs picks low or medium per message), or a codex effort (`ultra`, ...) a role pinned for its codex turns — meaningless to the root's
 /// thinking budget, so it counts as no stamp there.
 fn root_variant(v: Option<String>) -> Option<String> {
-    v.filter(|v| think::is_level(v))
+    v.filter(|v| think::is_level(v) || v == think::AUTO)
 }
 
 /// What a variant word may be at all: the root's thinking level or a codex effort.
@@ -4066,7 +4069,9 @@ pub(crate) async fn coordinator_level(st: &AppState) -> Value {
         None => false,
     };
     let tokens = |l: &str| if anthropic { anthropic::thinking_for(Some(l), st.config.think_high).and_then(|t| t["budget_tokens"].as_u64()) } else { think::budget(l) };
-    let levels: Vec<Value> = think::LEVELS.iter().map(|l| json!({ "id": l, "tokens": tokens(l) })).collect();
+    // `auto` needs a call without thinking: only a server that takes a level gives it one
+    let auto = (settable && !anthropic).then_some(think::AUTO);
+    let levels: Vec<Value> = think::LEVELS.into_iter().chain(auto).map(|l| json!({ "id": l, "tokens": tokens(l) })).collect();
     json!({ "level": level, "settable": settable, "levels": levels })
 }
 
@@ -5212,6 +5217,10 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     text.push_str(&t);
                 }
             }
+            if role == "user" && !compaction && !text.is_empty() && let Some(n) = first_pass::note(m) {
+                text.push_str("\n\n");
+                text.push_str(n);
+            }
             if role == "user" && !compaction && !text.is_empty() && is_voice_turn(m) {
                 // last text block of the stored voice turn; a pure function of
                 // stored history, so earlier bytes never change (cache law)
@@ -5718,6 +5727,8 @@ struct Run {
     think: u64,
     /// root-coord: this run's steps go out with thinking off (the empty-step retry)
     think_off: bool,
+    /// the level of this run when the coordinator's is `auto` (first_pass.rs)
+    auto: &'static str,
     /// the turn being answered carries an image: it runs on a vision model
     vision: bool,
     /// G1: what the assembly dropped this run (fold cap + roll-up range), captured with every step
@@ -6849,6 +6860,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
         queue_ms,
         think: 0,
         think_off: false,
+        auto: "low",
         heard: Arc::default(),
         dropped: context::Dropped::default(),
         served: None,
@@ -7640,11 +7652,17 @@ async fn agent_loop_alive(st: &AppState, id: &str, messages: Vec<Value>, tx: &mp
 async fn agent_loop(
     st: &AppState,
     id: &str,
-    messages: Vec<Value>,
+    mut messages: Vec<Value>,
     tx: &mpsc::Sender<Event>,
     run: &mut Run,
     fallback_note: Option<&str>,
 ) -> Result<(), String> {
+    let auto_level = session_upstream(st, id).1 == think::AUTO;
+    if auto_level {
+        let turn = run.msg["info"]["parentID"].as_str().unwrap_or_default().to_string();
+        first_pass::run(st, id, &mut messages, &turn).await;
+        run.auto = first_pass::level(&messages, &turn);
+    }
     let (mut convo, dropped) = assemble(st, id, &messages, Mode::Live);
     if let Some(note) = fallback_note {
         let at = convo.iter().take_while(|m| m["role"] == "system").count();
@@ -9107,7 +9125,10 @@ async fn relay(
     tx: &mpsc::Sender<Event>,
     run: &mut Run,
 ) -> Result<Vec<ToolCall>, String> {
-    let (model, variant, tools) = session_upstream(st, session_id);
+    let (model, mut variant, tools) = session_upstream(st, session_id);
+    if variant == think::AUTO {
+        variant = run.auto.into();
+    }
     let model = vision_model(st, model, run.vision);
     let ups = ups_for(st, &model)?;
     let n = ups.len();
@@ -10331,6 +10352,7 @@ mod rd_tests {
             queue_ms: 0,
             think: 0,
             think_off: false,
+            auto: "low",
             heard: Arc::default(),
             vision: false,
         };
@@ -10611,6 +10633,7 @@ mod speed_law_tests {
             queue_ms: 42,
             think: 0,
             think_off: false,
+            auto: "low",
             heard: Arc::default(),
             vision: false,
         }
@@ -11357,6 +11380,7 @@ mod feel_sanitize_tests {
             queue_ms: 0,
             think: 0,
             think_off: false,
+            auto: "low",
             heard: Arc::default(),
             vision: false,
         };
@@ -11392,6 +11416,7 @@ mod feel_sanitize_tests {
             queue_ms: 0,
             think: 0,
             think_off: false,
+            auto: "low",
             heard: Arc::default(),
             vision: false,
         };
@@ -11718,6 +11743,7 @@ mod voice_turn_tests {
             queue_ms: 0,
             think: 0,
             think_off: false,
+            auto: "low",
             heard: Arc::default(),
             vision: false,
         };
