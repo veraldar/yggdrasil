@@ -239,7 +239,7 @@ fn home_file(st: &AppState) -> std::path::PathBuf {
     st.data_dir.join("home-root")
 }
 
-fn learn_home(st: &AppState) {
+pub(crate) fn learn_home(st: &AppState) {
     let Some(home) = st.config.peers.learn_home() else { return };
     let kept = match &home {
         Some(h) => std::fs::create_dir_all(st.data_dir.as_path()).and_then(|_| std::fs::write(home_file(st), h)),

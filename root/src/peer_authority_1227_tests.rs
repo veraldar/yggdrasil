@@ -338,6 +338,44 @@ async fn a_v1_join_learns_which_root_is_home() {
     assert_eq!((theme("home").await, theme("thor").await), (403, 200));
 }
 
+/// The race of a fresh join: another root claims to be home before home was ever heard. The node's list names home
+/// (the trunk's signed directory), and that goes before any claim, one already kept too.
+#[tokio::test]
+async fn the_directory_names_home_before_any_claim() {
+    let _none = crate::NoEngines::here();
+    let mut p = peers_of("lab", "home=http://127.0.0.1:1,thor=http://127.0.0.1:1", Some(TOKEN));
+    p.own_main = true;
+    let st = state("named-home", p);
+    let known = || st.config.peers.home_id();
+    let heard = |name: &str, claims: bool| crate::roots::record_peer_root(&st, name, crate::now_ms(), &json!({ "name": name, "is_home": claims }));
+    let named = |rows: Value| {
+        *st.config.peers.named_home.lock().unwrap() = crate::peers::marked_home(&rows);
+        crate::roots::learn_home(&st);
+    };
+    let row = |id: &str, home: bool| json!({ "id": id, "home": home });
+    // an older node marks nobody: the first claim is believed, as before
+    named(json!([{ "id": "home" }, { "id": "thor" }]));
+    heard("thor", true);
+    assert_eq!(known().as_deref(), Some("thor"));
+    // the mark sets that right, though home has not answered yet, and is kept on disk
+    named(json!([row("home", true), row("thor", false)]));
+    assert_eq!(known().as_deref(), Some("home"));
+    assert_eq!(std::fs::read_to_string(st.data_dir.join("home-root")).unwrap(), "home");
+    heard("thor", true);
+    heard("home", true);
+    assert_eq!(known().as_deref(), Some("home"), "two claims, one mark");
+    // two marks, or a mark on a root that is not in the tree, name nobody: the home it had stays
+    named(json!([row("home", true), row("thor", true)]));
+    assert_eq!(known().as_deref(), Some("home"));
+    named(json!([row("moss", true)]));
+    assert_eq!(known().as_deref(), Some("home"));
+    // the marked root says itself that it is not home (an app of its own, joined first): the claim counts
+    named(json!([row("thor", true), row("home", false)]));
+    assert_eq!(known().as_deref(), Some("thor"), "it still says it is home");
+    heard("thor", false);
+    assert_eq!(known().as_deref(), Some("home"));
+}
+
 /// The same session, its id spelled with a %-escape: the check read the path as written and the handler decoded, so a
 /// root renamed, closed and wrote to work that was not its own.
 #[tokio::test]

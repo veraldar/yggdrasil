@@ -423,6 +423,11 @@ def main():
         check("each wg node took the other two roots from the directory",
               wait(lambda: all(wg_ids(n) == sorted(i for m, i in ids.items() if m != n) for n in roots), 10), {n: wg_ids(n) for n in roots})
         listed = {p["id"]: p for p in req(P["wg_http"]["mac"], "GET", "/_wg/_roots")}
+        # home is what the trunk's signed directory says (its first root with an app), not what a root claims
+        check("mac's node marks home, and only home, in the list its brain reads",
+              [i for i, p in listed.items() if p.get("home") is True] == [ids["home"]], listed)
+        kept = lambda n: open(os.path.join(roots[n]["dir"], "data", "home-root")).read().strip()
+        check("mac's and lab's brains keep that root as their home", wait(lambda: all(kept(n) == ids["home"] for n in ("mac", "lab")), 15))
         import hashlib
         check("…with each root's name and its peer token's sha256 (never the token)",
               listed[ids["home"]].get("peer_token_sha256") == hashlib.sha256(roots["home"]["token"].encode()).hexdigest()

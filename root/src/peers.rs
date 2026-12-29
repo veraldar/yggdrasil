@@ -101,6 +101,8 @@ pub struct Peers {
     pub told: crate::perms::Told,
     /// a joined root told no home (no YGG_HOME_ROOT): the first one it learnt (`data/home-root`, roots.rs)
     pub learnt_home: Mutex<Option<String>>,
+    /// home by the trunk's signed directory (`home: true` in the YGG_PEERS_FROM list; None: an older node)
+    pub named_home: Mutex<Option<String>>,
     /// removed roots, as they last said they were closed: what is left of them here stays as hidden
     /// (`data/removed-hidden.json`, roots.rs)
     pub gone: Mutex<HashMap<String, Value>>,
@@ -253,6 +255,7 @@ impl Peers {
             sent_path: Default::default(),
             told: Default::default(),
             learnt_home: Default::default(),
+            named_home: Default::default(),
             gone: Default::default(),
         }
     }
@@ -328,7 +331,9 @@ impl Peers {
 
     /// A v1 join is told no home: the first root that says it is one (`is_home` in its `GET /root`) is remembered
     /// and kept to, so a later claim changes nothing. Two claims at once: neither. It is let go only when it says
-    /// itself that it is not home, or is no longer in the tree. Some = changed (the caller keeps it on disk).
+    /// itself that it is not home, or is no longer in the tree. The root the trunk's directory names goes before
+    /// any claim, also one kept earlier, unless it says itself that it is not home.
+    /// Some = changed (the caller keeps it on disk).
     pub fn learn_home(&self) -> Option<Option<String>> {
         if self.home.is_some() || self.is_home_root() {
             return None;
@@ -337,6 +342,14 @@ impl Peers {
         let seen = self.seen.lock().unwrap();
         let mut learnt = self.learnt_home.lock().unwrap();
         let says = |n: &String, v: bool| seen.get(n).is_some_and(|(_, r)| r["is_home"] == v);
+        let named = self.named_home.lock().unwrap().clone().filter(|h| names.contains(h) && !says(h, false));
+        if let Some(h) = named {
+            if learnt.as_ref() == Some(&h) {
+                return None;
+            }
+            *learnt = Some(h.clone());
+            return Some(Some(h));
+        }
         if learnt.as_ref().is_some_and(|h| !says(h, false) && (names.is_empty() || names.contains(h))) {
             return None;
         }
@@ -501,6 +514,12 @@ pub fn root_token_hashes(v: &Value) -> HashMap<String, String> {
         .collect()
 }
 
+/// The root a YGG_PEERS_FROM answer marks as home (trunk/src/wg.rs `home_of`); two marks are none.
+pub fn marked_home(v: &Value) -> Option<String> {
+    let mut marked = v.as_array()?.iter().filter(|r| r["home"] == true).filter_map(|r| r["id"].as_str().filter(|id| valid_id(id)));
+    marked.next().filter(|_| marked.next().is_none()).map(String::from)
+}
+
 /// The name a joined root's doors give the hub's tunnel in `x-ygg-from`: its WireGuard node pins
 /// the hub as peer `local` (wg.toml, written by join.sh; trunk/src/wg.rs), and the switchboard
 /// marks the hub's calls `local` too (trunk/src/switch.rs). The trunk lets no root take that name.
@@ -621,12 +640,14 @@ pub async fn learn(st: &AppState) -> Result<Vec<String>, String> {
         let mut labels = root_labels(&v);
         labels.retain(|id, _| !removed.contains(id));
         *p.labels.lock().unwrap() = labels;
+        *p.named_home.lock().unwrap() = marked_home(&v).filter(|id| !removed.contains(id));
     }
     let (added, gone) = {
         let mut learned = p.learned.lock().unwrap();
         let gone = forget_unlisted(&mut learned, &ids, &removed, &mut p.absent.lock().unwrap());
         (merge(&p.list, &mut learned, &p.me, &p.via, &ids), gone)
     };
+    crate::roots::learn_home(st);
     for n in &gone {
         eprintln!("peers: {n} is no longer listed at {from} — forgotten (its sessions here stay)");
     }

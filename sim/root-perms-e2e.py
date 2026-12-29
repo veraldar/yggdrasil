@@ -23,7 +23,7 @@ content-type and x-ygg-peer cross, the query crosses, and the door names the sen
 
 The red arm: `--bin <a brain from before the rules>` — override, incognito, corrupt and files fail.
 """
-import argparse, base64, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, uuid
+import argparse, base64, http.server, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, uuid
 
 import heavy
 
@@ -155,6 +155,27 @@ class Door(threading.Thread):
                         time.sleep(12)
             except OSError:
                 return
+
+
+class Node(http.server.ThreadingHTTPServer):
+    """The peer list a joined root's node gives its brain (YGG_PEERS_FROM)."""
+
+    def __init__(self, port, rows):
+        text = json.dumps(rows).encode()
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(text)))
+                self.end_headers()
+                self.wfile.write(text)
+
+            def log_message(self, *_):
+                pass
+
+        super().__init__(("127.0.0.1", port), Answer)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
 
 
 class Rig:
@@ -538,7 +559,9 @@ def claimed(rig, ctx):
     code, v = rig.rules({"incognito": False})
     check("3a: and can turn it off again", code == 200 and v.get("incognito") is False, (code, v))
 
-    # the race: lab hears the claimer before home ever answered
+    # the race: lab hears the claimer before home ever answered. Its node names home (`/_wg/_roots`, trunk/src/wg.rs)
+    node = Node(rig.a.port_base + 5, [{"id": "home", "up": True, "home": True}, {"id": "thor", "up": True, "home": False}])
+    rig.tweak["lab"]["YGG_PEERS_FROM"] = f"http://127.0.0.1:{rig.a.port_base + 5}/_wg/_roots"
     rig.stop("lab")
     rig.stop("home")
     shutil.rmtree(data, ignore_errors=True)
@@ -546,9 +569,14 @@ def claimed(rig, ctx):
     check("lab has heard thor", wait(lambda: seen("thor"), 45))
     time.sleep(2)
     code, v = rig.peer("thor", "lab", "PATCH", "/permissions?ygg-owner=1", {"every": {"preset": "open"}})
-    # not closed here: nothing a brain is given names home before home itself has answered (the trunk's
-    # directory and the join say nothing of it). Printed, not judged.
-    print(f"  open 3b: a claimer heard before home ever answered on a fresh join is believed (its marked PATCH: {code})", flush=True)
+    check("3b: a claimer heard before home is not taken for it", code == 403, (code, v))
+    check("home comes back", rig.brain("home"))
+    code, v = wait(lambda: (lambda r: r if r[0] == 200 else None)(rig.rules({"incognito": True})), 30) or (0, "no answer")
+    check("3b: the phone turns lab incognito through home", code == 200 and v.get("incognito") is True, (code, v))
+    code, v = rig.phone("GET", "/root/lab/sessions")
+    check("3b: and still sees it", code == 200, (code, v))
+    node.shutdown()
+    node.server_close()
 
     for n in NAMES:
         rig.tweak.pop(n, None)
