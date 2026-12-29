@@ -179,7 +179,20 @@ pub async fn feed(State(st): State<AppState>, headers: HeaderMap, Json(b): Json<
     if !st.config.peers.authorized(&headers) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "peer token" }))).into_response();
     }
-    let sessions: HashSet<String> = b["sessions"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).take(500).map(String::from).collect();
+    let mut sessions: HashSet<String> = b["sessions"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).take(500).map(String::from).collect();
+    // what may be read of them (perms.rs); the caller's own work stays `busy` however closed this
+    // root is, so it is not taken for lost: its report still comes
+    let view = crate::perms::View::now(&st);
+    let mut work: HashSet<String> = HashSet::new();
+    if !view.all() {
+        let held = st.sessions.lock().unwrap();
+        for id in &sessions {
+            if held.get(id).is_some_and(|s| crate::perms::session_is_theirs(&st, view.who(), s)) {
+                work.insert(id.clone());
+            }
+        }
+        sessions.retain(|id| held.get(id).is_none_or(|s| view.session(&s.info)));
+    }
     let wait = Duration::from_secs(b["wait"].as_u64().unwrap_or(0).min(25));
     let (after, epoch) = (b["after"].as_u64(), b["epoch"].as_str().map(String::from));
     let deadline = Instant::now() + wait;
@@ -193,7 +206,7 @@ pub async fn feed(State(st): State<AppState>, headers: HeaderMap, Json(b): Json<
         if !events.is_empty() || gap || after.is_none() || epoch.as_deref() != Some(epoch_now.as_str()) || now >= deadline {
             let busy: Vec<String> = {
                 let running = st.running.lock().unwrap();
-                sessions.iter().filter(|s| running.contains_key(*s)).cloned().collect()
+                sessions.union(&work).filter(|s| running.contains_key(*s)).cloned().collect()
             };
             return Json(json!({ "epoch": epoch_now, "seq": seq, "gap": gap, "busy": busy, "events": events })).into_response();
         }
@@ -246,7 +259,8 @@ fn watch_locked(st: &AppState, w: &mut HashMap<String, Watch>, proxy: &str, root
             let fo = Arc::new(Follower::default());
             f.insert(root.to_string(), fo.clone());
             let (st, root) = (st.clone(), root.to_string());
-            tokio::spawn(async move { follow(st, root, fo).await });
+            // it carries the owner's turns and feeds the app: asked as the owner (perms.rs)
+            tokio::spawn(crate::perms::as_owner(async move { follow(st, root, fo).await }));
         }
     }
 }
@@ -276,7 +290,9 @@ fn mark_busy(st: &AppState, w: &mut Watch, proxy: &str) {
             }
             // who stopped it here, said there too (the other root stores it on the reply)
             let cut = crate::cuts::take(&proxy2, &abort);
-            forward_abort(&st2, &proxy2, &root, &rid, cut).await;
+            // the owner's own Stop goes there as theirs
+            let who = if crate::perms::take_owner_stop(&proxy2) { crate::perms::Who::Owner } else { crate::perms::Who::Local };
+            crate::perms::scoped(who, forward_abort(&st2, &proxy2, &root, &rid, cut)).await;
         }
     });
     publish(st, "session.status", json!({ "sessionID": proxy, "status": { "type": "busy" } }));
@@ -314,7 +330,7 @@ impl After {
             }
         }
         if let Some(p) = self.resolve {
-            tokio::spawn(resolve_later(st.clone(), p, false));
+            tokio::spawn(crate::perms::as_owner(resolve_later(st.clone(), p, false)));
         }
     }
 }
@@ -708,10 +724,10 @@ async fn follow(st: AppState, root: String, fo: Arc<Follower>) {
                     drop(ws);
                     for (p, rid) in back {
                         let runs = busy.contains(&rid);
-                        tokio::spawn(link_back(st.clone(), p, root.clone(), rid, runs));
+                        tokio::spawn(crate::perms::as_owner(link_back(st.clone(), p, root.clone(), rid, runs)));
                     }
                     for p in look {
-                        tokio::spawn(resolve_later(st.clone(), p, restarted));
+                        tokio::spawn(crate::perms::as_owner(resolve_later(st.clone(), p, restarted)));
                     }
                 }
                 post.run(&st).await;
@@ -723,7 +739,7 @@ async fn follow(st: AppState, root: String, fo: Arc<Follower>) {
                 lost_said = false;
                 lost_since = None;
                 for (p, rid) in back_of(&mut st.relay.watches.lock().unwrap(), &root) {
-                    tokio::spawn(link_back(st.clone(), p, root.clone(), rid, false));
+                    tokio::spawn(crate::perms::as_owner(link_back(st.clone(), p, root.clone(), rid, false)));
                 }
                 let open: Vec<String> = st.relay.watches.lock().unwrap().iter().filter(|(_, w)| w.root == root && !w.turns.is_empty()).map(|(p, _)| p.clone()).collect();
                 for p in open {

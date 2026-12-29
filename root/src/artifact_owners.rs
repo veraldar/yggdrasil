@@ -93,7 +93,7 @@ fn settle(shelves: &mut [Shelf], me: &str, said: &HashMap<String, String>) -> Ve
 }
 
 /// The `.roots.json` of this root's artifact folders.
-fn said(st: &AppState) -> HashMap<String, String> {
+pub(crate) fn said(st: &AppState) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for dir in files::artifact_dirs(st, None) {
         let path = dir.join(".roots.json");
@@ -147,7 +147,8 @@ pub async fn of_root(st: &AppState, root: &str) -> Vec<Value> {
 /// Asks `root` for its list and keeps it in its snapshot; false: no answer. A row whose name and size another root has
 /// too gets its content's sha256: kept from the last time, else asked for.
 pub async fn refresh(st: &AppState, root: &str) -> bool {
-    let Ok(Value::Array(mut rows)) = peers::call(st, root, "GET", "/file/artifacts", None, 8).await else { return false };
+    // the app's own list: asked for the owner (perms.rs), and filtered for anybody else at the answer
+    let Ok(Value::Array(mut rows)) = crate::perms::as_owner(peers::call(st, root, "GET", "/file/artifacts", None, 8)).await else { return false };
     let mut known: HashMap<(String, u64, u64), Value> = HashMap::new();
     let mut elsewhere: HashSet<(String, u64)> = HashSet::new();
     let key = |r: &Value| (r["name"].as_str().unwrap_or_default().to_string(), r["size"].as_u64().unwrap_or(0));
@@ -174,7 +175,7 @@ pub async fn refresh(st: &AppState, root: &str) -> bool {
     // names are [A-Za-z0-9._-]: they need no escaping. In parts, so the address stays short
     for part in ask.chunks(100) {
         let path = format!("/file/artifacts?sum={}", part.join(","));
-        let Ok(Value::Array(summed)) = peers::call(st, root, "GET", &path, None, 8).await else { break };
+        let Ok(Value::Array(summed)) = crate::perms::as_owner(peers::call(st, root, "GET", &path, None, 8)).await else { break };
         for s in summed.iter().filter(|s| s["sha256"].is_string()) {
             if let Some(r) = rows.iter_mut().find(|r| r["name"] == s["name"] && r["size"] == s["size"] && r["mtime"] == s["mtime"]) {
                 r["sha256"] = s["sha256"].clone();
@@ -216,12 +217,20 @@ pub async fn get_all(State(st): State<AppState>) -> Response {
     let health: HashMap<String, bool> =
         roots::health(&st).iter().filter_map(|h| Some((h["name"].as_str()?.to_string(), h["reachable"] == true))).collect();
     let p = &st.config.peers;
+    // an incognito root's files are not shown to anybody but the owner from the copy kept here
+    let who = crate::perms::current();
+    let hidden = if who.is_owner() { Default::default() } else { crate::perms::hidden_roots(&st, crate::perms::Kind::Artifacts) };
+    let copies: HashMap<String, String> = copies.into_iter().filter(|(_, owner)| !hidden.contains(owner)).collect();
     let list: Vec<Value> = shelves
         .into_iter()
-        .map(|s| {
+        .map(|mut s| {
+            if hidden.contains(&s.root) {
+                s.rows.clear();
+            }
+            let inc = if s.root == p.me { crate::perms::incognito(&st) } else { crate::perms::peer_incognito(&st, &s.root) };
             // the health poll may not have met a root yet that has just answered here
             let reachable = s.root == p.me || answered.contains(&s.root) || health.get(&s.root) == Some(&true);
-            json!({ "root": s.root, "label": p.label(&s.root), "reachable": reachable, "artifacts": s.rows })
+            json!({ "root": s.root, "label": p.label(&s.root), "reachable": reachable, "incognito": inc, "artifacts": s.rows })
         })
         .collect();
     Json(json!({ "root": p.me, "roots": list, "copies": copies })).into_response()
@@ -266,6 +275,9 @@ pub async fn get_copies(State(st): State<AppState>) -> Response {
         })
         .await
     };
+    let who = crate::perms::current();
+    let hidden = if who.is_owner() { Default::default() } else { crate::perms::hidden_roots(&st, crate::perms::Kind::Artifacts) };
+    let copies: HashMap<String, String> = copies.into_iter().filter(|(_, owner)| !hidden.contains(owner)).collect();
     Json(json!({ "root": p.me, "label": p.label(&p.me), "copies": copies })).into_response()
 }
 

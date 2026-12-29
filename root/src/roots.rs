@@ -316,6 +316,13 @@ pub fn record_peer_root(st: &AppState, name: &str, at: u64, v: &Value) {
     update_snapshot(st, name, |snap| {
         snap["name"] = json!(name);
         snap["seen"] = json!(at);
+        // what it says of itself and grants the caller (perms.rs); a brain before them says neither
+        snap["incognito"] = json!(v["incognito"] == true);
+        snap["grant"] = v["grant"].clone();
+        if v["closed"] == true {
+            snap["is_home"] = v["is_home"].clone();
+            return;
+        }
         if let Some(t) = v["theme"].as_str().filter(|s| is_valid_theme(s)) {
             snap["theme"] = json!(t);
         } else if snap["theme"].as_str().is_none_or(|s| !is_valid_theme(s)) {
@@ -438,6 +445,8 @@ pub fn health(st: &AppState) -> Vec<Value> {
         .map(|(name, _)| {
             let (at, r) = seen.get(name).cloned().unwrap_or((0, Value::Null));
             let snap = snaps.get(name);
+            // a root closed to this one answers who it is and no more: the rest is the last known
+            let r = if r["closed"] == true { Value::Null } else { r };
             let hw = if r["hardware"].is_object() { &r["hardware"] } else if let Some(s) = snap { &s["hardware"] } else { &Value::Null };
             let theme = r["theme"]
                 .as_str()
@@ -469,6 +478,8 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 "label": p.label(name),
                 // answered in the last 3 minutes, and no call failed to reach it since
                 "reachable": reachable,
+                // closed to every other root by its owner's one tap (perms.rs)
+                "incognito": snap.is_some_and(|s| s["incognito"] == true),
                 "seen": seen_ms,
                 "theme": theme,
                 "theme_rev": theme_rev,
@@ -781,12 +792,15 @@ pub async fn sessions(st: &AppState, name: &str) -> Value {
                 });
                 (sorted(rows), main)
             };
-            update_snapshot(st, name, |snap| {
-                snap["sessions"] = json!(rows);
-                if let Some(m) = &main {
-                    snap["main_info"] = m.clone();
-                }
-            });
+            // (a list cut to what home's agents may see never replaces the owner's)
+            if crate::perms::current().is_owner() || !crate::perms::hidden_roots(st, crate::perms::Kind::Sessions).contains(name) {
+                update_snapshot(st, name, |snap| {
+                    snap["sessions"] = json!(rows);
+                    if let Some(m) = &main {
+                        snap["main_info"] = m.clone();
+                    }
+                });
+            }
             json!({ "root": name, "label": st.config.peers.label(&name), "reachable": true, "main": main, "sessions": rows })
         }
         // not there right now: cached last-known rows from snapshot + any local proxies, greyed on the phone
