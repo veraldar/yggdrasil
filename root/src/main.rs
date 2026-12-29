@@ -3165,7 +3165,7 @@ async fn context_memory_part(st: &AppState, id: &str) -> Response {
     }
     let query = if title.is_empty() { id.to_string() } else { title };
     match st.config.ext.call_internal(&st, "librarian", "search", &json!({ "query": query, "limit": 5 })).await {
-        Ok(hits) => out["search"] = json!(hits),
+        Ok(hits) => out["search"] = json!(perms::scrub_hits(st, &perms::current(), &hits, true)),
         Err(e) => out["search"] = json!(format!("(unavailable: {e})")),
     }
     Json(out).into_response()
@@ -3468,13 +3468,17 @@ async fn abort_session(State(st): State<AppState>, Path(id): Path<String>, body:
     perms::owner_stop(&id);
     match abort_running(&st, &id, by, &reason) {
         true => Json(true).into_response(),
-        false => match peers::remote_of(&st, &id) {
-            Some((root, rid)) => match relay::abort_remote(&st, &root, &rid, by, &reason).await {
-                Ok(b) => Json(b).into_response(),
-                Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
-            },
-            None => Json(false).into_response(),
-        },
+        false => {
+            // no turn here to carry the owner's stop on: the mark must not wait for the next one
+            perms::take_owner_stop(&id);
+            match peers::remote_of(&st, &id) {
+                Some((root, rid)) => match relay::abort_remote(&st, &root, &rid, by, &reason).await {
+                    Ok(b) => Json(b).into_response(),
+                    Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
+                },
+                None => Json(false).into_response(),
+            }
+        }
     }
 }
 

@@ -630,7 +630,10 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 archive_family(st, &target, reason);
                 return Some(ok(format!("closed id={target} here; it is {lbl}'s own work and goes on there")));
             }
-            let _ = crate::peers::call(st, &root, "POST", &format!("/session/{rid}/close"), Some(json!({ "reason": reason })), 15).await;
+            let there = crate::peers::call_ms(st, &root, "POST", &format!("/session/{rid}/close"), Some(json!({ "reason": reason })), 15_000).await;
+            if let Some(no) = there.err().filter(|e| e.status == Some(403)) {
+                return Some(err(format!("NOT closed: id={target} is still open on root {lbl}: {}", no.msg)));
+            }
             archive_family(st, &target, reason);
             ok(format!("closed id={target} (on root {lbl})"))
         }
@@ -4349,6 +4352,10 @@ pub fn link_lost_report(st: &AppState, proxy: &str, root: &str, why: &str) -> bo
         (parent, title_of(s), crate::profile_name_of(st, &s.info), crate::roots::is_root_main(s), summary_at(&s.info["card"]))
     };
     let Some(parent) = parent else { return false };
+    // that root's own turn: not told here while it keeps its sessions from this root
+    if peer_main && crate::perms::hidden_roots(st, crate::perms::Kind::Sessions).contains(root) {
+        return false;
+    }
     let headline = format!("{why} — link to {root} lost mid-turn");
     let body = if peer_main {
         // R1223-5 (eval 12-23 #8576): the owner was talking to thor's MAIN himself when the link

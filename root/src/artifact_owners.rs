@@ -216,8 +216,11 @@ async fn refresh_all(st: &AppState) -> HashSet<String> {
 /// `GET /artifacts` — every root's artifacts, this root's first, each file under the one root it belongs to:
 /// `{root, roots: [{root, label, reachable, artifacts}], copies}` (`copies`: as `GET /artifacts/copies`).
 pub async fn get_all(State(st): State<AppState>) -> Response {
-    let answered = refresh_all(&st).await;
-    let (shelves, copies) = blocking(&st, |st| {
+    // another root gets this one's own files: no other root is asked for it (nor read from the copy
+    // here, taken with the owner's rights)
+    let peer = crate::perms::current().is_peer();
+    let answered = if peer { Default::default() } else { refresh_all(&st).await };
+    let (mut shelves, copies) = blocking(&st, |st| {
         let (s, c) = settled(st);
         (s, copies_here(st, c))
     })
@@ -225,6 +228,9 @@ pub async fn get_all(State(st): State<AppState>) -> Response {
     let health: HashMap<String, bool> =
         roots::health(&st).iter().filter_map(|h| Some((h["name"].as_str()?.to_string(), h["reachable"] == true))).collect();
     let p = &st.config.peers;
+    if peer {
+        shelves.retain(|s| s.root == p.me);
+    }
     // an incognito root's files are not shown to anybody but the owner from the copy kept here
     let who = crate::perms::current();
     let hidden = if who.is_owner() { Default::default() } else { crate::perms::hidden_roots(&st, crate::perms::Kind::Artifacts) };
@@ -269,7 +275,9 @@ pub async fn get_copies(State(st): State<AppState>) -> Response {
         let mine = blocking(&st, folder_mark).await;
         let now = now_ms();
         let ago = now.saturating_sub(p.artifacts_at.load(Ordering::Relaxed));
-        if mine != p.artifacts_mark.load(Ordering::Relaxed) && ago > NEW_FILE_MS {
+        if crate::perms::current().is_peer() {
+            // what is known: nobody is asked for another root
+        } else if mine != p.artifacts_mark.load(Ordering::Relaxed) && ago > NEW_FILE_MS {
             p.artifacts_mark.store(mine, Ordering::Relaxed);
             refresh_all(&st).await;
         } else if ago > OLD_MS {

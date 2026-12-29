@@ -19,10 +19,17 @@ yggdrasil is built around **per-device credentials and pinned cryptographic keys
 
 ### What one root may ask of another
 
-- **A joined root's token is not a key to home.** Home answers another root only on a short list: looking at sessions and files, work that root placed here itself, its reports, and messages to home's MAIN (`root/src/peers.rs`, `may_ask`). Prompts, roles, engines, providers, deletes and restarts answer `403`. Home still sets the roots that joined it.
+Every root's brain checks each call from another root itself, against rules the owner sets from the phone (`root/src/perms.rs`: looking, adding, changing and deleting, for artifacts and sessions). The tunnels carry the calls; they decide nothing.
+
+- **Defaults.** Another root looks and adds, and changes only its own work; the home root may change everything there is but delete artifacts; deleting artifacts is off for everybody, the phone included, until the owner turns it on. A call that no rule names (prompts, roles, engines, providers, restarts) is home's and the owner's alone.
+- **Incognito** closes a root to every other root, home's agents, search and librarian included. The owner's phone still reaches it, and work it was already given still reports.
+- **No go-between.** Serving one root, a brain asks no third root anything and hands out nothing of a third root's words.
 - **The brain says who wrote a message, never the message itself** (`root/src/sender.rs`): another root by the tunnel it came in, a local session by this brain's own list. An approval of yours relayed by another root is refused; you give it on this root.
-- **Which root is home:** a v1 root is not told, so every root says in `GET /root` whether it is the home root (`is_home`), and a joined root takes settings, apps and its model only from the one that says so (`root/src/peers.rs`, `home_id`).
-- **Still open:** that is each root's own word. A sibling whose brain is taken over can claim to be home, and then both are obeyed; so is any root until the first answer. The trunk's signed directory does not name the home root yet.
+- **Which root is home:** a joined root trusts `local` (the v0.9 hub tunnel), `YGG_HOME_ROOT`, or else the first root that said `is_home` in its `GET /root`, kept in `<data>/home-root`; it lets that one go only when it says itself it is not home, or leaves the tree (`root/src/peers.rs`, `learn_home`). The trunk names no home, so on a fresh join with no `YGG_HOME_ROOT` another root that claims it before the real home ever answers is believed.
+
+#### Recovering the phone when home is rolled back
+
+A home root from before these rules does not mark the owner's calls, so to a joined root that is **incognito** the phone looks like home's agents and is shut out. On that root's computer, set `"incognito": false` in `<data>/permissions.json` (`<data>` is `YGG_DATA_DIR` in its `brain.env`); the brain reads the file at every call, so no restart. Bringing home forward again also restores the phone, with incognito still on.
 
 ### What the VPS can see
 - **The web app shell:** HTML, JS, CSS, and the service worker are served through the VPS's TLS endpoint.

@@ -422,6 +422,9 @@ pub async fn get_file(State(st): State<AppState>, UrlPath(hash): UrlPath<String>
 /// The bytes of one GET to a peer (the JSON `peers::call` can't carry them).
 async fn peer_bytes(st: &AppState, root: &str, path: &str) -> Result<Vec<u8>, String> {
     let p = &st.config.peers;
+    if let Some(why) = crate::perms::between(p, root) {
+        return Err(why);
+    }
     let base = p.url(root).ok_or_else(|| format!("unknown root {root:?}"))?;
     let path = crate::perms::marked(p, path)?;
     let mut req = st.http.get(format!("{base}{path}")).timeout(Duration::from_secs(90));
@@ -639,6 +642,9 @@ pub async fn share_artifact(State(st): State<AppState>, Json(b): Json<Value>) ->
     }
     let session = b["session"].as_str().filter(|s| !s.is_empty()).map(String::from);
     if let Some(root) = b["root"].as_str().filter(|r| !r.is_empty() && *r != st.config.peers.me) {
+        if let Some(why) = crate::perms::between(&st.config.peers, root) {
+            return err(StatusCode::FORBIDDEN, &why);
+        }
         let body = json!({ "name": name, "session": session });
         let t0 = std::time::Instant::now();
         let r = match crate::peers::call(&st, root, "POST", "/file/artifact", Some(body), 60).await {

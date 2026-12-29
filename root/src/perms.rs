@@ -8,7 +8,8 @@
 //!   cells; no preset turns artifacts.delete on;
 //! - the owner's phone (the app or the voice agent: the door's secret here, or home's call carrying
 //!   [`MARK`] at a joined root) may do everything, deleting artifacts only once it is turned on;
-//! - incognito closes the root to every other root, home's agents included;
+//! - incognito closes the root to every other root, home's agents included (a home brain from before
+//!   the rules marks nothing: SECURITY.md says how the phone gets back in);
 //! - no file = the defaults; a file that cannot be read = closed to other roots, and never rewritten
 //!   unless the owner sets the rules again.
 //!
@@ -420,6 +421,21 @@ pub fn take_owner_stop(session: &str) -> bool {
     had
 }
 
+/// Serving another root, this one calls nobody but that root: it is no go-between. A third root would
+/// take the call for this root's own and answer with this root's rights (or, from a follower, the
+/// owner's). Some(why) = not this call.
+pub fn between(p: &peers::Peers, root: &str) -> Option<String> {
+    let root = p.canon(root);
+    let same = |n: &str| p.canon(n) == root;
+    let asker = match current() {
+        Who::Root(n) if !n.as_deref().is_some_and(same) => n,
+        Who::Home(id) if !(id.as_deref().is_some_and(same) || p.is_home(&root) || p.home_id().as_deref() == Some(root.as_str())) => id,
+        _ => return None,
+    };
+    let (me, asker) = (p.label(&p.me), asker.map_or_else(|| "another root".to_string(), |n| p.label(&n)));
+    Some(format!("{me} does not ask {} anything for {asker}: {asker} asks it directly.", p.label(&root)))
+}
+
 /// The path of a call home makes to a joined root, marked when it is for the owner. Err: a path that
 /// carries the mark already (a caller's own words must never put it there).
 pub fn marked(p: &peers::Peers, path: &str) -> Result<String, String> {
@@ -492,22 +508,17 @@ pub fn session_is_theirs(st: &AppState, who: &Who, s: &Session) -> bool {
 /// The roots whose things, as this root keeps them (cached lists, proxies), this root's agents may
 /// not see: that root said it is incognito, or grants them less than `get: all`.
 pub fn hidden_roots(st: &AppState, kind: Kind) -> HashSet<String> {
-    st.config
-        .peers
-        .snapshots
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, snap)| {
-            snap["incognito"] == true || Cells::parse(&snap["grant"]).is_some_and(|c| c.get(kind, Verb::Get) != Scope::All)
-        })
-        .map(|(name, _)| name.clone())
-        .collect()
+    let hides = |snap: &Value| snap["incognito"] == true || Cells::parse(&snap["grant"]).is_some_and(|c| c.get(kind, Verb::Get) != Scope::All);
+    let p = &st.config.peers;
+    let mut out: HashSet<String> = p.snapshots.lock().unwrap().iter().filter(|(_, s)| hides(s)).map(|(n, _)| n.clone()).collect();
+    out.extend(p.gone.lock().unwrap().iter().filter(|(_, s)| hides(s)).map(|(n, _)| n.clone()));
+    out
 }
 
 /// Is `name` incognito, as it last said?
 pub fn peer_incognito(st: &AppState, name: &str) -> bool {
-    st.config.peers.snapshots.lock().unwrap().get(name).is_some_and(|s| s["incognito"] == true)
+    let p = &st.config.peers;
+    p.snapshots.lock().unwrap().get(name).is_some_and(|s| s["incognito"] == true) || p.gone.lock().unwrap().get(name).is_some_and(|s| s["incognito"] == true)
 }
 
 /// May this root's side send work to `name`'s sessions though its MAIN is a read-only peer there
@@ -536,13 +547,13 @@ pub fn scrub_hits(st: &AppState, who: &Who, text: &str, said: bool) -> String {
     if view.all() && hidden_files.is_empty() {
         return text.to_string();
     }
-    let unseen: HashSet<String> = st
+    // (id → may be seen; a line naming a session no longer kept here has nobody to say whose it was)
+    let kept_here: std::collections::HashMap<String, bool> = st
         .sessions
         .lock()
         .unwrap()
-        .values()
-        .filter(|s| !if said { view.transcript(&s.info) } else { view.session(&s.info) })
-        .filter_map(|s| s.info["id"].as_str().map(str::to_string))
+        .iter()
+        .map(|(id, s)| (id.clone(), if said { view.transcript(&s.info) } else { view.session(&s.info) }))
         .collect();
     let artifact = |line: &str| line.strip_prefix("- artifact ").and_then(|r| r.split(' ').next()).map(str::to_string);
     let mut names = HashSet::new();
@@ -558,7 +569,7 @@ pub fn scrub_hits(st: &AppState, who: &Who, text: &str, said: bool) -> String {
     }
     let kept: Vec<&str> = text
         .lines()
-        .filter(|l| !ids_in(l).any(|id| unseen.contains(id)) && !artifact(l).is_some_and(|n| names.contains(&n)))
+        .filter(|l| !ids_in(l).any(|id| kept_here.get(id) != Some(&true) && (kept_here.contains_key(id) || id.starts_with("ses_"))) && !artifact(l).is_some_and(|n| names.contains(&n)))
         .collect();
     let left = kept.iter().any(|l| l.starts_with("- "));
     if !left && text.lines().any(|l| l.starts_with("- ")) {
@@ -614,13 +625,16 @@ impl View {
             return true;
         }
         if let Some(root) = info["remote"]["root"].as_str() {
+            // work one root placed on another (`placed_by`) is hidden with either of the two
+            let by = info["card"]["placed_by"]["root"].as_str();
+            let hidden = |r: &str| self.hidden_sessions.contains(r);
             // a proxy of a third root is never another root's to read through this one
             if self.who.is_peer() {
-                return self.own(root) || info["card"]["placed_by"]["root"].as_str().is_some_and(|r| self.own(r));
+                return (self.own(root) || by.is_some_and(|r| self.own(r))) && (self.own(root) || !hidden(root)) && !by.is_some_and(|r| !self.own(r) && hidden(r));
             }
             // work a session here placed there still reports in, so its card stays; the rest of an
             // incognito root is not listed to this root's agents
-            return !self.hidden_sessions.contains(root) || placed_from_here(info);
+            return !by.is_some_and(hidden) && (!hidden(root) || placed_from_here(info));
         }
         match self.get.get(Kind::Sessions, Verb::Get) {
             Scope::All => true,
@@ -631,11 +645,17 @@ impl View {
 
     /// May the caller read what was said in it?
     pub fn transcript(&self, info: &Value) -> bool {
-        if !self.who.is_owner()
-            && !self.who.is_peer()
-            && info["remote"]["root"].as_str().is_some_and(|r| self.hidden_sessions.contains(r))
-        {
-            return false;
+        if let Some(root) = info["remote"]["root"].as_str() {
+            // another root reads through this one only what runs on itself: what this root knows of a
+            // third one's words it learnt with its own rights
+            let not_theirs = match &self.who {
+                Who::Root(n) => n.as_deref() != Some(root),
+                Who::Home(_) => !self.own(root),
+                _ => false,
+            };
+            if not_theirs || (!self.who.is_owner() && !self.who.is_peer() && self.hidden_sessions.contains(root)) {
+                return false;
+            }
         }
         self.session(info)
     }
@@ -717,6 +737,8 @@ pub fn need<'a>(method: &str, path: &'a str) -> Need<'a> {
         ("GET", ["root"]) => Need::Identity,
         ("GET", ["root", "model"]) => Need::NotClosed,
         ("GET" | "PATCH", ["permissions"]) | ("GET" | "PATCH", ["root", _, "permissions"]) => Need::Permissions,
+        ("GET", ["root", _, "sessions"]) => Need::HomesRule(Sessions, Get, Thing::Any),
+        ("GET", ["root", _, "artifacts"]) => Need::HomesRule(Artifacts, Get, Thing::Any),
         ("POST", ["tree", "report"]) => Need::Report,
         ("POST", ["event", "feed"]) => Need::Feed,
         ("GET", ["session"] | ["session", "status"]) => Rule(Sessions, Get, Thing::Any),
@@ -1041,6 +1063,14 @@ fn asked(v: &Value) -> Result<(Option<Cells>, Partial), String> {
     Ok((preset, cells))
 }
 
+/// Has the home this joined root knows said it has these rules (it marks the owner's calls)?
+fn home_marks(st: &AppState) -> bool {
+    let p = &st.config.peers;
+    let Some(home) = p.home_id() else { return false };
+    let snaps = p.snapshots.lock().unwrap();
+    snaps.get(&home).is_some_and(|s| s["marks"] == true)
+}
+
 /// Applies a `PATCH /permissions` body; nothing is written unless all of it is right.
 pub fn patch(st: &AppState, body: &Value) -> Result<(), (StatusCode, String)> {
     let bad = |e: String| (StatusCode::BAD_REQUEST, e);
@@ -1064,6 +1094,11 @@ pub fn patch(st: &AppState, body: &Value) -> Result<(), (StatusCode, String)> {
     };
     if let Some(v) = o.get("incognito") {
         rules.incognito = v.as_bool().ok_or_else(|| bad("incognito is true or false".into()))?;
+        // the phone reaches an incognito joined root by home's mark alone: a change that came marked
+        // proves home has it, else home must have said that it does
+        if rules.incognito && !p.is_home_root() && current() == Who::Owner && !home_marks(st) {
+            return Err((StatusCode::CONFLICT, "the home root cannot mark your calls yet, so incognito would shut your phone out of this root: update home first".into()));
+        }
     }
     if let Some(v) = o.get("phone") {
         rules.delete_artifacts = phone_of(v).map_err(bad)?;

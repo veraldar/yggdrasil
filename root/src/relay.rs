@@ -191,7 +191,7 @@ pub async fn feed(State(st): State<AppState>, headers: HeaderMap, Json(b): Json<
                 work.insert(id.clone());
             }
         }
-        sessions.retain(|id| held.get(id).is_none_or(|s| view.session(&s.info)));
+        sessions.retain(|id| held.get(id).is_none_or(|s| view.transcript(&s.info)));
     }
     let wait = Duration::from_secs(b["wait"].as_u64().unwrap_or(0).min(25));
     let (after, epoch) = (b["after"].as_u64(), b["epoch"].as_str().map(String::from));
@@ -267,8 +267,16 @@ fn watch_locked(st: &AppState, w: &mut HashMap<String, Watch>, proxy: &str, root
 
 /// The phone read a proxy: follow it for a minute (its busy state and events come home).
 pub fn view(st: &AppState, proxy: &str, root: &str, rid: &str) {
+    if crate::perms::current().is_peer() {
+        return;
+    }
     let mut w = st.relay.watches.lock().unwrap();
     watch_locked(st, &mut w, proxy, root, rid, true);
+}
+
+#[cfg(test)]
+pub fn watching(st: &AppState, proxy: &str) -> bool {
+    st.relay.watches.lock().unwrap().contains_key(proxy)
 }
 
 /// Marks the proxy busy here: in `running` (status, tree, abort) with a handle that forwards the

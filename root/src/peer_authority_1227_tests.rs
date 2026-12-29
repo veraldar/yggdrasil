@@ -307,23 +307,34 @@ async fn a_v1_join_learns_which_root_is_home() {
     let st = state("learns-home", p);
     serve(l, st.clone()).await;
     let theme = |from: &'static str| { let url = format!("{url}/root/theme"); async move { req("PUT", &url, &wg(from), Some(json!({ "theme": "terminus" }))).await.0 } };
-    assert_eq!(theme("home").await, 200, "before anyone answered");
+    assert_eq!(theme("home").await, 403, "no home known yet: a named root is another root");
+    assert_eq!(theme("local").await, 200, "the v0.9 hub tunnel is home");
     let root = |name: &str, joined: bool| {
         let mut p = peers_of(name, "", None);
         p.own_main = joined;
         crate::peers::describe(&state(&format!("learns-{name}"), p))
     };
-    crate::roots::record_peer_root(&st, "thor", crate::now_ms(), &root("thor", true));
-    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "thor said it is not home");
-    crate::roots::record_peer_root(&st, "home", crate::now_ms(), &root("home", false));
-    assert_eq!((theme("home").await, theme("thor").await, theme("moss").await), (200, 403, 403), "home said it is, so moss is not");
+    let heard = |name: &str, joined: bool| crate::roots::record_peer_root(&st, name, crate::now_ms(), &root(name, joined));
+    heard("thor", true);
+    assert_eq!((theme("home").await, theme("thor").await), (403, 403), "thor said it is not home, home said nothing");
+    heard("home", false);
+    assert_eq!((theme("home").await, theme("thor").await, theme("moss").await), (200, 403, 403), "home said it is");
     // the same after a restart, before the first answer
     st.config.peers.seen.lock().unwrap().clear();
+    *st.config.peers.learnt_home.lock().unwrap() = None;
     crate::roots::load_snapshots(&st);
-    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "from the snapshots");
-    // two roots that say so settle nothing: neither is shut out
-    crate::roots::record_peer_root(&st, "thor", crate::now_ms(), &root("thor", false));
-    assert_eq!((theme("home").await, theme("thor").await), (200, 200));
+    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "as kept on disk");
+    // a second claim changes nothing: neither the gate nor the owner's mark
+    heard("thor", false);
+    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "thor claims too");
+    let mark = |from: &'static str| {
+        let url = format!("{url}/permissions?ygg-owner=1");
+        async move { req("PATCH", &url, &wg(from), Some(json!({ "every": { "preset": "own" } }))).await.0 }
+    };
+    assert_eq!((mark("thor").await, mark("home").await), (403, 200));
+    // home itself says it is one no more (the owner moved it): the one that claims it is taken
+    heard("home", true);
+    assert_eq!((theme("home").await, theme("thor").await), (403, 200));
 }
 
 /// The same session, its id spelled with a %-escape: the check read the path as written and the handler decoded, so a

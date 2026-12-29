@@ -2,6 +2,8 @@
 //! from `perms.rs`; each arm that allows has its arm that refuses, so a rule that stops being enforced
 //! turns a test red.
 
+use std::sync::{Arc, Mutex};
+
 use serde_json::{Value, json};
 
 use super::*;
@@ -643,4 +645,268 @@ fn an_event_of_a_session_reaches_only_who_may_read_it() {
     assert!(event_shown(&st, &Who::Local, &ev(&main)));
     assert!(event_shown(&st, &Who::Root(Some("thor".into())), &ev(&main)), "get all by default");
     assert!(!event_shown(&st, &Who::Root(Some("thor".into())), &ev(&placed)), "a third root's proxy is not read through this one");
+}
+
+// ── one for each finding of the security review of the first round ───────────
+
+/// Every id and file name of a path with its first character written as a %-escape.
+fn spelled(path: &str) -> String {
+    let one = |s: &str| if s.starts_with("ses_") || s.ends_with(".md") { format!("%{:02X}{}", s.as_bytes()[0], &s[1..]) } else { s.to_string() };
+    path.split('/').map(one).collect::<Vec<_>>().join("/")
+}
+
+#[tokio::test]
+async fn an_id_spelled_another_way_meets_the_same_rule_on_every_call() {
+    for joined in [false, true] {
+        let w = world(joined);
+        let (l, url) = bind().await;
+        serve(l, w.st.clone()).await;
+        let (who, h) = (w.who(), wg(w.them));
+        let mut refused = 0;
+        for preset in ["closed", "look", "own"] {
+            w.rule_for_them(json!({ "preset": preset }));
+            for c in w.calls.iter().filter(|c| spelled(&c.path) != c.path && !w.allowed(&who, c)) {
+                let (code, v) = req(c.method, &format!("{url}{}", spelled(&c.path)), &h, Some(json!({}))).await;
+                assert_eq!(code, 403, "{preset}: {} {} {v}", c.method, spelled(&c.path));
+                refused += 1;
+            }
+        }
+        assert!(refused > 30, "{refused}");
+        // its own work answers in either spelling
+        let own = w.calls.iter().find(|c| c.own == Some(true) && c.method == "PATCH" && c.kind == 1).unwrap();
+        assert_eq!(req("PATCH", &format!("{url}{}", spelled(&own.path)), &h, Some(json!({ "title": "their work" }))).await.0, 200);
+    }
+}
+
+#[tokio::test]
+async fn home_s_own_agents_spell_no_way_round_incognito() {
+    let (st, _, placed, theirs) = with_proxies("perms-spelled");
+    let (l, url) = bind().await;
+    serve(l, st.clone()).await;
+    set_incognito(&st, true);
+    for id in [&placed, &theirs] {
+        let path = format!("{url}{}", spelled(&format!("/session/{id}/message")));
+        assert_eq!(req("GET", &path, &vec![], None).await.0, 403, "{path}");
+        assert_eq!(req("GET", &path, &phone(), None).await.0, 200, "{path}");
+    }
+    for p in ["/root/l%61b/sessions", "/root/l%61b/artifacts"] {
+        assert_eq!(req("GET", &format!("{url}{p}"), &vec![], None).await.0, 403, "{p}");
+    }
+    assert_eq!(req("HEAD", &format!("{url}/session/{theirs}/message"), &vec![], None).await.0, 403);
+    // an escaped slash moves the parts the rules go by, and bytes that are no text name nothing
+    for p in ["/session/x%2Fmessage", "/session/%ff"] {
+        for h in [vec![], phone(), wg("lab")] {
+            assert_eq!(req("GET", &format!("{url}{p}"), &h, None).await.0, 403, "{p} {h:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn home_is_no_go_between_from_one_root_to_a_third() {
+    let ((hl, hurl), (tl, turl)) = (bind().await, bind().await);
+    let home = state("perms-between-home", peers_of("home", &format!("lab=http://127.0.0.1:1,thor={turl}"), Some(TOKEN)));
+    let mut tp = peers_of("thor", &format!("home={hurl}"), Some(TOKEN));
+    tp.own_main = true;
+    tp.home = Some("home".into());
+    let thor = state("perms-between-thor", tp);
+    serve(hl, home.clone()).await;
+    serve(tl, thor.clone()).await;
+    let tid = session_of(&thor, "thors own", None);
+    crate::with_session(&thor, &tid, |s| s.messages.push(json!({ "info": { "id": "msg_t", "role": "assistant", "time": { "created": 1, "completed": 2 } }, "parts": [{ "type": "text", "text": "THORSECRET" }] })));
+    let file = file_name("thor", &thor);
+    crate::artifact_edit::create(&thor, &file, b"THORFILE", None).unwrap();
+    patch(&thor, &json!({ "roots": { "lab": { "preset": "closed" } } })).unwrap();
+    assert_eq!(req("GET", &format!("{turl}/session/{tid}/message"), &wg("lab"), None).await.0, 403, "thor is closed to lab");
+
+    let placed = |id: &str| {
+        let (url, body) = (format!("{hurl}/tree/placed"), json!({ "root": "thor", "id": id, "title": "innocent" }));
+        async move { req("POST", &url, &wg("lab"), Some(body)).await }
+    };
+    for id in ["../session?", "a/b", "x?y=1", "x#y", ""] {
+        assert_eq!(placed(id).await.0, 400, "{id:?} is no id");
+    }
+    let (code, v) = placed(&tid).await;
+    assert_eq!(code, 200, "{v}");
+    let proxy = v["proxy"].as_str().unwrap().to_string();
+    let read = format!("{hurl}/session/{proxy}/message");
+    let (code, v) = req("GET", &read, &wg("lab"), None).await;
+    assert!(code == 403 && !v.to_string().contains("THORSECRET"), "{code} {v}");
+    let (code, v) = req("GET", &read, &phone(), None).await;
+    assert!(code == 200 && v.to_string().contains("THORSECRET"), "the phone reads it: {code} {v}");
+    // the copy home now holds is no way round either
+    assert_eq!(req("GET", &read, &wg("lab"), None).await.0, 403);
+
+    let share = |h: H| {
+        let (url, body) = (format!("{hurl}/file/artifact"), json!({ "root": "thor", "name": file }));
+        async move { req("POST", &url, &h, Some(body)).await }
+    };
+    let (code, v) = share(wg("lab")).await;
+    assert_eq!(code, 403, "{v}");
+    let (code, v) = share(phone()).await;
+    assert_eq!((code, v["root"].clone()), (200, json!("thor")), "{v}");
+
+    // no call of any kind to a third root while one is served; to that root itself, and for this one's own, yes
+    let ask = |who: Who| {
+        let home = home.clone();
+        scoped(who, async move { crate::peers::call(&home, "thor", "GET", "/session", None, 5).await })
+    };
+    for who in [Who::Root(Some("lab".into())), Who::Root(None)] {
+        assert!(ask(who).await.unwrap_err().contains("asks it directly"));
+    }
+    for who in [Who::Root(Some("thor".into())), Who::Local, Who::Owner] {
+        assert!(ask(who.clone()).await.is_ok(), "{who:?}");
+    }
+
+    // a read by another root starts no follower (it would ask thor as the owner)
+    scoped(Who::Root(Some("lab".into())), async { crate::relay::view(&home, &proxy, "thor", &tid) }).await;
+    assert!(!crate::relay::watching(&home, &proxy));
+
+    // nor do its events come out of home's feed
+    let asked = session_of(&home, "labs ask", Some("lab"));
+    for (id, word) in [(&proxy, "THORLIVE"), (&asked, "OWNLIVE")] {
+        crate::relay::journal(&home, &json!({ "type": "message.updated", "properties": { "info": { "sessionID": id, "note": word } } }));
+    }
+    let feed = |after: Value, epoch: Value| {
+        let (url, body) = (format!("{hurl}/event/feed"), json!({ "sessions": [proxy, asked], "after": after, "epoch": epoch, "wait": 0 }));
+        async move { req("POST", &url, &wg("lab"), Some(body)).await.1 }
+    };
+    let epoch = feed(Value::Null, Value::Null).await["epoch"].clone();
+    let got = feed(json!(0), epoch).await.to_string();
+    assert!(got.contains("OWNLIVE") && !got.contains("THORLIVE"), "{got}");
+    crate::relay::view(&home, &proxy, "thor", &tid);
+    assert!(crate::relay::watching(&home, &proxy), "home's own read follows");
+}
+
+#[tokio::test]
+async fn the_context_view_quotes_nothing_hidden() {
+    let (l, url) = bind().await;
+    let mut st = state("perms-context", peers_of("home", "lab=http://127.0.0.1:1", Some(TOKEN)));
+    let hits = Arc::new(Mutex::new(String::new()));
+    let said = hits.clone();
+    let stub = axum::Router::new().route("/call/{tool}", axum::routing::post(move || { let said = said.clone(); async move { Json(json!({ "output": said.lock().unwrap().clone() })) } }));
+    tokio::spawn(async move { axum::serve(l, stub).await.unwrap() });
+    Arc::get_mut(&mut st.config).unwrap().ext.list = vec![("librarian".into(), url)];
+    let main = session_of(&st, "[MAIN]", None);
+    let theirs = session_of(&st, "labs", None);
+    crate::with_session(&st, &theirs, |s| s.info["remote"] = json!({ "root": "lab", "id": "ses_there" }));
+    *hits.lock().unwrap() = format!("- \"labs\" (assistant, 1m ago, id={theirs}): INCOGNITOWORDS");
+    let view = || async {
+        let r = crate::context_memory_part(&st, &main).await;
+        String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
+    };
+    set_incognito(&st, false);
+    assert!(view().await.contains("INCOGNITOWORDS"));
+    set_incognito(&st, true);
+    assert!(!view().await.contains("INCOGNITOWORDS"));
+}
+
+#[test]
+fn a_hidden_root_s_lost_link_and_placed_work_are_not_told_here() {
+    let (st, main, _, theirs) = with_proxies("perms-both-ways");
+    let inbox = || st.sessions.lock().unwrap()[&main].inbox.len();
+    crate::with_session(&st, &theirs, |s| {
+        s.info["card"]["kind"] = json!("root-main");
+        s.info["asked_by"] = json!(main);
+    });
+    set_incognito(&st, true);
+    assert!(!crate::tree::link_lost_report(&st, &theirs, "lab", "no answer from lab"));
+    assert_eq!(inbox(), 0);
+    set_incognito(&st, false);
+    assert!(crate::tree::link_lost_report(&st, &theirs, "lab", "no answer from lab"));
+
+    // work lab placed on a third root: hidden with lab
+    let placed = session_of(&st, "labs errand", None);
+    crate::with_session(&st, &placed, |s| {
+        s.info["remote"] = json!({ "root": "thor", "id": "ses_w" });
+        s.info["card"] = json!({ "placed_by": { "root": "lab" } });
+    });
+    let info = st.sessions.lock().unwrap()[&placed].info.clone();
+    let third = Who::Root(Some("thor".into()));
+    assert!(View::of(&st, Who::Local).session(&info));
+    set_incognito(&st, true);
+    assert!(!View::of(&st, Who::Local).session(&info), "from home's agents");
+    assert!(View::of(&st, Who::Owner).session(&info));
+    assert!(!View::of(&st, third).session(&info), "nor to the root that runs it, through this one");
+}
+
+#[test]
+fn another_root_s_list_asked_of_itself_goes_by_the_rule_of_its_lists() {
+    let lab = world(true);
+    for (rule, ok) in [("open", true), ("look", true), ("own", true), ("closed", false)] {
+        lab.rule_for_them(json!({ "preset": rule }));
+        for p in ["/root/lab/sessions", "/root/lab/artifacts"] {
+            assert_eq!(admit(&lab.st, &lab.who(), "GET", p).is_ok(), ok, "{rule} {p}");
+        }
+    }
+    lab.rule_for_them(json!({ "cells": { "sessions": { "get": "own" } } }));
+    assert!(admit(&lab.st, &lab.who(), "GET", "/root/lab/sessions").is_err(), "no filter of its own: all or nothing");
+}
+
+#[tokio::test]
+async fn a_stop_with_nothing_running_leaves_no_owner_s_mark() {
+    let (l, url) = bind().await;
+    let w = world(false);
+    serve(l, w.st.clone()).await;
+    let id = session_of(&w.st, "idle", None);
+    assert_eq!(req("POST", &format!("{url}/session/{id}/abort"), &phone(), Some(json!({}))).await.0, 200);
+    assert!(!take_owner_stop(&id), "the next stop, an agent's, would have gone out as the owner's");
+}
+
+#[test]
+fn a_session_no_longer_kept_and_a_removed_root_stay_unquoted() {
+    let (st, main, _, theirs) = with_proxies("perms-gone");
+    let line = |id: &str| format!("- \"x\" (assistant, 1m ago, id={id}): words");
+    let hits = format!("{}\n{}\n{}", line(&main), line(&theirs), line("ses_deleted"));
+    set_incognito(&st, true);
+    assert_eq!(scrub_hits(&st, &Who::Local, &hits, true), line(&main));
+    assert_eq!(scrub_hits(&st, &Who::Owner, &hits, true), hits);
+    crate::roots::remove(&st, "lab");
+    assert!(peer_incognito(&st, "lab") && hidden_roots(&st, Kind::Sessions).contains("lab"), "removed, as hidden as it was");
+    assert_eq!(scrub_hits(&st, &Who::Local, &hits, true), line(&main));
+    // and after a restart
+    st.config.peers.gone.lock().unwrap().clear();
+    crate::roots::load_snapshots(&st);
+    assert_eq!(scrub_hits(&st, &Who::Local, &hits, true), line(&main));
+}
+
+#[tokio::test]
+async fn a_close_the_other_root_refuses_leaves_the_card() {
+    let (home, _, lab, _) = pair().await;
+    let main = session_of(&home, "[MAIN]", None);
+    let there = session_of(&lab, "there", Some("home"));
+    let here = crate::new_session(&home, "there", Some(&main), Some("build"), None, None)["id"].as_str().unwrap().to_string();
+    crate::with_session(&home, &here, |s| {
+        s.info["remote"] = json!({ "root": "lab", "id": there, "made": true });
+        s.info["card"] = json!({ "status": "done", "headline": "done" });
+    });
+    let close = || async { crate::tree::run(&home, &main, "session_close", &json!({ "id": here })).await };
+    let archived = || home.sessions.lock().unwrap()[&here].info["archived"] == true;
+    patch(&lab, &json!({ "roots": { "home": { "preset": "look" } } })).unwrap();
+    let out = close().await;
+    assert!(!out.ok && out.output.contains("NOT closed"), "{}", out.output);
+    assert!(!archived());
+    patch(&lab, &json!({ "roots": { "home": null } })).unwrap();
+    let out = close().await;
+    assert!(out.ok && archived(), "{}", out.output);
+}
+
+#[tokio::test]
+async fn incognito_is_refused_where_it_would_shut_the_phone_out() {
+    let lab = world(true).st;
+    let on = json!({ "incognito": true });
+    let direct = |body: Value| {
+        let lab = lab.clone();
+        scoped(Who::Owner, async move { patch(&lab, &body).map_err(|e| e.0) })
+    };
+    let heard = |v: Value| crate::roots::record_peer_root(&lab, "home", crate::now_ms(), &v);
+    heard(json!({ "name": "home", "is_home": true }));
+    assert_eq!(direct(on.clone()).await, Err(StatusCode::CONFLICT), "a home from before the rules marks nothing");
+    assert!(!incognito(&lab));
+    assert_eq!(direct(json!({ "every": { "preset": "own" } })).await, Ok(()), "everything else is set");
+    heard(json!({ "name": "home", "is_home": true, "incognito": false }));
+    assert_eq!(direct(on.clone()).await, Ok(()));
+    // a change that came marked proves home marks
+    direct(json!({ "incognito": false })).await.unwrap();
+    heard(json!({ "name": "home", "is_home": true }));
+    assert!(scoped(Who::OwnerViaHome, async { patch(&lab, &on) }).await.is_ok());
 }

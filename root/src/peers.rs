@@ -96,6 +96,11 @@ pub struct Peers {
     pub sent: Mutex<HashSet<(String, String)>>,
     /// refusals already said to MAIN (perms::tell)
     pub told: crate::perms::Told,
+    /// a joined root told no home (no YGG_HOME_ROOT): the first one it learnt (`data/home-root`, roots.rs)
+    pub learnt_home: Mutex<Option<String>>,
+    /// removed roots, as they last said they were closed: what is left of them here stays as hidden
+    /// (`data/removed-hidden.json`, roots.rs)
+    pub gone: Mutex<HashMap<String, Value>>,
 }
 
 /// Work passed from root to root more often than this is refused (L6): two MAINs can never hand
@@ -240,6 +245,8 @@ impl Peers {
             labels: Mutex::new(HashMap::new()),
             sent: Default::default(),
             told: Default::default(),
+            learnt_home: Default::default(),
+            gone: Default::default(),
         }
     }
 
@@ -303,36 +310,49 @@ impl Peers {
         self.home.as_deref().is_some_and(|h| from == h || from == HUB_DOOR_NAME)
     }
 
-    /// Home's id, as far as this joined root knows it: the one it was told (`YGG_HOME_ROOT`), else the one peer that
-    /// says so in its `GET /root` (`is_home`): a v1 join is told nothing. None: this root is home, or nobody said so
-    /// yet, or two did.
+    /// Home's id, as far as this joined root knows it: the one it was told (`YGG_HOME_ROOT`), else the first one it
+    /// learnt ([`Self::learn_home`]). None: this root is home, or it knows none yet.
     pub fn home_id(&self) -> Option<String> {
         if self.home.is_some() || self.is_home_root() {
             return self.home.clone();
         }
+        self.learnt_home.lock().unwrap().clone()
+    }
+
+    /// A v1 join is told no home: the first root that says it is one (`is_home` in its `GET /root`) is remembered
+    /// and kept to, so a later claim changes nothing. Two claims at once: neither. It is let go only when it says
+    /// itself that it is not home, or is no longer in the tree. Some = changed (the caller keeps it on disk).
+    pub fn learn_home(&self) -> Option<Option<String>> {
+        if self.home.is_some() || self.is_home_root() {
+            return None;
+        }
         let names = self.names();
         let seen = self.seen.lock().unwrap();
-        let mut say_so = names.into_iter().filter(|n| seen.get(n).is_some_and(|(_, r)| r["is_home"] == true));
-        say_so.next().filter(|_| say_so.next().is_none())
+        let mut learnt = self.learnt_home.lock().unwrap();
+        let says = |n: &String, v: bool| seen.get(n).is_some_and(|(_, r)| r["is_home"] == v);
+        if learnt.as_ref().is_some_and(|h| !says(h, false) && (names.is_empty() || names.contains(h))) {
+            return None;
+        }
+        let mut claims = names.iter().filter(|n| says(n, true));
+        let new = claims.next().filter(|_| claims.next().is_none()).cloned();
+        if new == *learnt {
+            return None;
+        }
+        *learnt = new.clone();
+        Some(new)
     }
 
     /// Who this call comes from. On the home root every other root is a `Root`. A joined root knows home by its
-    /// tunnel (a v0.9 node's `local`) or by its id ([`Self::home_id`]). While it knows no id (a v1 join before home's
-    /// first answer, or a home from before `is_home`) a named root counts as home unless it said it is not — else
-    /// home could not set its own joined roots. So does a call of the days before the doors (static YGG_PEERS, one
-    /// shared token), which names no tunnel at all.
+    /// tunnel (a v0.9 node's `local`) or by its id ([`Self::home_id`]) and by nothing else: a named root that is not
+    /// the home it knows is another root, whatever it says, and while it knows none every named root is. A call of
+    /// the days before the doors (static YGG_PEERS, one shared token) names no tunnel at all: home's.
     pub fn caller(&self, headers: &axum::http::HeaderMap) -> Caller {
         if !from_peer(headers) {
             return Caller::Here;
         }
         let joined = !self.is_home_root();
-        let homes = |f: &str| {
-            f == HUB_DOOR_NAME
-                || match self.home_id() {
-                    Some(h) => h == f,
-                    None => self.seen.lock().unwrap().get(f).is_none_or(|(_, r)| r["is_home"] != false),
-                }
-        };
+        let home = self.home_id();
+        let homes = |f: &str| f == HUB_DOOR_NAME || home.as_deref() == Some(f);
         match headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
             Some(f) if joined && homes(f) => Caller::Home,
             Some(f) => Caller::Root(Some(f.to_string())),
@@ -632,6 +652,9 @@ fn refusal_text(body: &str) -> String {
 /// One exchange with a peer root: its status and body text, whatever the status.
 async fn exchange(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout_ms: u64) -> Result<(u16, String), CallErr> {
     let p = &st.config.peers;
+    if let Some(msg) = crate::perms::between(p, root) {
+        return Err(CallErr { msg, status: Some(403), not_sent: true, timed_out: false });
+    }
     let mut base = p.url(root);
     if base.is_none() && p.from.is_some() {
         // linked a moment ago, before the watch read the list: read it now

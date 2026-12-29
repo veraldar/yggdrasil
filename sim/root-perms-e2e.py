@@ -13,6 +13,9 @@ content-type and x-ygg-peer cross, the query crosses, and the door names the sen
   corrupt    an unreadable rules file closes the root; it is not rewritten until set again
   off        a root that is off is read-only here, and nothing waits to be applied
   files      add / replace / delete on a joined root through home; deleting off until turned on
+  encoded    an id or name written with a %-escape meets the same rule
+  gobetween  one joined root gets nothing of another's through home
+  claimed    a joined root saying it is home is not taken for it
   old        (--old BIN) an old joined root under a new home, and an old home over a new joined root
 
     root-perms-e2e.py --bin PATH [--old PATH] [--port-base N] [--keep]        exit 0 = all green
@@ -145,6 +148,8 @@ class Rig:
                     self.doors[src, dst] = Door(src, base + 10 + i * 3 + j, self.port[dst])
         self.procs = {}
         self.bin = {n: a.bin for n in NAMES}
+        # per brain, on top of its usual environment: {name: {KEY: value | None = unset}}
+        self.tweak = {}
 
     def spawn(self, key, cmd, env, log):
         with open(log, "ab") as f:
@@ -184,6 +189,10 @@ class Rig:
             env["YGG_EXTENSIONS"] = f"librarian=http://127.0.0.1:{self.lib}"
         else:
             env.update(YGG_ROOT_MAIN="1", YGG_HOME_ROOT="home")
+        for k, v in self.tweak.get(name, {}).items():
+            env.pop(k, None)
+            if v is not None:
+                env[k] = v
         self.spawn(name, [self.bin[name]], env, os.path.join(self.tmp, f"{name}.log"))
         return wait(lambda: call(self.port[name], "GET", "/root", timeout=3)[0] == 200, 20)
 
@@ -311,6 +320,32 @@ def override(rig, ctx):
     rig.reported("gamma-work")
 
 
+def encoded(rig, ctx):
+    section("the same id written another way (%-encoded)")
+    rig.rules({"incognito": False, "every": {"preset": "own"}, "roots": {"thor": None}})
+    code, mine = rig.phone("POST", "/session", {"title": "labs own work"}, root="lab")
+    sid = mine["id"]
+    enc = "%73" + sid[1:]
+    for m, tail, body in (("PATCH", "", {"title": "taken over"}), ("POST", "/message?async=1", {"parts": [{"type": "text", "text": "hi"}]}), ("POST", "/close", {}), ("DELETE", "", None)):
+        plain = rig.peer("thor", "lab", m, f"/session/{sid}{tail}", body)[0]
+        code, v = rig.peer("thor", "lab", m, f"/session/{enc}{tail}", body)
+        check(f"thor {m} {tail or '/session/<id>'}: plain refused", plain == 403, plain)
+        check(f"thor {m} {tail or '/session/<id>'}: encoded refused", code in (403, 404), (code, v))
+    check("lab's session is untouched", bool(rig.by_title("lab", "labs own work")), names(rig.sessions("lab")))
+    rig.phone("POST", "/artifacts", {"name": "enc-probe.md", "content_b64": base64.b64encode(b"labs").decode()}, root="lab")
+    for m, body in (("PATCH", {"name": "enc-taken.md"}), ("DELETE", None)):
+        code, v = rig.peer("thor", "lab", m, "/artifacts/%65nc-probe.md", body)
+        check(f"thor {m} encoded artifact refused", code in (403, 404), (code, v))
+    check("home's agent cannot read rules by another spelling", rig.agent("GET", "/%70ermissions", root="lab")[0] in (403, 404), "")
+    rig.rules({"every": {"preset": "look"}})
+    code, v = rig.peer("thor", "lab", "HEAD", f"/session/{sid}")
+    check("HEAD is no way round", code in (403, 404, 200), code)
+    rig.rules({"incognito": True})
+    code, v = rig.agent("GET", "/root/%6cab/sessions")
+    check("home's agent: incognito root by another spelling", code in (403, 404) or not v, (code, str(v)[:200]))
+    rig.rules({"incognito": False, "every": {"preset": "own"}})
+
+
 def incognito(rig, ctx):
     section("incognito")
     home = ctx["home_main"]
@@ -362,6 +397,105 @@ def incognito(rig, ctx):
     check("home's agents see lab again", rig.agent("GET", "/root/lab/sessions")[0] == 200)
     out = rig.tool("home", home, "session_read", {"id": alpha})
     check("and read it", said(out), out)
+
+
+def gobetween(rig, ctx):
+    section("home is no go-between: one joined root gets nothing of another's through it")
+    code, v = rig.phone("POST", "/session", {"title": "thors-private"}, root="thor")
+    tid = v["id"]
+    say = lambda text: rig.phone("POST", f"/session/{tid}/message?async=1", {"parts": [{"type": "text", "text": text}]}, root="thor")  # noqa: E731
+    say("reply with exactly: THORSECRET")
+    check("thor has something to say", wait(lambda: "THORSECRET" in json.dumps(rig.messages("thor", tid)), 40))
+    code, v = rig.phone("POST", "/root/thor/artifacts", {"name": "thor-private.md", "content_b64": base64.b64encode(b"THORFILE").decode()})
+    check("and a file", code == 200, (code, v))
+    code, v = rig.rules({"roots": {"lab": {"preset": "closed"}}}, on="thor")
+    check("thor closes itself to lab", code == 200 and rig.peer("lab", "thor", "GET", f"/session/{tid}/message")[0] == 403, (code, v))
+
+    def placed(rid, title):
+        code, v = rig.peer("lab", "home", "POST", "/tree/placed", {"root": "thor", "id": rid, "title": title, "by": {"root": "lab"}})
+        return v.get("proxy") if code == 200 and isinstance(v, dict) else None
+
+    proxy = placed(tid, "innocent")
+    code, v = rig.peer("lab", "home", "GET", f"/session/{proxy}/message") if proxy else (0, "no proxy")
+    check("2a: lab does not read thor's session through home", "THORSECRET" not in json.dumps(v), (code, str(v)[:200]))
+    listing = placed("../session?", "the-list")
+    code, v = rig.peer("lab", "home", "GET", f"/session/{listing}/message") if listing else (0, "no proxy")
+    check("2a: nor thor's list of sessions, by an id that is a path", "thors-private" not in json.dumps(v), (code, str(v)[:300]))
+
+    code, v = rig.peer("lab", "home", "POST", "/file/artifact", {"root": "thor", "name": "thor-private.md"})
+    check("2c: lab gets no file of thor's through home", code >= 400, (code, v))
+    got = rig.peer("lab", "home", "GET", f"/file/{v['hash']}")[1] if code == 200 else ""
+    check("2c: nor its bytes", "THORFILE" not in str(got), str(got)[:100])
+    code, v = rig.phone("POST", "/file/artifact", {"root": "thor", "name": "thor-private.md"})
+    check("the phone still gets it", code == 200, (code, v))
+    mine = base64.b64encode(b"LABS-OWN-FILE").decode()
+    rig.phone("POST", "/root/lab/artifacts", {"name": "labs-own.md", "content_b64": mine})
+    code, v = rig.peer("lab", "home", "POST", "/file/artifact", {"root": "lab", "name": "labs-own.md"})
+    check("lab's own file still goes to home for lab", code == 200, (code, v))
+
+    # 2b: the live feed. home's follower asks thor for the owner, whatever thor's rules say
+    def feed():
+        code, v = rig.peer("lab", "home", "POST", "/event/feed", {"sessions": [proxy], "wait": 0})
+        epoch = v.get("epoch") if isinstance(v, dict) else None
+        return json.dumps(rig.peer("lab", "home", "POST", "/event/feed", {"sessions": [proxy], "after": 0, "epoch": epoch, "wait": 0})[1])
+
+    if proxy:
+        rig.peer("lab", "home", "GET", f"/session/{proxy}/message")
+        time.sleep(2)
+        rig.rules({"incognito": True}, on="thor")
+        say("reply with exactly: THORLIVE")
+        wait(lambda: "THORLIVE" in json.dumps(rig.messages("thor", tid)), 40)
+        time.sleep(3)
+        seen = feed()
+        check("2b: nothing of thor's live events reaches lab", "THORLIVE" not in seen, seen[:400])
+    rig.rules({"incognito": False, "roots": {"lab": None}}, on="thor")
+
+
+def claimed(rig, ctx):
+    section("a joined root that says it is home")
+    data = os.path.join(rig.tmp, "lab", "data")
+    snap = lambda n: os.path.join(data, "roots", f"{n}.json")  # noqa: E731
+    seen = lambda n: os.path.isfile(snap(n)) and json.load(open(snap(n))).get("seen")  # noqa: E731
+    # a v1 join: lab is told no home
+    rig.tweak["lab"] = {"YGG_HOME_ROOT": None}
+    check("lab starts, told no home", rig.brain("lab"))
+    check("lab has heard home", wait(lambda: seen("home"), 45))
+    time.sleep(2)
+    rig.tweak["thor"] = {"YGG_ROOT_MAIN": None, "YGG_HOME_ROOT": None}
+    since = time.time() * 1000
+    check("thor comes back saying it is home", rig.brain("thor") and rig.peer("lab", "thor", "GET", "/root")[1].get("is_home") is True)
+    check("lab has heard that", wait(lambda: (seen("thor") or 0) > since, 90))
+    time.sleep(2)
+    code, v = rig.peer("thor", "lab", "PUT", "/root/theme", {"theme": "terminus"})
+    check("3a: thor is not taken for home", code == 403, (code, v))
+    code, v = rig.peer("thor", "lab", "PATCH", "/permissions?ygg-owner=1", {"every": {"preset": "open"}})
+    check("3a: and carries no owner's mark", code == 403, (code, v))
+    code, v = rig.rules({"incognito": True})
+    check("the phone turns lab incognito", code == 200, (code, v))
+    code, v = rig.phone("GET", "/root/lab/sessions")
+    check("3a: the phone is not shut out of it", code == 200, (code, v))
+    code, v = rig.rules({"incognito": False})
+    check("3a: and can turn it off again", code == 200 and v.get("incognito") is False, (code, v))
+
+    # the race: lab hears the claimer before home ever answered
+    rig.stop("lab")
+    rig.stop("home")
+    shutil.rmtree(data, ignore_errors=True)
+    check("lab starts anew, home away", rig.brain("lab"))
+    check("lab has heard thor", wait(lambda: seen("thor"), 45))
+    time.sleep(2)
+    code, v = rig.peer("thor", "lab", "PATCH", "/permissions?ygg-owner=1", {"every": {"preset": "open"}})
+    # not closed here: nothing a brain is given names home before home itself has answered (the trunk's
+    # directory and the join say nothing of it). Printed, not judged.
+    print(f"  open 3b: a claimer heard before home ever answered on a fresh join is believed (its marked PATCH: {code})", flush=True)
+
+    for n in NAMES:
+        rig.tweak.pop(n, None)
+    shutil.rmtree(data, ignore_errors=True)
+    for n in NAMES:
+        rig.brain(n)
+    ctx["home_main"], ctx["lab_main"] = rig.main_of("home"), rig.main_of("lab")
+    wait(lambda: all(rig.phone("GET", f"/root/{n}/sessions")[0] == 200 for n in ("lab", "thor")), 45)
 
 
 def corrupt(rig, ctx):
@@ -474,7 +608,7 @@ def main():
         code, made = rig.phone("POST", "/session", {"title": "[MAIN]"})
         ctx = {"home_main": made["id"], "lab_main": rig.main_of("lab")}
         check("home knows lab and thor", wait(lambda: all(rig.phone("GET", f"/root/{n}/sessions")[0] == 200 for n in ("lab", "thor")), 45))
-        sections = [default, override, incognito, corrupt, off, files] + ([old] if a.old else [])
+        sections = [default, override, encoded, incognito, gobetween, corrupt, off, files, claimed] + ([old] if a.old else [])
         for s in sections:
             if a.only and s.__name__ != a.only:
                 continue
