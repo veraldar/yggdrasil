@@ -952,6 +952,28 @@ fn hidden_here(st: &AppState, who: &Who, method: &str, path: &str) -> Result<(),
 
 const TELL_EVERY_MS: u64 = 3_600_000;
 
+/// The same refusal is logged once an hour, not at every call: a program that asks on a timer wrote thousands a day.
+/// None = not now; Some = write it, with how often it came since the last time.
+pub fn log_again(refused: &Refused, line: &str, now: u64) -> Option<String> {
+    let mut refused = refused.lock().unwrap();
+    if let Some((at, more)) = refused.get_mut(line) {
+        if now.saturating_sub(*at) < TELL_EVERY_MS {
+            *more += 1;
+            return None;
+        }
+    }
+    let more = refused.get(line).map_or(0, |(_, more)| *more);
+    // ids in a path make lines without end: past this many, those not written for an hour go, then all
+    if refused.len() >= 500 {
+        refused.retain(|_, (at, _)| now.saturating_sub(*at) < TELL_EVERY_MS);
+        if refused.len() >= 500 {
+            refused.clear();
+        }
+    }
+    refused.insert(line.to_string(), (now, 0));
+    Some(if more == 0 { String::new() } else { format!(" (and {more} more like it since the last line)") })
+}
+
 /// Reads another root's brain makes on a timer: their refusals are not somebody asking.
 fn polled(method: &str, path: &str) -> bool {
     matches!((method, path), ("GET", "/file/artifacts" | "/session/status") | ("POST", "/event/feed"))
@@ -1316,6 +1338,9 @@ pub async fn patch_root_permissions(State(st): State<AppState>, Path(name): Path
         Far::Refused(code, v) => (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), Json(v)).into_response(),
     }
 }
+
+/// A refusal's log line → when it was last written, and how often it came since.
+pub type Refused = Mutex<HashMap<String, (u64, u64)>>;
 
 /// Lines said to MAIN, by (who, kind, verb).
 pub type Told = Mutex<HashMap<(String, &'static str, &'static str), u64>>;

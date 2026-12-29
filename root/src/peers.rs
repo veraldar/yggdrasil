@@ -97,6 +97,8 @@ pub struct Peers {
     pub sent: Mutex<Vec<(String, String)>>,
     /// `data/sent-files.json` (roots.rs `load_snapshots`; unset in a test without a data folder)
     pub sent_path: std::sync::OnceLock<std::path::PathBuf>,
+    /// refusals already in the log (perms::log_again)
+    pub refused: crate::perms::Refused,
     /// refusals already said to MAIN (perms::tell)
     pub told: crate::perms::Told,
     /// a joined root told no home (no YGG_HOME_ROOT): the first one it learnt (`data/home-root`, roots.rs)
@@ -253,6 +255,7 @@ impl Peers {
             labels: Mutex::new(HashMap::new()),
             sent: Default::default(),
             sent_path: Default::default(),
+            refused: Default::default(),
             told: Default::default(),
             learnt_home: Default::default(),
             named_home: Default::default(),
@@ -610,7 +613,9 @@ pub async fn gate(
         return (code, axum::Json(json!({ "error": "a path with an escaped slash or bytes that are no text" }))).into_response();
     };
     if let Err(r) = crate::perms::admit(&st, &who, &method, &path) {
-        eprintln!("peers: refused {method} {raw} from {}: {}", r.by, r.error);
+        if let Some(again) = crate::perms::log_again(&p.refused, &format!("{method} {raw} from {}: {}", r.by, r.error), crate::now_ms()) {
+            eprintln!("peers: refused {method} {raw} from {}: {}{again}", r.by, r.error);
+        }
         crate::perms::tell(&st, &r, &method, &path);
         return r.response();
     }
