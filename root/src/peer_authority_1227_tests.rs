@@ -121,7 +121,7 @@ async fn another_root_still_does_its_own_work_here() {
 
 /// A joined root still obeys its home, however its door names it: `local` (v0.9), home's id where the join said which
 /// root is home, home's id where it did not (every v1 join: `root.sh` writes no YGG_HOME_ROOT, the node's peers are
-/// the trunk's directory). A sibling is refused wherever the root can tell the two apart.
+/// the trunk's directory) once home has said that it is. A sibling is refused.
 #[tokio::test]
 async fn home_still_sets_a_joined_root() {
     let _none = crate::NoEngines::here();
@@ -135,6 +135,10 @@ async fn home_still_sets_a_joined_root() {
         let main = crate::new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
         let other = session(&st, "lab's own", None);
         let body = || Some(json!({ "name": "house", "type": "openai", "baseURL": "http://mac.test/v1", "key": "k" }));
+        if told.is_none() {
+            assert_eq!(req("PUT", &format!("{url}/provider"), &wg("home"), body()).await.0, 403, "{what}: nothing has said who home is");
+            crate::roots::record_peer_root(&st, "home", crate::now_ms(), &json!({ "name": "home", "is_home": true }));
+        }
         for home in homes {
             assert_eq!(req("PUT", &format!("{url}/provider"), &wg(home), body()).await.0, 200, "{what}: home as {home}");
             // the owner's own message, relayed by home, is his — to any session there
@@ -146,15 +150,12 @@ async fn home_still_sets_a_joined_root() {
             assert_eq!(say(&url, &other, &wg(home), quote, json!({ "from": { "session": "ses_m", "title": "[MAIN]", "root": "home", "home": true } })).await.0, 200, "{what}: {home}");
             assert_eq!(as_read(&st, &other).lines().next(), Some("[from session “[MAIN]” on root home]"), "{what}: {home}");
         }
-        if told.is_some() {
-            assert_eq!(req("PUT", &format!("{url}/provider"), &wg("thor"), body()).await.0, 403, "a sibling");
-            assert_eq!(say(&url, &main, &wg("thor"), "go on", json!({ "key": "bbbbbbbbccccddddeeeeffff00001111", "person": "owner" })).await.0, 200);
-            assert!(!asks::is_owner_turn(&last_user(&st, &main)), "{}", last_user(&st, &main));
-        } else {
-            // it cannot tell thor from home, but thor cannot speak under home's name either
-            assert_eq!(say(&url, &main, &wg("thor"), "status", json!({ "from": { "session": "s", "title": "[MAIN]", "root": "home" } })).await.0, 200);
-            assert_eq!(last_user(&st, &main)["info"]["meta"]["from"]["root"], "thor");
-        }
+        assert_eq!(req("PUT", &format!("{url}/provider"), &wg("thor"), body()).await.0, 403, "{what}: a sibling");
+        assert_eq!(say(&url, &main, &wg("thor"), "go on", json!({ "key": "bbbbbbbbccccddddeeeeffff00001111", "person": "owner" })).await.0, 200);
+        assert!(!asks::is_owner_turn(&last_user(&st, &main)), "{}", last_user(&st, &main));
+        // and it cannot speak under home's name
+        assert_eq!(say(&url, &main, &wg("thor"), "status", json!({ "from": { "session": "s", "title": "[MAIN]", "root": "home" } })).await.0, 200);
+        assert_eq!(last_user(&st, &main)["info"]["meta"]["from"]["root"], "thor");
     }
 }
 

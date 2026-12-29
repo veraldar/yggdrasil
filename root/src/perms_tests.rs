@@ -757,9 +757,10 @@ async fn home_is_no_go_between_from_one_root_to_a_third() {
         assert!(ask(who.clone()).await.is_ok(), "{who:?}");
     }
 
-    // a read by another root starts no follower (it would ask thor as the owner)
-    scoped(Who::Root(Some("lab".into())), async { crate::relay::view(&home, &proxy, "thor", &tid) }).await;
-    assert!(!crate::relay::watching(&home, &proxy));
+    // a read by another root starts no follower (it would ask thor as the owner); on a proxy nobody followed yet
+    let unread = session_of(&home, "not read yet", None);
+    scoped(Who::Root(Some("lab".into())), async { crate::relay::view(&home, &unread, "thor", &tid) }).await;
+    assert!(!crate::relay::watching(&home, &unread));
 
     // nor do its events come out of home's feed
     let asked = session_of(&home, "labs ask", Some("lab"));
@@ -773,8 +774,8 @@ async fn home_is_no_go_between_from_one_root_to_a_third() {
     let epoch = feed(Value::Null, Value::Null).await["epoch"].clone();
     let got = feed(json!(0), epoch).await.to_string();
     assert!(got.contains("OWNLIVE") && !got.contains("THORLIVE"), "{got}");
-    crate::relay::view(&home, &proxy, "thor", &tid);
-    assert!(crate::relay::watching(&home, &proxy), "home's own read follows");
+    crate::relay::view(&home, &unread, "thor", &tid);
+    assert!(crate::relay::watching(&home, &unread), "home's own read follows");
 }
 
 #[tokio::test]
@@ -783,7 +784,11 @@ async fn the_context_view_quotes_nothing_hidden() {
     let mut st = state("perms-context", peers_of("home", "lab=http://127.0.0.1:1", Some(TOKEN)));
     let hits = Arc::new(Mutex::new(String::new()));
     let said = hits.clone();
-    let stub = axum::Router::new().route("/call/{tool}", axum::routing::post(move || { let said = said.clone(); async move { Json(json!({ "output": said.lock().unwrap().clone() })) } }));
+    let answer = move |Path(tool): Path<String>| {
+        let out = if tool == "search" { said.lock().unwrap().clone() } else { "3 sessions kept".into() };
+        async move { Json(json!({ "output": out })) }
+    };
+    let stub = axum::Router::new().route("/call/{tool}", axum::routing::post(answer));
     tokio::spawn(async move { axum::serve(l, stub).await.unwrap() });
     Arc::get_mut(&mut st.config).unwrap().ext.list = vec![("librarian".into(), url)];
     let main = session_of(&st, "[MAIN]", None);
@@ -800,8 +805,8 @@ async fn the_context_view_quotes_nothing_hidden() {
     assert!(!view().await.contains("INCOGNITOWORDS"));
 }
 
-#[test]
-fn a_hidden_root_s_lost_link_and_placed_work_are_not_told_here() {
+#[tokio::test]
+async fn a_hidden_root_s_lost_link_and_placed_work_are_not_told_here() {
     let (st, main, _, theirs) = with_proxies("perms-both-ways");
     let inbox = || st.sessions.lock().unwrap()[&main].inbox.len();
     crate::with_session(&st, &theirs, |s| {
