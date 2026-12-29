@@ -509,6 +509,13 @@ def main():
               st == 200 and wait(lambda: (frm().get("from") or {}).get("root") == ids["mac"], 5) and "person" not in frm(), (st, v, frm()))
         st, v = at_home("POST", f"/session/{homes}/message?async=1&origin=none", said("Reply with exactly: DRIVEN"))
         check("mac drives no session of home's own (403)", st == 403 and not users(homes), (st, v))
+        # the same session with its id %-escaped: the doors pass the path on as written, home reads it once
+        spelled = f"%{ord(homes[0]):02x}{homes[1:]}"
+        for method, tail, body in (("PATCH", "", {"title": "taken"}), ("POST", "/message?async=1&origin=none", said("Reply with exactly: DRIVEN")),
+                                   ("POST", "/abort", {}), ("POST", "/close", {})):
+            st, v = at_home(method, f"/session/{spelled}{tail}", body)
+            check(f"mac → home {method} an escaped id{tail.split('?')[0]}: refused (403)", st == 403, (st, v))
+        check("…that session is as it was", req(hp, "GET", f"/session/{homes}")["title"] == "home's own" and not users(homes), req(hp, "GET", f"/session/{homes}")["title"])
         st, v = at_home("POST", "/admin/drain", {})
         check("mac → home POST /admin/drain: refused (403)", st == 403, (st, v))
         call(hp, "DELETE", f"/session/{homes}")
