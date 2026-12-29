@@ -31,11 +31,13 @@ export function WorldPrePaint({ seed, only }: { seed: WorldSeed; only?: string }
       {/* React lifts it into the head */}
       <link rel="expect" href={`#${ROOT_MARK}`} blocking="render" />
       <script
-        id={ROOT_MARK}
         // runs where it stands while the page is parsed — React never runs it again
         suppressHydrationWarning
         dangerouslySetInnerHTML={{ __html: prePaintScript(seed, only) }}
       />
+      {/* the mark stands AFTER the script: on the script itself it let the frame go when the tag was
+          parsed, and a script can still be waiting then (for the stylesheet) — one frame, 1 load in 30 */}
+      <template id={ROOT_MARK} />
       <WorldSeedSync seed={seed} />
     </>
   );
