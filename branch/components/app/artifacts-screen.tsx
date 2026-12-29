@@ -500,17 +500,28 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
       {/* cold entry: the gallery walks back to where it was opened from (ADDENDUM-16 c) */}
       <ColdSeed parent={backHref} ready={fromRead} />
       <header className="oz-head">
-        <h1 className="min-w-0 truncate text-[13px]">
-          {pageRoot && <IncognitoMark root={pageRoot} label={(root ? name : own) || pageRoot} />}
-          artifacts
-          {root && (
-            <span className="text-[var(--oz-dim)]">
-              {' '}
-              · <span className="uppercase">{name || root}</span>
-            </span>
-          )}
-        </h1>
-        {unread > 0 && (
+        {/* one file's keys are a view of their own: its name heads the page */}
+        {file ? (
+          <h1
+            className={`min-w-0 text-[13px] [overflow-wrap:anywhere] ${file.off ? 'oz-gone' : ''}`}
+            data-testid="file-title"
+          >
+            {pageRoot && <IncognitoMark root={pageRoot} label={(root ? name : own) || pageRoot} />}
+            {file.name}
+          </h1>
+        ) : (
+          <h1 className="min-w-0 truncate text-[13px]">
+            {pageRoot && <IncognitoMark root={pageRoot} label={(root ? name : own) || pageRoot} />}
+            artifacts
+            {root && (
+              <span className="text-[var(--oz-dim)]">
+                {' '}
+                · <span className="uppercase">{name || root}</span>
+              </span>
+            )}
+          </h1>
+        )}
+        {!file && unread > 0 && (
           <button
             onClick={() => {
               markAllSeen(seen);
@@ -523,7 +534,7 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
         )}
       </header>
 
-      <div className="mb-2 flex items-center gap-2">
+      <div className={file ? 'hidden' : 'mb-2 flex items-center gap-2'}>
         <div className="oz-tabs min-w-0" role="group" aria-label="whose artifacts">
           <button
             onClick={() => pickScope('one')}
@@ -544,7 +555,7 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
         </div>
       </div>
 
-      <div className="mb-2 flex items-center gap-2">
+      <div className={file ? 'hidden' : 'mb-2 flex items-center gap-2'}>
         <div className="oz-tabs" role="group" aria-label="filter">
           {(['html', 'all'] as const).map((f) => {
             const n = f === 'html' ? countUnseen(seen.filter(isHtml)) : countUnseen(seen);

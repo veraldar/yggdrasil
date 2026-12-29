@@ -392,7 +392,23 @@ export function start(port, door, artifactsDir) {
     if (p === '/config') return send(res, 200, {});
     if (p === '/provider') return send(res, 200, { all: [], connected: [], default: {} });
     if (p === '/agent') return send(res, 200, []);
-    if (p === '/tree') return send(res, 200, []);
+    // the session page learns a session's root from its card here
+    if (p === '/tree') {
+      return send(
+        res,
+        200,
+        sessions(owner).map((x) => ({
+          id: x.id,
+          title: x.title,
+          agent: 'build',
+          card: x.remote ? { root: x.remote.root } : null,
+          busy: false,
+          depth: 0,
+          inbox: 0,
+          updated: x.time.updated,
+        }))
+      );
+    }
     send(res, 404, { error: `no route ${method} ${p}` });
   }
 

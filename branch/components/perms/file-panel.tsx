@@ -106,7 +106,6 @@ export function FilePanel({
 
   return (
     <div className="oz-file" data-testid="file-panel" data-name={file.name} data-off={off ? '' : undefined}>
-      <h2 className={off ? 'oz-gone' : ''}>{file.name}</h2>
       <div>
         <p className="who" data-testid="file-root">
           {file.label} · {off ? `last seen ${seenAgo(offAnswer || 0) || 'never'}` : 'on'}

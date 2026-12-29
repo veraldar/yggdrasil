@@ -1385,7 +1385,7 @@ html[data-ui='edge'] .oz-offer { clip-path: var(--oz-cut-12); }
 @media (prefers-reduced-motion: reduce) { .oz-k.oz-inc[aria-busy='true'] { animation: none; opacity: .5; } }
 .oz-k.oz-inc-mark { vertical-align: middle; margin-right: 8px; }
 .oz-perms-note {
-  position: fixed; z-index: 60; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top) + 58px);
+  position: fixed; z-index: 60; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 76px);
   width: min(27rem, calc(100vw - 20px)); padding: 9px 11px; text-align: left; font-size: 11.5px; line-height: 1.5;
   color: var(--oz-danger); background: var(--oz-surface); border: 1px solid var(--oz-danger); box-shadow: 0 6px 20px rgba(0, 0, 0, .3);
 }
@@ -1398,7 +1398,8 @@ html[data-ui] [data-tile-ui='soft'] .oz-mist-sign, [data-tile-ui='soft'] .oz-mis
 .oz-row[data-tile-ui='edge'] > .oz-tile-mist { position: absolute; bottom: 10px; left: 14px; }
 
 /* the permissions page */
-.oz-mx { width: 100%; border-collapse: collapse; table-layout: fixed; }
+/* display: the chat's markdown tables are blocks that scroll; this one fills its block */
+.oz table.oz-mx { display: table; width: 100%; border-collapse: collapse; table-layout: fixed; }
 .oz-mx th { font-weight: 400; text-align: left; font-size: 11px; color: var(--oz-dim); padding: 2px 4px 4px 0; }
 .oz-mx thead th { padding-left: 6px; }
 .oz-mx thead th:first-child, .oz-mx tbody th { width: 27%; padding-left: 0; }
@@ -1427,6 +1428,8 @@ html[data-ui='edge'] .oz-cell { clip-path: var(--oz-cut-8); }
 .oz-perm-row .oz-subs.set { color: var(--oz-info); border-color: var(--oz-info); }
 html[data-ui='soft'] .oz-perm-row { border-radius: 14px; }
 html[data-ui='edge'] .oz-perm-row { border: 0; border-left: 3px solid var(--oz-border); }
+/* a root that is off is greyed once, by its block: its keys are not greyed a second time */
+.oz-gone .oz-cell:disabled, .oz-gone .oz-perm-row:disabled, .oz-gone .oz-chips button:disabled, .oz-file .keys.oz-gone .oz-k:disabled { opacity: 1; }
 .oz-banner { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 10px; padding: 9px 11px; font-size: 11.5px; line-height: 1.55; border: 1px solid var(--oz-border); background: var(--oz-surface); color: var(--oz-text); }
 .oz-banner .oz-ic { margin-top: 1px; }
 .oz-banner.bad { border-color: var(--oz-danger); }
@@ -1437,8 +1440,7 @@ html[data-ui='soft'] .oz-banner { border-radius: 14px; }
 .oz-inc-line { display: flex; width: 100%; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 10px; border: 1px dashed var(--oz-text); font-size: 11.5px; line-height: 1.4; color: var(--oz-text); text-align: left; }
 .oz-inc-line .e { margin-left: auto; white-space: nowrap; }
 html[data-ui='soft'] .oz-inc-line { border-radius: 999px; }
-.oz-file { display: flex; flex-direction: column; gap: 10px; }
-.oz-file h2 { font-size: 13px; overflow-wrap: anywhere; }
+.oz-file { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--oz-border); padding-top: 12px; }
 .oz-file .who { font-size: 10px; color: var(--oz-dim); }
 .oz-file .keys { display: flex; flex-wrap: wrap; gap: 6px; }
 .oz-file .keys .oz-k { height: 40px; }

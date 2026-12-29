@@ -409,6 +409,9 @@ test('the phone still reads an incognito root’s sessions (the door goes with t
   await open(page, '/session/probe-run');
   await expect(page.getByText('Green. Nothing is waiting on you.')).toBeVisible();
   await expect(byId(page, 'incognito-mark')).toBeVisible();
+  // and the session list: a call without the door is a local agent to the brain, and gets none
+  const list = await page.request.get(`${BASE}/api/session`);
+  expect(JSON.stringify(await list.json())).toContain('probe run');
 });
 
 /* ---------------- tiles ---------------- */
