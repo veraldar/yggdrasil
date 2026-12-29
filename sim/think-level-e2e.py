@@ -101,7 +101,8 @@ try:
     check('a restart keeps it', ask(), [('m', 300, None)])
 finally:
     brain.terminate(); brain.wait(20); up.shutdown()
-    if not bad or A.expect_old: shutil.rmtree(D, ignore_errors=True)
+    if not bad or A.expect_old:
+        for _ in range(3): shutil.rmtree(D, ignore_errors=True); time.sleep(.7)  # the brain's `opencode` probe still writes its log
     else: print('kept', D)
 print(f'{ok} ok, {len(bad)} failed')
 if A.expect_old:
