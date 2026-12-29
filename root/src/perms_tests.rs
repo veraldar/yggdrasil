@@ -1075,3 +1075,22 @@ fn home_written_by_hand_is_taken_at_the_next_start() {
     assert_eq!(lab.config.peers.home_id().as_deref(), Some("home"));
     assert_eq!(who(&lab.config.peers, &headers(&wg("home")), None), Who::Home(Some("home".into())));
 }
+
+/// A program that asks a closed root every 15 seconds wrote a line each time. The first is written, the next after an
+/// hour, with the count; another caller or path has a line of its own.
+#[test]
+fn the_same_refusal_is_logged_once_an_hour() {
+    let refused = Refused::default();
+    let t = 1_000_000;
+    assert_eq!(log_again(&refused, "GET /a from x", t).as_deref(), Some(""));
+    for i in 1..240 {
+        assert_eq!(log_again(&refused, "GET /a from x", t + i * 15_000), None);
+    }
+    assert_eq!(log_again(&refused, "GET /b from x", t + 1).as_deref(), Some(""), "another path");
+    assert_eq!(log_again(&refused, "GET /a from x", t + TELL_EVERY_MS).as_deref(), Some(" (and 239 more like it since the last line)"));
+    assert_eq!(log_again(&refused, "GET /a from x", t + 2 * TELL_EVERY_MS).as_deref(), Some(""));
+    for i in 0..1200 {
+        assert!(log_again(&refused, &format!("GET /session/{i}"), t).is_some());
+    }
+    assert!(refused.lock().unwrap().len() <= 500);
+}
