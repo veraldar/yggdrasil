@@ -51,8 +51,17 @@ async function stop(name: string) {
 }
 
 /** one direction of the trunk */
+/** what the way to lab does with the next rule or file change: lose its `answer`, or lose it and
+ *  stay `down` (lab has done the work both times) */
+const way = { lose: '' as '' | 'answer' | 'link', down: false };
 function door(port: number, from: string, to: number) {
   const s = http.createServer((req, res) => {
+    const toLab = from === 'home';
+    if (toLab && way.down) return void req.socket.destroy();
+    const lose =
+      toLab && req.method !== 'GET' && /\/(permissions|artifacts)/.test(req.url || '')
+        ? way.lose
+        : '';
     const headers: Record<string, string> = {
       host: `127.0.0.1:${to}`,
       'x-ygg-via': 'wg',
@@ -66,6 +75,15 @@ function door(port: number, from: string, to: number) {
     const up = http.request(
       { host: '127.0.0.1', port: to, path: req.url, method: req.method, headers },
       (r) => {
+        if (lose) {
+          r.resume();
+          r.on('end', () => {
+            way.down = lose === 'link';
+            way.lose = '';
+            res.socket?.destroy();
+          });
+          return;
+        }
         res.writeHead(r.statusCode || 502, r.headers);
         r.pipe(res);
       }
@@ -396,13 +414,76 @@ test('a joined root that is off: last known rules, read-only; an incognito key t
   });
   await expect(cell(page, 'artifacts', 'get')).toHaveText('all');
   await expect(byId(page, 'preset-closed')).toBeDisabled();
+  // the stand-in door takes the call and cannot pass it on: to home it left and got no answer, so
+  // it says nobody can tell, not “off, nothing was changed”
   const patch = await phone('PATCH', '/root/lab/permissions', { incognito: true });
-  expect(patch.status).toBe(503);
+  expect(patch.status, JSON.stringify(patch.body)).toBe(502);
+  expect(patch.body.unknown).toBe(true);
   await brain('lab');
   await expect(byId(page, 'preset-closed')).toBeEnabled({ timeout: 40_000 });
   // nothing had been waiting for it
   await expect(byId(page, 'preset-own')).toHaveAttribute('aria-pressed', 'true');
   await expect(byId(page, 'perms-incognito')).toHaveCount(0);
+});
+
+test('lab saves, the answer is lost on the way: home and the app say “cannot tell”', async ({
+  page,
+}) => {
+  const closed = await phone('PATCH', '/root/lab/permissions', { incognito: true });
+  expect(closed.status, JSON.stringify(closed.body)).toBe(200);
+  await open(page, '/roots/lab/permissions');
+  const mark = byId(page, 'incognito-mark');
+  await expect(mark).toHaveAttribute('data-state', 'on', { timeout: 30_000 });
+  way.lose = 'link';
+  await mark.click();
+  await expect(byId(page, 'perms-error')).toHaveText(
+    'lab did not answer — cannot tell if it was saved.',
+    { timeout: 30_000 }
+  );
+  await expect(mark).toHaveAttribute('data-state', 'unsure');
+  // it did save it: “nothing was saved” would have been false, and lab open
+  expect((await call(PORT.lab, 'GET', '/root')).body.incognito).toBe(false);
+  way.down = false;
+  await expect(mark).toHaveCount(0, { timeout: 40_000 });
+  await expect(byId(page, 'perms-error')).toHaveCount(0);
+});
+
+test('a lost answer to a delete, and a copy that stays on home', async ({ page }) => {
+  const on = await phone('PATCH', '/root/lab/permissions', { phone: { delete_artifacts: true } });
+  expect(on.status, JSON.stringify(on.body)).toBe(200);
+  for (const name of ['lab-gone.html', 'lab-both.html']) {
+    writeFileSync(artifact('lab', name), page_(name));
+  }
+  await open(page, '/roots/lab/artifacts');
+  await expect(fileKey(page, 'lab-gone.html')).toBeVisible({ timeout: 30_000 });
+  // home now holds a copy of one of them
+  writeFileSync(artifact('home', 'lab-both.html'), page_('lab-both.html'));
+
+  await fileKey(page, 'lab-gone.html').click();
+  await byId(page, 'file-delete').click();
+  await expect(byId(page, 'file-confirm')).toContainText('It is gone for good.');
+  way.lose = 'answer';
+  await byId(page, 'file-delete-yes').click();
+  await expect(byId(page, 'file-lost')).toHaveText(
+    'lab did not answer, but lab-gone.html is no longer in its list.',
+    { timeout: 40_000 }
+  );
+  expect(existsSync(artifact('lab', 'lab-gone.html'))).toBe(false);
+  await byId(page, 'file-lost').click();
+
+  await fileKey(page, 'lab-both.html').click();
+  await byId(page, 'file-delete').click();
+  await expect(byId(page, 'file-confirm')).toContainText(
+    'It goes from lab; a copy stays on home.',
+    {
+      timeout: 20_000,
+    }
+  );
+  await byId(page, 'file-delete-yes').click();
+  await expect(byId(page, 'file-panel')).toHaveCount(0);
+  // and that is what happens
+  expect(existsSync(artifact('lab', 'lab-both.html'))).toBe(false);
+  expect(existsSync(artifact('home', 'lab-both.html'))).toBe(true);
 });
 
 test('a joined root older than permissions says it needs an update', async ({ page }) => {
