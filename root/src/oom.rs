@@ -17,3 +17,8 @@ pub fn first_to_go(pid: Option<u32>) {
         let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), (own + CHILD_MORE).min(1000).to_string());
     }
 }
+
+/// For the tests' shells: the mark comes from the parent just after the spawn, and on a busy machine that is later than
+/// any fixed pause. Waits until the shell's own score differs from its parent's, 10 s at most (then the test is red).
+#[cfg(all(test, target_os = "linux"))]
+pub const WAIT_MARKED: &str = "n=0; while [ $n -lt 200 ] && [ \"$(cat /proc/$$/oom_score_adj)\" = \"$(cat /proc/$PPID/oom_score_adj)\" ]; do sleep 0.05; n=$((n+1)); done";
