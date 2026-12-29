@@ -24,7 +24,7 @@ import type { UiSet } from '@/lib/skin/contract/snapshot';
 import { headName } from '@/lib/skin/head-names';
 import { manifestOf } from '@/lib/skin/manifest';
 import { lookOf, themeOf } from '@/lib/skin/pack';
-import { type RegistryLine, noPicks, pickName, picksOf } from '@/lib/skin/registry';
+import { type RegistryLine, noPicks, pickName, picksOf, rowsOf } from '@/lib/skin/registry';
 import { usePackSchemes } from '@/lib/skin/schemes';
 import { wearSkin } from '@/lib/skin/wear';
 import { chosenWorld } from '@/lib/worlds';
@@ -173,6 +173,8 @@ type Installed = {
   kind?: string;
   name?: string;
   version?: string;
+  /** when it was installed (ms) */
+  installed?: number;
   looks?: string[];
   themes?: string[];
   default?: string | null;
@@ -186,6 +188,7 @@ type Installed = {
  *  choice on the root: `current` in the worn row, `kept` in the others. */
 function PackRow({
   s,
+  two,
   worn,
   look,
   sel,
@@ -194,6 +197,8 @@ function PackRow({
   headHref,
 }: {
   s: Installed;
+  /** the skin has two rows, the worn version and a newer one: each says its version */
+  two: boolean;
   worn: boolean;
   /** the look stored for the worn skin on this root ('' = none: its first) */
   look: string;
@@ -246,6 +251,7 @@ function PackRow({
             <small style={{ display: 'block', opacity: 0.7 }} data-testid="skin-kind">
               {s.kind || ''}
               {ui ? <span data-testid="skin-ui"> · {ui}</span> : null}
+              {two && s.version ? <span data-testid="skin-version"> · {s.version}</span> : null}
               {worn ? <span data-testid="skin-worn"> · worn</span> : null}
             </small>
           </div>
@@ -504,7 +510,10 @@ export function SkinPicker({
   const none = current === null;
   const off = busy || !reachable;
   // the rows: the worn skin first (`worn`), then the others in the library's order (yggdrasil, the built-in, leads them)
-  const packs = (skins ?? []).filter((s) => s.kind !== 'plain' || s.id !== 'yggdrasil');
+  const packs = rowsOf(
+    (skins ?? []).filter((s) => s.kind !== 'plain' || s.id !== 'yggdrasil'),
+    current?.sha256
+  );
   const wornPack = packs.find((s) => current?.sha256 === s.sha256) ?? null;
   const yggRow = (
     <li
@@ -561,6 +570,7 @@ export function SkinPicker({
         <PackRow
           key={s.sha256}
           s={s}
+          two={packs.some((o) => o.id === s.id && o.sha256 !== s.sha256)}
           worn={isWorn}
           look={isWorn ? (current?.look ?? '') : ''}
           sel={isWorn && current ? current.theme || null : (kept[s.id] ?? null)}
