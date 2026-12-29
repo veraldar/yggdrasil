@@ -308,9 +308,13 @@ test('an incognito joined root: its sessions and files stay on the phone', async
   expect((await homeAgentOnLab('GET', '/session')).status).toBe(403);
   const agents = await call(PORT.home, 'GET', '/session');
   expect(JSON.stringify(agents.body)).not.toContain('bench run');
-  // the phone's list still has its session
-  const list = await page.request.get(`${BASE}/api/session`);
-  expect(JSON.stringify(await list.json())).toContain('bench run');
+  // the phone's list has its sessions: asked for one made after the switch, which no list the app
+  // kept from before it can hold (with 'bench run' alone this passed without the door too)
+  const late = await phone('POST', '/session', { title: 'night run', root: 'lab' });
+  expect(late.status, JSON.stringify(late.body)).toBeLessThan(300);
+  await expect
+    .poll(async () => (await page.request.get(`${BASE}/api/session`)).text(), { timeout: 20_000 })
+    .toContain('night run');
 
   await open(page, '/artifacts');
   await byId(page, 'artifacts-all-roots').click();
