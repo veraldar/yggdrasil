@@ -316,6 +316,31 @@ test('the screen never shows a change the root did not make', async ({ page }) =
   await expect(byId(page, 'preset-closed')).toBeEnabled({ timeout: 25_000 });
 });
 
+/** the new writes are the app's own pages' alone: a website open in a browser must not reach them
+ *  (middleware.ts, lib/gate fromOtherSite) */
+test('another website cannot change rules, rename or delete', async ({ page }) => {
+  await ctl({ roots: { loki: { rules: { phone: { delete_artifacts: true } } } } });
+  const file = `${BASE}/api/roots/loki/artifacts/loki-notes.html`;
+  const writes: [string, string, unknown][] = [
+    ['PATCH', `${BASE}/api/roots/loki/permissions`, { incognito: true }],
+    ['PATCH', file, { name: 'taken-over.html' }],
+    ['DELETE', file, undefined],
+  ];
+  const other = { origin: 'http://evil.test', 'sec-fetch-site': 'cross-site' };
+  for (const [method, url, data] of writes) {
+    const r = await page.request.fetch(url, { method, data, headers: other });
+    expect(r.status(), `${method} ${url}`).toBe(403);
+  }
+  expect(await changes()).toEqual([]);
+  // the same three from the app's own origin do arrive
+  const own = { origin: BASE, 'sec-fetch-site': 'same-origin' };
+  for (const [method, url, data] of writes) {
+    const r = await page.request.fetch(url, { method, data, headers: own });
+    expect(r.status(), `${method} ${url}`).toBeLessThan(500);
+  }
+  expect((await changes()).map((w) => w.method)).toEqual(['PATCH', 'PATCH', 'DELETE']);
+});
+
 /* ---------------- the incognito key ---------------- */
 
 test('the header’s first row has no incognito key: it lives in the ⋮ bar', async ({ page }) => {
@@ -531,6 +556,8 @@ test('a file: rename it; delete only once it is turned on, and only after "yes"'
   expect((await changes()).filter((w) => w.method === 'DELETE')).toEqual([]);
   await byId(page, 'file-delete').click();
   await byId(page, 'file-delete-yes').click();
+  // the keys close only once the root answered; the list is not on screen before that
+  await expect(byId(page, 'file-panel')).toHaveCount(0);
   await expect(fileKey(page, 'hub-plan-2.html')).toHaveCount(0);
   expect(existsSync(path.join(files(), 'hub-plan-2.html'))).toBe(false);
   expect((await changes()).filter((w) => w.method === 'DELETE')).toEqual([
