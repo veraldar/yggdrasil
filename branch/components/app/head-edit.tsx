@@ -40,6 +40,7 @@ import {
   storeKey,
   trayKeys,
   withApps,
+  withLate,
 } from '@/lib/skin/header-layout';
 import type { RootApp } from '@/lib/mods';
 import { useRootApps } from '@/lib/mods-client';
@@ -66,6 +67,7 @@ const TRAY_ICON: Record<KeyId, LineIconName> = {
   search: 'search',
   log: 'log',
   context: 'context',
+  incognito: 'mist',
 };
 
 /** the layout of one header: stored per skin and kind on this device; the default until storage has been read (so the first paint is today's) */
@@ -185,7 +187,7 @@ export function HeadRows({
     [keys, appOf]
   );
   // turned on = in the header: an app no row names yet stands at the end of the ⋮ bar
-  const layout = useMemo(() => withApps(stored, avail), [stored, avail]);
+  const layout = useMemo(() => withApps(withLate(stored, base, avail), avail), [stored, base, avail]);
   const openState = useOpenApp();
   const openOne = openState && openState.root === appsRoot ? (appOf.get(modKey(openState.id)) ?? null) : null;
   // turned off under the page, or the page left: the app closes

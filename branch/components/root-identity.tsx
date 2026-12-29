@@ -21,6 +21,9 @@ export function useRootIdentity(): RootIdentity {
   return v;
 }
 
+/** the same, for a shared piece that may stand outside the /roots/[root] pages (null there) */
+export const useRootIdentityMaybe = (): RootIdentity | null => useContext(Ctx);
+
 export function RootIdentityProvider({
   segment,
   initial,

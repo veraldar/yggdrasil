@@ -4,14 +4,18 @@
  *  header, the "<root> needs an update for this" panel, and the "may use" switch with its
  *  confirm sheet (storyboard A6/A7). */
 import { useState } from 'react';
+import { IncognitoMark } from '@/components/perms/incognito';
+import { useRootIdentityMaybe } from '@/components/root-identity';
 import { type HarnessRow } from '@/lib/harnesses';
 import { needsUpdate } from '@/lib/root-outdated';
 
 /** header: "<what> · <root>" (no back key: back is the phone's back) */
 export function SvHead({ what, root }: { what: string; root: string }) {
+  const ident = useRootIdentityMaybe();
   return (
     <header className="oz-head justify-start gap-2.5">
       <span className="min-w-0 truncate text-[13px]">
+        {ident && <IncognitoMark root={ident.id} label={ident.label} />}
         {what}
         <span className="text-[var(--oz-dim)]">
           {' '}

@@ -5,7 +5,7 @@
  */
 import { NextResponse } from 'next/server';
 import { fetch as undiciFetch } from 'undici';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 import { NO_STORE } from '@/lib/pairing';
 import { badRoot, brainSave, gate, rootParam } from '@/lib/roots-route';
 
@@ -19,6 +19,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ root: string }>
   if (!root) return badRoot();
   try {
     const res = await undiciFetch(`${OC}/root/${encodeURIComponent(root)}/provider`, {
+      headers: doorHeaders(),
       signal: AbortSignal.timeout(10_000),
     }).catch(() => null);
     if (!res || res.status === 404 || res.status === 405 || res.status === 501) {

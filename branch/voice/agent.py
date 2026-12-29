@@ -506,7 +506,7 @@ class RootList:
         self.fetches += 1
         try:
             async def get() -> dict:
-                async with httpx.AsyncClient(timeout=self.TIMEOUT_S) as c:
+                async with httpx.AsyncClient(timeout=self.TIMEOUT_S, headers=door_headers()) as c:
                     r = await c.get(f"{self._base}/root")
                     r.raise_for_status()
                     return r.json()
@@ -727,7 +727,8 @@ class OpenCodeLLM(llm.LLM):
 
     async def _ensure_session(self) -> str:
         if self._session_id is None:
-            async with httpx.AsyncClient() as c:
+            # the door on reads too: without it an incognito root's sessions are not in the answer
+            async with httpx.AsyncClient(headers=door_headers()) as c:
                 r = await c.get(f"{self._base}/session")
                 r.raise_for_status()
                 for s in r.json():
@@ -762,7 +763,7 @@ class OpenCodeLLM(llm.LLM):
         own hidden voice note to the turn — no `[ctx: …]` text in what the user sees."""
         if getattr(self, "_modality", None) is None:
             try:
-                async with httpx.AsyncClient(timeout=5) as c:
+                async with httpx.AsyncClient(timeout=5, headers=door_headers()) as c:
                     self._modality = (await c.get(f"{self._base}/tree")).status_code == 200
             except Exception:  # noqa: BLE001 — no answer right now (the root restarting): this
                 # turn goes without, and the next one asks again (an answer is remembered, a

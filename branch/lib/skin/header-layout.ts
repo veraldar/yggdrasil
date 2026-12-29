@@ -21,6 +21,7 @@ export const KEY_IDS = [
   'search',
   'log',
   'context',
+  'incognito',
 ] as const;
 export type KeyId = (typeof KEY_IDS)[number];
 export type HeadKind = 'list' | 'session';
@@ -29,7 +30,8 @@ export type ModKey = `mod:${string}`;
 export type HeadKeyId = KeyId | ModKey;
 export const isModKey = (id: unknown): id is ModKey => typeof id === 'string' && /^mod:[a-z0-9-]{1,40}$/.test(id);
 export const modKey = (appId: string): ModKey => `mod:${appId}`;
-export type Layout = { v: 1; row1: string[]; row2: string[]; /** app keys the owner took out with × (absent: none) */ off?: ModKey[] };
+export type OffKey = ModKey | KeyId;
+export type Layout = { v: 1; row1: string[]; row2: string[]; /** app keys and late keys the owner took out with × (absent: none) */ off?: OffKey[] };
 
 /** the title is beside row 1's keys, never one of them */
 export const MAX_ROW1 = 4;
@@ -49,7 +51,10 @@ export const KEY_LABEL: Record<KeyId, string> = {
   search: 'search the transcript',
   log: 'show details',
   context: 'what this session knows',
+  incognito: 'incognito',
 };
+/** keys that arrived after layouts were already saved on phones: a saved row that does not name one still gets it (withLate) */
+export const LATE_KEYS: readonly KeyId[] = ['incognito'];
 
 /** the default layout of a header: the constants the app starts from (every UI set draws the same keys; only the set's CSS differs) */
 export function defaultLayout(kind: HeadKind): Layout {
@@ -85,12 +90,16 @@ export function parseLayout(raw: string | null | undefined, fallback: Layout): L
   };
   const row1 = clean(r.row1);
   const row2 = clean(r.row2);
-  const off = Array.isArray(r.off) ? clean(r.off).filter(isModKey) : [];
+  const off = Array.isArray(r.off) ? clean(r.off).filter(mayBeOff) : [];
   return layoutOf(row1, row2, off);
 }
 
+/** what "taken out by the owner" is remembered for: a key that would otherwise come back by itself */
+const mayBeOff = (id: unknown): id is OffKey =>
+  isModKey(id) || (LATE_KEYS as readonly string[]).includes(id as string);
+
 /** `off` is only there when it says something: a layout without one reads and writes as it always did */
-const layoutOf = (row1: string[], row2: string[], off: ModKey[] = []): Layout =>
+const layoutOf = (row1: string[], row2: string[], off: OffKey[] = []): Layout =>
   off.length ? { v: 1, row1, row2, off } : { v: 1, row1, row2 };
 
 export const serializeLayout = (l: Layout): string => JSON.stringify(layoutOf(l.row1, l.row2, l.off));
@@ -128,6 +137,15 @@ export function withApps(l: Layout, avail: ReadonlySet<string>): Layout {
   const room = Math.max(0, MAX_ROW2 - shown(l, avail).row2.length);
   const add = [...avail].filter((id) => isModKey(id) && !named.has(id)).slice(0, room);
   return add.length ? { ...l, row2: [...l.row2, ...add] } : l;
+}
+
+/** a late key the page has and no row names goes to the front of row 2, where the default has it — only where the header's
+ *  default (`base`) holds it in row 2, so a list's header row never grows a ⋮ by itself. Taken out with × → it stays out. */
+export function withLate(l: Layout, base: Layout, avail: ReadonlySet<string>): Layout {
+  const named = new Set<string>([...l.row1, ...l.row2, ...(l.off ?? [])]);
+  const add = LATE_KEYS.filter((id) => base.row2.includes(id) && avail.has(id) && !named.has(id));
+  const room = Math.max(0, MAX_ROW2 - shown(l, avail).row2.length);
+  return add.length && room ? { ...l, row2: [...add.slice(0, room), ...l.row2] } : l;
 }
 
 /** the app was turned off: that the owner once took its key out no longer counts, so turning it on again shows it */
@@ -190,7 +208,7 @@ export function moveKey(
 export function removeKey(l: Layout, id: string, avail?: ReadonlySet<string>): Change {
   if (!isKeyId(id) && !(isModKey(id) && avail?.has(id))) return { layout: l, ok: false, why: 'unknown' };
   const rest = without(l, id);
-  return { layout: isModKey(id) ? layoutOf(rest.row1, rest.row2, [...(rest.off ?? []), id]) : rest, ok: true };
+  return { layout: mayBeOff(id) ? layoutOf(rest.row1, rest.row2, [...(rest.off ?? []), id]) : rest, ok: true };
 }
 
 /** a tray key lands at the end of the row; refused when the row is full or the key is not offered here */

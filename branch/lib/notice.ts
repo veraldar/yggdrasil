@@ -3,7 +3,7 @@
  *  the digest (GET /session/{id}/notice: the turn's status, headline and question, one small pass
  *  per reply); the words on the phone are put together here. Both the push (lib/push.ts) and the
  *  in-page notification (lib/notify.ts, through /api/notify?notice=1) use it. */
-import { OC, resolveId } from './oc';
+import { OC, doorHeaders, resolveId } from './oc';
 import { isMainSlug } from './tree-first';
 
 export type Notice = { title: string; body: string };
@@ -55,6 +55,7 @@ export function noticeFor(slug: string, sid?: string): Promise<Notice> {
       const id = sid || (await resolveId(slug));
       const r = await fetch(`${OC}/session/${encodeURIComponent(id)}/notice`, {
         cache: 'no-store',
+        headers: doorHeaders(),
         signal: AbortSignal.timeout(45_000),
       });
       if (r.ok) return compose(slug, (await r.json()) as Digest);

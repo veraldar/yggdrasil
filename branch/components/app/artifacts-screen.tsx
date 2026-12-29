@@ -17,11 +17,16 @@
  *  last known list, greyed: nothing opens.
  *
  *  Each computer lists its own files only, and every file says whose it is (R1227-33). "all roots"
- *  puts every computer's files in one list (GET /api/artifacts). */
+ *  puts every computer's files in one list (GET /api/artifacts) — except an incognito root's: those
+ *  wait behind one line. A file's ⋮ key opens its own keys (components/perms/file-panel): open,
+ *  link, rename, and delete once that is turned on for its root. */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { Streamdown } from 'streamdown';
 import { ColdSeed } from '@/components/cold-seed';
 import { LineIcon } from '@/components/line-icon';
+import { FilePanel } from '@/components/perms/file-panel';
+import { IncognitoMark } from '@/components/perms/incognito';
 import { glyphOf, kindOf } from '@/lib/artifact-kind';
 import {
   countUnseen,
@@ -34,6 +39,7 @@ import {
 import { openLabel } from '@/lib/artifact-refs';
 import { useCopyLink } from '@/lib/copy-link';
 import { useHomeHref } from '@/lib/home-path';
+import { useHomeRootName } from '@/lib/permissions-client';
 import { useOverlayEntry } from '@/lib/use-overlay-entry';
 import { useQueuedMount } from '@/lib/use-queued-mount';
 import { useRootWorld } from '@/lib/worlds';
@@ -48,11 +54,19 @@ type Entry = {
   label?: string;
 };
 
-/** one computer's files, as its list answers them; `there` = its id, null = the home root (files as they are) */
-type Shelf = { there: string | null; label: string; off: boolean; files: Entry[] };
+/** one computer's files, as its list answers them; `there` = its id, null = the home root (files as they are).
+ *  `rootId`: its id either way ('' = the answer did not say); `incognito`: closed to the other roots */
+type Shelf = {
+  there: string | null;
+  rootId?: string;
+  label: string;
+  off: boolean;
+  incognito?: boolean;
+  files: Entry[];
+};
 
 /** a file on the screen: where it is, and whose */
-type Row = Entry & { there: string | null; label: string; off: boolean };
+type Row = Entry & { there: string | null; rootId: string; label: string; off: boolean };
 
 // instant paint on back-navigation, same trick as the sessions list
 /** the grid card's copy key: tap = the full artifact URL on the clipboard, check for 2 s */
@@ -66,6 +80,21 @@ function CopyKey({ name, src }: { name: string; src: string }) {
       className={`oz-k sm ${copied ? 'ok' : 'text-[var(--oz-text)]'}`}
     >
       <LineIcon name={copied ? 'check' : 'copy'} size={12} />
+    </button>
+  );
+}
+
+/** a file's ⋮: its own keys (rename, delete); not greyed with its root, so what is read-only can be seen */
+function FileKey({ name, onClick, row = false }: { name: string; onClick: () => void; row?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`keys of ${name}`}
+      data-testid="artifact-file-key"
+      className={`oz-k sm text-[var(--oz-text)] ${row ? 'h-auto self-stretch' : ''}`}
+    >
+      <LineIcon name="more" size={12} />
     </button>
   );
 }
@@ -311,6 +340,8 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
   // "all" reveals everything else (md, png, wav, diffs…)
   const [filter, setFilter] = useState<'html' | 'all'>('html');
   const loadInFlightRef = useRef('');
+  // bumped by a rename or a delete: a list asked before it must not put the old file back
+  const changedRef = useRef(0);
   const srcOf = (f: Row) =>
     `/api/artifact/${encodeURIComponent(f.name)}${f.there ? `?root=${encodeURIComponent(f.there)}` : ''}`;
   /** the watermark's name for a file (lib/artifact-read forRoot) */
@@ -319,6 +350,7 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
   const load = useCallback(async () => {
     if (loadInFlightRef.current === listKey) return;
     loadInFlightRef.current = listKey;
+    const changed = changedRef.current;
     try {
       const r = await fetch(
         scope === 'all'
@@ -336,23 +368,26 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
         label?: string;
         home?: boolean;
         reachable?: boolean;
-        artifacts?: Entry[];
+        incognito?: boolean;
+        artifacts?: (Entry & { root?: string })[];
       };
-      const d = (await r.json()) as Entry[] | (One & { roots?: One[] });
+      const d = (await r.json()) as (Entry & { root?: string })[] | (One & { roots?: One[] });
       // the other list was picked meanwhile: this answer is not what is on the screen
-      if (listKeyRef.current !== listKey) return;
+      if (listKeyRef.current !== listKey || changedRef.current !== changed) return;
       if (!r.ok) return setFailed(true);
       const shelf = (o: One): Shelf => {
         const there = o.home === true ? null : o.root || root || null;
         return {
           there,
+          rootId: o.root || root,
           label: o.label || (there && there === root ? name : '') || o.root || '',
           off: !!there && o.reachable === false,
+          incognito: o.incognito === true,
           files: o.artifacts ?? [],
         };
       };
       const list = Array.isArray(d)
-        ? [{ there: null, label: d[0]?.label || '', off: false, files: d }]
+        ? [{ there: null, rootId: d[0]?.root || '', label: d[0]?.label || '', off: false, files: d }]
         : (d.roots ?? [d]).map(shelf);
       setShelves(list);
       setFailed(false);
@@ -404,12 +439,24 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
     : root
       ? `/roots/${encodeURIComponent(slug || root)}`
       : homeHref;
-  const files: Row[] = shelves
-    .flatMap((s) => s.files.map((f) => ({ ...f, there: s.there, label: s.label, off: s.off })))
+  const home = useHomeRootName();
+  // in the mix of every root, an incognito one's files are left out and said in one line
+  const closed = scope === 'all' ? shelves.filter((s) => s.incognito) : [];
+  const mixed = scope === 'all' ? shelves.filter((s) => !s.incognito) : shelves;
+  const files: Row[] = mixed
+    .flatMap((s) =>
+      s.files.map((f) => ({
+        ...f,
+        there: s.there,
+        rootId: s.rootId || s.there || home,
+        label: s.label || home,
+        off: s.off,
+      }))
+    )
     .sort((a, b) => b.mtime - a.mtime);
   // the whole list is one computer's, and that is off
   const off = shelves.length > 0 && shelves.every((s) => s.off);
-  const seen = shelves.flatMap((s) => forRoot(s.there, s.files));
+  const seen = mixed.flatMap((s) => forRoot(s.there, s.files));
   const unread = countUnseen(seen);
   const isHtml = (f: Entry) => kindOf(f.name) === 'html';
   const rows = files.map((f) => ({ f, isUnread: f.mtime > lastSeen(seenName(f)) }));
@@ -418,6 +465,25 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
   const grid = filter === 'html' && !off;
   // the word for this computer on its tab: what its rows say, else the page's own name for it
   const own = shelves.find((s) => s.there === (root || null))?.label || name || root;
+  // whose page this is, for incognito: the computer's, or home's while its own files are up
+  const pageRoot = root || (scope === 'one' ? home : '');
+  // the file whose keys are up, by its row's name (it follows the list: gone there, gone here)
+  const [picked, setPicked] = useState<string | null>(null);
+  const file = picked ? (files.find((f) => seenName(f) === picked) ?? null) : null;
+  useOverlayEntry(!!file, () => setPicked(null));
+  /** the root did it: the list says so at once, and is read again */
+  const changeFiles = (of: Row, to: Entry[]) => {
+    changedRef.current += 1;
+    loadInFlightRef.current = '';
+    setShelves((all) =>
+      all.map((s) =>
+        s.there === of.there
+          ? { ...s, files: s.files.flatMap((x) => (x.name === of.name ? to : [x])) }
+          : s
+      )
+    );
+    void load();
+  };
   const emptyMsg = failed
     ? 'no answer yet — trying again'
     : filter === 'html'
@@ -435,6 +501,7 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
       <ColdSeed parent={backHref} ready={fromRead} />
       <header className="oz-head">
         <h1 className="min-w-0 truncate text-[13px]">
+          {pageRoot && <IncognitoMark root={pageRoot} label={(root ? name : own) || pageRoot} />}
           artifacts
           {root && (
             <span className="text-[var(--oz-dim)]">
@@ -494,7 +561,54 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
         </span>
       </div>
 
-      {open ? (
+      {!open &&
+        !file &&
+        closed.map((s) => (
+          <Link
+            key={s.rootId}
+            href={`/roots/${encodeURIComponent(s.rootId || '')}/artifacts`}
+            className="oz-inc-line"
+            data-testid="incognito-files"
+            data-root={s.rootId}
+          >
+            <LineIcon name="mist" size={14} />
+            <span>
+              {s.label} is incognito · {s.files.length} {s.files.length === 1 ? 'file' : 'files'}
+            </span>
+            <span className="e">open {s.label} ›</span>
+          </Link>
+        ))}
+
+      {file ? (
+        <FilePanel
+          key={seenName(file)}
+          file={{
+            name: file.name,
+            root: file.rootId,
+            label: file.label,
+            off: file.off,
+            builtin: file.source === 'builtin',
+          }}
+          src={srcOf(file)}
+          onOpen={() => {
+            setPicked(null);
+            openArtifact(file);
+          }}
+          onRenamed={(to) => {
+            const next = { ...file, name: to };
+            markSeen(seenName(next), file.mtime);
+            changeFiles(file, [
+              { name: to, mtime: file.mtime, size: file.size, type: file.type, source: file.source },
+            ]);
+            setPicked(seenName(next));
+          }}
+          onDeleted={() => {
+            setPicked(null);
+            changeFiles(file, []);
+          }}
+          onUnknown={() => void load()}
+        />
+      ) : open ? (
         <div className="flex flex-col gap-2" data-testid="artifact-viewer">
           <div className="truncate px-0.5 text-xs text-[var(--oz-dim)]">
             {open.name} · {open.label && `${open.label} · `}
@@ -559,6 +673,7 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
                   <LineIcon name="external" size={12} />
                 </button>
                 <CopyKey name={f.name} src={srcOf(f)} />
+                <FileKey name={f.name} onClick={() => setPicked(seenName(f))} />
               </div>
             </div>
           ))}
@@ -579,13 +694,13 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
                 );
               }
               out.push(
-                <li key={seenName(f)}>
+                <li key={seenName(f)} className="flex items-stretch gap-1">
                   <button
                     onClick={() => openArtifact(f)}
                     disabled={f.off}
                     data-testid="artifact-row"
                     data-name={f.name}
-                    className={`oz-row ${isUnread ? 'unread' : ''} ${f.off ? 'oz-gone' : ''}`}
+                    className={`oz-row min-w-0 flex-1 ${isUnread ? 'unread' : ''} ${f.off ? 'oz-gone' : ''}`}
                   >
                     <div className="oz-r1">
                       <span
@@ -603,6 +718,7 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
                       </time>
                     </div>
                   </button>
+                  <FileKey name={f.name} onClick={() => setPicked(seenName(f))} row />
                 </li>
               );
             });

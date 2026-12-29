@@ -31,8 +31,8 @@ test('⋮ holds the two session keys, in order: log · context (addendum 22: sea
   assert.deepEqual([...MORE_ITEMS], ['details', 'context']);
 });
 
-test('the default layout is the one constant: row 1 trunk · artifacts · search · sessions, row 2 log · context (addendum 22 C1)', async () => {
+test('the default layout is the one constant: row 1 trunk · artifacts · search · sessions, row 2 incognito · log · context', async () => {
   const { HEADER_DEFAULT } = await import('./header-default.ts');
   assert.deepEqual([...HEADER_DEFAULT.row1], ['roots', 'artifacts', 'search', 'sessions']);
-  assert.deepEqual([...HEADER_DEFAULT.row2], ['log', 'context']);
+  assert.deepEqual([...HEADER_DEFAULT.row2], ['incognito', 'log', 'context']);
 });

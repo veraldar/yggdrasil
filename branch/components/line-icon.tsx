@@ -46,12 +46,16 @@ const ICONS = {
   ],
   // list: a bulleted list (the `sessions` key; not log's bare lines)
   list: ['M2.5 4h1M6.5 4h7', 'M2.5 8h1M6.5 8h7', 'M2.5 12h1M6.5 12h7'],
+  // mist: the tree in the mist, incognito and the word "closed": other roots see nothing
+  mist: [
+    'M8 5v5.75M5.5 9.4a4.15 4.15 0 1 1 5 0M1.5 11.25h8.25M12.25 11.25h2.25M3.25 14h2M8 14h4.75',
+  ],
   // more: the three squares of the ⋮ menu key
   more: ['M7.4 2.9h1.2v1.2H7.4z', 'M7.4 7.4h1.2v1.2H7.4z', 'M7.4 11.9h1.2v1.2H7.4z'],
 } as const;
 
 /** soft draws these with round caps and joins (CSS: `html[data-ui='soft'] .oz-ic[data-soft]`) */
-const SOFT_ROUND: ReadonlySet<string> = new Set(['list', 'more']);
+const SOFT_ROUND: ReadonlySet<string> = new Set(['list', 'more', 'mist']);
 
 export type LineIconName = keyof typeof ICONS;
 

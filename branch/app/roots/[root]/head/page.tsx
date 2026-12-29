@@ -6,6 +6,7 @@
  *  pages: the phone's back is the way out. */
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { IncognitoMark } from '@/components/perms/incognito';
 import { useRootIdentity } from '@/components/root-identity';
 import {
   skinChanged,
@@ -82,6 +83,7 @@ function Heads({ rootId }: { rootId: string }) {
     >
       <header className="oz-head oz-head2" data-testid="head-head">
         <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="head-title">
+          <IncognitoMark root={rootId} label={rootName} />
           head
           <span className="text-[var(--oz-dim)]">
             {' '}

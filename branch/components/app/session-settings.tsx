@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ErrorBox } from '@/components/app/error-box';
+import { SessionRootMark } from '@/components/perms/incognito';
 import {
   type AgentDetail,
   type AgentRow,
@@ -620,6 +621,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
       {/* header — the title only (rev 3.1 R7: no roots key, no back key, no ⋮: the phone's back is the way out) */}
       {!embedded && (
         <header className="oz-head justify-start text-[13px]">
+          <SessionRootMark root={info ? info.root || '' : null} />
           <span className="truncate">{title}</span>
           {live && (
             <span className="oz-breathe text-[11px] text-[var(--oz-success)]" aria-label="working">

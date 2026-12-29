@@ -4,7 +4,7 @@
  *  served, the coordinator's locks, the coordinator and build can't be removed) come back
  *  with their status — the editor says them where the user tapped. */
 import { NextResponse } from 'next/server';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +21,7 @@ async function relay(name: string, method: string, body?: unknown) {
     const r = await fetch(`${OC}/agent/${name}`, {
       method,
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...doorHeaders() },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const d = await r.json().catch(() => null);

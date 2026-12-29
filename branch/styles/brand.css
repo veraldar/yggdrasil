@@ -1374,3 +1374,74 @@ body:has(main > .oz-app) .oz-roots { display: none !important; }
 .oz-offer > .oz-k { flex: none; }
 html[data-ui='soft'] .oz-offer { border-radius: 16px; }
 html[data-ui='edge'] .oz-offer { clip-path: var(--oz-cut-12); }
+
+/* ── permissions between roots + incognito (lib/permissions.ts) ──
+   incognito on = a FILLED key, so it reads without colour. Unlayered and specific enough to hold in all three UI sets. */
+.oz-k.oz-inc.lit, html[data-ui] .oz-k.oz-inc.lit, html[data-ui] .oz-bar .oz-k.oz-inc.lit { background: var(--oz-text); border-color: var(--oz-text); color: var(--oz-bg); }
+.oz-k.oz-inc.lit:hover { color: var(--oz-bg); }
+.oz-k.oz-inc[aria-busy='true'] { animation: oz-inc-wait 1s ease-in-out infinite; }
+.oz-k.oz-inc[aria-pressed='mixed'] { border: 1px dashed var(--oz-text); }
+@keyframes oz-inc-wait { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .oz-k.oz-inc[aria-busy='true'] { animation: none; opacity: .5; } }
+.oz-k.oz-inc-mark { vertical-align: middle; margin-right: 8px; }
+.oz-perms-note {
+  position: fixed; z-index: 60; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top) + 58px);
+  width: min(27rem, calc(100vw - 20px)); padding: 9px 11px; text-align: left; font-size: 11.5px; line-height: 1.5;
+  color: var(--oz-danger); background: var(--oz-surface); border: 1px solid var(--oz-danger); box-shadow: 0 6px 20px rgba(0, 0, 0, .3);
+}
+.oz-mist-sign { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; background: var(--oz-text); color: var(--oz-bg); }
+html[data-ui] [data-tile-ui='soft'] .oz-mist-sign, [data-tile-ui='soft'] .oz-mist-sign { border-radius: 999px; }
+[data-tile-ui='edge'] .oz-mist-sign { clip-path: var(--oz-cut-8); }
+/* a dressed tile has no dot + state row: the sign stands in its corner */
+.oz-row[data-tile-ui='soft'] > .oz-tile-mist { position: absolute; top: 10px; left: 10px; }
+/* edge: the name starts at the top, the count sits bottom right — the sign takes the bottom left */
+.oz-row[data-tile-ui='edge'] > .oz-tile-mist { position: absolute; bottom: 10px; left: 14px; }
+
+/* the permissions page */
+.oz-mx { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.oz-mx th { font-weight: 400; text-align: left; font-size: 11px; color: var(--oz-dim); padding: 2px 4px 4px 0; }
+.oz-mx thead th { padding-left: 6px; }
+.oz-mx thead th:first-child, .oz-mx tbody th { width: 27%; padding-left: 0; }
+.oz-mx tbody th small { display: block; font-size: 10px; line-height: 1.2; opacity: .8; }
+.oz-mx tbody th { line-height: 1.3; text-transform: uppercase; }
+.oz-mx tbody th small { text-transform: none; }
+.oz-mx td { padding: 3px 0 3px 6px; }
+.oz-cell { display: flex; width: 100%; height: 34px; align-items: center; justify-content: center; gap: 5px; font-size: 11px; border: 1px solid var(--oz-border); color: var(--oz-dim); }
+.oz-cell[data-v='all'], .oz-cell[data-v='yes'] { color: var(--oz-success); border-color: color-mix(in srgb, var(--oz-success) 60%, transparent); background: color-mix(in srgb, var(--oz-success) 12%, var(--oz-surface)); }
+.oz-cell[data-v='own'] { color: var(--oz-info); border-color: color-mix(in srgb, var(--oz-info) 70%, transparent); }
+.oz-cell[data-v='none'] { border-style: dashed; }
+.oz-cell[data-changed]::after { content: '●'; content: '●' / ''; font-size: 8px; }
+.oz-cell[aria-expanded='true'] { outline: 2px solid var(--oz-text); outline-offset: -1px; }
+.oz-cell:disabled { opacity: .55; }
+html[data-ui='soft'] .oz-cell { border-radius: 999px; }
+html[data-ui='edge'] .oz-cell { clip-path: var(--oz-cut-8); }
+.oz-cell-open { border-top: 1px solid var(--oz-border); }
+.oz-cell-open h3 { font-size: 11px; margin: 0 0 7px; text-transform: none; }
+.oz-chips.oz-perm-chips button { display: inline-flex; align-items: center; gap: 6px; height: 34px; }
+.oz-chips.oz-perm-chips button.warn { color: var(--oz-danger); border-color: color-mix(in srgb, var(--oz-danger) 60%, transparent); }
+.oz-chips.oz-perm-chips button.warn[aria-pressed='true'] { background: color-mix(in srgb, var(--oz-danger) 14%, var(--oz-surface)); border-color: var(--oz-danger); }
+.oz-perm-row { display: flex; width: 100%; align-items: center; gap: 7px; min-height: 40px; padding: 6px 10px; margin-bottom: 4px; border: 1px solid var(--oz-border); text-align: left; font-size: 13px; color: var(--oz-text); }
+.oz-perm-row:last-child { margin-bottom: 0; }
+.oz-perm-row .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oz-perm-row .e { margin-left: auto; min-width: 0; text-align: right; font-size: 10px; line-height: 1.3; color: var(--oz-dim); }
+.oz-perm-row .oz-subs.set { color: var(--oz-info); border-color: var(--oz-info); }
+html[data-ui='soft'] .oz-perm-row { border-radius: 14px; }
+html[data-ui='edge'] .oz-perm-row { border: 0; border-left: 3px solid var(--oz-border); }
+.oz-banner { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 10px; padding: 9px 11px; font-size: 11.5px; line-height: 1.55; border: 1px solid var(--oz-border); background: var(--oz-surface); color: var(--oz-text); }
+.oz-banner .oz-ic { margin-top: 1px; }
+.oz-banner.bad { border-color: var(--oz-danger); }
+html[data-ui='soft'] .oz-banner { border-radius: 14px; }
+.oz-rule-word { margin-left: auto; padding-left: 8px; flex: none; }
+
+/* the artifacts page: an incognito root's line, and one file's keys */
+.oz-inc-line { display: flex; width: 100%; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 10px; border: 1px dashed var(--oz-text); font-size: 11.5px; line-height: 1.4; color: var(--oz-text); text-align: left; }
+.oz-inc-line .e { margin-left: auto; white-space: nowrap; }
+html[data-ui='soft'] .oz-inc-line { border-radius: 999px; }
+.oz-file { display: flex; flex-direction: column; gap: 10px; }
+.oz-file h2 { font-size: 13px; overflow-wrap: anywhere; }
+.oz-file .who { font-size: 10px; color: var(--oz-dim); }
+.oz-file .keys { display: flex; flex-wrap: wrap; gap: 6px; }
+.oz-file .keys .oz-k { height: 40px; }
+.oz-file .why { font-size: 11px; color: var(--oz-dim); }
+.oz-file .why a { text-decoration: underline; }
+.oz-file .bad { font-size: 11.5px; color: var(--oz-danger); }
