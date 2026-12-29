@@ -421,7 +421,11 @@ test('the key shows "saving" and has not switched until the root answered', asyn
   await expect(key).toHaveAttribute('data-state', 'saving');
   await expect(key).toHaveAttribute('aria-pressed', 'false');
   await expect(byId(page, 'incognito-mark')).toHaveCount(0);
-  await expect(byId(page, 'perms-note')).toContainText('hub is NOT incognito', { timeout: 30_000 });
+  // the app gave up waiting: nobody can say whether it was saved, and what was read back is said
+  await expect(byId(page, 'perms-note')).toHaveText(
+    'hub did not answer — cannot tell if it was saved. Read just now: it is NOT incognito, other roots can still see it.',
+    { timeout: 30_000 }
+  );
 });
 
 test('on a root that is off, or too old, the key says why and sends nothing', async ({ page }) => {
