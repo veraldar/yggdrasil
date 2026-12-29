@@ -69,7 +69,9 @@ class Brain:
         procs.append(p)
         if not wait(lambda: "event stream connected" in open(out).read(), 15):
             sys.exit(f"the watchdog did not start: {out}")
-        return p, lambda: re.findall(r"STALL (ses_\w+)", open(out).read())
+        # the run is cut when its abort is answered: the STALL line comes before the call, and a leg that
+        # stops the watchdog on that line alone can stop the call with it
+        return p, lambda: re.findall(r"POST /session/(ses_\w+)/abort → 200", open(out).read())
 
     def req(self, method, path, body=None, door=False):
         h = {"content-type": "application/json", **({"x-ygg-door": self.door} if door else {})}
