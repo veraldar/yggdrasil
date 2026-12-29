@@ -70,14 +70,14 @@ export function normalizeThinking(raw: unknown): Thinking | null {
 const THINK_WORD: Record<string, string> = { off: 'off', low: 'short', medium: 'medium', high: 'long', auto: 'auto' };
 export const thinkWord = (id: string) => THINK_WORD[id] ?? id;
 
-/** the order on the page: the shortest first, `auto` (the brain picks per message) last */
+/** the order on the page: the shortest first, `auto` (a first look, then medium) last */
 export const thinkOrder = (levels: Thinking['levels']) => [...levels.filter((l) => l.id !== 'auto').reverse(), ...levels.filter((l) => l.id === 'auto')];
 
 /** what the chosen level does, in one line */
 export function thinkNote(t: Thinking): string {
   if (!t.settable) return 'the server of its model takes no thinking level: it thinks as long as it wants';
   if (t.level === 'off') return 'it answers at once: the fastest, and its answers are worse';
-  if (t.level === 'auto') return 'a one-second first look at each message picks short or medium; when it is not clear what you mean, it asks and starts nothing';
+  if (t.level === 'auto') return 'medium, after a quick first look at each message: answer it, hand it over, or, when it is not clear what you mean, ask and start nothing';
   const n = t.levels.find((l) => l.id === t.level)?.tokens;
   return n ? `it thinks for up to ${n.toLocaleString('en-US')} tokens, then it answers` : 'no limit: it can think for minutes before it answers';
 }

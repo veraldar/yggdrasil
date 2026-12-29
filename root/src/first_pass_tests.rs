@@ -40,15 +40,15 @@ async fn auto(replies: &'static [&'static str], levels: Option<Value>) -> (AppSt
 }
 
 #[tokio::test]
-async fn the_decision_sets_the_level_and_the_note() {
-    for (said, text, budget, note) in [(CLEAR, "the invoice page", 300, "orders no work"), (LONG, "the invoice page", 1024, "orders work"), (MISSING, "the other one", 300, "not in view")] {
+async fn the_decision_sets_the_note_and_the_level_is_medium() {
+    for (said, text, note) in [(CLEAR, "the invoice page", "orders no work"), (LONG, "the invoice page", "orders work"), (MISSING, "the other one", "not in view")] {
         let replies: &'static [&'static str] = Box::leak(vec![said, "done"].into_boxed_slice());
         let (st, main, seen, dir) = auto(replies, omlx_levels()).await;
         owner(&st, &main, text).await;
         let (own, first) = split(&seen);
         assert_eq!((own.len(), first.len()), (1, 1), "{said}");
         assert_eq!(first[0]["reasoning_effort"], "off");
-        assert_eq!(own[0]["thinking_budget"], budget, "{said}");
+        assert_eq!(own[0]["thinking_budget"], 1024, "{said}");
         assert!(newest(&own[0]).contains(note), "{said}: {}", newest(&own[0]));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -80,14 +80,14 @@ async fn an_earlier_message_keeps_its_bytes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// No decision is no harm: the turn runs, short, with no note. Nor is a session's message decided on.
+/// No decision is no harm: the turn runs with no note. Nor is a session's message decided on.
 #[tokio::test]
-async fn without_a_decision_the_turn_runs_as_low() {
+async fn without_a_decision_the_turn_runs() {
     let (st, main, seen, dir) = auto(&["I think it is a question", "done"], omlx_levels()).await;
     owner(&st, &main, "the invoice page").await;
     let (own, first) = split(&seen);
     assert_eq!((own.len(), first.len()), (1, 1));
-    assert_eq!(own[0]["thinking_budget"], 300);
+    assert_eq!(own[0]["thinking_budget"], 1024);
     assert!(!newest(&own[0]).contains("First pass"));
     let mut m = make_message(&main, "user", vec![text_part("the invoice page is done")]);
     m["info"]["meta"] = json!({ "from": { "session": "ses_x", "title": "x" } });

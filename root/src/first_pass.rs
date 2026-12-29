@@ -1,16 +1,18 @@
 //! The first pass (thinking level `auto`): before MAIN reads a message of the owner's, one short call to the same model
-//! settles three things (owner 12-28: "decision model control think level … or decide if delegate or answer direct or if miss context"):
+//! settles two things (owner 12-28: "decision model control think level … or decide if delegate or answer direct or if miss context"):
 //!
 //! - **context**: does the message, or the talk just before it, show what it is about? If not, MAIN looks once and asks;
 //!   the brain refuses every hand-off of that turn (`refusal`). A note alone did not hold: in the 12-28 replay a bare
 //!   "yes the second one" was seen as missing, and MAIN still started a session that restarts services.
 //! - **next**: answer or hand over. `ask_turn::kind` decides wherever it is sure (it is the better judge: 38 of 42 fresh
 //!   messages against 36); the model decides only what that rule leaves open.
-//! - **think**: short (`low`) or long (`medium`).
+//!
+//! It also says short or long thinking, and that is only kept, not used: with short = 300 tokens the blind quality of 30
+//! replayed messages fell twice (-0.33 and -0.22 of 5 against no limit, 0.2 is allowed), so the turn runs at `medium`.
 //!
 //! The decision is stored on the message (`meta.first`) and rendered from there on every later turn, so the server's
-//! prompt cache holds and a restart keeps it. No answer within `WAIT`, or one that cannot be read: the turn runs at
-//! `low` with no note. The prompt is first_pass.txt, which sim/think-level replays over real messages.
+//! prompt cache holds and a restart keeps it. No answer within `WAIT`, or one that cannot be read: the turn runs
+//! with no note. The prompt is first_pass.txt, which sim/think-level replays over real messages.
 
 use std::time::{Duration, Instant};
 
@@ -131,14 +133,6 @@ async fn ask(st: &AppState, id: &str, before: &str, text: &str) -> Result<String
     }
     let v: Value = r.json().await.map_err(|e| e.to_string())?;
     Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or_default().into())
-}
-
-/// The level a turn on `auto` runs at.
-pub(crate) fn level(messages: &[Value], turn: &str) -> &'static str {
-    match messages.iter().find(|m| m["info"]["id"] == turn).and_then(First::of) {
-        Some(f) if f.long => "medium",
-        _ => "low",
-    }
 }
 
 /// The line under a message that was decided on: a pure function of what is stored.

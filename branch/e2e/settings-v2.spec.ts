@@ -346,7 +346,7 @@ test('models: what is loaded, what could be, how fast; an old and an off root in
   await page.reload();
   await expect(think).toHaveAttribute('data-level', 'low');
   await think.getByRole('button', { name: 'auto' }).click();
-  await expect(page.getByTestId('thinking-note')).toContainText('asks and starts nothing');
+  await expect(page.getByTestId('thinking-note')).toContainText('ask and start nothing');
   await noOverflow(page, 'models');
   await shot(page, 'models-lab');
 

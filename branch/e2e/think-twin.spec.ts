@@ -54,7 +54,7 @@ test('a tap on the models page changes what MAIN asks of the model', async ({ pa
   expect(off.reasoned).toBe(0);
   // auto: the first pass decides, on the real model; its decision is in the log
   await tap('auto', 'auto');
-  expect((await turn(page, 'where is the invoice page at?', true)).think).toBe(300);
+  expect((await turn(page, 'where is the invoice page at?', true)).think).toBe(1024);
   const log = () => readFileSync(`${T}/brain.log`, 'utf8').split('\n').filter((l) => l.includes('FIRST session='));
   expect(log().at(-1)).toContain('"next":"answer"');
   await tap('long', 'high');

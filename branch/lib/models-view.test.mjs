@@ -67,6 +67,6 @@ test('how long MAIN thinks: the words, and a brain that has no such setting', ()
   assert.match(thinkNote(at('off')), /answers are worse$/);
   assert.match(thinkNote(at('low', false)), /takes no thinking level/, 'a level that is not sent is never claimed');
   assert.deepEqual(thinkOrder([...levels, { id: 'auto' }]).map((l) => l.id), ['off', 'low', 'medium', 'high', 'auto']);
-  assert.match(thinkNote(at('auto')), /asks and starts nothing$/);
+  assert.match(thinkNote(at('auto')), /ask and start nothing$/);
   assert.equal(normalizeThinking({ servers: [] }), null);
 });
