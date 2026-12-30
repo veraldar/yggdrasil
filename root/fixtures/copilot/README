@@ -1,0 +1,12 @@
+GitHub Copilot CLI (`copilot`) 1.0.129: real output, captured 2026-12-30 with a Copilot Free sign-in,
+for src/harness.rs. Trimmed by hand: lines and fields the parser does not read were taken out.
+The turns ran with `copilot --output-format json --allow-all --model=<m> [--resume=<id>]`, the prompt
+on stdin.
+
+pong.stream.jsonl           a one-word turn: session.start, message_delta, assistant.message, result (exit 0)
+resume.stream.jsonl         `--resume=<pong's id>`: the same session id, and it remembered its answer
+tools.stream.jsonl          a turn with a shell call: tool.execution_start, shell output, tool.execution_complete
+denied.stream.jsonl         a `--deny-tool=shell(...)` rule beats `--allow-all`: the call completes with success false
+unknown-model.stream.jsonl  `--model=no-such-model`: session.error, then result with exit code 1
+signed-out.stream.jsonl     no sign-in: only a result with exit code 1; the reason is on stderr
+signed-out.stderr.txt
