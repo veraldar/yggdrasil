@@ -32,6 +32,8 @@ const send = async (u, method, body) => (await fetch(u, { method, body: JSON.str
     p.on('request', (r) => { if (/\/api\/skin\/.*\.live\.html/.test(r.url())) p.stages++; });
     await p.goto(`${APP}/session/main`, { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 });
+    // the app fades her out towards her edges: there the page's own colour shows through, and a new page colour would pass for new clothes
+    await p.addStyleTag({ content: '*{mask-image:none!important;-webkit-mask-image:none!important}' });
     return p;
   };
   /** the colour of her chest: the median of a patch in the middle, under the collar and above the fade (higher up it is her neck, the same in every theme) */
