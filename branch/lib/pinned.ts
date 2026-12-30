@@ -388,12 +388,15 @@ function storedRenewAt(): number {
   }
 }
 
+/** when this page came to its state: the worker lets the newest key check speak (public/sw.js) */
+let stateAt = 0;
 function setState(s: PinState, w = '') {
   // P11: `refused` is terminal for this page — nothing moves it (a retry timer of an earlier loss,
   // a held boot letting its requests go): the page sends the box's data nowhere from then on
   if (state === 'refused' && s !== 'refused') return;
   if (s === 'reconnecting') lostAt ||= Date.now();
   else lostAt = 0;
+  if (s !== state) stateAt = Date.now();
   state = s;
   why = w;
   snap = { state, why };
@@ -457,7 +460,7 @@ export function usePinState(): PinSnap {
 
 function tellWorker() {
   try {
-    navigator.serviceWorker?.controller?.postMessage({ bifrostPin: state });
+    navigator.serviceWorker?.controller?.postMessage({ bifrostPin: state, at: stateAt });
   } catch {
     /* no worker: nothing to tell */
   }
