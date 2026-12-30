@@ -34,7 +34,7 @@ const send = async (u, method, body) => (await fetch(u, { method, body: JSON.str
     await p.waitForSelector('[data-testid="skin-main"][data-state="ready"]', { timeout: 60000 });
     return p;
   };
-  /** the colour of her chest: the median of a patch in the middle, low in the frame */
+  /** the colour of her chest: the median of a patch in the middle, under the collar and above the fade (higher up it is her neck, the same in every theme) */
   const chest = async (p, shot) => {
     await shown(p);
     const box = await p.locator('[data-testid="skin-main"]').boundingBox();
@@ -43,7 +43,7 @@ const send = async (u, method, body) => (await fetch(u, { method, body: JSON.str
     return p.evaluate(async ([d, x, y, w, h, vw]) => {
       const i = new Image(); i.src = `data:image/png;base64,${d}`; await i.decode();
       const k = i.width / vw, g = new OffscreenCanvas(i.width, i.height).getContext('2d'); g.drawImage(i, 0, 0);
-      const q = g.getImageData((x + w * 0.42) * k, (y + h * 0.66) * k, w * 0.16 * k, h * 0.08 * k).data;
+      const q = g.getImageData((x + w * 0.42) * k, (y + h * 0.79) * k, w * 0.16 * k, h * 0.05 * k).data;
       return [0, 1, 2].map((c) => { const l = []; for (let j = c; j < q.length; j += 4) l.push(q[j]); return l.sort((a, z) => a - z)[l.length >> 1]; });
     }, [pic.toString('base64'), box.x, box.y, box.width, box.height, p.viewportSize().width]);
   };
