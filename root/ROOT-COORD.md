@@ -13,7 +13,7 @@ you ⇄ [MAIN] coordinator            the transcript you read: only you + MAIN
           │    ├─ build "lib"         reports go UP to their parent's INBOX,
           │    └─ build "server"      never into anyone's transcript
           ├─ research "rate limits"
-          ├─ claude "slugify"         a harness session: Claude Code / Antigravity / opencode / Codex
+          ├─ claude "slugify"         a harness session: Claude Code / Antigravity / Copilot / opencode / Codex
           └─ build "sales" on lab     a session on another root (proxy here, real there)
 ```
 
@@ -114,6 +114,25 @@ agy updates itself in the background (`AGY_CLI_DISABLE_AUTO_UPDATE=1` stops that
    the request goes to `/v1beta/models/<model>:streamGenerateContent`). On the key, agy serves the
    Gemini 4 models; a key Google refuses ends the turn with "Google refused the GEMINI_API_KEY…".
 
+## Copilot — GitHub's harness (12-30)
+
+**Turn** (verified with copilot 1.0.129): `copilot --output-format json --no-ask-user --no-auto-update
+--sync-session=off --allow-all --deny-tool=… --model=<m|auto> [--resume=<id>]`, cwd = the session's
+folder, the prompt on stdin (never argv). No system-prompt flag: the shared prompt + the agent's
+instructions open the first message, as on agy. `--sync-session=off` keeps the conversation out of the
+GitHub account's history. Deny rules win over `--allow-all`: kill by name and the release key's folder.
+Stream: `{type, data, agentId?}` lines — session.start (sessionId) · assistant.message_delta (streamed) ·
+assistant.message (one without tool requests = the answer) · tool.execution_start / _complete · session.error
+(`errorType` "quota" = the plan is used up: the session takes its fallback) · result. Lines with an
+`agentId` are a sub-agent's. Every shape is REAL output in `fixtures/copilot/`.
+
+**Models and sign-in**: asked every 10 minutes of `copilot --headless --stdio`, the JSON-RPC server
+GitHub's own Copilot SDK starts (`auth.getStatus`, `models.list`; no model runs). The picker reads
+`default` (Copilot's Auto) and then exactly what the plan serves. Copilot Free serves no choice: Auto alone.
+
+**Install and sign-in** (no sudo): `npm install -g --prefix ~/.local @github/copilot`, then `copilot
+login` once in a terminal. A GitHub CLI sign-in (`gh auth login`) on the same account works without it.
+
 ## Extensions (outside the core)
 
 Heavier capabilities run as their own processes behind one small interface (`src/ext.rs`,
@@ -159,8 +178,8 @@ thinking off.
 
 What used to be "profiles" is one concept, **agents**. Every agent runs on a harness: `root` (this brain:
 model, thinking, system prompt, tools, steps, manages-sessions are all customizable) or `claude` /
-`opencode` / `codex` / `antigravity` (description + model; Claude Code also takes extra instructions via
-`--append-system-prompt`; Antigravity reads the shared prompt on its first message). Built in: coordinator (MAIN's alone, tools locked), lead, build, fix, research,
+`opencode` / `codex` / `antigravity` / `copilot` (description + model; Claude Code also takes extra instructions via
+`--append-system-prompt`; Antigravity and Copilot read the shared prompt on their first message). Built in: coordinator (MAIN's alone, tools locked), lead, build, fix, research,
 review (read-only; writes only its report), marketer (marketing copy, announcements, docs/README polish, demo scripts; spawns `research` sub-sessions, drafts to artifacts by default, marketing edits only in its own worktree). `GET /agent/:name` is the editor's
 detail (incl. `customizable`, `locked`, `models`); `PUT /agent/:name` creates or edits (partial body,
 persisted to `YGG_PROFILES`, live at once); `DELETE` removes agents you made. Switching a session's agent

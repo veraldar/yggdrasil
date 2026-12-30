@@ -109,7 +109,7 @@ async function summary(s: BrainSession) {
     steps: typeof s.steps === 'number' && s.steps > 0 ? s.steps : null,
     model,
     defaultModel: d ? await modelRef(d.providerID, d.modelID) : null,
-    // what runs it — root · claude · antigravity · opencode · codex (an older root: from harness)
+    // what runs it — root · claude · antigravity · copilot · opencode · codex (an older root: from harness)
     engine: engineOf(s),
     harness: s.harness
       ? {
@@ -183,9 +183,9 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
       const m = body.model as { providerID: string; modelID: string; variant?: string | null };
       if (!m?.providerID || !m?.modelID)
         return NextResponse.json({ error: 'model needs providerID + modelID' }, { status: 400 });
-      // a harness session (Claude Code / opencode / Codex / Antigravity) picks from its harness's models:
+      // a harness session (Claude Code / opencode / Codex / Antigravity / Copilot) picks from its harness's models:
       // the brain validates those against what the harness offers
-      if (['claude', 'opencode', 'codex', 'antigravity'].includes(m.providerID)) {
+      if (['claude', 'opencode', 'codex', 'antigravity', 'copilot'].includes(m.providerID)) {
         const no = await ocWrite(`/api/session/${sid}/model`, 'POST', {
           model: { id: m.modelID, providerID: m.providerID },
         });

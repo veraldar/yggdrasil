@@ -1,5 +1,5 @@
 /** Harness rows (Settings v2): what can run a session on ONE root — the built-in `root` and the
- *  programs Claude Code · Antigravity · Codex · opencode — read from `GET /api/roots/<root>/harness`
+ *  programs Claude Code · Antigravity · Copilot · Codex · opencode — read from `GET /api/roots/<root>/harness`
  *  (the brain's `GET /harness`). A root whose brain is too old for it answers 404: the page then
  *  builds the same rows from that root's settings `engines` (no sign-in knowledge: signed_in null).
  *  User-facing words: harness / harnesses, never "engine". */
@@ -9,19 +9,20 @@ const LABEL: Record<string, string> = {
   root: 'root',
   claude: 'Claude Code',
   antigravity: 'Antigravity',
+  copilot: 'Copilot',
   codex: 'Codex',
   opencode: 'opencode',
 };
 export const harnessLabel = (h?: string | null) => LABEL[h || 'root'] || String(h);
 
 export type HarnessRow = {
-  /** root | claude | antigravity | codex | opencode */
+  /** root | claude | antigravity | copilot | codex | opencode */
   name: string;
   label: string;
   installed: boolean;
   /** null = not knowable (macOS keychain, an older brain) */
   signed_in: boolean | null;
-  /** "Claude account" · "Google account" · "ChatGPT account" · "its own keys" */
+  /** "Claude account" · "Google account" · "ChatGPT account" · "GitHub account" · "its own keys" */
   account: string | null;
   /** how to sign in again, at that root's terminal: "claude → /login" · "codex login" */
   sign_in_hint: string | null;
@@ -40,7 +41,7 @@ export type HarnessRow = {
 };
 
 /** programs, in the order the storyboard lists them (root first) */
-export const PROGRAMS = ['claude', 'antigravity', 'codex', 'opencode'] as const;
+export const PROGRAMS = ['claude', 'antigravity', 'copilot', 'codex', 'opencode'] as const;
 export const HARNESS_ORDER = ['root', ...PROGRAMS] as const;
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
