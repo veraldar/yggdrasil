@@ -1,5 +1,5 @@
 //! How long the root's model may think before it answers: a level of its own, whatever the model is
-//! (owner 12-28: "change the thinking level of the coordinator independently of the model").
+//! (asked for by the owner on 12-28).
 //!
 //! Until 12-28 the level existed (`info.model.variant`, the role's `variant`) and was sent on the
 //! Anthropic wire only. Every live root speaks the OpenAI wire to oMLX, where it was dropped: MAIN said

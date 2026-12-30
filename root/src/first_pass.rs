@@ -1,5 +1,5 @@
 //! The first pass (thinking level `auto`): before MAIN reads a message of the owner's, one short call to the same model
-//! settles two things (owner 12-28: "decision model control think level … or decide if delegate or answer direct or if miss context"):
+//! settles two things (asked for by the owner on 12-28):
 //!
 //! - **context**: does the message, or the talk just before it, show what it is about? If not, MAIN looks once and asks;
 //!   the brain refuses every hand-off of that turn (`refusal`). A note alone did not hold: in the 12-28 replay a bare
