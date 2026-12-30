@@ -201,6 +201,7 @@ fi
 
 # Start twin brain + librarian via twin-up.sh, then point app at the REAL loopback trunk-state.json
 rm -rf "$HOME/.cache/root-sim/acc-$RUN"
+[ "${G51_PERMS:-0}" = 1 ] && export YGG_ROOT_NAME="$TWIN_ID" YGG_PEERS="$MAC_ID=http://127.0.0.1:$MAC_BRAIN"  # so the home app lists a second root
 TWIN_AUTH=tailnet TWIN_SEED_MAIN=1 TWIN_TAP=0 bash "$ROOT/sim/acceptance/twin-up.sh" "$RUN" "$YGG_BIN" >"$STATE/twin-up.log" 2>&1 ||
   { echo "twin-up failed: $(tail -1 "$STATE/twin-up.log")"; exit 2; }
 # Replace the tailnet next-start app with server.mjs in BIFROST_AUTH=trunk reading the real bridge's trunk-state.json

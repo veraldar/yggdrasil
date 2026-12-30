@@ -84,6 +84,7 @@ check("an admin is not limited: renames", rename(admin, one, "by admin") == 200)
 check("…and sees the hidden root", a.other in names(admin), names(admin))
 
 # ---- home hidden too: the phone has no door left
+check("the phone still lists its sessions", phone.signed("GET", "/api/session").status == 200)
 save(dict(get=False, post=False, patch=False, delete=False))
 took = until(lambda: phone.signed("GET", "/api/session").status in (403, 503))
 check("nothing seen: the app is shut to the phone, %s s after the save" % (took and round(took, 2)), took is not None, phone.signed("GET", "/api/session"))
