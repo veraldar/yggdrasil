@@ -3241,7 +3241,8 @@ pub(crate) mod tests {
         assert!(lab.config.profiles.read().unwrap().engine_off("codex"));
         assert!(!home.config.profiles.read().unwrap().engine_off("codex"));
         let (_, rows) = req("GET", &format!("{hurl}/root/lab/harness"), &[], None).await;
-        assert_eq!(rows[4]["may_use"], false);
+        let codex = rows.as_array().unwrap().iter().find(|r| r["name"] == "codex").unwrap_or_else(|| panic!("{rows}"));
+        assert_eq!(codex["may_use"], false);
         // the key: sent to lab, stored by lab, nothing of it at home
         const KEY: &str = "made-up-provider-key-0001";
         let add = json!({ "name": "openrouter", "type": "openai", "baseURL": "https://openrouter.ai/api/v1", "apiKey": KEY, "models": "auto" });
