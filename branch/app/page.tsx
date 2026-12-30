@@ -264,9 +264,9 @@ export default function SessionsPage() {
     }
   });
   const isOpen = (id: string) => subsOpen[id] ?? below.hot.has(id);
-  function toggleSubs(id: string, dflt = below.hot.has(id)) {
+  function setSubOpen(id: string, open: boolean) {
     setSubsOpen((o) => {
-      const next = { ...o, [id]: !(o[id] ?? dflt) };
+      const next = { ...o, [id]: open };
       try {
         localStorage.setItem(TREE_OPEN_KEY, JSON.stringify(next));
       } catch {
@@ -274,6 +274,9 @@ export default function SessionsPage() {
       }
       return next;
     });
+  }
+  function toggleSubs(id: string, dflt = below.hot.has(id)) {
+    setSubOpen(id, !(subsOpen[id] ?? dflt));
   }
 
   // global transcript search — lives on home because "where did I talk about
@@ -523,15 +526,28 @@ export default function SessionsPage() {
   function swipe(s: Sess, act: Act) {
     const name = s.title || s.id;
     const known = sessions.some((x) => x.id === s.id);
+    // closing the last open sub folds the parent's sub-tree so the closed child hides behind its
+    // "N closed" pill instead of staying unfolded (!liveKids shows closed rows when opened)
+    const foldedParent =
+      act === 'close' &&
+      !!s.parentId &&
+      !(kidsById.get(s.parentId) || []).some((k) => k.id !== s.id && !k.archived);
+    if (foldedParent && s.parentId) setSubOpen(s.parentId, false);
     if (known) patch(s.id, (x) => acted(x, act));
     else if (act === 'reopen') setSessions((l) => [...l, acted(s, act)]);
-    if (act === 'reopen')
+    if (act === 'reopen' && !s.parentId)
       setClosed((c) => ({
         total: Math.max(0, c.total - 1),
         rows: c.rows.filter((x) => x.id !== s.id),
       }));
-    if (act === 'close') setClosed((c) => ({ ...c, total: c.total + 1 }));
+    if (act === 'close' && !s.parentId) setClosed((c) => ({ ...c, total: c.total + 1 }));
     const done = post(s, act);
+    if (foldedParent && s.parentId) {
+      const pid = s.parentId;
+      void done.then((ok) => {
+        if (!ok) setSubOpen(pid, true);
+      });
+    }
     say({
       text: `${act === 'close' ? 'closed' : act === 'keep' ? 'kept' : 'reopened'} “${name}”`,
       label: 'undo',
@@ -540,6 +556,7 @@ export default function SessionsPage() {
         // never before the act itself has landed
         void done.then((ok) => {
           if (!ok) return;
+          if (foldedParent && s.parentId) setSubOpen(s.parentId, true);
           patch(s.id, () => s);
           return post(s, act === 'close' ? 'reopen' : act === 'keep' ? 'keep' : 'close', true);
         });

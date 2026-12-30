@@ -47,7 +47,13 @@ const row = (page: Page, name: string) =>
   page.locator('.oz-row').filter({ has: page.locator('.t', { hasText: `${TAG} ${name}` }) });
 const suggested = (page: Page) => page.getByTestId('suggested-row');
 const closedKey = (page: Page) => page.getByTestId('closed-key');
-const closedN = async (page: Page) => Number((await closedKey(page).innerText()).match(/\d+/)![0]);
+const closedN = async (page: Page) => {
+  if (!(await closedKey(page).count())) return 0;
+  const t = await closedKey(page)
+    .innerText({ timeout: 2000 })
+    .catch(() => '');
+  return Number(t.match(/\d+/)?.[0] ?? 0);
+};
 const toast = (page: Page) => page.locator('.oz-toast');
 
 /** a finger, not a mouse: touch-action and pointercancel only show themselves to one */
@@ -166,8 +172,12 @@ test('a working session asks first; no leaves it alone', async ({ page }) => {
   const id = await mk('busy');
   await page.route('**/api/session', async (r) => {
     if (r.request().method() !== 'GET') return r.continue();
-    const list = (await (await r.fetch()).json()) as { id: string }[];
-    await r.fulfill({ json: list.map((s) => (s.id === id ? { ...s, pending: true } : s)) });
+    try {
+      const list = (await (await r.fetch()).json()) as { id: string }[];
+      await r.fulfill({ json: list.map((s) => (s.id === id ? { ...s, pending: true } : s)) });
+    } catch {
+      /* page closed while a background refresh was in flight */
+    }
   });
   await open(page);
   await swipe(page, row(page, 'busy'), -150);
@@ -179,6 +189,7 @@ test('a working session asks first; no leaves it alone', async ({ page }) => {
   await swipe(page, row(page, 'busy'), -150);
   await toast(page).getByRole('button', { name: 'close' }).tap();
   await expect.poll(async () => (await info(id)).archived).toBe(true);
+  await page.unroute('**/api/session');
 });
 
 test('a short swipe, a scroll and a tap close nothing; a refused close says so', async ({
