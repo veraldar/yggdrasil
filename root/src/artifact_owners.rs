@@ -93,7 +93,7 @@ fn settle(shelves: &mut [Shelf], me: &str, said: &HashMap<String, String>) -> Ve
 }
 
 /// The `.roots.json` of this root's artifact folders.
-fn said(st: &AppState) -> HashMap<String, String> {
+pub(crate) fn said(st: &AppState) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for dir in files::artifact_dirs(st, None) {
         let path = dir.join(".roots.json");
@@ -129,6 +129,14 @@ fn settled(st: &AppState) -> (Vec<Shelf>, Vec<Copy>) {
     (shelves, copies)
 }
 
+/// The names that are a `roots` root's own and in no other shelf: what an incognito root's copies
+/// here must not be named by (perms.rs).
+pub(crate) fn only_of(st: &AppState, roots: &HashSet<String>) -> HashSet<String> {
+    let (shelves, _) = settled(st);
+    let elsewhere: HashSet<&str> = shelves.iter().filter(|s| !roots.contains(&s.root)).flat_map(|s| &s.rows).filter_map(|r| r["name"].as_str()).collect();
+    shelves.iter().filter(|s| roots.contains(&s.root)).flat_map(|s| &s.rows).filter_map(|r| r["name"].as_str()).filter(|n| !elsewhere.contains(n)).map(str::to_string).collect()
+}
+
 fn name_size(row: &Value) -> (&str, u64) {
     (row["name"].as_str().unwrap_or_default(), row["size"].as_u64().unwrap_or(0))
 }
@@ -147,7 +155,8 @@ pub async fn of_root(st: &AppState, root: &str) -> Vec<Value> {
 /// Asks `root` for its list and keeps it in its snapshot; false: no answer. A row whose name and size another root has
 /// too gets its content's sha256: kept from the last time, else asked for.
 pub async fn refresh(st: &AppState, root: &str) -> bool {
-    let Ok(Value::Array(mut rows)) = peers::call(st, root, "GET", "/file/artifacts", None, 8).await else { return false };
+    // the app's own list: asked for the owner (perms.rs), and filtered for anybody else at the answer
+    let Ok(Value::Array(mut rows)) = crate::perms::as_owner(peers::call(st, root, "GET", "/file/artifacts", None, 8)).await else { return false };
     let mut known: HashMap<(String, u64, u64), Value> = HashMap::new();
     let mut elsewhere: HashSet<(String, u64)> = HashSet::new();
     let key = |r: &Value| (r["name"].as_str().unwrap_or_default().to_string(), r["size"].as_u64().unwrap_or(0));
@@ -174,7 +183,7 @@ pub async fn refresh(st: &AppState, root: &str) -> bool {
     // names are [A-Za-z0-9._-]: they need no escaping. In parts, so the address stays short
     for part in ask.chunks(100) {
         let path = format!("/file/artifacts?sum={}", part.join(","));
-        let Ok(Value::Array(summed)) = peers::call(st, root, "GET", &path, None, 8).await else { break };
+        let Ok(Value::Array(summed)) = crate::perms::as_owner(peers::call(st, root, "GET", &path, None, 8)).await else { break };
         for s in summed.iter().filter(|s| s["sha256"].is_string()) {
             if let Some(r) = rows.iter_mut().find(|r| r["name"] == s["name"] && r["size"] == s["size"] && r["mtime"] == s["mtime"]) {
                 r["sha256"] = s["sha256"].clone();
@@ -207,8 +216,11 @@ async fn refresh_all(st: &AppState) -> HashSet<String> {
 /// `GET /artifacts` — every root's artifacts, this root's first, each file under the one root it belongs to:
 /// `{root, roots: [{root, label, reachable, artifacts}], copies}` (`copies`: as `GET /artifacts/copies`).
 pub async fn get_all(State(st): State<AppState>) -> Response {
-    let answered = refresh_all(&st).await;
-    let (shelves, copies) = blocking(&st, |st| {
+    // another root gets this one's own files: no other root is asked for it (nor read from the copy
+    // here, taken with the owner's rights)
+    let peer = crate::perms::current().is_peer();
+    let answered = if peer { Default::default() } else { refresh_all(&st).await };
+    let (mut shelves, copies) = blocking(&st, |st| {
         let (s, c) = settled(st);
         (s, copies_here(st, c))
     })
@@ -216,12 +228,23 @@ pub async fn get_all(State(st): State<AppState>) -> Response {
     let health: HashMap<String, bool> =
         roots::health(&st).iter().filter_map(|h| Some((h["name"].as_str()?.to_string(), h["reachable"] == true))).collect();
     let p = &st.config.peers;
+    if peer {
+        shelves.retain(|s| s.root == p.me);
+    }
+    // an incognito root's files are not shown to anybody but the owner from the copy kept here
+    let who = crate::perms::current();
+    let hidden = if who.is_owner() { Default::default() } else { crate::perms::hidden_roots(&st, crate::perms::Kind::Artifacts) };
+    let copies: HashMap<String, String> = copies.into_iter().filter(|(_, owner)| !hidden.contains(owner)).collect();
     let list: Vec<Value> = shelves
         .into_iter()
-        .map(|s| {
+        .map(|mut s| {
+            if hidden.contains(&s.root) {
+                s.rows.clear();
+            }
+            let inc = if s.root == p.me { crate::perms::incognito(&st) } else { crate::perms::peer_incognito(&st, &s.root) };
             // the health poll may not have met a root yet that has just answered here
             let reachable = s.root == p.me || answered.contains(&s.root) || health.get(&s.root) == Some(&true);
-            json!({ "root": s.root, "label": p.label(&s.root), "reachable": reachable, "artifacts": s.rows })
+            json!({ "root": s.root, "label": p.label(&s.root), "reachable": reachable, "incognito": inc, "artifacts": s.rows })
         })
         .collect();
     Json(json!({ "root": p.me, "roots": list, "copies": copies })).into_response()
@@ -230,6 +253,20 @@ pub async fn get_all(State(st): State<AppState>) -> Response {
 /// This root's files that are another root's: `{file: root}`.
 fn copies_here(st: &AppState, copies: Vec<Copy>) -> HashMap<String, String> {
     copies.into_iter().filter(|c| c.at == st.config.peers.me).map(|c| (c.name, c.owner)).collect()
+}
+
+/// The files in this root's folders that are known to be a root's other than this one and `who` (another
+/// root): a copy of a third root's page is not handed on.
+pub(crate) fn thirds(st: &AppState, who: &crate::perms::Who) -> HashSet<String> {
+    use crate::perms::Who;
+    let p = &st.config.peers;
+    let callers = |owner: &str| match who {
+        Who::Root(Some(n)) => p.canon(n) == owner,
+        Who::Home(id) => p.is_home(owner) || p.home_id().as_deref() == Some(owner) || id.as_deref().is_some_and(|i| p.canon(i) == owner),
+        _ => false,
+    };
+    let copies = settled(st).1;
+    copies_here(st, copies).into_iter().filter(|(_, owner)| !callers(owner)).map(|(name, _)| name).collect()
 }
 
 /// Changes with any file of this root's folders: a copy may keep an old time (`cp -p`), so the newest one says nothing.
@@ -252,7 +289,9 @@ pub async fn get_copies(State(st): State<AppState>) -> Response {
         let mine = blocking(&st, folder_mark).await;
         let now = now_ms();
         let ago = now.saturating_sub(p.artifacts_at.load(Ordering::Relaxed));
-        if mine != p.artifacts_mark.load(Ordering::Relaxed) && ago > NEW_FILE_MS {
+        if crate::perms::current().is_peer() {
+            // what is known: nobody is asked for another root
+        } else if mine != p.artifacts_mark.load(Ordering::Relaxed) && ago > NEW_FILE_MS {
             p.artifacts_mark.store(mine, Ordering::Relaxed);
             refresh_all(&st).await;
         } else if ago > OLD_MS {
@@ -266,6 +305,9 @@ pub async fn get_copies(State(st): State<AppState>) -> Response {
         })
         .await
     };
+    let who = crate::perms::current();
+    let hidden = if who.is_owner() { Default::default() } else { crate::perms::hidden_roots(&st, crate::perms::Kind::Artifacts) };
+    let copies: HashMap<String, String> = copies.into_iter().filter(|(_, owner)| !hidden.contains(owner)).collect();
     Json(json!({ "root": p.me, "label": p.label(&p.me), "copies": copies })).into_response()
 }
 

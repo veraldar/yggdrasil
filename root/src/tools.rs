@@ -638,7 +638,7 @@ mod tests {
     async fn a_sessions_command_is_killed_before_the_brain() {
         let score = |t: &str| t.trim().parse::<i32>().unwrap();
         let env = env_at(&std::env::temp_dir());
-        let (out, _) = bash(&env, &json!({ "command": "sleep 0.1; (cat /proc/self/oom_score_adj)" }), None).await.unwrap();
+        let (out, _) = bash(&env, &json!({ "command": format!("{}; (cat /proc/self/oom_score_adj)", crate::oom::WAIT_MARKED) }), None).await.unwrap();
         let brain = score(&std::fs::read_to_string("/proc/self/oom_score_adj").unwrap());
         assert!(score(&out) >= brain + 200, "a command's child has {out}, the brain {brain}");
     }

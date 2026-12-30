@@ -37,6 +37,7 @@ import {
 import { micLevel } from '@/lib/skin/levels';
 import { clearListFromMain, markListFromMain } from '@/lib/skin/nav';
 import { hasSlot, stagePath } from '@/lib/skin/pack';
+import { type PageNow, ReadMood, readSink } from '@/lib/skin/read-mood';
 import { runSignals, subscribeRunSignals } from '@/lib/skin/run-lines';
 import {
   ALL_CAPS,
@@ -121,6 +122,9 @@ export type PageSignals = Pick<Signals, 'busy' | 'error' | 'filesIn' | 'voice'> 
   errorKey?: string;
   /** the owner's turn that failed without a banner (a spoken one): its message id, else '' */
   failedRun?: string;
+  /** the last reply as the model wrote it: a live figure shows its feelings while it is read (lib/skin/read-mood.ts) */
+  reply?: PageNow['reply'];
+  shown?: boolean;
 };
 
 /** the caps the snapshot reports: what the root's brain says it sends, plus what the app can still poll for
@@ -221,6 +225,25 @@ function useMood() {
     };
   }, []);
   return m;
+}
+
+/** a reply that is not spoken: its feelings on a reading clock, for a live figure (a drawn one wears a feeling only while it speaks) */
+function useReadMood(on: boolean, page: PageSignals) {
+  const reader = useRef<ReadMood | null>(null);
+  useEffect(() => {
+    if (!on) return;
+    const r = (reader.current = new ReadMood(readSink));
+    return () => {
+      r.stop();
+      reader.current = null;
+    };
+  }, [on]);
+  const { id = '', raw = '', done = false } = page.reply ?? {};
+  const shown = !!page.shown;
+  const voice = page.voice.speech !== 'idle' || page.voice.mode === 'free';
+  useEffect(() => {
+    reader.current?.see({ reply: id ? { id, raw, done } : null, shown, busy: page.busy, voice });
+  }, [on, id, raw, done, shown, page.busy, voice]);
 }
 
 /** the on-screen keyboard is open: the visual viewport is clearly shorter than the layout viewport (spec §3.1 `kbd`) */
@@ -330,6 +353,7 @@ export function useSkinSnapshot(page: PageSignals, worn: Worn): Snapshot {
 /** one per page: builds the snapshot and publishes it for the slots (renders nothing) */
 export function SkinFeed({ worn, page }: { worn: Worn; page: PageSignals }) {
   const snap = useSkinSnapshot(page, worn);
+  useReadMood(worn.manifest.kind === 'live', page);
   // published only when something a slot shows has changed: the page itself reads the snapshot too (the keyboard
   // folds the presence into the header), and a new object per render would be a render loop
   const key = `${snapKey(snap)}|${JSON.stringify(snap.text ?? {})}`;

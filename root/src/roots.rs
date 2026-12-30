@@ -230,6 +230,26 @@ fn snapshot_dir(st: &AppState) -> std::path::PathBuf {
     st.data_dir.join("roots")
 }
 
+fn gone_file(st: &AppState) -> std::path::PathBuf {
+    st.data_dir.join("removed-hidden.json")
+}
+
+/// The home a joined root learnt (peers.rs `learn_home`).
+fn home_file(st: &AppState) -> std::path::PathBuf {
+    st.data_dir.join("home-root")
+}
+
+pub(crate) fn learn_home(st: &AppState) {
+    let Some(home) = st.config.peers.learn_home() else { return };
+    let kept = match &home {
+        Some(h) => std::fs::create_dir_all(st.data_dir.as_path()).and_then(|_| std::fs::write(home_file(st), h)),
+        None => std::fs::remove_file(home_file(st)),
+    };
+    if let Err(e) = kept {
+        eprintln!("root: home {home:?} not kept on disk: {e}");
+    }
+}
+
 fn snapshot_file(st: &AppState, name: &str) -> std::path::PathBuf {
     snapshot_dir(st).join(format!("{name}.json"))
 }
@@ -237,6 +257,16 @@ fn snapshot_file(st: &AppState, name: &str) -> std::path::PathBuf {
 /// At start: loads persisted peer snapshots (`data/roots/<name>.json`) so an offline computer keeps
 /// its last-seen time, world, hardware, sessions, artifacts, roles and engines across a restart.
 pub fn load_snapshots(st: &AppState) {
+    st.config.peers.load_sent(st.data_dir.join("sent-files.json"));
+    if let Some(gone) = std::fs::read(gone_file(st)).ok().and_then(|raw| serde_json::from_slice::<HashMap<String, Value>>(&raw).ok()) {
+        *st.config.peers.gone.lock().unwrap() = gone;
+    }
+    if let Ok(h) = std::fs::read_to_string(home_file(st)) {
+        let h = h.trim();
+        if peers::valid_id(h) && h != st.config.peers.me {
+            *st.config.peers.learnt_home.lock().unwrap() = Some(h.to_string());
+        }
+    }
     let Ok(entries) = std::fs::read_dir(snapshot_dir(st)) else { return };
     let removed = st.config.peers.removed.lock().unwrap().clone();
     for entry in entries.flatten() {
@@ -280,6 +310,8 @@ pub fn load_snapshots(st: &AppState) {
         }
         st.config.peers.snapshots.lock().unwrap().insert(name, snap);
     }
+    // from before the home was kept on disk: what the copies say
+    learn_home(st);
 }
 
 pub(crate) fn update_snapshot(st: &AppState, name: &str, f: impl FnOnce(&mut Value)) {
@@ -313,9 +345,19 @@ pub(crate) fn update_snapshot(st: &AppState, name: &str, f: impl FnOnce(&mut Val
 /// Records a fresh `GET /root` answer from peer `name` in memory and in `data/roots/<name>.json`.
 pub fn record_peer_root(st: &AppState, name: &str, at: u64, v: &Value) {
     st.config.peers.seen.lock().unwrap().insert(name.to_string(), (at, v.clone()));
+    learn_home(st);
     update_snapshot(st, name, |snap| {
         snap["name"] = json!(name);
         snap["seen"] = json!(at);
+        // what it says of itself and grants the caller (perms.rs); a brain before them says neither
+        snap["incognito"] = json!(v["incognito"] == true);
+        // it has these rules (so, when it is home, it marks the owner's calls)
+        snap["marks"] = json!(v.get("incognito").is_some());
+        snap["grant"] = v["grant"].clone();
+        if v["closed"] == true {
+            snap["is_home"] = v["is_home"].clone();
+            return;
+        }
         if let Some(t) = v["theme"].as_str().filter(|s| is_valid_theme(s)) {
             snap["theme"] = json!(t);
         } else if snap["theme"].as_str().is_none_or(|s| !is_valid_theme(s)) {
@@ -438,6 +480,8 @@ pub fn health(st: &AppState) -> Vec<Value> {
         .map(|(name, _)| {
             let (at, r) = seen.get(name).cloned().unwrap_or((0, Value::Null));
             let snap = snaps.get(name);
+            // a root closed to this one answers who it is and no more: the rest is the last known
+            let r = if r["closed"] == true { Value::Null } else { r };
             let hw = if r["hardware"].is_object() { &r["hardware"] } else if let Some(s) = snap { &s["hardware"] } else { &Value::Null };
             let theme = r["theme"]
                 .as_str()
@@ -469,6 +513,8 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 "label": p.label(name),
                 // answered in the last 3 minutes, and no call failed to reach it since
                 "reachable": reachable,
+                // closed to every other root by its owner's one tap (perms.rs)
+                "incognito": snap.is_some_and(|s| s["incognito"] == true),
                 "seen": seen_ms,
                 "theme": theme,
                 "theme_rev": theme_rev,
@@ -598,7 +644,9 @@ pub fn forward_home(st: &AppState, proxy: &str, ev: &Value) {
 /// per session). Returns the proxy (or the session itself when it lives here).
 pub fn placed(st: &AppState, body: &Value) -> Result<String, String> {
     let root = body["root"].as_str().filter(|r| peers::valid_id(r)).ok_or("root required")?;
-    let rid = body["id"].as_str().filter(|r| !r.is_empty() && r.len() < 120).ok_or("id required")?;
+    // (a plain id: it goes into paths this root asks that one for)
+    let plain = |r: &&str| !r.is_empty() && r.len() < 120 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let rid = body["id"].as_str().filter(plain).ok_or("id required")?;
     if root == st.config.peers.me {
         return Ok(rid.to_string());
     }
@@ -781,12 +829,15 @@ pub async fn sessions(st: &AppState, name: &str) -> Value {
                 });
                 (sorted(rows), main)
             };
-            update_snapshot(st, name, |snap| {
-                snap["sessions"] = json!(rows);
-                if let Some(m) = &main {
-                    snap["main_info"] = m.clone();
-                }
-            });
+            // (a list cut to what home's agents may see never replaces the owner's)
+            if crate::perms::current().is_owner() || !crate::perms::hidden_roots(st, crate::perms::Kind::Sessions).contains(name) {
+                update_snapshot(st, name, |snap| {
+                    snap["sessions"] = json!(rows);
+                    if let Some(m) = &main {
+                        snap["main_info"] = m.clone();
+                    }
+                });
+            }
             json!({ "root": name, "label": st.config.peers.label(&name), "reachable": true, "main": main, "sessions": rows })
         }
         // not there right now: cached last-known rows from snapshot + any local proxies, greyed on the phone
@@ -939,7 +990,14 @@ pub fn remove(st: &AppState, name: &str) -> usize {
     }
     p.learned.lock().unwrap().retain(|(n, _)| n != name);
     p.seen.lock().unwrap().remove(name);
-    p.snapshots.lock().unwrap().remove(name);
+    let was = p.snapshots.lock().unwrap().remove(name);
+    if let Some(was) = was.filter(|w| w["incognito"] == true || w["grant"].is_object()) {
+        let mut gone = p.gone.lock().unwrap();
+        gone.insert(name.to_string(), json!({ "incognito": was["incognito"], "grant": was["grant"] }));
+        if let Err(e) = std::fs::write(gone_file(st), serde_json::to_vec(&*gone).unwrap_or_default()) {
+            eprintln!("remove {name}: could not keep what it hid: {e}");
+        }
+    }
     let _ = std::fs::remove_file(snapshot_file(st, name));
     set_share(st, name, false); // it no longer gets this root's model settings
     let ids: Vec<String> = st.sessions.lock().unwrap().iter().filter(|(_, s)| s.info["remote"]["root"] == name).map(|(id, _)| id.clone()).collect();
@@ -1874,9 +1932,19 @@ pub(crate) mod tests {
         let app = axum::Router::new()
             .route("/session", get(crate::list_sessions).post(crate::create_session))
             .route("/session/status", get(crate::session_status))
-            .route("/session/{id}", get(crate::get_session).patch(crate::patch_session))
+            .route("/session/{id}", get(crate::get_session).patch(crate::patch_session).delete(crate::delete_session))
+            .route("/session/{id}/abort", post(crate::abort_session))
+            .route("/session/{id}/close", post(crate::close_session))
+            .route("/permissions", get(crate::perms::get_permissions).patch(crate::perms::patch_permissions))
+            .route("/root/{name}/permissions", get(crate::perms::get_root_permissions).patch(crate::perms::patch_root_permissions))
+            .route("/artifacts/{name}", axum::routing::patch(crate::artifact_edit::patch).delete(crate::artifact_edit::remove))
+            .route("/root/{name}/artifacts/{file}", axum::routing::patch(crate::artifact_edit::patch_root).delete(crate::artifact_edit::remove_root))
             .route("/session/{id}/message", get(crate::list_messages).post(crate::post_message))
             .route("/session/{id}/switch-line", post(crate::switch::switch_line))
+            .route("/session/{id}/context", get(crate::get_context))
+            .route("/file/artifact", post(crate::files::share_artifact))
+            .route("/file/{hash}", get(crate::files::get_file))
+            .route("/file/{hash}/info", get(crate::files::file_info))
             .route("/agent", get(crate::list_agents))
             .route("/agent/{name}", get(crate::get_agent).put(crate::put_agent))
             .route("/engine", get(crate::list_engines))
@@ -1908,8 +1976,8 @@ pub(crate) mod tests {
             .route("/defaults/role/{name}", axum::routing::put(crate::settings_v2::put_default).delete(crate::settings_v2::delete_default))
             .route("/provider", get(stub_providers).put(stub_put_provider))
             .route("/provider/{name}", delete(stub_delete_provider))
-            .route("/root/{name}/artifacts", get(get_artifacts))
-            .route("/artifacts", get(crate::artifact_owners::get_all))
+            .route("/root/{name}/artifacts", get(get_artifacts).post(crate::artifact_edit::post_root))
+            .route("/artifacts", get(crate::artifact_owners::get_all).post(crate::artifact_edit::post))
             .route("/artifacts/copies", get(crate::artifact_owners::get_copies))
             .route("/root/{name}/sessions", get(get_sessions))
             .route("/tree/report", post(crate::tree_report))
@@ -2272,6 +2340,7 @@ pub(crate) mod tests {
     pub(crate) async fn req(method: &str, url: &str, hdrs: &[(&str, &str)], body: Option<Value>) -> (u16, Value) {
         let c = reqwest::Client::new();
         let mut r = match method {
+            "HEAD" => c.head(url),
             "POST" => c.post(url),
             "PUT" => c.put(url),
             "PATCH" => c.patch(url),
@@ -2339,10 +2408,15 @@ pub(crate) mod tests {
             ("the home root, from a joined one", false, None, "lab", 403),
         ] {
             let (l, url) = bind().await;
-            let mut p = peers_of("me", "", Some(TOKEN));
+            // a v1 join is told no home: it is in the trunk's list, and says so itself
+            let mut p = peers_of("me", "home=http://127.0.0.1:1", Some(TOKEN));
             p.own_main = joined;
             p.home = told.map(String::from);
-            serve(l, state("model-guard", p)).await;
+            let st = state("model-guard", p);
+            if joined && told.is_none() {
+                record_peer_root(&st, "home", crate::now_ms(), &json!({ "name": "home", "is_home": true }));
+            }
+            serve(l, st).await;
             let r = req("PUT", &format!("{url}/root/model"), &wg(from), empty()).await;
             assert_eq!(r.0, code, "{what}: {:?}", r.1);
         }

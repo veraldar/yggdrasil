@@ -10,6 +10,7 @@
 import Link from 'next/link';
 import { HeadRows, type KeyDraw } from '@/components/app/head-edit';
 import { RootsKey } from '@/components/app/header-parts';
+import { IncognitoKey, IncognitoMark } from '@/components/perms/incognito';
 import { LineIcon } from '@/components/line-icon';
 import { BAND_VIEWBOX, YggTree } from '@/components/ygg';
 import { ROOTS_PATH } from '@/lib/home-path-of';
@@ -45,7 +46,12 @@ function listKeyDraws({
   loading,
   onRefresh,
   typed,
+  root,
+  label,
 }: {
+  /** the root this list is of ('' = not known yet) */
+  root: string;
+  label: string;
   joins: number;
   behind: number;
   requestsHref?: string;
@@ -56,6 +62,8 @@ function listKeyDraws({
   typed: boolean;
 }): Partial<Record<KeyId, KeyDraw>> {
   return {
+    // not in a list's default header: the owner may add it from the tray (slice H)
+    ...(root ? { incognito: () => <IncognitoKey root={root} label={label} /> } : {}),
     roots: () => <RootsKey joins={joins} behind={behind} />,
     ...(requestsHref
       ? {
@@ -89,9 +97,20 @@ function listKeyDraws({
 /** A list's name in its header, in every UI set: placed and set as the name on MAIN and a session (session/[slug]/page.tsx,
  *  session-title) — beside the roots key, same type (owner 12-25: "should have same css as main session page"). Full caps, no sign
  *  before it; only the name is the link (into settings), not the space after it. */
-function HeadName({ title, href, gone = false }: { title: string; href: string; gone?: boolean }) {
+function HeadName({
+  title,
+  href,
+  gone = false,
+  root = '',
+}: {
+  title: string;
+  href: string;
+  gone?: boolean;
+  root?: string;
+}) {
   return (
     <div className="oz-slug min-w-0 flex-1 truncate text-[13px]">
+      {root && <IncognitoMark root={root} label={title} />}
       <Link
         href={href}
         className={`hover:opacity-80 ${gone ? 'oz-gone' : ''}`}
@@ -149,6 +168,8 @@ export function HomeHead({
     loading,
     onRefresh,
     typed: false,
+    root: appsRoot ?? '',
+    label: title,
   });
   if (newHead)
     return (
@@ -160,7 +181,7 @@ export function HomeHead({
         barLabel="list keys"
         appsRoot={appsRoot}
         appsLabel={title}
-        title={<HeadName title={title} href={settingsHref} gone={gone} />}
+        title={<HeadName title={title} href={settingsHref} gone={gone} root={appsRoot} />}
       />
     );
   return (
@@ -170,7 +191,7 @@ export function HomeHead({
           <RootsKey joins={joins} behind={behind} />
         </div>
       )}
-      <HeadName title={title} href={settingsHref} gone={gone} />
+      <HeadName title={title} href={settingsHref} gone={gone} root={appsRoot} />
       <div className="flex flex-none items-center gap-1.5">
         {/* a real link: a desktop browser can copy its address and open it in a new tab */}
         {!newHead && (
@@ -314,6 +335,8 @@ export function ListHead({
           loading,
           onRefresh,
           typed: true,
+          root: appsRoot ?? '',
+          label: title,
         })}
         headerClass="oz-head oz-head2 oz-listhead"
         headerProps={{ 'data-testid': 'list-head', 'data-ui-head': ui }}
@@ -321,7 +344,7 @@ export function ListHead({
         barLabel="list keys"
         appsRoot={appsRoot}
         appsLabel={title}
-        title={<HeadName title={title} href={settingsHref} />}
+        title={<HeadName title={title} href={settingsHref} root={appsRoot} />}
       />
       <ListBand ui={ui} working={working} asks={asks} sub={sub} />
     </>

@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
 import { LineIcon } from '@/components/line-icon';
+import { MistSign } from '@/components/perms/incognito';
 import { useUiSet, useWornSkin } from '@/components/skin/skin-provider';
 import { TileFace, TileHost, type TileSkin } from '@/components/skin/tile-skin';
 import { trunkHref, useBuildInfo, useTrunkMode } from '@/lib/auth-mode';
@@ -53,6 +54,8 @@ type Home = {
   /** how many times a world was picked for it (0: `theme` is the brain's unpicked default) */
   theme_rev?: number;
   main?: string | null;
+  /** closed to every other root (lib/permissions): the tile says so; it is not switched here */
+  incognito?: boolean;
   /** the skin this root wears (skins: `{id, sha256, look, theme}`); only its name is read here */
   skin?: unknown;
 };
@@ -71,6 +74,7 @@ type Root = {
   main?: string | null;
   main_proxy?: string | null;
   skin?: unknown;
+  incognito?: boolean;
   /** it runs another build than home (an older brain too); null: never answered */
   behind?: boolean | null;
 };
@@ -89,7 +93,13 @@ function ago(t: number): string {
 }
 
 const stateOf = (r: Row) =>
-  r.reachable ? 'on' : r.seen ? `last seen ${ago(msOf(r.seen))}` : 'off';
+  r.reachable
+    ? r.incognito
+      ? 'incognito'
+      : 'on'
+    : r.seen
+      ? `last seen ${ago(msOf(r.seen))}`
+      : 'off';
 
 const NO_SELECT = {
   userSelect: 'none',
@@ -112,13 +122,19 @@ function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSk
   return (
     <>
       <div className="oz-r1">
-        <span aria-hidden="true" style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}>
-          ●
-        </span>
+        {r.incognito ? (
+          <MistSign />
+        ) : (
+          <span aria-hidden="true" style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}>
+            ●
+          </span>
+        )}
         <span
           className="oz-st"
           data-testid="root-state"
-          style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}
+          style={{
+            color: !on ? 'var(--oz-dim)' : r.incognito ? 'var(--oz-text)' : 'var(--oz-success)',
+          }}
         >
           {stateOf(r)}
         </span>
@@ -171,9 +187,14 @@ function SoftTile({
         <span className="t oz-tile-name">{r.name || r.id}</span>
         <span className="oz-tile-sub">{sub(r)}</span>
         <span className="oz-chip" data-testid="root-state" data-s={runningWord(r, working, asks)}>
-          {asks > 0 ? `asks ${asks}` : runningWord(r, working)}
+          {asks > 0 ? `asks ${asks}` : r.incognito ? 'incognito' : runningWord(r, working)}
         </span>
       </span>
+      {r.incognito && (
+        <span className="oz-tile-mist">
+          <MistSign />
+        </span>
+      )}
     </>
   );
 }
@@ -190,9 +211,14 @@ function EdgeTile({ r, working, asks }: { r: Row; working: boolean; asks: number
           data-testid="root-state"
           data-s={runningWord(r, working, asks)}
         >
-          {asks > 0 ? `${asks} asks you` : working ? 'working' : 'quiet'}
+          {asks > 0 ? `${asks} asks you` : r.incognito ? 'incognito' : working ? 'working' : 'quiet'}
         </span>
       </span>
+      {r.incognito && (
+        <span className="oz-tile-mist">
+          <MistSign />
+        </span>
+      )}
       <span className="oz-tile-count">
         <b>{String(r.running ?? 0).padStart(2, '0')}</b>
         <i>running</i>
@@ -458,6 +484,7 @@ export function RootsSheet({
             theme: tree.home.theme,
             theme_rev: tree.home.theme_rev,
             main: tree.home.main,
+            incognito: tree.home.incognito,
             skin: tree.home.skin,
             home: true,
           },

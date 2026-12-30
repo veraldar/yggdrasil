@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { engineOf } from '@/lib/agents';
 import { brainDefault } from '@/lib/brain-default';
-import { OC, ocFetch, resolveId } from '@/lib/oc';
+import { OC, doorHeaders, ocFetch, resolveId } from '@/lib/oc';
 import { bustCache } from '@/lib/oc-cache';
 import { purgeQueue } from '@/lib/oc-queue';
 import { remoteDefault } from '@/lib/session-root';
@@ -36,7 +36,7 @@ function splitThink(modelID: string) {
  *  provider config. Resolved server-side so the client can't drift. */
 async function thinkLevels(providerID: string, modelID: string): Promise<string[]> {
   try {
-    const r = await fetch(`${OC}/config/providers`, { cache: 'no-store' });
+    const r = await fetch(`${OC}/config/providers`, { cache: 'no-store', headers: doorHeaders() });
     if (!r.ok) return [];
     const d = await r.json();
     const p = (d.providers || []).find((x: { id: string }) => x.id === providerID);
@@ -143,7 +143,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
 async function ocWrite(path: string, method: string, body: unknown) {
   const r = await fetch(`${OC}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...doorHeaders() },
     body: JSON.stringify(body),
   });
   console.log(`[oc] ${method} ${path} → ${r.status}`);
@@ -197,13 +197,18 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
         // (a session on another root: that root's brain checks its own models — home's lists say
         // nothing about them, and refused omarchy-lab's omlx model, 12-26)
         const remote = !!rootOf((await ocFetch(`/session/${sid}`)) as BrainSession);
-        const r = remote ? null : await fetch(`${OC}/config/providers`, { cache: 'no-store' });
+        const r = remote
+          ? null
+          : await fetch(`${OC}/config/providers`, { cache: 'no-store', headers: doorHeaders() });
         const d = r?.ok ? await r.json() : { providers: [] };
         const p = (d.providers || []).find((x: { id: string }) => x.id === m.providerID);
         let known = remote || !!p?.models?.[target];
         if (!known) {
           // also check /provider (registry + discovered models from any root provider)
-          const pr = await fetch(`${OC}/provider`, { cache: 'no-store' }).catch(() => null);
+          const pr = await fetch(`${OC}/provider`, {
+            cache: 'no-store',
+            headers: doorHeaders(),
+          }).catch(() => null);
           const pd = pr?.ok ? await pr.json().catch(() => null) : null;
           const plist = Array.isArray(pd?.providers) ? pd.providers : [];
           const hit = plist.find(

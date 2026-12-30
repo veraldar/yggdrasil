@@ -380,6 +380,15 @@ struct PeerSpec {
     /// accepts a peer call when sha256(x-ygg-peer) matches the sender's; empty on v0.9)
     name: String,
     token_sha: String,
+    /// trunk v1: the root the trunk's directory puts first among those with an app (it lists them in the
+    /// order they were enrolled): the phone's way in when it chose none, so the home of this tree
+    home: bool,
+}
+
+/// Which root of the signed directory is the tree's home: the first one enrolled that runs the app
+/// (`Hub::door_for` sends a phone that chose no door there). A brain takes that word over a root's own.
+fn home_of(roots: &[crate::v1::proto::DirRoot]) -> Option<String> {
+    roots.iter().find(|r| r.has_app).map(|r| r.id.clone())
 }
 
 fn parse_cidr4(s: &str) -> Result<(Ipv4Addr, u8), String> {
@@ -452,6 +461,7 @@ impl TrunkSource {
         let me_b64 = B64.encode(me);
         let mine = roots.iter().find(|r| r.wg_pub == me_b64);
         let addr = mine.and_then(|r| r.wg_addr.parse::<Ipv4Addr>().ok()).map(|ip| (ip, self.prefix));
+        let home = home_of(&roots);
         let mut peers: Vec<PeerSpec> = vec![];
         for r in &roots {
             if r.wg_pub == me_b64 || !valid_addr(&r.id) || r.id == "local" {
@@ -466,7 +476,7 @@ impl TrunkSource {
                 warn(format!("root '{}': its key, address or id is already taken — skipped", r.id));
                 continue;
             }
-            peers.push(PeerSpec { id: r.id.clone(), public, ip, proactive: false, name: r.name.clone(), token_sha: r.peer_token_sha256.clone() });
+            peers.push(PeerSpec { id: r.id.clone(), public, ip, proactive: false, name: r.name.clone(), token_sha: r.peer_token_sha256.clone(), home: home.as_deref() == Some(&r.id) });
         }
         if mine.is_none() {
             warn(format!("{}: this node's key is not in the trunk's directory (not enrolled, or revoked) — no peers", self.path.display()));
@@ -493,7 +503,7 @@ fn parse_directory(v: &Value, me: &[u8; 32]) -> (Vec<PeerSpec>, u64) {
             continue;
         };
         if valid_addr(id) && id != "local" && public != *me {
-            roots.push(PeerSpec { id: id.to_string(), public, ip, proactive: false, name: String::new(), token_sha: String::new() });
+            roots.push(PeerSpec { id: id.to_string(), public, ip, proactive: false, name: String::new(), token_sha: String::new(), home: false });
         }
     }
     (roots, v["v"].as_u64().unwrap_or(0))
@@ -629,7 +639,7 @@ impl Source {
                 self.warn(format!("root '{id}': its key, address or id is already taken — skipped"));
                 continue;
             }
-            peers.push(PeerSpec { id: id.to_string(), public, ip, proactive: false, name: String::new(), token_sha: String::new() });
+            peers.push(PeerSpec { id: id.to_string(), public, ip, proactive: false, name: String::new(), token_sha: String::new(), home: false });
         }
         (addr, peers)
     }
@@ -1270,6 +1280,7 @@ impl Engine {
                 if !p.spec.token_sha.is_empty() {
                     v["name"] = json!(p.spec.name);
                     v["peer_token_sha256"] = json!(p.spec.token_sha);
+                    v["home"] = json!(p.spec.home);
                 }
                 v
             })
@@ -1913,7 +1924,7 @@ pub fn start(cfg: NodeConfig) -> Result<NodeHandle, String> {
         }
         let public = decode_key(&p.public_key).map_err(|e| format!("wg.peer '{}': {e}", p.id))?;
         let ip: Ipv4Addr = p.ip.parse().map_err(|e| format!("wg.peer '{}' ip: {e}", p.id))?;
-        statics.push(PeerSpec { id: p.id.clone(), public, ip, proactive: true, name: String::new(), token_sha: String::new() });
+        statics.push(PeerSpec { id: p.id.clone(), public, ip, proactive: true, name: String::new(), token_sha: String::new(), home: false });
     }
     if address.is_none() && cfg.roots_file.is_none() && cfg.trunk_state.is_none() {
         return Err("wg: give `trunk_state` (trunk v1), `address` (a joined root) or `roots_file` (the hub)".into());

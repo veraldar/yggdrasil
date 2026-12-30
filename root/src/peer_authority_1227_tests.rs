@@ -121,7 +121,7 @@ async fn another_root_still_does_its_own_work_here() {
 
 /// A joined root still obeys its home, however its door names it: `local` (v0.9), home's id where the join said which
 /// root is home, home's id where it did not (every v1 join: `root.sh` writes no YGG_HOME_ROOT, the node's peers are
-/// the trunk's directory). A sibling is refused wherever the root can tell the two apart.
+/// the trunk's directory) once home has said that it is. A sibling is refused.
 #[tokio::test]
 async fn home_still_sets_a_joined_root() {
     let _none = crate::NoEngines::here();
@@ -135,6 +135,10 @@ async fn home_still_sets_a_joined_root() {
         let main = crate::new_session(&st, "[MAIN]", None, None, None, None)["id"].as_str().unwrap().to_string();
         let other = session(&st, "lab's own", None);
         let body = || Some(json!({ "name": "house", "type": "openai", "baseURL": "http://mac.test/v1", "key": "k" }));
+        if told.is_none() {
+            assert_eq!(req("PUT", &format!("{url}/provider"), &wg("home"), body()).await.0, 403, "{what}: nothing has said who home is");
+            crate::roots::record_peer_root(&st, "home", crate::now_ms(), &json!({ "name": "home", "is_home": true }));
+        }
         for home in homes {
             assert_eq!(req("PUT", &format!("{url}/provider"), &wg(home), body()).await.0, 200, "{what}: home as {home}");
             // the owner's own message, relayed by home, is his — to any session there
@@ -146,15 +150,12 @@ async fn home_still_sets_a_joined_root() {
             assert_eq!(say(&url, &other, &wg(home), quote, json!({ "from": { "session": "ses_m", "title": "[MAIN]", "root": "home", "home": true } })).await.0, 200, "{what}: {home}");
             assert_eq!(as_read(&st, &other).lines().next(), Some("[from session “[MAIN]” on root home]"), "{what}: {home}");
         }
-        if told.is_some() {
-            assert_eq!(req("PUT", &format!("{url}/provider"), &wg("thor"), body()).await.0, 403, "a sibling");
-            assert_eq!(say(&url, &main, &wg("thor"), "go on", json!({ "key": "bbbbbbbbccccddddeeeeffff00001111", "person": "owner" })).await.0, 200);
-            assert!(!asks::is_owner_turn(&last_user(&st, &main)), "{}", last_user(&st, &main));
-        } else {
-            // it cannot tell thor from home, but thor cannot speak under home's name either
-            assert_eq!(say(&url, &main, &wg("thor"), "status", json!({ "from": { "session": "s", "title": "[MAIN]", "root": "home" } })).await.0, 200);
-            assert_eq!(last_user(&st, &main)["info"]["meta"]["from"]["root"], "thor");
-        }
+        assert_eq!(req("PUT", &format!("{url}/provider"), &wg("thor"), body()).await.0, 403, "{what}: a sibling");
+        assert_eq!(say(&url, &main, &wg("thor"), "go on", json!({ "key": "bbbbbbbbccccddddeeeeffff00001111", "person": "owner" })).await.0, 200);
+        assert!(!asks::is_owner_turn(&last_user(&st, &main)), "{}", last_user(&st, &main));
+        // and it cannot speak under home's name
+        assert_eq!(say(&url, &main, &wg("thor"), "status", json!({ "from": { "session": "s", "title": "[MAIN]", "root": "home" } })).await.0, 200);
+        assert_eq!(last_user(&st, &main)["info"]["meta"]["from"]["root"], "thor");
     }
 }
 
@@ -307,21 +308,111 @@ async fn a_v1_join_learns_which_root_is_home() {
     let st = state("learns-home", p);
     serve(l, st.clone()).await;
     let theme = |from: &'static str| { let url = format!("{url}/root/theme"); async move { req("PUT", &url, &wg(from), Some(json!({ "theme": "terminus" }))).await.0 } };
-    assert_eq!(theme("home").await, 200, "before anyone answered");
+    assert_eq!(theme("home").await, 403, "no home known yet: a named root is another root");
+    assert_eq!(theme("local").await, 200, "the v0.9 hub tunnel is home");
     let root = |name: &str, joined: bool| {
         let mut p = peers_of(name, "", None);
         p.own_main = joined;
         crate::peers::describe(&state(&format!("learns-{name}"), p))
     };
-    crate::roots::record_peer_root(&st, "thor", crate::now_ms(), &root("thor", true));
-    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "thor said it is not home");
-    crate::roots::record_peer_root(&st, "home", crate::now_ms(), &root("home", false));
-    assert_eq!((theme("home").await, theme("thor").await, theme("moss").await), (200, 403, 403), "home said it is, so moss is not");
+    let heard = |name: &str, joined: bool| crate::roots::record_peer_root(&st, name, crate::now_ms(), &root(name, joined));
+    heard("thor", true);
+    assert_eq!((theme("home").await, theme("thor").await), (403, 403), "thor said it is not home, home said nothing");
+    heard("home", false);
+    assert_eq!((theme("home").await, theme("thor").await, theme("moss").await), (200, 403, 403), "home said it is");
     // the same after a restart, before the first answer
     st.config.peers.seen.lock().unwrap().clear();
+    *st.config.peers.learnt_home.lock().unwrap() = None;
     crate::roots::load_snapshots(&st);
-    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "from the snapshots");
-    // two roots that say so settle nothing: neither is shut out
-    crate::roots::record_peer_root(&st, "thor", crate::now_ms(), &root("thor", false));
-    assert_eq!((theme("home").await, theme("thor").await), (200, 200));
+    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "as kept on disk");
+    // a second claim changes nothing: neither the gate nor the owner's mark
+    heard("thor", false);
+    assert_eq!((theme("home").await, theme("thor").await), (200, 403), "thor claims too");
+    let mark = |from: &'static str| {
+        let url = format!("{url}/permissions?ygg-owner=1");
+        async move { req("PATCH", &url, &wg(from), Some(json!({ "every": { "preset": "own" } }))).await.0 }
+    };
+    assert_eq!((mark("thor").await, mark("home").await), (403, 200));
+    // home itself says it is one no more (the owner moved it): the one that claims it is taken
+    heard("home", true);
+    assert_eq!((theme("home").await, theme("thor").await), (403, 200));
+}
+
+/// The race of a fresh join: another root claims to be home before home was ever heard. The node's list names home
+/// (the trunk's signed directory), and that goes before any claim, one already kept too.
+#[tokio::test]
+async fn the_directory_names_home_before_any_claim() {
+    let _none = crate::NoEngines::here();
+    let mut p = peers_of("lab", "home=http://127.0.0.1:1,thor=http://127.0.0.1:1", Some(TOKEN));
+    p.own_main = true;
+    let st = state("named-home", p);
+    let known = || st.config.peers.home_id();
+    let heard = |name: &str, claims: bool| crate::roots::record_peer_root(&st, name, crate::now_ms(), &json!({ "name": name, "is_home": claims }));
+    let named = |rows: Value| {
+        *st.config.peers.named_home.lock().unwrap() = crate::peers::marked_home(&rows);
+        crate::roots::learn_home(&st);
+    };
+    let row = |id: &str, home: bool| json!({ "id": id, "home": home });
+    // an older node marks nobody: the first claim is believed, as before
+    named(json!([{ "id": "home" }, { "id": "thor" }]));
+    heard("thor", true);
+    assert_eq!(known().as_deref(), Some("thor"));
+    // the mark sets that right, though home has not answered yet, and is kept on disk
+    named(json!([row("home", true), row("thor", false)]));
+    assert_eq!(known().as_deref(), Some("home"));
+    assert_eq!(std::fs::read_to_string(st.data_dir.join("home-root")).unwrap(), "home");
+    heard("thor", true);
+    heard("home", true);
+    assert_eq!(known().as_deref(), Some("home"), "two claims, one mark");
+    // two marks, or a mark on a root that is not in the tree, name nobody: the home it had stays
+    named(json!([row("home", true), row("thor", true)]));
+    assert_eq!(known().as_deref(), Some("home"));
+    named(json!([row("moss", true)]));
+    assert_eq!(known().as_deref(), Some("home"));
+    // the marked root says itself that it is not home (an app of its own, joined first): the claim counts
+    named(json!([row("thor", true), row("home", false)]));
+    assert_eq!(known().as_deref(), Some("thor"), "it still says it is home");
+    heard("thor", false);
+    assert_eq!(known().as_deref(), Some("home"));
+}
+
+/// The same session, its id spelled with a %-escape: the check read the path as written and the handler decoded, so a
+/// root renamed, closed and wrote to work that was not its own.
+#[tokio::test]
+async fn an_escaped_id_is_the_same_id() {
+    let (st, url, _) = home_with(&[]).await;
+    let (ours, labs) = (session(&st, "ours", None), session(&st, "labs", Some("lab")));
+    let esc = |id: &str| format!("%{:02x}{}", id.as_bytes()[0], &id[1..]);
+    let h = wg("lab");
+    for spelled in [ours.clone(), esc(&ours), format!("{}%5F{}", &ours[..3], &ours[4..])] {
+        for (m, tail, body) in [
+            ("PATCH", "", json!({ "title": "taken" })),
+            ("POST", "/message?async=1&origin=none", json!({ "parts": [{ "type": "text", "text": "do it" }] })),
+            ("POST", "/abort", json!({})),
+            ("POST", "/close", json!({})),
+        ] {
+            let r = req(m, &format!("{url}/session/{spelled}{tail}"), &h, Some(body)).await;
+            assert_eq!(r.0, 403, "{m} {spelled}{tail}: {:?}", r.1);
+        }
+    }
+    assert_eq!(st.sessions.lock().unwrap()[&ours].info["title"], "ours");
+    assert_eq!(last_user(&st, &ours), Value::Null);
+    // its own work answers to both spellings
+    for id in [labs.clone(), esc(&labs)] {
+        let r = req("PATCH", &format!("{url}/session/{id}"), &h, Some(json!({ "title": "labs again" }))).await;
+        assert_eq!(r.0, 200, "{id}: {:?}", r.1);
+    }
+    let r = req("GET", &format!("{url}/session/x%2Fmessage"), &h, None).await;
+    assert_eq!(r.0, 403, "{:?}", r.1);
+}
+
+#[test]
+fn a_path_is_read_once_as_the_routes_read_it() {
+    let f = crate::peers::as_routed;
+    assert_eq!(f("/session/ses_1/message").as_deref(), Some("/session/ses_1/message"));
+    assert_eq!(f("/session/%73es%5f1").as_deref(), Some("/session/ses_1"));
+    assert_eq!(f("/a%2573").as_deref(), Some("/a%73"));
+    assert_eq!(f("/a%zz%4").as_deref(), Some("/a%zz%4"));
+    assert_eq!(f("/a%2Fb"), None);
+    assert_eq!(f("/a%ff"), None);
 }

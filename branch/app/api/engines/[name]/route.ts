@@ -3,7 +3,7 @@
  *  offer, an unknown engine) comes back with its status — the settings page says it where the
  *  user tapped. */
 import { NextResponse } from 'next/server';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,7 +17,7 @@ async function relay(name: string, method: string, body?: unknown) {
     const r = await fetch(`${OC}/engine/${name}`, {
       method,
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...doorHeaders() },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const d = await r.json().catch(() => null);

@@ -3,7 +3,7 @@
  *  { available: false, providers: [], health: {} } so the UI renders its empty state cleanly
  *  with zero browser 404 console errors. PUT relays writes and surfaces any brain refusal. */
 import { NextResponse } from 'next/server';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +11,7 @@ const NO_STORE = { 'Cache-Control': 'no-store' };
 
 export async function GET() {
   try {
-    const r = await fetch(`${OC}/provider`, { cache: 'no-store' });
+    const r = await fetch(`${OC}/provider`, { cache: 'no-store', headers: doorHeaders() });
     if (r.status === 404 || r.status === 405 || r.status === 501) {
       return NextResponse.json(
         { available: false, providers: [], health: {} },
@@ -52,7 +52,7 @@ export async function PUT(req: Request) {
     const r = await fetch(`${OC}/provider`, {
       method: 'PUT',
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...doorHeaders() },
       body: JSON.stringify(body),
     });
     const d = await r.json().catch(() => null);

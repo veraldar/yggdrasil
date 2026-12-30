@@ -2,7 +2,7 @@
 import { NextResponse } from 'next/server';
 import { fetch as undiciFetch } from 'undici';
 import { rootsGate, trunkRootsGate } from '@/lib/admin';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 import { NO_STORE } from '@/lib/pairing';
 import { needsUpdate, rootLacksRoute } from '@/lib/root-outdated';
 import { ROOT_NAME, canonRootId } from '@/lib/roots';
@@ -40,7 +40,9 @@ export async function rootParam(ctx: {
 
 export const badRoot = () => NextResponse.json({ error: 'not a root name' }, { status: 400 });
 
-/** One call to the hub brain; its status and JSON body passed on as they are. */
+/** One call to the hub brain; its status and JSON body passed on as they are. Every route that
+ *  uses it sits behind the device gate, so it carries the door header: the brain answers the owner
+ *  (an incognito root shows to the phone alone) and takes the change as the owner's. */
 export async function brain(
   path: string,
   init: { method?: string; body?: unknown; timeoutMs: number }
@@ -48,7 +50,10 @@ export async function brain(
   try {
     const r = await undiciFetch(`${OC}${path}`, {
       method: init.method || 'GET',
-      headers: init.body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: {
+        ...doorHeaders(),
+        ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal: AbortSignal.timeout(init.timeoutMs),
     });
@@ -87,6 +92,22 @@ export async function brainSave(
     { error: needsUpdate(root), outdated: true },
     { status: 409, headers: NO_STORE }
   );
+}
+
+/** The brain that was asked has no such route (it is older than the feature): its router's bare
+ *  404 or 405, the hub brain's 502 "root x: 404 Not Found" for a joined root's, or the joined
+ *  root's own `{unsupported: true}`. A 404 in the route's own words ("no artifact zzz") is not. */
+export async function lacksRoute(res: NextResponse): Promise<boolean> {
+  if (res.status < 400) {
+    return false;
+  }
+  const d = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as { error?: unknown; unsupported?: unknown } | null;
+  if (d?.unsupported === true) return true;
+  if ((res.status === 404 || res.status === 405) && !d?.error) return true;
+  return rootLacksRoute(res.status, d?.error);
 }
 
 /** One read on `root` through the hub brain: as `brain`, except a computer whose brain has no such

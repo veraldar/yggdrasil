@@ -18,7 +18,7 @@
 import { appendFile, mkdir } from 'fs/promises';
 import path from 'path';
 import { get } from 'node:http';
-import { OC, ocFetch } from './oc';
+import { OC, doorHeaders, ocFetch } from './oc';
 import { isOrphanRun, isRunLive, liveSids, liveSince } from './oc-live';
 import { queuedItems, queuedSids } from './oc-queue';
 import { runEnded } from './oc-forward';
@@ -207,7 +207,8 @@ function connect() {
   connecting = true;
   const req = get(
     `${OC}/event`,
-    { headers: { Accept: 'text/event-stream' } },
+    // the door: the runs watched here are the phone's, an incognito root's events included
+    { headers: { Accept: 'text/event-stream', ...doorHeaders() } },
     (res) => {
       connecting = false;
       if (res.statusCode !== 200) {

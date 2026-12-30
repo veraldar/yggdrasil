@@ -435,7 +435,9 @@ async fn a_directory_pack_installs_lists_and_serves_only_its_pack_files() {
         let mut out = Vec::new();
         tokio::io::AsyncReadExt::read_to_end(&mut c, &mut out).await.unwrap();
         let text = String::from_utf8_lossy(&out);
-        assert!(text.starts_with("HTTP/1.0 404") || text.starts_with("HTTP/1.1 404"), "{target}: {}", text.lines().next().unwrap_or_default());
+        // (an escaped slash never reaches a route: the gate calls it a bad request)
+        let want = if target.contains("%2f") { "400" } else { "404" };
+        assert!(text.starts_with(&format!("HTTP/1.0 {want}")) || text.starts_with(&format!("HTTP/1.1 {want}")), "{target}: {}", text.lines().next().unwrap_or_default());
         assert!(!text.contains("\"installed\"") && !text.contains("hearth"), "{target} leaked: {text}");
     }
     // a symlink put into the store is never followed

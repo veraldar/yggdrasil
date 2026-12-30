@@ -57,7 +57,7 @@ test('bell: unseen artifact counts, gallery opens it, tap marks seen', async ({ 
   await expect(grid.locator('iframe').first()).toBeVisible();
   // "all" reveals the rest — our md row appears (chip may carry an unseen count)
   await page.getByRole('button', { name: /^all( \d+)?$/ }).click();
-  const row = page.getByRole('button', { name: new RegExp(name) });
+  const row = page.locator(`[data-testid="artifact-row"][data-name="${name}"]`);
   await expect(row).toBeVisible();
   // tap → viewer renders the md, opening marks it seen
   await row.click();
@@ -176,7 +176,7 @@ test('svg artifact serves with sandbox CSP and blocks inline scripts while img r
   // gallery "all" view still renders the SVG cleanly via <img>
   await page.goto('/artifacts');
   await page.getByRole('button', { name: /^all( \d+)?$/ }).click();
-  await page.getByRole('button', { name: new RegExp(sn) }).click();
+  await page.locator(`[data-testid="artifact-row"][data-name="${sn}"]`).click();
   const img = page.locator(`img[alt="${sn}"]`);
   await expect(img).toBeVisible();
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(120);

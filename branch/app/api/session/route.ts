@@ -49,7 +49,8 @@ const oc = (path: string, init?: RequestInit) =>
 async function ocFetchH(path: string, init?: RequestInit) {
   const r = await fetch(`${OC}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    // the phone's call: without the door the brain leaves an incognito root's sessions out
+    headers: { 'Content-Type': 'application/json', ...doorHeaders(), ...(init?.headers || {}) },
   });
   if (!r.ok) throw new Error(`brain ${r.status} on ${path}`); // OC is the root brain (see lib/oc.ts)
   return { data: await r.json(), headers: r.headers };
@@ -259,7 +260,7 @@ async function post(req: Request) {
     if (body?.attach?.id) {
       const r = await fetch(`${OC}/session`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...doorHeaders() },
         body: JSON.stringify({
           harness: { kind: String(body.attach.kind || 'claude'), id: String(body.attach.id) },
           cwd: String(body.attach.cwd || ''),
@@ -321,7 +322,7 @@ async function post(req: Request) {
         : {};
     const r = await fetch(`${OC}/session`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...doorHeaders() },
       body: JSON.stringify({
         title,
         ...(root ? { root } : {}),

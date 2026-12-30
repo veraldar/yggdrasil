@@ -4,6 +4,7 @@
  *  the switch that turns the app off on this root. */
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { IncognitoMark } from '@/components/perms/incognito';
 import { useRootIdentity } from '@/components/root-identity';
 import { useSkinScope } from '@/components/skin/skin-provider';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
@@ -56,6 +57,7 @@ export default function RootAppPage() {
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6" data-testid="root-app-page">
       <header className="oz-head oz-head2" data-testid="settings-head">
         <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="settings-title">
+          <IncognitoMark root={ident.id} label={ident.label} />
           settings
           <span className="text-[var(--oz-dim)]">
             {' '}

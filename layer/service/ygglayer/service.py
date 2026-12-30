@@ -105,12 +105,13 @@ class Layer:
 
     def read_peers(self):
         """Each joined root on its own thread: a slow one holds nobody back. A root the brain
-        calls off is not asked again until the brain says it answers."""
+        calls off is not asked again until the brain says it answers, nor is one that is incognito:
+        it is closed to every program here, and what was read of it before is let go."""
         for r in (self.overview or {}).get("roots") or []:
             if not isinstance(r, dict) or not model.ok_id(r.get("id")):
                 continue
             peer = self.peers.setdefault(r["id"], {"rows": None, "read": 0, "due": 0, "busy": False, "tried": False})
-            if r.get("reachable") is not True:
+            if r.get("reachable") is not True or r.get("incognito") is True:
                 peer.update(rows=None, due=0, tried=True)
             elif not peer["busy"] and clock() >= peer["due"]:
                 peer["busy"], peer["due"] = True, clock() + PEER_S

@@ -394,6 +394,8 @@ fn trunk_two_roots_relay_wireguard_directory_revoke() {
     assert_eq!(ra[0]["id"], "rt_b");
     assert_eq!(ra[0]["name"], "beta");
     assert_eq!(ra[0]["peer_token_sha256"].as_str(), Some(proto::sha256_hex(b.token.as_bytes()).as_str()));
+    // both run the app; the one enrolled first is this tree's home, and the brain is told so
+    assert_eq!((&ra[0]["home"], &wg_roots(&b)[0]["home"]), (&json!(false), &json!(true)));
 
     // 3. root ↔ root over WireGuard through the trunk: the brain answers, the trunk saw only ciphertext
     let (st, body) = get(a.wg.http, "/_wg/rt_b/root", &format!("x-ygg-peer: {}\r\n", a.token));

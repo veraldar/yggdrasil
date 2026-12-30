@@ -25,6 +25,7 @@ import { ArtifactsKey } from '@/components/app/home-parts';
 import { RootsKey, SearchKey } from '@/components/app/header-parts';
 import { HeadRows, type KeyDraw } from '@/components/app/head-edit';
 import type { KeyId } from '@/lib/skin/header-layout';
+import { IncognitoKey, IncognitoMark } from '@/components/perms/incognito';
 import { learnHomeName } from '@/lib/learn-home-name';
 import { useRootAsks } from '@/lib/needs-count';
 import { headKeys, useNewHeader } from '@/lib/skin/header';
@@ -5223,7 +5224,14 @@ export default function SessionView({
     if (where === 'bar') close();
     fn();
   };
+  // the root this page is of: not known until its card says (another root's session is not home's)
+  const pageRoot = onMain ? homeRoot : (keyRoot ?? (me ? homeRoot : ''));
+  const pageRootLabel = !onMain && keyRoot ? rootLabel(keyRoot, rootRows) : homeRoot;
   const headKeyDraws: Partial<Record<KeyId, KeyDraw>> = {
+    // the bar stays open under it: the key itself shows what the root answered
+    ...(pageRoot
+      ? { incognito: () => <IncognitoKey root={pageRoot} label={pageRootLabel} /> }
+      : {}),
     roots: () => <RootsKey />,
     ...(artifactsHref
       ? { artifacts: () => <ArtifactsKey href={artifactsHref} unseen={unseenArts} /> }
@@ -5347,14 +5355,15 @@ export default function SessionView({
           keys={headKeyDraws}
           extra={figOn ? convChip : null}
           // the apps of the root this session is on; not known until its card says (another root's session is not home's)
-          appsRoot={onMain ? homeRoot : (keyRoot ?? (me ? homeRoot : ''))}
-          appsLabel={!onMain && keyRoot ? rootLabel(keyRoot, rootRows) : homeRoot}
+          appsRoot={pageRoot}
+          appsLabel={pageRootLabel}
           headerClass="oz-head oz-head2"
           headerProps={{ 'data-testid': 'session-head' }}
           rightClass="oz-hk"
           barLabel="session keys"
           title={
             <h1 className="oz-slug min-w-0 flex-1 truncate text-[13px]" data-testid="session-title">
+              {pageRoot && <IncognitoMark root={pageRoot} label={pageRootLabel} />}
               {/* rev 3.0 (owner 12-24): the name is the way into this session's settings, as it always was; on a MAIN page it is its root's name */}
               <Link
                 href={nameHref}
@@ -5626,6 +5635,10 @@ export default function SessionView({
             error: !!errorDetail || error.startsWith('no reply'),
             errorKey: String(errKeyNow.n),
             failedRun,
+            reply: lastAssistant?.id
+              ? { id: lastAssistant.id, raw: lastAssistant.text, done: !!lastAssistant.done }
+              : null,
+            shown: msgs.length > 0,
             filesIn: attachments.length,
             title: 'MAIN',
             voice: {

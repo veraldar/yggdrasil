@@ -1242,6 +1242,11 @@ def main():
 
         # 6f. friction 12-17: an upstream 400 "maximum context length" rolls the run up and retries once
         # (the mock refuses a turn saying OVERFLOW-ME until the request carries a roll-up summary)
+        # on a quiet MAIN: a report's wake turn right behind this one carries the same words and is refused
+        # (and rolled up) once on its own, which made the count 2
+        quiet = lambda: all(e["delivered"] is True or e.get("relevance") == "routine" for e in req(HOME_PORT, "GET", f"/session/{main_id}/inbox")) \
+            and main_id not in (req(HOME_PORT, "GET", "/session/status") or {})
+        wait(lambda: quiet() and all(time.sleep(0.4) or quiet() for _ in range(3)), 40)
         r = say("OVERFLOW-ME reply with exactly: ROLLED-OK")
         got = "".join(p.get("text", "") for p in r["parts"] if p["type"] == "text" and not p.get("notice"))
         n400 = req(MOCK_PORT, "GET", "/overflow")["n"]

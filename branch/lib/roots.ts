@@ -52,7 +52,7 @@ import { dirname, join } from 'path';
 import { fetch as undiciFetch } from 'undici';
 import { promisify } from 'util';
 import { addDeviceRoot, allowlistedRoots, listDevices } from '@/lib/devices';
-import { OC } from '@/lib/oc';
+import { OC, doorHeaders } from '@/lib/oc';
 import { clientKey } from '@/lib/region';
 import { resolveRoot } from '@/lib/root-names';
 import {
@@ -547,7 +547,7 @@ async function brainShareModel(root: string): Promise<boolean> {
   try {
     const r = await undiciFetch(`${OC}/root/peers/${encodeURIComponent(root)}/model`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...doorHeaders() },
       body: JSON.stringify({ share: true }),
       signal: AbortSignal.timeout(5000),
     });
@@ -563,7 +563,10 @@ async function brainShareModel(root: string): Promise<boolean> {
 
 export async function hubBrainName(): Promise<string> {
   try {
-    const r = await undiciFetch(`${OC}/root`, { signal: AbortSignal.timeout(3000) });
+    const r = await undiciFetch(`${OC}/root`, {
+      headers: doorHeaders(),
+      signal: AbortSignal.timeout(3000),
+    });
     if (r.ok) {
       const name = ((await r.json()) as { name?: unknown } | null)?.name;
       if (typeof name === 'string' && ROOT_NAME.test(name)) return name;
@@ -1009,6 +1012,8 @@ export type HomeRoot = {
   caps?: RootCaps | null;
   /** GET /root `counts`: MAIN's id and the sub-sessions working / cards asking now (a skin's first read) */
   counts?: { main: string | null; subs: number; needs: number } | null;
+  /** closed to every other root by one tap (lib/permissions); absent = not, or an older brain */
+  incognito?: boolean;
   /** its own [MAIN] id (null: none yet) */
   main: string | null;
 };
@@ -1026,6 +1031,8 @@ export type RootLive = {
   skin_rev?: number;
   skin_themes?: SkinThemes;
   caps?: RootCaps | null;
+  /** closed to every other root by one tap (lib/permissions); absent = not, or an older brain */
+  incognito?: boolean;
   /** its MAIN's id there, and the local proxy of it */
   main: string | null;
   main_proxy: string | null;
@@ -1096,6 +1103,7 @@ function brainRoot(v: unknown): BrainRoot | null {
     caps: readRootCaps(o.caps),
     main: strN(o.main),
     main_proxy: strN(o.main_proxy),
+    ...(o.incognito === true ? { incognito: true } : {}),
     build: rootBuild(o.build),
     behind: typeof o.behind === 'boolean' ? o.behind : null,
   };
@@ -1105,7 +1113,10 @@ function brainRoot(v: unknown): BrainRoot | null {
 export async function brainTree(): Promise<{ home: HomeRoot | null; roots: BrainRoot[] }> {
   const t0 = Date.now();
   try {
-    const r = await undiciFetch(`${OC}/root`, { signal: AbortSignal.timeout(4000) });
+    const r = await undiciFetch(`${OC}/root`, {
+      headers: doorHeaders(),
+      signal: AbortSignal.timeout(4000),
+    });
     if (!r.ok) return { home: null, roots: [] };
     const d = ((await r.json()) ?? {}) as Record<string, unknown>;
     const hw = (d.hardware ?? {}) as Record<string, unknown>;
@@ -1129,6 +1140,7 @@ export async function brainTree(): Promise<{ home: HomeRoot | null; roots: Brain
         caps: readRootCaps(d.caps),
         counts: readCounts(d.counts),
         main: strN(d.main),
+        ...(d.incognito === true ? { incognito: true } : {}),
       },
       roots: (Array.isArray(d.roots) ? d.roots : [])
         .map(brainRoot)
@@ -1186,6 +1198,7 @@ export async function rootsOverview() {
     caps: b.caps,
     main: b.main,
     main_proxy: b.main_proxy,
+    ...(b.incognito ? { incognito: true } : {}),
     arch: b.arch,
     cpus: b.cpus,
     mem_gb: b.mem_gb,
@@ -1241,6 +1254,7 @@ export async function removeRoot(
   try {
     const r = await undiciFetch(`${OC}/root/peers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: doorHeaders(),
       signal: AbortSignal.timeout(8000),
     });
     brain = r.status;

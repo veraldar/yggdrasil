@@ -79,6 +79,7 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream, UnboundedReceiverS
 #[macro_use]
 mod logline;
 mod anthropic;
+mod artifact_edit;
 mod artifact_owners;
 mod ask_turn;
 mod first_pass;
@@ -185,6 +186,7 @@ mod mods;
 mod mods_tests;
 mod packs;
 mod peers;
+mod perms;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
 // catalog have no brain caller yet
@@ -1874,7 +1876,7 @@ async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Op
     // R1222-51: another root's MAIN is a read-only peer here — it never starts a session on this
     // root (peers::Peers::peer_main_refusal; only the home root's MAIN places work on other roots)
     if body["by"]["main"] == true {
-        if let Some(root) = body["report_to"]["root"].as_str().filter(|r| *r != st.config.peers.me) {
+        if let Some(root) = body["report_to"]["root"].as_str().filter(|r| *r != st.config.peers.me && !perms::may_drive(&st, &headers)) {
             if let Some(no) = st.config.peers.peer_main_refusal(root, door_from(&headers), body["by"]["home"].as_bool()) {
                 eprintln!("root {}: session for {root}'s MAIN refused (read-only peer, R1222-51)", st.config.peers.me);
                 return (StatusCode::FORBIDDEN, Json(json!({ "error": no }))).into_response();
@@ -2178,10 +2180,12 @@ async fn claude_sessions() -> Json<Value> {
 /// `GET /tree` — every session's tree fields (id, title, parentID, agent, model, card, archived,
 /// busy, depth), parents first; the phone draws the nested list from it.
 async fn get_tree(State(st): State<AppState>) -> Json<Value> {
+    let view = perms::View::now(&st);
     let sessions = st.sessions.lock().unwrap();
     let running = st.running.lock().unwrap();
     let mut rows: Vec<Value> = sessions
         .iter()
+        .filter(|(_, s)| view.session(&s.info))
         .map(|(id, s)| {
             json!({ "id": id, "title": s.info["title"], "parentID": s.info["parentID"], "agent": profile_name_of(&st, &s.info),
                 "engine": engine_word(engine_of(&st, &s.info)),
@@ -2219,7 +2223,8 @@ async fn get_root(State(st): State<AppState>) -> Json<Value> {
     // eval 12-18: owner-marked posts that arrived with no door header since this process started
     // (a stale app in front of this brain); the deploy health check fails on a non-zero value
     d["door"] = json!({ "owner_claims_without_header": door::claims_without_door() });
-    Json(d)
+    // closed or incognito to the caller: only who this is (perms.rs)
+    Json(perms::root_answer(&st, d))
 }
 
 /// `POST /tree/report` — a peer root reports a turn of a session this root asked it to run.
@@ -3165,7 +3170,7 @@ async fn context_memory_part(st: &AppState, id: &str) -> Response {
     }
     let query = if title.is_empty() { id.to_string() } else { title };
     match st.config.ext.call_internal(&st, "librarian", "search", &json!({ "query": query, "limit": 5 })).await {
-        Ok(hits) => out["search"] = json!(hits),
+        Ok(hits) => out["search"] = json!(perms::scrub_hits(st, &perms::current(), &hits, true)),
         Err(e) => out["search"] = json!(format!("(unavailable: {e})")),
     }
     Json(out).into_response()
@@ -3193,11 +3198,14 @@ fn owner_at(s: &Session) -> u64 {
 
 /// `GET /session` — the owner's newest message first (`time.user`, see `owner_at`).
 async fn list_sessions(State(st): State<AppState>) -> Json<Value> {
+    // what this caller may see of them (perms.rs): built before the lock
+    let view = perms::View::now(&st);
     let mut infos: Vec<Value> = {
         let sessions = st.sessions.lock().unwrap();
         let running = st.running.lock().unwrap();
         sessions
             .iter()
+            .filter(|(_, s)| view.session(&s.info))
             .map(|(id, s)| {
                 let mut i = s.info.clone();
                 i["time"]["user"] = json!(owner_at(s));
@@ -3295,7 +3303,7 @@ async fn patch_session(State(st): State<AppState>, Path(id): Path<String>, heade
             // a proxy's title and step cap change there too (best effort: this copy is the phone's)
             if let Some((root, rid)) = peers::remote_of(&st, &id) {
                 let st2 = st.clone();
-                tokio::spawn(async move {
+                perms::spawn(async move {
                     if let Err(e) = peers::call(&st2, &root, "PATCH", &format!("/session/{rid}"), Some(body), 15).await {
                         eprintln!("relay: rename on {root}: {e}");
                     }
@@ -3319,7 +3327,7 @@ async fn delete_session(State(st): State<AppState>, Path(id): Path<String>) -> R
         relay::forget(&st, &id);
         if s.info["remote"]["made"] == true {
             let (st2, root, rid) = (st.clone(), root.to_string(), rid.to_string());
-            tokio::spawn(async move {
+            perms::spawn(async move {
                 let _ = peers::call(&st2, &root, "POST", &format!("/session/{rid}/close"), Some(json!({ "reason": "removed by the owner" })), 15).await;
             });
         }
@@ -3339,8 +3347,11 @@ async fn get_todo(State(st): State<AppState>, Path(id): Path<String>) -> Respons
 
 /// `GET /session/status` — opencode's busy map: only sessions with a live run appear.
 async fn session_status(State(st): State<AppState>) -> Json<Value> {
+    let view = perms::View::now(&st);
+    let sessions = st.sessions.lock().unwrap();
     let running = st.running.lock().unwrap();
-    Json(Value::Object(running.keys().map(|k| (k.clone(), json!({ "type": "busy" }))).collect()))
+    let shown = |k: &String| view.all() || sessions.get(k).is_some_and(|s| view.session(&s.info));
+    Json(Value::Object(running.keys().filter(|k| shown(k)).map(|k| (k.clone(), json!({ "type": "busy" }))).collect()))
 }
 
 /// Internal-flagged turn (silent-verdicts law): agent-visible, owner-hidden.
@@ -3459,15 +3470,20 @@ async fn abort_session(State(st): State<AppState>, Path(id): Path<String>, body:
         return not_found(&id);
     }
     let (by, reason) = cuts::of_body(&body);
+    perms::owner_stop(&id);
     match abort_running(&st, &id, by, &reason) {
         true => Json(true).into_response(),
-        false => match peers::remote_of(&st, &id) {
-            Some((root, rid)) => match relay::abort_remote(&st, &root, &rid, by, &reason).await {
-                Ok(b) => Json(b).into_response(),
-                Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
-            },
-            None => Json(false).into_response(),
-        },
+        false => {
+            // no turn here to carry the owner's stop on: the mark must not wait for the next one
+            perms::take_owner_stop(&id);
+            match peers::remote_of(&st, &id) {
+                Some((root, rid)) => match relay::abort_remote(&st, &root, &rid, by, &reason).await {
+                    Ok(b) => Json(b).into_response(),
+                    Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
+                },
+                None => Json(false).into_response(),
+            }
+        }
     }
 }
 
@@ -4242,9 +4258,14 @@ async fn delete_agent(State(st): State<AppState>, Path(name): Path<String>) -> R
 async fn events(State(st): State<AppState>) -> Response {
     let rx = st.bus.subscribe();
     let hello = futures::stream::once(async { json!({ "type": "server.connected", "properties": {} }) });
+    // the stream outlives this request: who it is for is kept with it (perms.rs)
+    let (who, st2) = (perms::current(), st.clone());
     // Lagged receivers just skip what they missed.
     let stream = hello
-        .chain(BroadcastStream::new(rx).filter_map(|r| async move { r.ok() }))
+        .chain(BroadcastStream::new(rx).filter_map(move |r| {
+            let ev = r.ok().filter(|ev| perms::event_shown(&st2, &who, ev));
+            async move { ev }
+        }))
         .map(|v| Ok::<_, Infallible>(Event::default().json_data(v).unwrap()));
     Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }
@@ -4598,7 +4619,7 @@ fn peer_main_drive_refusal(st: &AppState, id: &str, meta: Option<&Value>, header
         let to_main = is_main_title(s.info["title"].as_str().unwrap_or_default()) || roots::is_root_main(s) || profile_name_of(st, &s.info) == "coordinator";
         (to_main, s.messages.is_empty() && s.info["report_to"]["root"].as_str() == Some(root))
     };
-    if to_main {
+    if to_main || perms::may_drive(st, headers) {
         return None;
     }
     let no = st.config.peers.peer_main_refusal(root, door_from(headers), says_home)?;
@@ -10194,7 +10215,8 @@ async fn main() {
         .route("/file/upload/{upload}", axum::routing::put(files::upload_piece).get(files::upload_status))
         .route("/file/artifact", post(files::share_artifact))
         .route("/file/artifacts", get(files::list_artifacts))
-        .route("/artifacts", get(artifact_owners::get_all))
+        .route("/artifacts", get(artifact_owners::get_all).post(artifact_edit::post).layer(axum::extract::DefaultBodyLimit::max(artifact_edit::BODY_MAX)))
+        .route("/artifacts/{name}", axum::routing::patch(artifact_edit::patch).delete(artifact_edit::remove).layer(axum::extract::DefaultBodyLimit::max(artifact_edit::BODY_MAX)))
         .route("/artifacts/copies", get(artifact_owners::get_copies))
         .route("/file/{hash}", get(files::get_file))
         .route("/file/{hash}/info", get(files::file_info))
@@ -10217,7 +10239,11 @@ async fn main() {
         .route("/root/{name}/harness", get(roots::get_root_harness))
         .route("/root/{name}/harness/{h}/may-use", axum::routing::put(roots::put_root_may_use))
         .route("/root/{name}/engine/{engine}", axum::routing::put(roots::put_root_engine))
-        .route("/root/{name}/artifacts", get(roots::get_artifacts))
+        .route("/root/{name}/artifacts", get(roots::get_artifacts).post(artifact_edit::post_root).layer(axum::extract::DefaultBodyLimit::max(artifact_edit::BODY_MAX)))
+        .route("/root/{name}/artifacts/{file}", axum::routing::patch(artifact_edit::patch_root).delete(artifact_edit::remove_root).layer(axum::extract::DefaultBodyLimit::max(artifact_edit::BODY_MAX)))
+        // permissions between roots and incognito (perms.rs): the owner's alone
+        .route("/permissions", get(perms::get_permissions).patch(perms::patch_permissions))
+        .route("/root/{name}/permissions", get(perms::get_root_permissions).patch(perms::patch_root_permissions))
         .route("/root/{name}/sessions", get(roots::get_sessions))
         .route("/root/{name}/adopt", post(roots::post_adopt))
         .route("/root/peers/{name}", axum::routing::delete(roots::delete_peer))

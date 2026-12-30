@@ -7,13 +7,13 @@
  *  turn to. Anything else (several entries, no /config model) → null:
  *  unknown, said as such by the caller, never guessed. Server-only: /config
  *  carries provider credentials — only `model` leaves this function. */
-import { OC } from './oc';
+import { OC, doorHeaders } from './oc';
 
 export type BrainModel = { providerID: string; modelID: string };
 
 export async function brainDefault(): Promise<BrainModel | null> {
   try {
-    const r = await fetch(`${OC}/config`, { cache: 'no-store' });
+    const r = await fetch(`${OC}/config`, { cache: 'no-store', headers: doorHeaders() });
     const m = r.ok ? ((await r.json()) as { model?: unknown }).model : null;
     if (typeof m === 'string' && m.indexOf('/') > 0) {
       const i = m.indexOf('/');
@@ -23,7 +23,7 @@ export async function brainDefault(): Promise<BrainModel | null> {
     /* no /config (yggdrasil) — the providers map below */
   }
   try {
-    const r = await fetch(`${OC}/config/providers`, { cache: 'no-store' });
+    const r = await fetch(`${OC}/config/providers`, { cache: 'no-store', headers: doorHeaders() });
     if (!r.ok) return null;
     const d = (await r.json()) as { default?: Record<string, string> };
     const entries = Object.entries(d.default || {});

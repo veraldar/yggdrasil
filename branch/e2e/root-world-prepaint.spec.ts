@@ -26,6 +26,7 @@ import { type Page, expect, test } from '@playwright/test';
  *      painted that empty body — in no world, or in home's on lab's page. By chance that was one
  *      frame, and any test above went red with it, now and then; here the second piece is SPLIT_MS
  *      late, so a page that lets the browser paint too early is red every time
+ *   6. the stylesheet comes late: the scripts in the page wait for it, the first frame must too
  */
 const HOME = process.env.PW_HOME_BRAIN || '';
 const LAB = process.env.PW_LAB_BRAIN || '';
@@ -278,6 +279,9 @@ const CUTS: Record<string, (html: string) => number> = {
   // next-themes has painted the app's world; a computer's own is still to come
   "after next-themes' script": (h) =>
     h.indexOf('</script>', h.indexOf('("data-theme","theme",')) + '</script>'.length,
+  // the script that names a computer's world is there by half
+  "inside the computer's own script": (h) =>
+    Math.max(h.indexOf('window.__ozPrePaint=g'), h.indexOf('("data-theme","theme",')),
 };
 const SPLIT_MS = 700;
 
@@ -329,9 +333,9 @@ async function splitDoor(cut: (html: string) => number) {
   };
 }
 
-// Five of the six are red on a page that lets the browser paint too early. The sixth, /roots cut after
-// next-themes' script, is a control: home's page wears the app's world, painted by then, so it is
-// green on the old page too — it shows that the door by itself turns nothing red.
+// Red on a page that lets the browser paint too early, except /roots cut after a script that has painted
+// the app's world: home's page wears that one, so it is green on the old page too — a control, it shows
+// that the door by itself turns nothing red.
 for (const [where, cut] of Object.entries(CUTS)) {
   for (const [path, world] of [
     ['/roots/lab', LAB_WORLD],
@@ -362,6 +366,31 @@ for (const [where, cut] of Object.entries(CUTS)) {
       }
     });
   }
+}
+
+/** The page is all there, its stylesheet is late: an inline script waits for the stylesheets before it,
+ *  so "its tag is parsed" is not "it has run". A mark on the script itself let one frame go in home's
+ *  world now and then (12-29: 1 load in 30). */
+for (const [path, world] of [
+  ['/roots/lab', LAB_WORLD],
+  [LAB_MAIN, LAB_WORLD],
+]) {
+  test(`6. ${path}, its stylesheet late: no frame before its world is known`, async ({ page }) => {
+    await paired(page);
+    let held = 0;
+    await page.route(/\/_next\/static\/.*\.css/, async (route) => {
+      held++;
+      await new Promise((ok) => setTimeout(ok, SPLIT_MS));
+      await route.continue().catch(() => {});
+    });
+    await page.addInitScript(RECORDER);
+    for (let i = 0; i < 6; i++) {
+      await page.goto(path, { waitUntil: 'commit' });
+      await page.waitForTimeout(SPLIT_MS + 1200);
+      await expectFrames(page, path, world, `late stylesheet, load ${i + 1}`);
+    }
+    expect(held, 'the stylesheets really came late').toBeGreaterThan(0);
+  });
 }
 
 /** the pid of the rig's home brain (started by the rig, i.e. by this run) */

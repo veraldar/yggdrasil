@@ -91,6 +91,23 @@ pub struct Peers {
     /// root id → the name the owner sees and types (the trunk directory's `name`, read from
     /// YGG_PEERS_FROM); only roots whose name differs from their id. The id stays the key everywhere.
     pub labels: Mutex<HashMap<String, String>>,
+    /// (root, sha256): stored files a call of ours named to that root — it may fetch them however
+    /// closed this root is (a report's attachments still arrive: perms.rs)
+    /// Oldest first, at most SENT_KEPT; kept in `sent_path` over a restart.
+    pub sent: Mutex<Vec<(String, String)>>,
+    /// `data/sent-files.json` (roots.rs `load_snapshots`; unset in a test without a data folder)
+    pub sent_path: std::sync::OnceLock<std::path::PathBuf>,
+    /// refusals already in the log (perms::log_again)
+    pub refused: crate::perms::Refused,
+    /// refusals already said to MAIN (perms::tell)
+    pub told: crate::perms::Told,
+    /// a joined root told no home (no YGG_HOME_ROOT): the first one it learnt (`data/home-root`, roots.rs)
+    pub learnt_home: Mutex<Option<String>>,
+    /// home by the trunk's signed directory (`home: true` in the YGG_PEERS_FROM list; None: an older node)
+    pub named_home: Mutex<Option<String>>,
+    /// removed roots, as they last said they were closed: what is left of them here stays as hidden
+    /// (`data/removed-hidden.json`, roots.rs)
+    pub gone: Mutex<HashMap<String, Value>>,
 }
 
 /// Work passed from root to root more often than this is refused (L6): two MAINs can never hand
@@ -180,6 +197,9 @@ pub fn forget_unlisted(learned: &mut Vec<(String, String)>, ids: &[String], remo
     gone
 }
 
+/// How many (root, hash) sends are remembered: the oldest go first.
+pub const SENT_KEPT: usize = 2000;
+
 impl Peers {
     pub fn load() -> Peers {
         let host = std::fs::read_to_string("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_else(|_| "root".into());
@@ -233,6 +253,13 @@ impl Peers {
             artifacts_mark: Default::default(),
             root_tokens: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
+            sent: Default::default(),
+            sent_path: Default::default(),
+            refused: Default::default(),
+            told: Default::default(),
+            learnt_home: Default::default(),
+            named_home: Default::default(),
+            gone: Default::default(),
         }
     }
 
@@ -296,36 +323,59 @@ impl Peers {
         self.home.as_deref().is_some_and(|h| from == h || from == HUB_DOOR_NAME)
     }
 
-    /// Home's id, as far as this joined root knows it: the one it was told (`YGG_HOME_ROOT`), else the one peer that
-    /// says so in its `GET /root` (`is_home`): a v1 join is told nothing. None: this root is home, or nobody said so
-    /// yet, or two did.
+    /// Home's id, as far as this joined root knows it: the one it was told (`YGG_HOME_ROOT`), else the first one it
+    /// learnt ([`Self::learn_home`]). None: this root is home, or it knows none yet.
     pub fn home_id(&self) -> Option<String> {
         if self.home.is_some() || self.is_home_root() {
             return self.home.clone();
         }
+        self.learnt_home.lock().unwrap().clone()
+    }
+
+    /// A v1 join is told no home: the first root that says it is one (`is_home` in its `GET /root`) is remembered
+    /// and kept to, so a later claim changes nothing. Two claims at once: neither. It is let go only when it says
+    /// itself that it is not home, or is no longer in the tree. The root the trunk's directory names goes before
+    /// any claim, also one kept earlier, unless it says itself that it is not home.
+    /// Some = changed (the caller keeps it on disk).
+    pub fn learn_home(&self) -> Option<Option<String>> {
+        if self.home.is_some() || self.is_home_root() {
+            return None;
+        }
         let names = self.names();
         let seen = self.seen.lock().unwrap();
-        let mut say_so = names.into_iter().filter(|n| seen.get(n).is_some_and(|(_, r)| r["is_home"] == true));
-        say_so.next().filter(|_| say_so.next().is_none())
+        let mut learnt = self.learnt_home.lock().unwrap();
+        let says = |n: &String, v: bool| seen.get(n).is_some_and(|(_, r)| r["is_home"] == v);
+        let named = self.named_home.lock().unwrap().clone().filter(|h| names.contains(h) && !says(h, false));
+        if let Some(h) = named {
+            if learnt.as_ref() == Some(&h) {
+                return None;
+            }
+            *learnt = Some(h.clone());
+            return Some(Some(h));
+        }
+        if learnt.as_ref().is_some_and(|h| !says(h, false) && (names.is_empty() || names.contains(h))) {
+            return None;
+        }
+        let mut claims = names.iter().filter(|n| says(n, true));
+        let new = claims.next().filter(|_| claims.next().is_none()).cloned();
+        if new == *learnt {
+            return None;
+        }
+        *learnt = new.clone();
+        Some(new)
     }
 
     /// Who this call comes from. On the home root every other root is a `Root`. A joined root knows home by its
-    /// tunnel (a v0.9 node's `local`) or by its id ([`Self::home_id`]). While it knows no id (a v1 join before home's
-    /// first answer, or a home from before `is_home`) a named root counts as home unless it said it is not — else
-    /// home could not set its own joined roots. So does a call of the days before the doors (static YGG_PEERS, one
-    /// shared token), which names no tunnel at all.
+    /// tunnel (a v0.9 node's `local`) or by its id ([`Self::home_id`]) and by nothing else: a named root that is not
+    /// the home it knows is another root, whatever it says, and while it knows none every named root is. A call of
+    /// the days before the doors (static YGG_PEERS, one shared token) names no tunnel at all: home's.
     pub fn caller(&self, headers: &axum::http::HeaderMap) -> Caller {
         if !from_peer(headers) {
             return Caller::Here;
         }
         let joined = !self.is_home_root();
-        let homes = |f: &str| {
-            f == HUB_DOOR_NAME
-                || match self.home_id() {
-                    Some(h) => h == f,
-                    None => self.seen.lock().unwrap().get(f).is_none_or(|(_, r)| r["is_home"] != false),
-                }
-        };
+        let home = self.home_id();
+        let homes = |f: &str| f == HUB_DOOR_NAME || home.as_deref() == Some(f);
         match headers.get("x-ygg-from").and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
             Some(f) if joined && homes(f) => Caller::Home,
             Some(f) => Caller::Root(Some(f.to_string())),
@@ -380,6 +430,63 @@ impl Peers {
         ct_eq(t.as_bytes(), got.as_bytes())
     }
 
+    /// Keeps what `body`, on its way to `root`, names by hash.
+    pub(crate) fn note_sent(&self, root: &str, body: &Value) {
+        fn hashes<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+            match v {
+                Value::Array(a) => a.iter().for_each(|v| hashes(v, out)),
+                Value::Object(o) => o.iter().for_each(|(k, v)| match v.as_str() {
+                    Some(h) if k == "hash" && crate::files::valid_hash(h) => out.push(h),
+                    _ => hashes(v, out),
+                }),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        hashes(body, &mut found);
+        if found.is_empty() {
+            return;
+        }
+        // written under the lock: a later list is never overwritten by an earlier one
+        let mut sent = self.sent.lock().unwrap();
+        for h in found {
+            let one = (root.to_string(), h.to_string());
+            sent.retain(|x| *x != one);
+            sent.push(one);
+        }
+        let over = sent.len().saturating_sub(SENT_KEPT);
+        sent.drain(..over);
+        let Some(path) = self.sent_path.get() else { return };
+        if let Err(e) = crate::packs::atomic_write(path, &serde_json::to_vec(&*sent).unwrap_or_default()) {
+            eprintln!("peers: what was sent is not kept on disk: {e}");
+        }
+    }
+
+    /// At start: what was sent before the restart, and where it is kept from now on.
+    pub fn load_sent(&self, path: std::path::PathBuf) {
+        let kept = std::fs::read(&path).ok().and_then(|raw| serde_json::from_slice::<Vec<(String, String)>>(&raw).ok());
+        if let Some(mut kept) = kept {
+            kept.retain(|(root, h)| valid_id(root) && crate::files::valid_hash(h));
+            kept.drain(..kept.len().saturating_sub(SENT_KEPT));
+            *self.sent.lock().unwrap() = kept;
+        }
+        let _ = self.sent_path.set(path);
+    }
+
+    /// Did this root send `hash` to the root `who` is?
+    pub fn sent_file(&self, who: &crate::perms::Who, hash: &str) -> bool {
+        use crate::perms::Who;
+        let sent = self.sent.lock().unwrap();
+        sent.iter().any(|(root, h)| {
+            h == hash
+                && match who {
+                    Who::Root(Some(n)) => n == root,
+                    Who::Home(_) => self.home_id().is_none_or(|x| x == *root) || root == HUB_DOOR_NAME,
+                    _ => true,
+                }
+        })
+    }
+
     /// Is a per-root token hash known for `id`?
     pub fn knows_root_token(&self, id: &str) -> bool {
         self.root_tokens.lock().unwrap().contains_key(id)
@@ -410,6 +517,12 @@ pub fn root_token_hashes(v: &Value) -> HashMap<String, String> {
         .collect()
 }
 
+/// The root a YGG_PEERS_FROM answer marks as home (trunk/src/wg.rs `home_of`); two marks are none.
+pub fn marked_home(v: &Value) -> Option<String> {
+    let mut marked = v.as_array()?.iter().filter(|r| r["home"] == true).filter_map(|r| r["id"].as_str().filter(|id| valid_id(id)));
+    marked.next().filter(|_| marked.next().is_none()).map(String::from)
+}
+
 /// The name a joined root's doors give the hub's tunnel in `x-ygg-from`: its WireGuard node pins
 /// the hub as peer `local` (wg.toml, written by join.sh; trunk/src/wg.rs), and the switchboard
 /// marks the hub's calls `local` too (trunk/src/switch.rs). The trunk lets no root take that name.
@@ -432,46 +545,30 @@ pub enum Caller {
     Root(Option<String>),
 }
 
-/// What another root (not home) may ask here — R1227-2.
-#[derive(Clone, Debug, PartialEq)]
-enum May {
-    Yes,
-    /// its own work here only (`report_to`)
-    Own(String),
-    /// its own work, or this root's MAIN
-    Message(String),
-    No,
-}
-
-/// R1227-2 (security review 12-26, finding 4): the peer token opened every route, so any joined root could rewrite
-/// home's prompts, roles and model provider, delete its sessions, drain it. The whole of what one root asks of
-/// another is this list — looking, files, its own work, reports, a word to MAIN; a route not named here is this
-/// root's own and its home's. A new route a root's brain calls on a peer (`call`) belongs here.
-fn may_ask(method: &str, path: &str) -> May {
-    let segs: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
-    match (method, segs.as_slice()) {
-        ("GET", ["root"] | ["root", "model"] | ["session"] | ["session", "status"] | ["file", "artifacts"]) => May::Yes,
-        ("GET", ["session", _] | ["session", _, "message" | "context"] | ["file", _] | ["file", _, "info"]) => May::Yes,
-        ("POST", ["session"] | ["event", "feed"] | ["tree", "report" | "placed"] | ["file", "artifact"] | ["ext", _, "call"] | ["mods", "offer"]) => May::Yes,
-        ("POST", ["session", id, "message"]) => May::Message(id.to_string()),
-        ("PATCH", ["session", id]) | ("POST", ["session", id, "close" | "abort"] | ["api", "session", id, "model" | "agent" | "engine"]) => May::Own(id.to_string()),
-        _ => May::No,
+/// The path with its %-escapes read once, as the routes' `Path` reads them (a `%` that is no escape stays). The
+/// check looked `%73es_x` up as written, found no such session and let the call through to the handler, which found it.
+/// None: an escaped slash (it would move the segments the check goes by) or bytes that are not UTF-8.
+pub fn as_routed(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16));
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                let c = (h * 16 + l) as u8;
+                if c == b'/' {
+                    return None;
+                }
+                out.push(c);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
     }
-}
-
-/// [`may_ask`] on this root's sessions: the reason when `name` may not. A session that is not here is the route's 404.
-fn peer_refusal(st: &AppState, name: Option<&str>, method: &str, path: &str) -> Option<&'static str> {
-    let own = |s: &crate::Session| s.info["report_to"]["root"].as_str().is_some_and(|r| name.is_none_or(|n| n == r));
-    let sessions = st.sessions.lock().unwrap();
-    match may_ask(method, path) {
-        May::Yes => None,
-        May::No => Some("another root may not ask this here"),
-        May::Own(id) => sessions.get(&id).is_some_and(|s| !own(s)).then_some("another root changes only its own work here"),
-        May::Message(id) => sessions
-            .get(&id)
-            .is_some_and(|s| !own(s) && (s.info["remote"].is_object() || !crate::is_main_title(s.info["title"].as_str().unwrap_or_default())))
-            .then_some("another root writes only to its own work here, or to this root's MAIN"),
-    }
+    String::from_utf8(out).ok()
 }
 
 /// L8: a call from another root must carry this root's peer token — on every route. A call that
@@ -500,13 +597,29 @@ pub async fn gate(
         eprintln!("peers: refused {} {} from another root: {why}", req.method(), req.uri().path());
         return (axum::http::StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": why }))).into_response();
     }
-    if let Caller::Root(name) = p.caller(h) {
-        if let Some(why) = peer_refusal(&st, name.as_deref(), req.method().as_str(), req.uri().path()) {
-            eprintln!("peers: refused {} {} from {}: {why}", req.method(), req.uri().path(), name.as_deref().unwrap_or("another root"));
-            return (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({ "error": why }))).into_response();
+    // what the caller may do here: one place, perms.rs (R1227-2's list became its table)
+    let who = crate::perms::who(&st.config.peers, h, req.uri().query());
+    let raw = req.uri().path().to_string();
+    // a HEAD is answered by the GET route: the same rule
+    let method = match req.method().as_str() {
+        "HEAD" => "GET".to_string(),
+        m => m.to_string(),
+    };
+    // checked as the route will read it, whoever asks: `/session/%73es_x` is ses_x to the handler
+    let Some(path) = as_routed(&raw) else {
+        eprintln!("peers: refused {method} {raw}: an escaped slash or bytes that are no text");
+        // another root is refused; this computer's own caller sent a bad request
+        let code = if who.is_peer() { axum::http::StatusCode::FORBIDDEN } else { axum::http::StatusCode::BAD_REQUEST };
+        return (code, axum::Json(json!({ "error": "a path with an escaped slash or bytes that are no text" }))).into_response();
+    };
+    if let Err(r) = crate::perms::admit(&st, &who, &method, &path) {
+        if let Some(again) = crate::perms::log_again(&p.refused, &format!("{method} {raw} from {}: {}", r.by, r.error), crate::now_ms()) {
+            eprintln!("peers: refused {method} {raw} from {}: {}{again}", r.by, r.error);
         }
+        crate::perms::tell(&st, &r, &method, &path);
+        return r.response();
     }
-    next.run(req).await
+    crate::perms::scoped(who, next.run(req)).await
 }
 
 /// Reads YGG_PEERS_FROM once and learns the roots linked there; returns the names added.
@@ -532,12 +645,14 @@ pub async fn learn(st: &AppState) -> Result<Vec<String>, String> {
         let mut labels = root_labels(&v);
         labels.retain(|id, _| !removed.contains(id));
         *p.labels.lock().unwrap() = labels;
+        *p.named_home.lock().unwrap() = marked_home(&v).filter(|id| !removed.contains(id));
     }
     let (added, gone) = {
         let mut learned = p.learned.lock().unwrap();
         let gone = forget_unlisted(&mut learned, &ids, &removed, &mut p.absent.lock().unwrap());
         (merge(&p.list, &mut learned, &p.me, &p.via, &ids), gone)
     };
+    crate::roots::learn_home(st);
     for n in &gone {
         eprintln!("peers: {n} is no longer listed at {from} — forgotten (its sessions here stay)");
     }
@@ -598,9 +713,19 @@ fn refusal_text(body: &str) -> String {
     }
 }
 
-/// [`call`] with a deadline in milliseconds and a typed error.
-pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout_ms: u64) -> Result<Value, CallErr> {
+/// [`CallErr::not_sent`], held to what is certain: a node says `local brain unreachable` also when its brain died
+/// after it took the call, so those words count only with a connection that never opened.
+pub fn surely_unsent(e: &CallErr) -> bool {
+    let msg = e.msg.to_ascii_lowercase();
+    e.not_sent && (!msg.contains("local brain unreachable") || msg.contains("connection refused") || msg.contains("connection failed"))
+}
+
+/// One exchange with a peer root: its status and body text, whatever the status.
+async fn exchange(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout_ms: u64) -> Result<(u16, String), CallErr> {
     let p = &st.config.peers;
+    if let Some(msg) = crate::perms::between(p, root) {
+        return Err(CallErr { msg, status: Some(403), not_sent: true, timed_out: false });
+    }
     let mut base = p.url(root);
     if base.is_none() && p.from.is_some() {
         // linked a moment ago, before the watch read the list: read it now
@@ -610,6 +735,8 @@ pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: 
         base = p.url(root);
     }
     let base = base.ok_or_else(|| CallErr { msg: unknown_root(root, &p.names()), status: None, not_sent: true, timed_out: false })?;
+    // a call made for the owner says so: the other root cannot see the door's secret
+    let path = crate::perms::marked(p, path).map_err(|msg| CallErr { msg, status: None, not_sent: true, timed_out: false })?;
     let mut req = match method {
         "GET" => st.http.get(format!("{base}{path}")),
         "PUT" => st.http.put(format!("{base}{path}")),
@@ -622,6 +749,7 @@ pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: 
         req = req.header("x-ygg-peer", t);
     }
     if let Some(b) = body {
+        p.note_sent(root, &b);
         req = req.json(&b);
     }
     let resp = match req.send().await {
@@ -642,11 +770,29 @@ pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: 
         p.failed.lock().unwrap().insert(root.to_string(), now_ms());
     }
     let text = resp.text().await.map_err(|e| CallErr { msg: e.to_string(), status: Some(status.as_u16()), not_sent: false, timed_out: e.is_timeout() })?;
-    if !status.is_success() {
+    Ok((status.as_u16(), text))
+}
+
+/// [`call`] as it answers: the status and the JSON body (Null when it is not JSON), for a route that
+/// passes another root's answer on.
+pub async fn call_raw(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout_ms: u64) -> Result<(u16, Value), CallErr> {
+    let (status, text) = exchange(st, root, method, path, body, timeout_ms).await?;
+    // a gateway that refused before sending is not the root's answer
+    if refused_unsent(status, &text) {
+        return Err(CallErr { msg: format!("root {root}: {status} {}", refusal_text(&text)), status: Some(status), not_sent: true, timed_out: false });
+    }
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// [`call`] with a deadline in milliseconds and a typed error.
+pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: Option<Value>, timeout_ms: u64) -> Result<Value, CallErr> {
+    let (status, text) = exchange(st, root, method, path, body, timeout_ms).await?;
+    if !(200..300).contains(&status) {
+        let shown = reqwest::StatusCode::from_u16(status).map(|s| s.to_string()).unwrap_or_else(|_| status.to_string());
         return Err(CallErr {
-            msg: format!("root {root}: {status} {}", refusal_text(&text)),
-            status: Some(status.as_u16()),
-            not_sent: refused_unsent(status.as_u16(), &text),
+            msg: format!("root {root}: {shown} {}", refusal_text(&text)),
+            status: Some(status),
+            not_sent: refused_unsent(status, &text),
             timed_out: false,
         });
     }
@@ -819,6 +965,11 @@ fn view(me: &str, peers: &[(String, String)], seen: &HashMap<String, (u64, Value
         // the owner's name for it (the trunk's), never the trunk id; session_start takes either
         let shown = labels.get(name).map(String::as_str).unwrap_or(name);
         match seen.get(name) {
+            // closed to this root, or incognito (perms.rs): nothing of what it runs is told on
+            Some((at, r)) if now.saturating_sub(*at) < 180_000 && (r["incognito"] == true || r["closed"] == true) => {
+                let why = if r["incognito"] == true { "incognito" } else { "closed to this root" };
+                out.push_str(&format!("- {shown}: {why} — nothing can be read or started there (work already running there still reports)\n"))
+            }
             Some((at, r)) if now.saturating_sub(*at) < 180_000 => {
                 let mut r = r.clone();
                 r["name"] = json!(shown);
@@ -863,7 +1014,7 @@ pub fn spawn_watch(st: &AppState) {
                 if due.get(&name).is_some_and(|t| *t > now_ms()) {
                     continue;
                 }
-                let answered = match call(&st, &name, "GET", "/root", None, 5).await {
+                let answered = match crate::perms::as_owner(call(&st, &name, "GET", "/root", None, 5)).await {
                     Ok(v) => {
                         let main = v["main"].as_str().map(String::from);
                         crate::roots::record_peer_root(&st, &name, now_ms(), &v);

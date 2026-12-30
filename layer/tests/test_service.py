@@ -106,6 +106,20 @@ def test_a_root_goes_off_and_returns(fake, start):
     assert start.notes() == []  # the same question, not told again
 
 
+def test_an_incognito_root_is_not_asked(fake, start):
+    fake.sessions["elm"] = [q("e1")]
+    run = start()
+    until(lambda: run.root("elm")["questions_total"] == 1)
+    fake.roots[1].update(incognito=True)
+    elm = until(lambda: run.root("elm")["questions_total"] is None and run.root("elm"))
+    assert elm["reachable"] is True and elm["questions"] == []
+    asked = sum(p == "/root/elm/sessions" for _, p in fake.hits)
+    time.sleep(1)  # three of its turns
+    assert sum(p == "/root/elm/sessions" for _, p in fake.hits) == asked
+    fake.roots[1].update(incognito=False)
+    until(lambda: run.root("elm")["questions_total"] == 1)
+
+
 def test_a_read_that_keeps_failing_becomes_not_known(fake, start):
     fake.sessions["elm"] = [q("e1")]
     run = start()

@@ -23,6 +23,10 @@ test("the envelope frames the pack file's own URL and nothing else", () => {
   assert.match(html, new RegExp(`<iframe [^>]*sandbox="allow-scripts"[^>]*src="${O}${FILE}"`));
 });
 
+test("the stage's frame keeps the normal scheme, whatever the envelope wears: no white ground on a dark page", () => {
+  assert.match(stageEnvelope('https://a.test', `/api/skin/${'a'.repeat(64)}/stage/main.live.html`), /<style>[^<]*iframe\{[^}]*color-scheme:normal/);
+});
+
 test('a path or an origin that could write into the policy gives no frame at all', () => {
   for (const p of [`${FILE}; script-src *`, `${FILE}" onload="x`, '/api/tree', `/api/skin/${'ab'.repeat(32)}/../../tree`, `//evil.example${FILE}`]) {
     const html = stageEnvelope(O, p);

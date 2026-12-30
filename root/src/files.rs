@@ -422,7 +422,11 @@ pub async fn get_file(State(st): State<AppState>, UrlPath(hash): UrlPath<String>
 /// The bytes of one GET to a peer (the JSON `peers::call` can't carry them).
 async fn peer_bytes(st: &AppState, root: &str, path: &str) -> Result<Vec<u8>, String> {
     let p = &st.config.peers;
+    if let Some(why) = crate::perms::between(p, root) {
+        return Err(why);
+    }
     let base = p.url(root).ok_or_else(|| format!("unknown root {root:?}"))?;
+    let path = crate::perms::marked(p, path)?;
     let mut req = st.http.get(format!("{base}{path}")).timeout(Duration::from_secs(90));
     if let Some(t) = &p.token {
         req = req.header("x-ygg-peer", t);
@@ -534,7 +538,7 @@ pub(crate) fn artifact_dirs(st: &AppState, session: Option<&str>) -> Vec<PathBuf
 }
 
 /// Servable artifact extensions (same set as the app's `lib/artifacts.ts`).
-const ARTIFACT_EXTS: &[&str] = &[
+pub(crate) const ARTIFACT_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "svg", "html", "txt", "md", "json", "csv", "log",
     "xml", "yaml", "yml", "toml", "ini", "conf", "css", "js", "mjs", "ts", "tsx", "jsx",
     "py", "sh", "rb", "go", "rs", "java", "c", "h", "cpp", "diff", "patch", "pdf", "wav", "mp3", "mp4",
@@ -607,14 +611,26 @@ pub async fn list_artifacts(
     State(st): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
+    let who = crate::perms::current();
     let list = tokio::task::spawn_blocking(move || {
+        // `get: own`: only what the asking root made here (perms.rs)
+        let own = who.is_peer() && crate::perms::cells_for(&st, &who).get(crate::perms::Kind::Artifacts, crate::perms::Verb::Get) == crate::perms::Scope::Own;
         let sum: std::collections::HashSet<&str> = q.get("sum").map(|s| s.split(',').collect()).unwrap_or_default();
         let mut files = artifact_files(&st);
+        if who.is_peer() {
+            let thirds = crate::artifact_owners::thirds(&st, &who);
+            files.retain(|(_, r)| !r["name"].as_str().is_some_and(|n| thirds.contains(n)));
+        }
+        if own {
+            files.retain(|(_, r)| r["name"].as_str().is_some_and(|n| crate::artifact_edit::maker_of(&st, n).is_some_and(|m| crate::perms::made_by(&st, &who, &m))));
+        }
         files.truncate(LIST_CAP);
         for (path, row) in files.iter_mut().filter(|(_, r)| r["name"].as_str().is_some_and(|n| sum.contains(n))) {
             add_sha(path, row);
         }
-        files.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+        let mut rows = files.into_iter().map(|(_, row)| row).collect::<Vec<_>>();
+        crate::artifact_edit::mark_makers(&st, &mut rows);
+        rows
     })
     .await
     .unwrap_or_default();
@@ -630,6 +646,9 @@ pub async fn share_artifact(State(st): State<AppState>, Json(b): Json<Value>) ->
     }
     let session = b["session"].as_str().filter(|s| !s.is_empty()).map(String::from);
     if let Some(root) = b["root"].as_str().filter(|r| !r.is_empty() && *r != st.config.peers.me) {
+        if let Some(why) = crate::perms::between(&st.config.peers, root) {
+            return err(StatusCode::FORBIDDEN, &why);
+        }
         let body = json!({ "name": name, "session": session });
         let t0 = std::time::Instant::now();
         let r = match crate::peers::call(&st, root, "POST", "/file/artifact", Some(body), 60).await {
@@ -656,6 +675,19 @@ pub async fn share_artifact(State(st): State<AppState>, Json(b): Json<Value>) ->
         let mut out = r.clone();
         out["root"] = json!(root);
         return Json(out).into_response();
+    }
+    let who = crate::perms::current();
+    if who.is_peer() && crate::perms::cells_for(&st, &who).get(crate::perms::Kind::Artifacts, crate::perms::Verb::Get) == crate::perms::Scope::Own {
+        if !crate::artifact_edit::maker_of(&st, &name).is_some_and(|m| crate::perms::made_by(&st, &who, &m)) {
+            return err(StatusCode::NOT_FOUND, &format!("{name} is not on {}", st.config.peers.me));
+        }
+    }
+    if who.is_peer() {
+        let (st2, who2, asked) = (st.clone(), who.clone(), name.clone());
+        // (a listing that could not be made hides the name)
+        if tokio::task::spawn_blocking(move || crate::artifact_owners::thirds(&st2, &who2).contains(&asked)).await.unwrap_or(true) {
+            return err(StatusCode::NOT_FOUND, &format!("{name} is not on {}", st.config.peers.me));
+        }
     }
     let Some(path) = artifact_dirs(&st, session.as_deref()).into_iter().map(|d| d.join(&name)).find(|p| p.is_file()) else {
         return err(StatusCode::NOT_FOUND, &format!("{name} is not on {}", st.config.peers.me));
