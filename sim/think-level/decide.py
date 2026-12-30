@@ -12,9 +12,9 @@ with open(os.path.dirname(os.path.abspath(__file__)) + '/../../root/src/first_pa
 
 BUDGET = {'short': 300, 'long': 1024}
 NOTE = {
-    'answer': 'First pass: the owner wants to know something and orders no work. Answer from what you see, or look it up. Start no work and send no session an order.',
+    'answer': 'First pass: the owner wants to know something and orders no work. Answer from what you see. A fact you do not have: send a session to look, or ask the session that knows. Start no work and send no session an order.',
     'delegate': 'First pass: the owner orders work. Hand it to a session in this turn.',
-    'missing': 'First pass: what this message points at is not in view. Look for it once. If that does not settle it, ask one short question that names the likeliest meanings. Start no work, and pass nothing on as the owner\'s word.',
+    'missing': 'First pass: what this message points at is not in view. Look for it once in the sessions and their cards. If that does not settle it, ask one short question that names the likeliest meanings. Start no work, and pass nothing on as the owner\'s word.',
 }
 
 

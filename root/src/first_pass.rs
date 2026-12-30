@@ -138,9 +138,9 @@ async fn ask(st: &AppState, id: &str, before: &str, text: &str) -> Result<String
 /// The line under a message that was decided on: a pure function of what is stored.
 pub(crate) fn note(m: &Value) -> Option<&'static str> {
     Some(match First::of(m)? {
-        First { missing: true, .. } => "[First pass: what this message points at is not in view. Look for it once. If that does not settle it, ask one short question that names the likeliest meanings. Start no work, and pass nothing on as the owner's word.]",
+        First { missing: true, .. } => "[First pass: what this message points at is not in view. Look for it once in the sessions and their cards. If that does not settle it, ask one short question that names the likeliest meanings. Start no work, and pass nothing on as the owner's word.]",
         First { delegate: true, .. } => "[First pass: the owner orders work. Hand it to a session in this turn.]",
-        _ => "[First pass: the owner wants to know something and orders no work. Answer from what you see, or look it up. Start no work and send no session an order.]",
+        _ => "[First pass: the owner wants to know something and orders no work. Answer from what you see. A fact you do not have: send a session to look, or ask the session that knows. Start no work and send no session an order.]",
     })
 }
 
