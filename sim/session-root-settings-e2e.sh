@@ -30,9 +30,9 @@ for h in opencode codex claude agy; do printf '#!/bin/sh\nexit 1\n' >"$STATE/stu
 # (this machine's own /usr/bin may have some: a folder of links to all the rest stands in for it)
 BARE="$STATE/bare"
 mkdir "$BARE"
-find /usr/bin -maxdepth 1 ! -type d ! -name opencode ! -name codex ! -name claude ! -name agy \
+find /usr/bin -maxdepth 1 ! -type d ! -name opencode ! -name codex ! -name claude ! -name agy ! -name copilot \
   -exec ln -s -t "$BARE" {} +
-for h in opencode codex claude agy; do
+for h in opencode codex claude agy copilot; do
   if PATH="$BARE" command -v "$h" >/dev/null; then echo "$BARE has $h: loki would not be bare" >&2; exit 1; fi
 done
 
