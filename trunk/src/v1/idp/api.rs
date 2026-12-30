@@ -199,6 +199,15 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
                 Err(r) => r,
             }
         }
+        // what a user branch may do (roles.rs): the trunk's permissions page
+        ("GET" | "HEAD", "/t/roles") => match session::who(&st, &inc) {
+            Ok(w) => crate::v1::roles::get(&st, &w),
+            Err(r) => r,
+        },
+        ("PUT", "/t/roles") => match session::who(&st, &inc) {
+            Ok(w) => crate::v1::roles::put_http(&st, &w, &body, ip),
+            Err(r) => r,
+        },
         ("POST", "/t/kill") => match session::who(&st, &inc) {
             Ok(w) => {
                 let lockdown = body.get("lockdown").and_then(Value::as_bool).unwrap_or(false);
@@ -274,7 +283,7 @@ const KNOWN: &[&str] = &[
     "/t/state", "/t/claim/begin", "/t/claim/ticket", "/t/claim/approve", "/t/claim/refuse", "/t/auth/signup",
     "/t/auth/totp/confirm", "/t/auth/login", "/t/auth/mfa", "/t/auth/refresh", "/t/auth/step-up", "/t/auth/logout",
     "/t/me", "/t/account", "/t/account/password", "/t/account/totp/reset", "/t/account/totp/confirm",
-    "/t/account/recovery/regenerate", "/t/devices", "/t/kill", "/t/pair/qr", "/t/pair/handoff", "/t/pair/redeem", "/t/audit",
+    "/t/account/recovery/regenerate", "/t/devices", "/t/roles", "/t/kill", "/t/pair/qr", "/t/pair/handoff", "/t/pair/redeem", "/t/audit",
     "/t/claim/totp", "/t/auth/mfa/options", "/t/account/password/add", "/t/unclaim", "/t/obs/ui",
 ];
 

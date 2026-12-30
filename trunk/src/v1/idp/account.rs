@@ -832,9 +832,21 @@ pub async fn change_password(st: &State, who: &Who, current: &str, new: &str, ip
     Resp::json(200, &json!({ "ok": true }))
 }
 
-/// POST /t/account/totp/reset (fresh) → a new authenticator to confirm; the old one keeps working
+/// The account's own keys (authenticator, recovery codes) are an admin's: a user branch types a code to
+/// join a root, and that code must not open the way to replace the authenticator itself.
+fn sign_in_is_admins(who: &Who) -> Result<(), Resp> {
+    if who.role == "admin" {
+        return Ok(());
+    }
+    Err(Resp::json(403, &json!({ "error": "only an admin branch changes the sign-in", "why": "role" })))
+}
+
+/// POST /t/account/totp/reset (admin, fresh) → a new authenticator to confirm; the old one keeps working
 /// until the confirm.
 pub fn totp_reset(st: &State, who: &Who) -> Resp {
+    if let Err(r) = sign_in_is_admins(who) {
+        return r;
+    }
     if !who.fresh(st) {
         return session::step_up_needed();
     }
@@ -845,6 +857,9 @@ pub fn totp_reset(st: &State, who: &Who) -> Resp {
 
 /// POST /t/account/totp/confirm {code} (fresh)
 pub fn totp_reset_confirm(st: &State, who: &Who, code: &str, ip: IpAddr) -> Resp {
+    if let Err(r) = sign_in_is_admins(who) {
+        return r;
+    }
     if !who.fresh(st) {
         return session::step_up_needed();
     }
@@ -871,6 +886,9 @@ pub fn totp_reset_confirm(st: &State, who: &Who, code: &str, ip: IpAddr) -> Resp
 
 /// POST /t/account/recovery/regenerate (fresh) → 10 new codes, shown once.
 pub fn recovery_regenerate(st: &State, who: &Who, ip: IpAddr) -> Resp {
+    if let Err(r) = sign_in_is_admins(who) {
+        return r;
+    }
     if !who.fresh(st) {
         return session::step_up_needed();
     }

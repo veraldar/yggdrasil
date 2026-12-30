@@ -84,6 +84,10 @@ pub trait Authority: Send + Sync {
     fn issuers(&self) -> Vec<String>;
     fn kill(&self) -> (u64, bool);
     fn deny(&self) -> Vec<DenyEntry>;
+    /// what a user branch may do on each root (roles.rs `for_roots`); None = nothing saved, no limit
+    fn roles(&self) -> Option<Value> {
+        None
+    }
 }
 
 type StreamTx = mpsc::UnboundedSender<Option<Vec<u8>>>;
@@ -99,6 +103,8 @@ struct RootLink {
     since: u64,
     peer: SocketAddr,
     live: Arc<Live>,
+    /// its bridge said it takes the `roles` message (its app keeps them)
+    roles: bool,
 }
 
 /// What the trunk knows of one link's health: when a frame last came from the root, a way to cut the link
@@ -267,14 +273,24 @@ impl Hub {
     /// Where a device's requests go: its chosen door when that root is online and runs the app,
     /// else the first online root (enrollment order) that runs the app; None = `/offline`.
     pub fn door_for(&self, preferred: Option<&str>) -> Option<String> {
+        self.door_among(preferred, &|_| true)
+    }
+
+    /// The same among the roots `open` to the device.
+    pub fn door_among(&self, preferred: Option<&str>, open: &(dyn Fn(&str) -> bool + Sync)) -> Option<String> {
         let roots = self.reg.roots();
-        let online = |r: &RootRec| r.has_app && self.online(&r.id);
+        let online = |r: &RootRec| r.has_app && self.online(&r.id) && open(&r.id);
         if let Some(p) = preferred {
             if roots.iter().any(|r| r.id == p && online(r)) {
                 return Some(p.to_string());
             }
         }
         roots.iter().find(|r| online(r)).map(|r| r.id.clone())
+    }
+
+    /// Does the linked root keep the roles? None = not linked now.
+    pub fn holds_roles(&self, root: &str) -> Option<bool> {
+        self.links.lock().unwrap().get(root).map(|l| l.roles)
     }
 
     /* ---------------------------------------------------------------- signed pushes */
@@ -334,6 +350,17 @@ impl Hub {
         self.keys_seq.fetch_max(now_ms(), Ordering::Relaxed);
         self.keys_seq.fetch_add(1, Ordering::Relaxed);
         self.send_all(&proto::ctrl(&self.keys_msg()));
+    }
+
+    /// The rules for user branches changed (or a branch stopped being an admin): every root hears it.
+    pub fn push_roles(&self) {
+        if let Some(m) = self.roles_msg() {
+            self.send_all(&proto::ctrl(&m));
+        }
+    }
+
+    fn roles_msg(&self) -> Option<Value> {
+        self.auth.roles().map(|r| proto::sign_json(&self.key, json!({ "t": "roles", "roles": r })))
     }
 
     /// A device was revoked (spec §5.4): every root denies `did` until its last token expires.
@@ -793,10 +820,10 @@ impl Hub {
 
     /// `door_for`, but a door whose link has been quiet is checked first (`door_alive`): a dead one is cut and the
     /// next online root is tried (at most one try per online root).
-    pub async fn live_door(&self, preferred: Option<&str>) -> Option<String> {
+    pub async fn live_door(&self, preferred: Option<&str>, open: &(dyn Fn(&str) -> bool + Sync)) -> Option<String> {
         let tries = self.links.lock().unwrap().len() + 1;
         for _ in 0..tries {
-            let d = self.door_for(preferred)?;
+            let d = self.door_among(preferred, open)?;
             if self.door_alive(&d).await {
                 return Some(d);
             }
@@ -928,12 +955,16 @@ impl Hub {
         // What was pushed in the gap is sent right after: the authority messages only tighten, so a repeat is harmless.
         let old = self.links.lock().unwrap().insert(
             root_id.clone(),
-            RootLink { epoch, out: out.clone(), streams: streams.clone(), stream_did: stream_did.clone(), since: now_ms(), peer, live: live.clone() },
+            RootLink { epoch, out: out.clone(), streams: streams.clone(), stream_did: stream_did.clone(), since: now_ms(), peer, live: live.clone(), roles: auth["roles"] == true },
         );
         if let Some(old) = old {
             *old.live.why.lock().unwrap() = "taken over";
             old.streams.lock().unwrap().clear();
             let _ = old.out.send((OP_CLOSE, vec![]));
+        }
+        // after the link is in the table: a save in between is in this copy or in its own push, never in neither
+        if let Some(m) = self.roles_msg() {
+            let _ = out.send((OP_BIN, proto::ctrl(&m)));
         }
         let (epoch_k2, lockdown2) = self.auth.kill();
         let deny2 = self.auth.deny();

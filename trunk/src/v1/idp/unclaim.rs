@@ -35,7 +35,7 @@ pub const DELETE_ORDER: &[&str] = &[
 ];
 
 /// meta keys that belong to the owner (the kill epoch and the schema stay).
-pub const META_KEYS: &[&str] = &["claimed_at", "lockdown", "recover_hash", "recover_expires"];
+pub const META_KEYS: &[&str] = &["claimed_at", "lockdown", "recover_hash", "recover_expires", "roles", "roles_seq"];
 
 /// What an unclaim would take: the account's label, the live roots, the active devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
