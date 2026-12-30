@@ -943,8 +943,8 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(ap.locator('.root-row').first()).toBeVisible({ timeout: 15_000 });
     // R1.5 / 7a: the pill, the block order, the danger zone, a row per live root
     const t7a = (await bodyText(ap)).toLowerCase();
-    expect(t7a.indexOf('your computers'), 'computers before devices').toBeLessThan(t7a.indexOf('your devices'));
-    expect(t7a.indexOf('your devices'), 'devices before the danger zone').toBeLessThan(t7a.indexOf('danger zone'));
+    expect(t7a.indexOf('your roots'), 'computers before devices').toBeLessThan(t7a.indexOf('your branches'));
+    expect(t7a.indexOf('your branches'), 'devices before the danger zone').toBeLessThan(t7a.indexOf('danger zone'));
     await expect(ap.locator('#d-title')).toHaveText(/trunk admin/i);
     const live = (await (await request.get(`${BASE}/t/roots`, { headers: adminHdr })).json()) as Array<{ id: string; name: string }>;
     await expect(ap.locator('.root-row')).toHaveCount(live.length);

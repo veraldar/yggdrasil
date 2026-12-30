@@ -205,7 +205,7 @@ function totp(secret) {
   let killBtn = null;
   for (const b of killBtns) {
     const t = await b.textContent();
-    if (t.includes('Kill every device')) { killBtn = b; break; }
+    if (t.includes('Kill every branch')) { killBtn = b; break; }
   }
   if (killBtn) {
     await killBtn.click();

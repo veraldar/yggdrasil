@@ -31,14 +31,15 @@ async function call(method, path, body) {
 }
 const post = (path, body) => call('POST', path, body || {});
 
-// A signed-in call: an expired (or moved) access token is refreshed once; anything else → /login.
+// A signed-in call: an expired (or moved) access token is refreshed once; no valid sign-in → /login.
 async function authed(method, path, body) {
   let r = await call(method, path, body);
   if (r.status === 401 && r.data && r.data.reauth === 'refresh') {
     const f = await post('/t/auth/refresh');
     if (f.status === 200) r = await call(method, path, body);
   }
-  if (r.status === 401) {
+  // a wrong code or password is a 401 too, with its reason and no `reauth`: the page says it, nobody is signed out
+  if (r.status === 401 && !(r.data && r.data.why && !r.data.reauth)) {
     location.replace('/login?next=' + encodeURIComponent(location.pathname));
     return null;
   }
@@ -639,6 +640,252 @@ async function offlinePage() {
   setTimeout(() => location.replace('/'), 10000);
 }
 
+// a recovery code is XXXX-XXXX (8) or XXXX-XXXX-XXXX-XXXX (16) — digits only (and spaces) is an authenticator code
+const proofBody = (v) => (/^[\d ]+$/.test(v) && v.replace(/\D/g, '').length >= 6 ? { totp: v.replace(/\D/g, '') } : { recovery: v });
+
+// ---- /trunk/permissions ----------------------------------------------------------------------
+// What a role may do on each root and on the trunk itself (trunk/src/v1/roles.rs keeps and enforces it).
+// Everything is changed here first; one save with a 2FA code sends all of it, or nothing.
+
+async function permissionsPage() {
+  const VERBS = [['get', 'see'], ['post', 'add'], ['patch', 'change'], ['delete', 'remove']];
+  const K = VERBS.map((v) => v[0]);
+  const LOCKED = 'Admin is always on, so you can’t lock yourself out.';
+  const ADMIN_ONLY = 'Only an admin can have this one.';
+  let page = null; // GET /t/roles, as saved
+  let devs = [];
+  let user = null; // page.user, as changed here
+  let roleOf = {}; // branch id → 'admin' | 'user', as changed here
+  let role = 'user'; // the role shown
+  let open = ''; // the branch whose role is being picked
+  let note = 0;
+
+  const node = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  const copy = (v) => JSON.parse(JSON.stringify(v));
+  const wire = (r) => (r === 'admin' ? 'admin' : 'user');
+  const can = () => page.role === 'admin';
+  // the four cells in force on a root
+  const on = (u, id) => {
+    const c = K.map((k) => (id && u.roots[id] && k in u.roots[id] ? u.roots[id][k] : u.every[k]));
+    return c[0] ? c : [false, false, false, false];
+  };
+  // … and which of them differ from “every root”
+  const apart = (u, id) => { const e = on(u); return on(u, id).map((c, i) => (c === e[i] ? null : c)); };
+
+  // ---- the bar: what is not saved yet, or one short message
+  const moved = () => devs.filter((d) => roleOf[d.id] !== wire(d.role)).map((d) => d.id);
+  const changes = () => {
+    const was = page.user;
+    let n = K.filter((k) => user.every[k] !== was.every[k]).length;
+    for (const r of page.roots) { const old = apart(was, r.id); n += apart(user, r.id).filter((c, i) => c !== old[i]).length; }
+    return n + (user.join !== was.join) + (user.branches !== was.branches) + moved().length;
+  };
+  const bar = (err) => {
+    clearTimeout(note);
+    const n = changes();
+    const first = can() && page.state !== 'saved';
+    const ask = n > 0 || first;
+    say($('m-say'), err || (n ? n + (n === 1 ? ' change' : ' changes') : 'not in force yet'), err ? 'err' : '');
+    for (const id of ['m-code', 'm-save']) show($(id), ask);
+    show($('m-undo'), n > 0);
+    show($('m-bar'), ask || !!err);
+  };
+  const tell = (text) => {
+    clearTimeout(note);
+    say($('m-say'), text);
+    for (const id of ['m-code', 'm-save', 'm-undo']) show($(id), false);
+    show($('m-bar'));
+    note = setTimeout(() => bar(), 2600);
+  };
+
+  // ---- the tables
+  function cell(label, yes, opts, tap) {
+    const b = node('button', 'oz-cell' + (opts.inherited ? ' inh' : ''), yes ? 'on' : 'off');
+    b.type = 'button';
+    b.setAttribute('role', 'switch');
+    b.setAttribute('aria-checked', String(yes));
+    b.setAttribute('aria-label', label);
+    b.dataset.v = yes ? 'yes' : 'none';
+    if (opts.differs) b.dataset.changed = '';
+    if (!can()) b.disabled = true;
+    else if (opts.locked) b.setAttribute('aria-disabled', 'true');
+    b.addEventListener('click', () => (opts.locked ? tell(opts.locked) : tap()));
+    return b;
+  }
+  function table(el, rows) {
+    el.textContent = '';
+    const hr = node('tr');
+    hr.append(node('td'));
+    for (const [k, what] of VERBS) {
+      const th = node('th', '', k);
+      th.scope = 'col';
+      th.append(node('small', '', what));
+      hr.append(th);
+    }
+    const head = node('thead');
+    head.append(hr);
+    const body = node('tbody');
+    for (const [name, cells, cls] of rows) {
+      const tr = node('tr', cls);
+      const th = node('th', '', name);
+      th.scope = 'row';
+      tr.append(th);
+      for (const c of cells) {
+        const td = node('td');
+        td.append(c || node('span', 'na', '·'));
+        tr.append(td);
+      }
+      body.append(tr);
+    }
+    el.append(head, body);
+  }
+  // see off takes the other three with it; any other one on brings see
+  const flip = (cells, i) => {
+    const c = cells.slice();
+    c[i] = !c[i];
+    if (!c[0] && i === 0) c.fill(false);
+    if (i > 0 && c[i]) c[0] = true;
+    return c;
+  };
+  function tapEvery(i) {
+    // what is set apart on a root stays set apart, also while “every root” passes over the same value
+    const now = flip(on(user), i);
+    user.every = Object.fromEntries(K.map((k, q) => [k, now[q]]));
+    render();
+  }
+  function tapRoot(id, i) {
+    const now = flip(on(user, id), i);
+    user.roots[id] = Object.fromEntries(K.map((k, q) => [k, now[q]]).filter(([k, v]) => v !== user.every[k]));
+    render();
+  }
+
+  function chips(el, now, pick) {
+    el.textContent = '';
+    for (const r of ['admin', 'user']) {
+      const b = node('button', '', r);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(r === now));
+      b.addEventListener('click', () => pick(r));
+      el.append(b);
+    }
+  }
+
+  function render() {
+    // the page is drawn again at each tap: the key the finger or the keyboard is on stays the same
+    const at = document.activeElement && document.activeElement.getAttribute('aria-label');
+    const admin = role === 'admin';
+    const lock = admin ? LOCKED : '';
+    show($('m-read'), !can());
+    show($('m-role-blk'), can());
+    chips($('m-role'), role, (r) => { role = r; render(); });
+    $('m-roots-h').textContent = 'what ' + role + ' may do on each root';
+    const every = admin ? [true, true, true, true] : on(user);
+    table($('m-roots'), [['every root', VERBS.map((v, i) => cell('every root ' + v[1], every[i], { locked: lock }, () => tapEvery(i))), 'all']]
+      .concat(page.roots.map((r) => {
+        const now = admin ? every : on(user, r.id);
+        return [r.name, VERBS.map((v, i) => cell(r.name + ' ' + v[1], now[i], { locked: lock, inherited: now[i] === every[i], differs: now[i] !== every[i] },
+          () => tapRoot(r.id, i)))];
+      })));
+    const old = page.roots.filter((r) => r.holds === false).map((r) => r.name);
+    say($('m-old'), old.length ? 'Needs an update first: ' + old.join(', ') + '. Until then a limited user can’t open it directly.' : '');
+
+    const own = (label, key) => cell(label, admin || user[key], { locked: lock }, () => { user[key] = !user[key]; render(); });
+    const shut = (label) => cell(label, admin, { locked: lock || ADMIN_ONLY });
+    table($('m-trunk'), [
+      ['join a root', [null, own('join a root', 'join'), null, null]],
+      ['branches', [own('branches see', 'branches'), shut('branches add'), shut('branches change'), shut('branches remove')]],
+      ['sign-in', [shut('sign-in see'), null, shut('sign-in change'), null]],
+    ]);
+
+    const list = $('m-branches');
+    list.textContent = '';
+    $('m-count').textContent = devs.length > 1 ? String(devs.length) : '';
+    for (const d of devs) {
+      const b = node('button', 'oz-perm-row');
+      b.type = 'button';
+      b.dataset.id = d.id;
+      b.disabled = !can();
+      b.setAttribute('aria-label', d.name + ' · ' + roleOf[d.id]);
+      b.setAttribute('aria-expanded', String(open === d.id));
+      const t = node('span', 't', d.name + ' ');
+      if (d.id === page.self_id) t.append(node('small', '', 'this branch'));
+      b.append(t, node('span', 'e', roleOf[d.id] + (can() ? ' ›' : '')));
+      b.addEventListener('click', () => { open = open === d.id ? '' : d.id; render(); });
+      list.append(b);
+      if (open !== d.id || !can()) continue;
+      const c = node('div', 'oz-chips oz-perm-chips');
+      chips(c, roleOf[d.id], (r) => {
+        if (r === roleOf[d.id]) return;
+        if (r === 'admin' && wire(d.role) !== 'admin' && !d.can_be_admin) { tell('Admin needs a sign-in with password and 2FA on that branch.'); return; }
+        if (r === 'user' && !devs.some((x) => x.id !== d.id && roleOf[x.id] === 'admin')) { tell('One admin has to stay.'); return; }
+        roleOf[d.id] = r;
+        render();
+      });
+      list.append(c);
+    }
+    for (const id of ['m-roots-blk', 'm-trunk-blk', 'm-branches-blk']) show($(id));
+    if (at) {
+      const same = [...document.querySelectorAll('main [aria-label]')].find((e) => e.getAttribute('aria-label') === at);
+      if (same && same !== document.activeElement) same.focus({ preventScroll: true });
+    }
+    bar();
+  }
+
+  function take(p) {
+    page = p;
+    user = copy(p.user);
+    if (!can()) role = 'user';
+  }
+  async function branches() {
+    const r = await authed('GET', '/t/devices');
+    if (!r) return false;
+    devs = (r.data.devices || []).filter((d) => !d.revoked_at);
+    roleOf = Object.fromEntries(devs.map((d) => [d.id, wire(d.role)]));
+    return true;
+  }
+
+  $('m-undo').addEventListener('click', () => {
+    user = copy(page.user);
+    roleOf = Object.fromEntries(devs.map((d) => [d.id, wire(d.role)]));
+    $('m-code').value = '';
+    render();
+  });
+  $('m-bar').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const code = $('m-code').value.trim();
+    if (!code) { bar('Type the code from your authenticator.'); $('m-code').focus(); return; }
+    const ids = moved();
+    const body = Object.assign({ user }, proofBody(code));
+    if (ids.length) body.branches = Object.fromEntries(ids.map((id) => [id, roleOf[id]]));
+    busy($('m-save'), true);
+    try {
+      const r = await authed('PUT', '/t/roles', body);
+      if (!r) return;
+      $('m-code').value = '';
+      if (r.status !== 200) { bar(errText(r)); $('m-code').focus(); return; }
+      take(r.data);
+      open = '';
+      if (!(await branches())) return;
+      render();
+      tell('saved ✓');
+    } finally {
+      busy($('m-save'), false);
+    }
+  });
+
+  const r = await authed('GET', '/t/roles');
+  if (!r) return;
+  if (r.status !== 200) { say($('m-msg'), errText(r), 'err'); return; }
+  take(r.data);
+  if (await branches()) render();
+  if (page.state === 'unreadable') say($('m-msg'), 'The saved permissions can’t be read: every user is shut out until an admin saves again.', 'err');
+}
+
 // ---- /trunk (and /devices) ------------------------------------------------------------------
 
 async function devicesPage() {
@@ -707,8 +954,6 @@ async function devicesPage() {
     if (fn) await fn();
     await load();
   };
-  // a recovery code is XXXX-XXXX (8) or XXXX-XXXX-XXXX-XXXX (16) — digits only (and spaces) is an authenticator code
-  const proofBody = (v) => (/^[\d ]+$/.test(v) && v.replace(/\D/g, '').length >= 6 ? { totp: v.replace(/\D/g, '') } : { recovery: v });
   const stepUp = async (ev) => {
     if (ev) ev.preventDefault();
     const r = await authed('POST', '/t/auth/step-up', proofBody($('d-stepup-code').value.trim()));
@@ -742,7 +987,7 @@ async function devicesPage() {
     if (ar && ar.status === 200) {
       acct = ar.data;
       $('d-email').textContent = ownerLabel(acct.account);
-      $('d-stepup-lead').textContent = 'This needs a fresh code from your authenticator (good for 10 minutes on this device).';
+      $('d-stepup-lead').textContent = 'This needs a fresh code from your authenticator (good for 10 minutes on this branch).';
       $('d-stepup-hint').textContent = 'Lost the authenticator? A recovery code works here too.';
       $('d-stepup-code').placeholder = '000000';
     } else {
@@ -787,8 +1032,9 @@ async function devicesPage() {
     n.className = 'n';
     n.textContent = dev.name;
     const role = document.createElement('span');
-    role.className = 'role ' + (dev.role || 'member') + (you ? ' you' : '');
-    role.textContent = (dev.role || 'member') + (you ? ' · this device' : '');
+    const word = dev.role === 'admin' ? 'admin' : 'user';
+    role.className = 'role ' + word + (you ? ' you' : '');
+    role.textContent = word + (you ? ' · this branch' : '');
     hd.append(n, role);
     row.append(hd);
     const meta = document.createElement('p');
@@ -827,34 +1073,6 @@ async function devicesPage() {
       rename.append(inp, save);
       acts.append(rename);
       if (isAdmin()) {
-        const roleBtn = document.createElement('button');
-        roleBtn.className = 'oz-k';
-        roleBtn.type = 'button';
-        roleBtn.textContent = dev.role === 'admin' ? '→ member' : '→ admin';
-        roleBtn.addEventListener('click', async () => {
-          const target = dev.role === 'admin' ? 'member' : 'admin';
-          const doRole = async () => {
-            const r = await guarded(() => authed('PATCH', '/t/devices/' + encodeURIComponent(dev.id), { role: target }), doRole);
-            if (!r) return;
-            if (r.status === 200) { await load(); return; }
-            if (r.status === 403 && r.data && (r.data.why === '2fa-on-device' || r.data.why === 'no-2fa-on-device')) {
-              say2(r.data.error, 'err');
-              return;
-            }
-            say2(errText(r), 'err');
-          };
-          if (you && target === 'member') {
-            ask(
-              'step down to member on this device?',
-              'You will lose admin controls on this device until you sign in again as admin.',
-              doRole,
-              { yes: 'Step down' }
-            );
-          } else {
-            await doRole();
-          }
-        });
-        acts.append(roleBtn);
         const rm = document.createElement('button');
         rm.className = 'oz-k danger';
         rm.type = 'button';
@@ -876,7 +1094,7 @@ async function devicesPage() {
             say2(errText(r), 'err');
           };
           ask('remove ' + dev.name + '?',
-              you ? 'This is the device you are using — you sign out of it now.'
+              you ? 'This is the branch you are using — you sign out of it now.'
                   : 'Its sessions, routes and voice die with it. It signs in again with email + 2FA.',
               doRemove);
         });
@@ -886,7 +1104,7 @@ async function devicesPage() {
         rm.className = 'oz-k danger';
         rm.type = 'button';
         rm.textContent = 'Sign out';
-        rm.addEventListener('click', () => ask('sign out ' + dev.name + '?', 'This device signs out.', async () => {
+        rm.addEventListener('click', () => ask('sign out ' + dev.name + '?', 'This branch signs out.', async () => {
           const r = await authed('DELETE', '/t/devices/' + encodeURIComponent(dev.id), {});
           if (!r) return;
           if (r.status === 200) { location.replace('/login'); return; }
@@ -952,9 +1170,9 @@ async function devicesPage() {
           say2(errText(r), 'err');
         };
         ask('remove ' + rt.name + '?',
-            'It disconnects now and its key is refused for good. To add it back later, run on that computer: bash root.sh --rejoin',
+            'It disconnects now and its key is refused for good. To add it back later, run on that machine: bash root.sh --rejoin',
             doRemoveRoot,
-            { yes: 'Remove ' + rt.name, tag: 'immediate', rows: [['computer', rt.name]].concat(rt.wg_fp ? [['tunnel key', String(rt.wg_fp)]] : [], [['effect', 'disconnects now · key refused for good', true]]) });
+            { yes: 'Remove ' + rt.name, tag: 'immediate', rows: [['root', rt.name]].concat(rt.wg_fp ? [['tunnel key', String(rt.wg_fp)]] : [], [['effect', 'disconnects now · key refused for good', true]]) });
       });
       row.append(rm);
     }
@@ -1120,8 +1338,9 @@ async function pairPage() {
       // B4: the token is in the fragment; wipe it before showing the joined state
       history.replaceState(null, '', '/pair');
       show($('p-qr'), false);
-      $('p-joined-role').textContent = r.data.role || 'member';
-      $('p-joined-line').textContent = 'joined: ' + (r.data.device_name || 'phone') + ' · ' + (r.data.role || 'member');
+      const word = r.data.role === 'admin' ? 'admin' : 'user';
+      $('p-joined-role').textContent = word;
+      $('p-joined-line').textContent = 'joined: ' + (r.data.device_name || 'phone') + ' · ' + word;
       show($('p-joined'));
       return;
     }
@@ -1266,7 +1485,7 @@ async function pairRedeem(tok, door) {
   const r = await post('/t/pair/redeem', { token: tok });
   if (r.status === 200) {
     only('p-joined');
-    const devRole = (r.data.device && r.data.device.role) || 'member';
+    const devRole = r.data.device && r.data.device.role === 'admin' ? 'admin' : 'user';
     const devName = (r.data.device && r.data.device.name) || 'phone';
     $('p-joined-role').textContent = devRole;
     $('p-joined-line').textContent = (r.data.already_signed_in ? 'signed in: ' : 'joined: ') + devName + ' · ' + devRole + ' — opening BIFROST…';
@@ -1283,6 +1502,6 @@ async function pairRedeem(tok, door) {
   $('p-burned-line').textContent = r.data && r.data.error ? r.data.error : 'This QR is not valid any more.';
 }
 
-const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, starting: startingPage, devices: devicesPage, trunk: devicesPage, pair: pairPage, audit: auditPage };
+const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, starting: startingPage, devices: devicesPage, trunk: devicesPage, permissions: permissionsPage, pair: pairPage, audit: auditPage };
 const run = pages[document.body.dataset.page];
 if (run) run();
