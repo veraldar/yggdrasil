@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""release-plan-test.py — scripts/release-plan.py and release-note.py on a throwaway git repo, deploy log and brain.
+
+    python3 scripts/release-plan-test.py
+"""
+import http.server, json, os, subprocess, sys, tempfile, threading, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FAILS = []
+
+
+def check(name, ok, detail=""):
+    print(f"{'PASS' if ok else 'FAIL'} {name}{'' if ok else ' — ' + str(detail)[:600]}")
+    if not ok:
+        FAILS.append(name)
+
+
+DAYTIME = time.mktime(time.strptime(time.strftime("%Y-%m-%d") + " 15:00", "%Y-%m-%d %H:%M"))
+with tempfile.TemporaryDirectory() as t:
+    tree, hub, data, art = (f"{t}/{d}" for d in ("tree", "hub", "data", "art"))
+    for d in (tree, f"{hub}/logs", data, art):
+        os.makedirs(d)
+    brain = {"/root": None, "/session": [], "/session/status": {}}
+    posts, deaf = [], []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def send(self, code, v):
+            b = json.dumps(v).encode()
+            self.send_response(code)
+            self.send_header("content-length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            self.send(200, brain[self.path]) if self.path in brain else self.send(404, {})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            if deaf:
+                return self.send(503, {})
+            posts.append((self.path.split("/")[2], body["parts"][0]["text"]))
+            self.send(200, {})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}"
+    clock = [DAYTIME]
+
+    def git(*a, at=None):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"}
+        when = f"{int(at or clock[0] - 3600)} +0000"
+        env.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+        return subprocess.run(["git", "-C", tree, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+    def commit(path, message, at=None):
+        os.makedirs(os.path.dirname(f"{tree}/{path}"), exist_ok=True)
+        with open(f"{tree}/{path}", "a") as f:
+            f.write(message + "\n")
+        git("add", "-A")
+        git("commit", "-qm", message, at=at)
+        return git("rev-parse", "HEAD")
+
+    def branch(name, path, at=None):
+        git("checkout", "-qb", name, "tree-next")
+        sha = commit(path, f"work on {name}", at)
+        git("checkout", "-q", "tree-next")
+        return sha
+
+    def merge(name, words):
+        git("merge", "-q", "--no-ff", "-m", f"Merge {name}: {words}", name)
+        return git("rev-parse", "HEAD")
+
+    def deploy(units, at):
+        rid = time.strftime("%Y%m%d-%H%M-", time.localtime(at)) + git("rev-parse", "--short=8", "tree-next")
+        with open(f"{hub}/logs/deploys.jsonl", "a") as f:
+            f.write(json.dumps({"id": rid, "up_ms": int(at * 1000), "ok": True, "what": f"deploy: {units}"}) + "\n")
+        brain["/root"]["build"]["commit"] = git("rev-parse", "tree-next")
+        return rid
+
+    def run(*a, ok=True):
+        env = {**os.environ, "HUB_HOME": hub, "RELEASE_PLAN_DATA": data, "RELEASE_PLAN_TREE": tree, "RELEASE_PLAN_ART": art, "YGG_BRAIN_URL": url, "RELEASE_PLAN_APP": url, "RELEASE_PLAN_NOW": str(clock[0])}
+        r = subprocess.run([sys.executable, "-B", f"{HERE}/release-plan.py", *a], env=env, capture_output=True, text=True)
+        if ok and r.returncode:
+            sys.exit(f"{a}: {r.stderr}")
+        return r
+
+    def scan():
+        run("scan")
+        with open(f"{data}/release-plan/view.json") as f:
+            v = json.load(f)
+        return v, {i["id"]: i for i in v["items"]}
+
+    def choose(**c):
+        with open(f"{data}/release-plan/choices.json", "w") as f:
+            json.dump({k.replace("_", "/"): {"choice": v} for k, v in c.items()}, f)
+
+    git("init", "-qb", "tree-next")
+    base = commit("root/a.rs", "start", at=DAYTIME - 9 * 86400)
+    root = lambda name, sha, up=True: {"name": name, "label": name.title(), "reachable": up, "build": {"commit": sha} if sha else None}
+    brain["/root"] = {"name": "home", "build": {"commit": base}, "roots": [root("one", base), root("two", base)]}
+    deploy("hub-brain hub-app", DAYTIME - 8 * 86400)
+    S = lambda i, title, agent, card, **k: {"id": i, "title": title, "agent": agent, "card": card, "time": {"updated": 1}, **k}
+    integ = S("ses_int", "Release integrator", "lead", {})
+
+    fix = branch("fix/icon", "branch/icon.ts")
+    new = branch("feat/think", "root/think.rs")
+    lost = branch("feat/lost", "root/lost.rs")
+    branch("feat/busy", "root/busy.rs")
+    branch("fix/ancient", "root/ancient.rs", at=DAYTIME - 6 * 86400)
+    branch("backup/x", "root/x.rs")
+    brain["/session"] = [integ, S("ses_a", "Fix: the icon", "fix", {"headline": "done on fix/icon", "status": "done"}), S("ses_b", "Think level lead", "lead", {"headline": f"tested, {new[:8]}", "status": "blocked", "ask": ["Put it live? I suggest yes."]}), S("ses_c", "Busy", "build", {"headline": "feat/busy", "status": "working"}), S("ses_rev", "Review", "review", {"headline": "read feat/lost"})]
+
+    # ── what is in the plan ──
+    v, items = scan()
+    check("finished work is found, unfinished, old and backup branches are not", set(items) == {"fix/icon", "feat/think", "feat/lost"}, set(items))
+    check("a repair goes now, in its session's words", (items["fix/icon"]["group"], items["fix/icon"]["title"]) == ("now", "The icon"), items["fix/icon"])
+    check("new work with an open question waits for the owner's yes", (items["feat/think"]["group"], items["feat/think"]["waits"]) == ("yes", "Put it live? I suggest yes."), items["feat/think"])
+    check("finished work nobody passed on is said, not queued", items["feat/lost"]["group"] == "found", items["feat/lost"])
+    check("the integrator is woken for the repair, and for nothing else", len(posts) == 1 and posts[0][0] == "ses_int" and "fix/icon" in posts[0][1] and "feat/" not in posts[0][1], posts)
+    scan()
+    check("told once", len(posts) == 1, posts)
+    clock[0] += 5 * 86400
+    _, items = scan()
+    check("noticed work stays in the plan, however old", set(items) == {"fix/icon", "feat/think", "feat/lost"}, set(items))
+    clock[0] -= 5 * 86400
+
+    # ── the checks ──
+    mid = merge("fix/icon", "the icon is black and white")
+    summary = f"{t}/summary"
+
+    def gates(text):
+        with open(summary, "w") as f:
+            f.write(text)
+        os.utime(summary, (clock[0], clock[0]))
+
+    no = run("may-ship", mid, ok=False)
+    check("no checks: refused, with the way to register them", no.returncode and "have not started" in no.stderr and "release-plan.py train" in no.stderr, no)
+    gates("head x 10:00:00\nok  cargo 1  943 passed 10:01:00\n")
+    run("train", mid, summary)
+    v, items = scan()
+    check("running checks", items["fix/icon"]["checks"] == {"state": "running", "line": "1 green so far"}, items["fix/icon"])
+    check("…are no pass", "1 green so far" in run("may-ship", mid, ok=False).stderr)
+    gates("ok  cargo 1  943 passed 10:01:00\nRED tree-e2e 2 rc=1 ok=231 fail=1 FAIL x 10:02:00\nGATES DONE red=1 10:03:00\n")
+    v, items = scan()
+    check("a red check is named, and the moment is Refused", items["fix/icon"]["checks"]["state"] == "red" and v["moments"][0] == {"kind": "refused", "title": "The icon", "line": "tree-e2e 2 · not being tried again yet"}, v["moments"])
+    check("a red check never ships", run("may-ship", mid, ok=False).returncode == 1)
+    choose(fix_icon="now")
+    check("…whatever was chosen", run("may-ship", mid, ok=False).returncode == 1)
+    run("check", mid, "tree-e2e 2", "repeating", "the port was taken")
+    v, items = scan()
+    check("tried again: the line says so", (items["fix/icon"]["checks"]["state"], v["moments"][0]["line"]) == ("repeating", "tree-e2e 2: the port was taken · being tried again"), v["moments"])
+    check("…and it still does not ship", run("may-ship", mid, ok=False).returncode == 1)
+    run("check", mid, "tree-e2e 2", "green")
+    v, items = scan()
+    check("green: Allowed", items["fix/icon"]["checks"]["state"] == "green" and v["moments"][0]["kind"] == "allowed", v["moments"])
+    check("green ships", run("may-ship", mid, ok=False).returncode == 0)
+    gates("RED cargo 1 rc=1 x 10:01:00\nok  cargo 1  943 passed 10:05:00\nGATES DONE red=1 10:06:00\n")
+    check("the same check green later in the file clears it", run("may-ship", mid, ok=False).returncode == 0)
+    gates("RED cargo 1 rc=1 x 10:01:00\nok  cargo 10  943 passed 10:05:00\nGATES DONE red=1 10:06:00\n")
+    check("…another check's green does not", run("may-ship", mid, ok=False).returncode == 1)
+    gates("RED: brain build 10:01:00\nGATES DONE (stopped) 10:01:00\n")
+    check("a gate that stopped is red", "brain build" in run("may-ship", mid, ok=False).stderr)
+    gates("ok  cargo 1 10:01:00\n")
+    clock[0] += 4 * 3600
+    check("a gate that went silent is not green", "stopped before the end" in run("may-ship", mid, ok=False).stderr)
+    clock[0] -= 4 * 3600
+    gates("ok  cargo 1 10:01:00\nGATES DONE red=0 10:06:00\n")
+
+    # ── hold ──
+    choose(fix_icon="hold")
+    n = len(posts)
+    v, items = scan()
+    check("hold: the line stays back, the integrator hears it once", items["fix/icon"]["group"] == "hold" and len(posts) == n + 1 and "take it out" in posts[-1][1], posts[n:])
+    held = run("may-ship", mid, ok=False)
+    check("hold: the deploy refuses a commit that has it, all green or not", held.returncode == 1 and "on hold" in held.stderr, held)
+    choose()
+    check("let go: it ships", run("may-ship", mid, ok=False).returncode == 0)
+
+    # ── it ships; the roots ──
+    rid = deploy("hub-brain hub-app", clock[0] - 60)
+    with open(f"{art}/release-{rid}.md", "w") as f:
+        f.write(f"# Release {rid}\n\n## What changes\n**The icon has no colours (R1228-4).** It was a triangle.\n\n**Second.** x\n\n## More\n**not this**\n")
+    v, items = scan()
+    s = v["shipped"][0]
+    check("live work leaves the list and stands under shipped, in the note's words", "fix/icon" not in items and s["what"] == ["The icon has no colours", "Second"] and s["note"] == f"release-{rid}.html", s)
+    check("each root: its version and what is missing", [(r["state"], r["missing"]) for r in v["roots"]] == [("same", []), ("behind", s["what"]), ("behind", s["what"])] and s["where"] == "home and 0 of 2 joined roots", v["roots"])
+    check("a commit that ran here may always run again", run("may-ship", base, ok=False).returncode == 0)
+    brain["/root"]["roots"] = [root("one", git("rev-parse", "tree-next")), root("two", None, up=False)]
+    v, _ = scan()
+    check("one missed answer is not off yet", v["roots"][2]["state"] == "behind", v["roots"][2])
+    clock[0] += 240
+    v, _ = scan()
+    off = v["roots"][2]
+    check("a root that is off keeps its version and what it misses", (off["state"], off["version"], off["missing"]) == ("off", base[:8], s["what"]), off)
+    check("the moment: a root is off", {"kind": "off", "title": "Two", "line": "its update waits · it is missing: The icon has no colours; Second"} in v["moments"], v["moments"])
+
+    # ── the night ──
+    run("add", "feat/lost", "--title", "Lost and found", "--kind", "batch")
+    n = len(posts)
+    v, items = scan()
+    check("added: it goes with tonight's batch, by day nobody is woken", items["feat/lost"]["group"] == "tonight" and v["night"]["line"] == "1 piece · starts at 23:00" and len(posts) == n, v["night"])
+    clock[0] = DAYTIME + 8 * 3600 + 60
+    deaf.append(1)
+    scan()
+    deaf.clear()
+    v, _ = scan()
+    text = posts[-1][1]
+    check("the night's batch is handed over once, also when the first try did not get through", len(posts) == n + 1 and "Lost and found" in text and "Two (off)" in text and "feat/think" not in text, posts[n:])
+    check("the page says when", v["night"]["state"] == "handed" and v["night"]["line"] == "handed over at 23:01 · 0 of 1 live", v["night"])
+    clock[0] = DAYTIME + 17 * 3600
+    v, _ = scan()
+    check("in the morning what did not ship says why", v["night"]["late"] == ["Lost and found: goes with tonight’s batch, then its checks start"] and len(posts) == n + 1, v["night"])
+    run("drop", "feat/lost", "an experiment")
+    check("dropped is gone", "feat/lost" not in scan()[1])
+
+    # ── the same changes under another commit are live ──
+    branch("fix/picked", "root/p.rs")
+    git("cherry-pick", "fix/picked", at=clock[0])
+    deploy("hub-app", clock[0])
+    v, items = scan()
+    check("a rebased branch is live too", "fix/picked" not in items, items)
+    check("a home service that was not restarted is named", v["lagging"] == ["brain"], v["lagging"])
+
+    # ── the notes' pages ──
+    md = f"{art}/release-x.md"
+    with open(md, "w") as f:
+        f.write('# A <b>note</b>\n\nText with `a < b` and **bold [link](/api/artifact/release-x.md)** [bad](javascript:alert(1)) <script>x</script>\n\n| Test | Result |\n|---|---|\n| one | [two](https://example.org/?a=1&b=2) |\n\n- first\n  more\n- second\n  - inner\n\n1. a\n2. b\n\n```json\n{"a": "<i>"}\n```\n#odd\n> said\n')
+    os.utime(md, (1e9, 1e9))
+    with open(f"{art}/release-hand.md", "w") as f, open(f"{art}/release-hand.html", "w") as g:
+        f.write("# h\n")
+        g.write("by hand")
+    scan()
+    with open(f"{art}/release-x.html") as f:
+        page = f.read()
+    body = page.split("<main>")[1]
+    check("markup from a note is text", "<script" not in page and "<b>" not in page and "&lt;script&gt;" in body and "javascript:" not in [x.split('"')[0] for x in body.split('href="')[1:]], body)
+    check("headings, tables, lists, code, quotes", all(x in body for x in ("<h1>A &lt;b&gt;note", "<th>Test</th>", "<td>one</td>", "<li>first more</li>", "<ul><li>inner</li></ul>", "<ol><li>a</li><li>b</li></ol>", "&quot;&lt;i&gt;&quot;", "<blockquote><p>said</p>", "<code>a &lt; b</code>", "<p>#odd</p>")), body)
+    check("a link to a note goes to its page", 'href="/api/artifact/release-x.html"' in body and 'href="https://example.org/?a=1&amp;b=2"' in body, body)
+    check("the page has the note's time", os.stat(f"{art}/release-x.html").st_mtime == 1e9)
+    check("a page made by hand is left alone", open(f"{art}/release-hand.html").read() == "by hand")
+    srv.shutdown()
+
+print(f"release-plan-test: {'all pass' if not FAILS else str(len(FAILS)) + ' FAILED'}")
+sys.exit(bool(FAILS))
