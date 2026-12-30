@@ -5,6 +5,7 @@
 const { chromium, devices } = require(process.env.PW || 'playwright');
 const fs = require('fs');
 const path = require('path');
+const { softGl, shown } = require('./soft-gl.cjs');
 const SLOT = Number(process.env.SLOT || 0);
 const P = (n) => n + 100 * SLOT;
 const APP = process.env.APP || `http://127.0.0.1:${P(8300)}`;
@@ -24,6 +25,7 @@ const send = async (u, method, body) => (await fetch(u, { method, body: JSON.str
   const b = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, args: ['--enable-unsafe-swiftshader'] });
   const open = async (scheme) => {
     const c = await b.newContext({ ...devices['Pixel 7'], serviceWorkers: 'block', colorScheme: scheme });
+    await c.addInitScript(softGl);
     await c.addInitScript(() => { if (window === top) { localStorage.setItem('bifrost-door', 'v2'); localStorage.setItem('bifrost-first-turn', '1'); } });
     const p = await c.newPage();
     p.stages = 0;
@@ -34,8 +36,10 @@ const send = async (u, method, body) => (await fetch(u, { method, body: JSON.str
   };
   /** the colour of her chest: the median of a patch in the middle, low in the frame */
   const chest = async (p, shot) => {
+    await shown(p);
     const box = await p.locator('[data-testid="skin-main"]').boundingBox();
     const pic = await p.screenshot({ path: shot && SHOTS ? path.join(SHOTS, `${shot}-${new URL(APP).port}.png`) : undefined });
+    await shown(p);
     return p.evaluate(async ([d, x, y, w, h, vw]) => {
       const i = new Image(); i.src = `data:image/png;base64,${d}`; await i.decode();
       const k = i.width / vw, g = new OffscreenCanvas(i.width, i.height).getContext('2d'); g.drawImage(i, 0, 0);
