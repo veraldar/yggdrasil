@@ -7,10 +7,10 @@
  *   an admin branch              → no limit
  *   a rule that cannot be read   → everything off
  *
- * Pure (no app alias, no I/O): lib/branch-rules.test.mjs loads this very file. What a request asks for is
+ * Pure (no I/O): lib/branch-rules.test.mjs loads this very file. What a request asks for is
  * decided in lib/branch-limits.ts.
  */
-import { resolveRoot } from './root-names';
+import { resolveRoot } from '@/lib/root-names';
 
 export const VERBS = ['get', 'post', 'patch', 'delete'] as const;
 export type Verb = (typeof VERBS)[number];

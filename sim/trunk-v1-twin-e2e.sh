@@ -17,6 +17,9 @@
 #                            gets /rtc through the trunk and ICE-TCP at the trunk's listen_ice (127.0.0.1:$ICE_PORT).
 #                            G53.3-smoke (default mode): a paired Pixel 7 speaks a question, MAIN's mock reply is spoken back.
 #
+# G51_PERMS=1: the same stack, sim/trunk-v1/permissions-chain.py instead of the drive (what an admin saved on
+# the trunk holds on the root's app).
+#
 # Spec §9 G5.1 8-step drive:
 #   1. sign in (Pixel 7 on /login)
 #   2. tree door / home screen
@@ -327,6 +330,13 @@ if [ "${G53:-0}" = 1 ]; then
   while IFS=$'\t' read -r n res what; do printf '%-22s %-8s %s\n' "$n" "$res" "$what"; [ "$res" = PASS ] || fails=$((fails + 1)); done <"$STATE/steps.tsv"
   echo "TRUNK-V1-VOICE (G5.3 dry=$G53_DRY): fails=$fails (state: $STATE)"
   [ "$fails" -eq 0 ]
+  exit $?
+fi
+
+# ---- G51_PERMS=1: the trunk's permissions through the whole chain, instead of the drive ----
+if [ "${G51_PERMS:-0}" = 1 ]; then
+  for _ in $(seq 60); do grep -q '"state": "up"' "$STATE/mac/trunk-state.json" 2>/dev/null && break; sleep 0.25; done
+  python3 "$ROOT/sim/trunk-v1/permissions-chain.py" --url "$TRUNK_URL" --admin "$STATE/admin.json" --ctl "$BIN trunk-ctl --sock $STATE/trunk/ctl.sock" --home "$TWIN_ID" --other "$MAC_ID"
   exit $?
 fi
 

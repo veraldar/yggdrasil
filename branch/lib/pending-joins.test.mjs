@@ -62,6 +62,9 @@ test('only an admin device may add: the role of THIS device in GET /t/me, not th
   assert.equal(lib.mayApprove(me('admin')), true);
   assert.equal(lib.mayApprove(me('member')), false);
   assert.equal(lib.mayApprove(me('member', 'member')), false);
+  // the trunk's own word goes first: its permissions page can allow a user branch
+  assert.equal(lib.mayApprove({ ...me('member'), may_join: true }), true);
+  assert.equal(lib.mayApprove({ ...me('member'), may_join: false }), false);
   for (const x of [null, {}, { account: { role: 'admin' } }, { device: 'dev_1' }])
     assert.equal(lib.mayApprove(x), null);
 });

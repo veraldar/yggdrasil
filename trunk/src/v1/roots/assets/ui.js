@@ -45,7 +45,7 @@
       clearPairTimer();
       show("r-pair-box", false);
       if (st === 200 && j.status === "joined") {
-        pairMsg("joined: " + (j.device_name || "phone") + " · " + (j.role || "member") + " ✓", "ok");
+        pairMsg("joined: " + (j.device_name || "phone") + " · " + (j.role === "admin" ? "admin" : "user") + " ✓", "ok");
       } else if (st === 200 && j.status === "burned") {
         pairMsg("This QR was cancelled — click Regenerate for a new one.", "err");
       } else {
@@ -183,7 +183,7 @@
   function load(id) {
     api("GET", "/t/roots/enroll/" + encodeURIComponent(id)).then(function (res) {
       if (res[0] === 401) return toLogin();
-      if (res[0] === 403) return over("Only an admin device can connect a computer.");
+      if (res[0] === 403) return over("This branch may not join a root. An admin can allow it on the trunk page, under permissions.");
       if (res[0] !== 200) return over("No computer is waiting with this link.");
       fill(res[1]);
     });

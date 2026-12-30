@@ -565,7 +565,7 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
       // the admin's dialog says who joined
       await expect(box.locator('#p-joined')).toBeVisible({ timeout: 10_000 });
       const joined = (await box.locator('#p-joined-line').textContent()) || '';
-      expect(joined).toMatch(/joined: .* · member/);
+      expect(joined).toMatch(/joined: .* · user/);
       // a second scan of the same QR: 410 used
       const again = await phone.evaluate(async (t) => {
         const r = await fetch('/t/pair/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: t }) });
