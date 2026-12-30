@@ -979,6 +979,9 @@ async function groupR() {
     await on(root, 'releases');
     const { ctx, page } = await phone();
     await (root === LAB ? goLab(page) : go(page, MAIN()));
+    // an app that is on has its key in the bar by itself, once the header has read what is on
+    await openBar(page);
+    check(g, `${root}: its key is in the bar`, await tid(page, 'app-key-releases').waitFor({ timeout: 20000 }).then(() => true, () => false));
     await openApp(page, 'releases');
     const ask = tid(page, 'app-ask'), body = inner(page).locator('body');
     await ask.waitFor({ timeout: 20000 });
@@ -1014,6 +1017,8 @@ async function groupR() {
     for (const root of [HOME, LAB]) {
       const { ctx, page } = await phone({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
       await (root === LAB ? goLab(page) : go(page, MAIN()));
+      await openBar(page);
+      await tid(page, 'app-key-releases').waitFor({ timeout: 20000 });
       await openApp(page, 'releases');
       const body = inner(page).locator('body');
       await until(async () => /Roots/i.test(await body.innerText()));
