@@ -3218,10 +3218,10 @@ pub(crate) mod tests {
         // reads: the root's own answers, as they are
         let (code, rows) = req("GET", &format!("{hurl}/root/lab/harness"), &[], None).await;
         assert_eq!(code, 200, "{rows}");
-        assert_eq!(rows.as_array().unwrap().len(), 5);
+        assert_eq!(rows.as_array().unwrap().len(), crate::profiles::ENGINES.len());
         assert!(rows[1]["name"] == "claude" && rows[0]["name"] == "root", "{rows}");
         let (code, mine) = req("GET", &format!("{hurl}/root/home/harness"), &[], None).await;
-        assert_eq!((code, mine.as_array().map(Vec::len)), (200, Some(5)));
+        assert_eq!((code, mine.as_array().map(Vec::len)), (200, Some(crate::profiles::ENGINES.len())));
         let (code, detail) = req("GET", &format!("{hurl}/root/lab/agent/build"), &[], None).await;
         assert_eq!(code, 200, "{detail}");
         assert!(detail["prompt"].is_string() && detail["models_by_harness"].is_object() && detail["customizable"].is_array(), "{detail}");
@@ -3293,7 +3293,7 @@ pub(crate) mod tests {
             let (code, v) = req("GET", &format!("{hurl}/root/{x}/settings"), &[], None).await;
             assert_eq!((code, v["root"].as_str(), v["label"].as_str()), (200, Some("lab"), Some("Laboratory")), "{x}: {v}");
             let (code, v) = req("GET", &format!("{hurl}/root/{x}/harness"), &[], None).await;
-            assert_eq!((code, v.as_array().map(Vec::len)), (200, Some(5)), "{x}: {v}");
+            assert_eq!((code, v.as_array().map(Vec::len)), (200, Some(crate::profiles::ENGINES.len())), "{x}: {v}");
         }
         assert_eq!(req("GET", &format!("{hurl}/root/Nobody/settings"), &[], None).await.0, 404);
         // a root the owner calls by a name that is another root's id: only the id reaches it
