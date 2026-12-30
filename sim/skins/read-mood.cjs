@@ -5,6 +5,7 @@
 const { chromium, devices } = require(process.env.PW || 'playwright');
 const fs = require('fs');
 const path = require('path');
+const { softGl, shown } = require('./soft-gl.cjs');
 const SLOT = Number(process.env.SLOT || 0);
 const P = (n) => n + 100 * SLOT;
 const APP = process.env.APP || `http://127.0.0.1:${P(8300)}`;
@@ -29,6 +30,7 @@ const send = (u, o) => fetch(u, { ...o, headers: { 'content-type': 'application/
 
   const b = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, args: ['--enable-unsafe-swiftshader'] });
   const c = await b.newContext({ ...devices['Pixel 7'], serviceWorkers: 'block' });
+  await c.addInitScript(softGl);
   await c.addInitScript(() => {
     if (window !== top) return;
     localStorage.setItem('bifrost-door', 'v2');
@@ -70,6 +72,7 @@ const send = (u, o) => fetch(u, { ...o, headers: { 'content-type': 'application/
   await p.waitForFunction(() => window.__faces.at(-1) === null, null, { timeout: 8000 }).catch(() => {});
   await p.waitForTimeout(500);
   const d = await p.evaluate(() => ({ faces: window.__faces, told: window.__told, poses: window.__poses }));
+  await shown(p);
   const want = JSON.stringify(['proud', 'tired', null]);
   check('a typed answer is felt while it is read, in its order, then the face is let go', JSON.stringify(d.faces) === want, JSON.stringify(d.faces));
   if (!process.env.PACK_DIR) check('the stage itself was told so', JSON.stringify(d.told.filter((x, i) => i || x)) === want, JSON.stringify(d.told));
