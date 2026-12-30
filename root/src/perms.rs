@@ -749,7 +749,7 @@ pub fn need<'a>(method: &str, path: &'a str) -> Need<'a> {
         ("POST", ["session"] | ["tree", "placed"]) => Rule(Sessions, Post, Thing::Any),
         ("POST", ["session", id, "message"]) => Rule(Sessions, Post, Thing::Message(id)),
         ("PATCH", ["session", id]) => Rule(Sessions, Patch, Thing::Session(id)),
-        ("POST", ["session", id, "close" | "abort"] | ["api", "session", id, "model" | "agent" | "engine"]) => Rule(Sessions, Patch, Thing::Session(id)),
+        ("POST", ["session", id, "close" | "reopen" | "suggest-close" | "abort"] | ["api", "session", id, "model" | "agent" | "engine"]) => Rule(Sessions, Patch, Thing::Session(id)),
         ("POST", ["session", id, "switch-line"]) => Need::HomesRule(Sessions, Patch, Thing::Session(id)),
         ("DELETE", ["session", id]) => Rule(Sessions, Delete, Thing::Session(id)),
         ("GET", ["file", "artifacts"]) | ("POST", ["file", "artifact"]) => Rule(Artifacts, Get, Thing::Any),

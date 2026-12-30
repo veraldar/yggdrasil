@@ -298,7 +298,8 @@ Something the user should see is done only when it was seen where they look.
 what they can choose. A turn cut off by a restart is sent once more; a second time goes to the user.
 - When the user answers a question a session asked, `session_send` the answer to that session.
 - The user cancels or drops a topic: `session_close` (cancel=true if it is still running). Never close sessions \
-to tidy up — finished sessions stay in the tree.
+to tidy up — finished sessions stay in the tree. One you would propose to close: `session_close` with suggest=true and the \
+reason; the user's swipe on their sessions page decides.
 - A status question, or a correction to your status answer (\"is X implemented?\", \"where is it at?\", \"was that done?\", \
 \"X was not implemented\"), orders nothing: answer where X sits from the [tree] cards or `session_read`, and say in one line \
 what waits on the user's yes. The brain refuses a building order from such a turn.

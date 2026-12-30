@@ -2248,9 +2248,43 @@ async fn tree_report(State(st): State<AppState>, headers: HeaderMap, Json(body):
 /// `POST /session/:id/close` — archive a session and its sub-sessions, aborting their runs.
 async fn close_session(State(st): State<AppState>, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
     let reason = body.as_ref().and_then(|b| b["reason"].as_str()).unwrap_or("closed").to_string();
+    // what this root started on another one stops there too, as with the session_close tool
+    for (root, rid) in tree::made_elsewhere(&st, &id) {
+        let (st2, reason) = (st.clone(), reason.clone());
+        perms::spawn(async move {
+            if let Err(e) = peers::call(&st2, &root, "POST", &format!("/session/{rid}/close"), Some(json!({ "reason": reason })), 15).await {
+                eprintln!("close on {root}: {e}");
+            }
+        });
+    }
     match tree::archive_family(&st, &id, &reason) {
         Some(n) => Json(json!({ "closed": n })).into_response(),
         None => not_found(&id),
+    }
+}
+
+/// `POST /session/:id/reopen` — a closed session and the ones closed with it, open again.
+/// `{undo: true}` takes back the close just made (a suggestion it carried comes back).
+async fn reopen_session(State(st): State<AppState>, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
+    let undo = body.as_ref().is_some_and(|b| b["undo"] == true);
+    if !st.sessions.lock().unwrap().contains_key(&id) {
+        return not_found(&id);
+    }
+    Json(json!({ "reopened": tree::reopen(&st, &id, undo) })).into_response()
+}
+
+/// `POST /session/:id/suggest-close` — `{by, reason}` marks it as suggested to close on the
+/// sessions page; `{keep: true}` is the owner keeping it, `{keep: true, undo: true}` takes that back.
+async fn suggest_close_session(State(st): State<AppState>, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if !st.sessions.lock().unwrap().contains_key(&id) {
+        return not_found(&id);
+    }
+    if body["keep"] == true {
+        return Json(json!({ "kept": tree::keep_open(&st, &id, body["undo"] == true) })).into_response();
+    }
+    match tree::suggest_close(&st, &id, body["by"].as_str().unwrap_or("MAIN"), body["reason"].as_str().unwrap_or("")) {
+        Ok(()) => Json(json!({ "suggested": true })).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
     }
 }
 
@@ -4829,6 +4863,9 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // R1228-2: a turn that runs in a closed session (its own self-wake, a job's, the owner's) opens it again. Test
     // traffic and automatic turns do not (a close cuts the runs it waited for, and their endings are posted to it), and
     // a turn queued before the close still never runs (RE)
+    if !auto_turn && user_msg["info"]["meta"]["internal"] != true {
+        tree::used_again(st, id);
+    }
     if !auto_turn && user_msg["info"]["meta"]["internal"] != true && tree::reopen_family(st, id) {
         eprintln!("TREE {id}: closed, but a new turn runs in it — open again");
         publish(st, "tree.updated", json!({ "sessionID": id, "archived": false }));
@@ -10233,6 +10270,8 @@ async fn main() {
         .route("/admin/drain", post(admin_drain))
         .route("/session/{id}/notice", get(get_notice))
         .route("/session/{id}/close", post(close_session))
+        .route("/session/{id}/reopen", post(reopen_session))
+        .route("/session/{id}/suggest-close", post(suggest_close_session))
         .route("/event/feed", post(relay::feed))
         .route("/file/upload", post(files::upload_start))
         .route("/file/upload/{upload}", axum::routing::put(files::upload_piece).get(files::upload_status))

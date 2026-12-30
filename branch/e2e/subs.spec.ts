@@ -1,5 +1,5 @@
-import { OC } from './brain';
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { OC } from './brain';
 import { gotoHome } from './home';
 
 // Sub-sessions are created by opencode itself (agent task runs), never through
@@ -73,7 +73,7 @@ async function swipeChildLeft(page: import('@playwright/test').Page, title: stri
   await page.mouse.up();
 }
 
-test('sub-session swipes left to delete, with undo window', async ({ page, request }) => {
+test('sub-session swipes left to close, and undo opens it again', async ({ page, request }) => {
   const p = (await (
     await request.post(`${OC}/session`, { data: { title: `${TAG}-swipe-parent` } })
   ).json()) as { id?: string };
@@ -94,22 +94,24 @@ test('sub-session swipes left to delete, with undo window', async ({ page, reque
   const row = page.locator('li', { hasText: `${TAG}-swipe-parent` });
   await row.getByRole('button', { name: '1 sub-session', exact: true }).click();
 
-  // swipe → optimistic vanish + undo toast (0 msgs → short 3s window)
+  // swipe → closed at once (12-30: never erased) + the undo toast
   await swipeChildLeft(page, `${TAG}-swipe-child`);
-  await expect(page.getByText(`deleted “${TAG}-swipe-child”`)).toBeVisible();
+  await expect(page.getByText(`closed “${TAG}-swipe-child”`)).toBeVisible();
   await expect(row.getByText(`${TAG}-swipe-child`)).toHaveCount(0);
 
   // undo restores the child under its parent
   await page.getByRole('button', { name: 'undo' }).click();
   await expect(row.getByText(`${TAG}-swipe-child`)).toBeVisible();
 
-  // second swipe, no undo → window expires → the delete commits server-side
+  // second swipe, no undo → the brain keeps it, closed
   await swipeChildLeft(page, `${TAG}-swipe-child`);
-  await expect(page.getByText(`deleted “${TAG}-swipe-child”`)).toBeVisible();
-  await page.waitForTimeout(3500);
+  await expect(page.getByText(`closed “${TAG}-swipe-child”`)).toBeVisible();
+  await expect
+    .poll(async () => (await (await request.get(`${OC}/session/${childId}`)).json()).archived)
+    .toBe(true);
   await bustListCache(request);
   await page.reload();
   const row2 = page.locator('li', { hasText: `${TAG}-swipe-parent` });
   await expect(row2).toBeVisible(); // parent untouched
-  await expect(page.getByText(`${TAG}-swipe-child`)).toHaveCount(0); // child gone
+  await expect(page.getByText(`${TAG}-swipe-child`)).toHaveCount(0); // child behind the closed key
 });
