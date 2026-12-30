@@ -148,6 +148,7 @@ pub async fn handle(st: Arc<State>, mut inc: Incoming) {
                     "trunk": { "id": st.trunk_id, "host": st.cfg.host(), "url": st.cfg.origin() },
                     "token": { "exp": w.claims.exp, "rgn": w.claims.rgn },
                     "has_roots": relay::has_roots(&st),
+                    "may_join": crate::v1::roles::may_join(&st, &w.role),
                 }),
             ),
             Err(r) => r,

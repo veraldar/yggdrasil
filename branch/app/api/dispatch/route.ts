@@ -1,3 +1,4 @@
+import { mayNotSession } from '@/lib/branch-limits';
 import { NextResponse } from 'next/server';
 import { AgentDispatchClient } from 'livekit-server-sdk';
 import { idem } from '@/lib/idem';
@@ -40,6 +41,8 @@ async function post(req: Request) {
   if (!roomName) {
     return NextResponse.json({ error: 'room required' }, { status: 400 });
   }
+  const shut = await mayNotSession(req, 'post', roomName);
+  if (shut) return shut;
 
   try {
     // same seam as the token route: LIVEKIT_URL is the phone-facing TLS

@@ -12,6 +12,7 @@
  *   POST   /api/session/[id]/prompt     → {text, images?: string[](dataURL), files?: {name, content}[]}
  *   DELETE /api/session/[id]            → delete
  */
+import { mayNot, seenSessions } from '@/lib/branch-limits';
 import { NextResponse } from 'next/server';
 import { chatText } from '@/lib/feel-plan';
 import { plainLine } from '@/lib/plain-marks';
@@ -100,7 +101,7 @@ function plainRow(s: BrainSession, preview: string) {
   };
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     // arms the opencode event stream (idempotent, one per process): its
     // busts keep this list's working dots live for voice runs, which never
@@ -115,7 +116,9 @@ export async function GET() {
       }
     });
     // one build at a time, shared by every poll that comes while it runs (lib/oc-cache.ts)
-    return NextResponse.json(getCache() ?? (await sharedBuild(buildList)));
+    // the list is every branch's; what this one does not see is left out of its copy
+    const list = (getCache() ?? (await sharedBuild(buildList))) as Array<{ id: string }>;
+    return NextResponse.json(await seenSessions(req, list, (s) => [s.id]));
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
@@ -234,6 +237,8 @@ async function post(req: Request) {
     // continue a terminal's conversation here: {attach: {kind, id, cwd, title?}} → THE bifrost
     // session on it (the same conversation both ways; the brain returns the one that exists,
     // picks the agent for the harness, checks the id and the folder and says plainly what is wrong)
+    const no = mayNot(req, 'post', typeof body?.root === 'string' ? body.root.trim() : null);
+    if (no) return no;
     if (body?.attach?.id) {
       const r = await fetch(`${OC}/session`, {
         method: 'POST',

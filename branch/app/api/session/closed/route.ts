@@ -1,3 +1,4 @@
+import { seenSessions } from '@/lib/branch-limits';
 import { NextResponse } from 'next/server';
 import { ocFetch } from '@/lib/oc';
 import { sharedClosed } from '@/lib/oc-cache';
@@ -32,7 +33,7 @@ export async function GET(req: Request) {
   try {
     const n = Number(new URL(req.url).searchParams.get('limit') ?? CLOSED_PAGE);
     const limit = Number.isInteger(n) && n >= 0 ? Math.min(n, 2000) : CLOSED_PAGE;
-    const rows = await sharedClosed(readClosed);
+    const rows = await seenSessions(req, await sharedClosed(readClosed), (s) => [s.id]);
     return NextResponse.json({ total: rows.length, rows: rows.slice(0, limit) });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 502 });

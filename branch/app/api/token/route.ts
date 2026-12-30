@@ -1,3 +1,4 @@
+import { mayNotSession } from '@/lib/branch-limits';
 import { NextResponse } from 'next/server';
 import {
   AccessToken,
@@ -127,6 +128,8 @@ export async function POST(req: Request) {
     if (!roomName) {
       return NextResponse.json({ error: 'room required' }, { status: 400, headers: NO_STORE });
     }
+    const shut = await mayNotSession(req, 'post', roomName);
+    if (shut) return shut;
 
     // Stable identity per room so reconnects resume the same participant.
     const participantName = 'user';
