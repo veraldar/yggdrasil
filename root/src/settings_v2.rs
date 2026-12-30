@@ -45,6 +45,14 @@ pub fn agy_listed(listed: bool, had_list: bool) {
     }
 }
 
+/// What Copilot's own server last said (`harness::copilot::probe`): -1 nothing yet, 0 signed out, 1 signed in.
+static COPILOT_SIGNED_IN: AtomicI8 = AtomicI8::new(-1);
+
+/// Called by main.rs's model reader after each answer of Copilot's server.
+pub fn copilot_signed_in(yes: bool) {
+    COPILOT_SIGNED_IN.store(i8::from(yes), Ordering::Relaxed);
+}
+
 fn home_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
@@ -107,6 +115,11 @@ fn sign_in(st: &AppState, name: &str) -> (Option<bool>, Option<&'static str>) {
                 _ => (None, None),
             }
         }
+        "copilot" => match COPILOT_SIGNED_IN.load(Ordering::Relaxed) {
+            1 => (Some(true), Some("GitHub account")),
+            0 => (Some(false), None),
+            _ => (None, None),
+        },
         "opencode" => {
             let data = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| home_dir().join(".local/share"));
             match read_json(&data.join("opencode/auth.json")) {
@@ -125,6 +138,7 @@ fn sign_in_hint(name: &str) -> Option<&'static str> {
         "claude" => Some("claude → /login"),
         "codex" => Some("codex login"),
         "antigravity" => Some("agy → sign in with Google"),
+        "copilot" => Some("copilot login"),
         "opencode" => Some("opencode auth login"),
         _ => None,
     }

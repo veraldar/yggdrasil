@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""fake-cli.py — a deterministic stand-in for the `claude` and `agy` CLIs (tree-e2e).
+"""fake-cli.py — a deterministic stand-in for the `claude`, `agy` and `copilot` CLIs (tree-e2e).
 
-Installed as `claude` and `agy` (symlinks) first on the sim brains' PATH, so a role homed on
+Installed as `claude`, `agy` and `copilot` (symlinks) first on the sim brains' PATH, so a role homed on
 Claude Code / Antigravity runs here instead of on a real engine (not runnable in the sim, and
 the owner's policy bars the root's mock model for every role but the coordinator).
 
-The prompt is the turn's message (claude: stdin; agy: one JSON user line on stdin):
+The prompt is the turn's message (claude and copilot: stdin; agy: one JSON user line on stdin):
   "Reply with exactly: X" / "reply: X"   answers X (as the root mock does)
   "reply b64: <base64>"                   answers the decoded text, newlines and all (a report that ends on
                                           a `QUESTION:` line), as the root mock does
@@ -44,6 +44,7 @@ def prompt_text():
             raw = json.loads(raw.strip().splitlines()[-1])["message"]["content"]
         except Exception:
             pass
+    if NAME in ("agy", "copilot"):
         # a first message carries the role's instructions: only the user's part is the prompt
         raw = re.sub(r"<instructions>.*?</instructions>\s*", "", raw, flags=re.S)
     return raw
@@ -124,6 +125,23 @@ AGY_MODELS = [("gemini-4-neon-high", "Gemini 4 Neon (high)"), ("gemini-4-neon-me
               ("gemini-4-carbon-high", "Gemini 4 Carbon (high)"), ("gemini-3.8-flash", "Gemini 3.8 Flash")]
 
 
+COPILOT_MODELS = [{"id": "auto", "name": "Auto"}, {"id": "gpt-6-astra", "name": "GPT-6 Astra"},
+                  {"id": "blocked", "name": "Blocked", "policy": {"state": "disabled"}}, {"id": "claude-haiku-4.5", "name": "Claude Haiku 4.5"}]
+
+
+def copilot_server():
+    """`copilot --headless --stdio`: JSON-RPC with Content-Length frames, until the caller goes away."""
+    answers = {"auth.getStatus": {"isAuthenticated": True, "authType": "gh-cli", "login": "sim"}, "models.list": {"models": COPILOT_MODELS}}
+    inp, out = sys.stdin.buffer, sys.stdout.buffer
+    while line := inp.readline():
+        n = int(line.split(b":")[1])
+        inp.readline()
+        q = json.loads(inp.read(n))
+        body = json.dumps({"jsonrpc": "2.0", "id": q["id"], "result": answers[q["method"]]}).encode()
+        out.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        out.flush()
+
+
 def flag(name):
     """The value after a CLI flag, or None."""
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv[:-1] else None
@@ -134,6 +152,8 @@ def main():
         for m, label in AGY_MODELS:
             print(f"{m}\t{label}")
         return
+    if NAME == "copilot" and "--headless" in sys.argv:
+        return copilot_server()
     text = prompt_text()
     log = os.environ.get("FAKE_CLI_LOG")
     if log:
@@ -149,6 +169,15 @@ def main():
             print(json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": reply[i:i + 8]}}), flush=True)
             time.sleep(0.05)
         print(json.dumps({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": reply}}), flush=True)
+    elif NAME == "copilot":
+        cid = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--resume=")), None)
+        if not cid:
+            cid = "cop-fake-" + str(abs(hash(text)) % 10**8)
+            print(json.dumps({"type": "session.start", "data": {"sessionId": cid}}), flush=True)
+        for i in range(0, len(reply), 8):
+            print(json.dumps({"type": "assistant.message_delta", "data": {"deltaContent": reply[i:i + 8]}}), flush=True)
+        print(json.dumps({"type": "assistant.message", "data": {"content": reply, "toolRequests": []}}), flush=True)
+        print(json.dumps({"type": "result", "sessionId": cid, "exitCode": 0}), flush=True)
     else:
         sid = flag("--resume") if "--fork-session" not in sys.argv else None
         sid = sid or "cc-fake-" + str(abs(hash(text)) % 10**8)

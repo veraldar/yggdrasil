@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-const { applyEngineSave, engineControlKind, splitEngines } = await import('./agents.ts');
+const { applyEngineSave, engineControlKind, engineLabel, engineWord, formatFallbackStep, parseFallbackChain, splitEngines } = await import('./agents.ts');
 
 const SAMPLE = [
   { name: 'root', label: 'root', model: 'glm-5.3-flash', models: ['glm-5.3-flash', 'glm-5.3'] },
@@ -19,15 +19,16 @@ const SAMPLE = [
     model: 'gemini-4-neon-high',
     models: ['gemini-4-neon-high', 'default'],
   },
+  { name: 'copilot', label: 'Copilot', model: null, models: ['default', 'gpt-6-astra'] },
   { name: 'opencode', label: 'opencode', model: null, models: ['default'], more: true },
   { name: 'codex', label: 'Codex', model: null, models: ['default'] },
 ];
 
-test('splitEngines puts root / claude / antigravity in main and opencode / codex in more', () => {
+test('splitEngines puts root / claude / antigravity / copilot in main and opencode / codex in more', () => {
   const { main, more } = splitEngines(SAMPLE);
   assert.deepEqual(
     main.map((e) => e.name),
-    ['root', 'claude', 'antigravity']
+    ['root', 'claude', 'antigravity', 'copilot']
   );
   assert.deepEqual(
     more.map((e) => e.name),
@@ -80,4 +81,15 @@ test('applyEngineSave merges the returned row or falls back to the chosen model 
 
   const cleared = applyEngineSave(SAMPLE, 'claude', {}, null);
   assert.equal(cleared.find((e) => e.name === 'claude')?.model, null);
+});
+
+test('Copilot has a name, a grey word, and goes round a fallback chain unchanged', () => {
+  assert.equal(engineLabel('copilot'), 'Copilot');
+  assert.equal(engineWord('copilot'), 'copilot');
+  const chain = parseFallbackChain(['copilot/gpt-6-astra', 'Copilot']);
+  assert.deepEqual(chain, [
+    { engine: 'copilot', model: 'gpt-6-astra' },
+    { engine: 'copilot', model: null },
+  ]);
+  assert.deepEqual(chain.map(formatFallbackStep), ['copilot/gpt-6-astra', 'copilot']);
 });

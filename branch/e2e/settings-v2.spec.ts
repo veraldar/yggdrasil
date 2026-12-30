@@ -47,8 +47,12 @@ test('home: settings → harnesses → root → add provider → program → may
   await expect(claude.getByTestId('harness-state')).toHaveText('signed in · Claude account');
   const codex = page.locator('[data-testid="harness-row"][data-harness="codex"]');
   await expect(codex.getByTestId('harness-state')).toHaveText('not signed in · codex login');
+  // 12-30: GitHub's Copilot sits beside the others
+  const copilot = page.locator('[data-testid="harness-row"][data-harness="copilot"]');
+  await expect(copilot).toContainText('Copilot');
+  await expect(copilot.getByTestId('harness-state')).toHaveText('signed in · GitHub account');
   await expect(page.getByTestId('may-use-claude')).toHaveText('may use · on');
-  await expect(page.getByTestId('harness-absent')).toHaveCount(0); // all four are installed on omarchy
+  await expect(page.getByTestId('harness-absent')).toHaveCount(0); // all five are installed on omarchy
   // A8 — a role on a harness that is not signed in says it will not start
   await expect(page.getByTestId('stuck-roles').getByTestId('role-warn')).toHaveText(
     'oracle will not start: Codex is not signed in on this host'
@@ -184,6 +188,18 @@ test('home: roles list and the full editor (A9 A10)', async ({ page }) => {
   await noOverflow(page, 'A10');
   await shot(page, 'A10-role-build');
 
+  // a role can run on Copilot, on one of its models (picked, not saved)
+  await page.getByTestId('harness-chip-copilot').click();
+  await expect(page.getByTestId('harness-chip-copilot')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('model-pick').click();
+  await expect(page.getByTestId('picker-list').getByRole('button', { name: /claude-haiku-4.5/ })).toBeVisible();
+  await page.getByTestId('picker-list').getByRole('button', { name: /gpt-6-astra/ }).click();
+  await expect(page.getByTestId('model-pick')).toContainText('gpt-6-astra');
+  await noOverflow(page, 'A10-copilot');
+  await shot(page, 'A10-copilot');
+  await page.reload();
+  await expect(page.getByTestId('harness-chip-claude')).toHaveAttribute('aria-pressed', 'true');
+
   // change the model → save → the block says "set here · reset"; reset puts it back
   await page.getByTestId('model-pick').click();
   await page.getByTestId('picker-list').getByRole('button', { name: /^opus$/ }).click();
@@ -215,6 +231,7 @@ test('a policy refusal shows inline; a role the root lacks is added from my defa
   await page.getByTestId('fallback-add-btn').click();
   // the chain never offers the root
   await expect(page.getByTestId('fallback-picker')).not.toContainText('root /');
+  await expect(page.getByTestId('fallback-picker').getByRole('button', { name: /Copilot \/ gpt-6-astra/ })).toBeVisible();
   await page.getByTestId('fallback-picker').getByRole('button', { name: /Codex \/ gpt-6.3-astra/ }).click();
   await page.getByTestId('role-save').click();
   await expect(page.getByTestId('role-refused')).toContainText("codex/gpt-6.3-astra cannot sit in this role's fallback");
@@ -243,7 +260,7 @@ test('joined root hub: the same screens, the facts differ (H1–H6)', async ({ p
   await page.getByTestId('harnesses-link').click();
   await expect(page.getByTestId('harness-row')).toHaveCount(2); // root + Claude Code
   await expect(page.getByTestId('harness-absent')).toHaveText(
-    'Antigravity · Codex · opencode — not installed for this account'
+    'Antigravity · Copilot · Codex · opencode — not installed for this account'
   );
   await expect(page.getByTestId('root-provider-names')).toHaveText("runs on hub's own providers: z.ai");
   await noOverflow(page, 'H2');

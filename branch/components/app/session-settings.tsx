@@ -56,7 +56,7 @@ import { slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
 
 /** sessions on these run another agent harness; their models are the harness's own */
-const HARNESSES = new Set(['claude', 'opencode', 'codex', 'antigravity']);
+const HARNESSES = new Set(['claude', 'opencode', 'codex', 'antigravity', 'copilot']);
 
 type ModelRef = {
   providerID: string;
@@ -74,7 +74,7 @@ type SessionInfo = {
   /** what a model-less session runs on — the brain's default (null: the
    * brain didn't say) */
   defaultModel?: ModelRef | null;
-  /** what runs it: root · claude · antigravity · opencode · codex */
+  /** what runs it: root · claude · antigravity · copilot · opencode · codex */
   engine?: string;
   /** the root this session lives on (null = this home root): its roles, engines and models are
    *  that root's, never home's */

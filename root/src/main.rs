@@ -1680,7 +1680,7 @@ fn new_session(st: &AppState, title: &str, parent: Option<&str>, agent: Option<&
 
 /// Creates + stores a session. Its role (`agent`), engine, model and thinking variant are stamped
 /// ONCE here (cache law): explicit args win, then the role's defaults, then the engine's, then the
-/// brain's. `engine`: root | claude | antigravity | opencode | codex (`None` = the role's default);
+/// brain's. `engine`: root | claude | antigravity | copilot | opencode | codex (`None` = the role's default);
 /// an old engine-agent's word as the agent (`claude`, `agy`) is a build on that engine. MAIN runs
 /// on the root, always.
 fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Option<&str>, engine: Option<&str>, model: Option<&str>, variant: Option<&str>) -> Value {
@@ -1908,7 +1908,7 @@ async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Op
         };
     }
     if let Some(e) = engine.filter(|e| profiles::engine_name(e).is_none()) {
-        return bad_request(&format!("unknown engine {e:?} (root | claude | antigravity | opencode | codex)"));
+        return bad_request(&format!("unknown engine {e:?} (root | claude | antigravity | copilot | opencode | codex)"));
     }
     if engine.is_some_and(|e| profiles::engine_name(e) != Some("root")) && is_main_title(title) {
         return bad_request("MAIN runs on the root");
@@ -2105,6 +2105,7 @@ fn harness_label(kind: harness::Kind) -> &'static str {
         harness::Kind::Opencode => "opencode",
         harness::Kind::Codex => "Codex",
         harness::Kind::Antigravity => "Antigravity",
+        harness::Kind::Copilot => "Copilot",
     }
 }
 
@@ -3549,7 +3550,7 @@ async fn switch_model(State(st): State<AppState>, Path(id): Path<String>, Json(b
     // the root's providers are pickable by any role's session now (owner 12-12 lifted the 11-29
     // bar); the silent-glm protections below are untouched
     // a session on a harness picks from that harness's models (providerID = the harness)
-    if matches!(pid, "claude" | "opencode" | "codex" | "antigravity") {
+    if matches!(pid, "claude" | "opencode" | "codex" | "antigravity" | "copilot") {
         let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone());
         let on = info.as_ref().and_then(|i| engine_of(&st, i)).map(harness::Kind::name);
         if on != Some(pid) {
@@ -3672,7 +3673,7 @@ async fn switch_engine(State(st): State<AppState>, Path(id): Path<String>, Json(
     if let Some((root, rid)) = peers::remote_of(&st, &id) {
         return switch_remote(&st, &id, &root, &rid, "engine", body).await;
     }
-    let Some(engine) = body["engine"].as_str() else { return bad_request("engine required (root | claude | antigravity | opencode | codex)") };
+    let Some(engine) = body["engine"].as_str() else { return bad_request("engine required (root | claude | antigravity | copilot | opencode | codex)") };
     match set_engine(&st, &id, engine, body["model"].as_str().or(body["model"]["id"].as_str())) {
         Ok(info) => {
             publish(&st, "session.updated", json!({ "info": info }));
@@ -3696,7 +3697,7 @@ pub(crate) fn start_glm_refusal(_st: &AppState, title: &str, agent: Option<&str>
 /// Moves a session onto `engine` (see `switch_engine`); `Err` = the refusal to answer.
 fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Result<Value, Response> {
     let Some(name) = profiles::engine_name(engine) else {
-        return Err(bad_request(&format!("unknown engine {engine:?} (root | claude | antigravity | opencode | codex)")));
+        return Err(bad_request(&format!("unknown engine {engine:?} (root | claude | antigravity | copilot | opencode | codex)")));
     };
     let info = st.sessions.lock().unwrap().get(id).map(|s| s.info.clone()).ok_or_else(|| not_found(id))?;
     let kind = harness::Kind::parse(name);
@@ -3928,8 +3929,8 @@ pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<Strin
                     .collect::<Vec<_>>(),
                 Some(h) => vec![json!({ "tier": h, "models": [], "text": if h == "claude" {
                     format!("Claude Code brings its own system prompt; this role adds:\n\n{}", harness_system(&shared, &prof))
-                } else if h == "antigravity" {
-                    format!("Antigravity brings its own system prompt; this role's first message adds:\n\n{}", harness_system(&shared, &prof))
+                } else if h == "antigravity" || h == "copilot" {
+                    format!("{} brings its own system prompt; this role's first message adds:\n\n{}", engine_label(h), harness_system(&shared, &prof))
                 } else {
                     format!("{h} brings its own system prompt (it takes no extra instructions)")
                 } })],
@@ -3937,7 +3938,7 @@ pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<Strin
             // the models this agent can pick from: the upstream's for a root agent, else its harness's
             d["models"] = json!(models_listed(&st, d["harness"].as_str().unwrap_or("root")));
             // every harness's list, so the editor's picker follows a harness change before saving
-            d["models_by_harness"] = json!(["root", "claude", "opencode", "codex", "antigravity"].iter().map(|h| (h.to_string(), json!(models_listed(&st, h)))).collect::<serde_json::Map<_, _>>());
+            d["models_by_harness"] = json!(profiles::ENGINES.iter().map(|(h, _, _)| (h.to_string(), json!(models_listed(&st, h)))).collect::<serde_json::Map<_, _>>());
             d["model_labels"] = json!(st.harness_labels.lock().unwrap().clone());
             // what the chain resolves to on this root for a session on the role's own engine
             // (an automatic chain's one entry; a root model this root lacks → its best one)
@@ -4184,6 +4185,27 @@ fn spawn_harness_models(app: &AppState) {
                 settings_v2::agy_listed(out.is_some(), had_list);
                 st.harness_models.lock().unwrap().insert("antigravity".into(), list);
                 st.harness_labels.lock().unwrap().insert("antigravity".into(), labels);
+            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    });
+    // Copilot's own server says who is signed in and which models the plan serves: every 10 minutes too.
+    // No answer keeps what the last one said; a host without the program is asked nothing.
+    let st = app.clone();
+    tokio::spawn(async move {
+        let mut said = false;
+        loop {
+            if let Some(p) = if on_path("copilot") { harness::copilot::probe().await } else { None } {
+                if let Some(yes) = p.signed_in {
+                    settings_v2::copilot_signed_in(yes);
+                }
+                if let Some((list, labels)) = p.models.filter(|_| p.signed_in == Some(true)) {
+                    if !std::mem::replace(&mut said, true) {
+                        eprintln!("harness models: copilot offers {}", list.len());
+                    }
+                    st.harness_models.lock().unwrap().insert("copilot".into(), list);
+                    st.harness_labels.lock().unwrap().insert("copilot".into(), labels);
+                }
             }
             tokio::time::sleep(Duration::from_secs(600)).await;
         }
@@ -6025,7 +6047,7 @@ fn root_reset_offset(st: &AppState) -> i32 {
 }
 
 /// `GET /usage` — each engine's plan as the walk sees it (harness chains A4): `{pct, resets_at,
-/// window, windows, source, out?, error?}` per engine — `claude`, `antigravity`, `opencode`,
+/// window, windows, source, out?, error?}` per engine — `claude`, `antigravity`, `copilot`, `opencode`,
 /// `codex`, `root` (the env upstream) and `root:<provider>` for each provider of providers.json.
 /// What is older than the cache's 5 minutes is read now (read-only calls).
 /// `GET /holds[?session=<id>]` — the holds on record; with a session, whether one covers it
@@ -6043,7 +6065,7 @@ async fn get_holds(State(st): State<AppState>, axum::extract::Query(q): axum::ex
 }
 
 async fn get_usage(State(st): State<AppState>) -> Json<Value> {
-    let mut keys: Vec<String> = ["claude", "antigravity", "opencode", "codex", "root"].iter().map(|k| k.to_string()).collect();
+    let mut keys: Vec<String> = ["claude", "antigravity", "copilot", "opencode", "codex", "root"].iter().map(|k| k.to_string()).collect();
     if let Some(ps) = providers() {
         keys.extend(ps.current().providers.iter().filter(|p| p.id != provider::ENV_PROVIDER).map(|p| format!("root:{}", p.id)));
     }
@@ -7416,7 +7438,8 @@ async fn harness_loop(
                 }
                 sys.push_str(note);
             }
-            harness::Kind::Opencode | harness::Kind::Codex => {
+            // (Copilot takes instructions on a conversation's first message only)
+            harness::Kind::Opencode | harness::Kind::Codex | harness::Kind::Copilot => {
                 prompt = format!("[system: {note}]\n\n{prompt}");
             }
         }
@@ -13748,12 +13771,12 @@ mod fallback_tests {
         std::fs::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(bin.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(names(&bin), ["root", "antigravity"]);
-        // all four: all five, in order (opencode and Codex still behind the fold)
-        for p in ["claude", "opencode", "codex"] {
+        // all five: all six, in order (opencode and Codex still behind the fold)
+        for p in ["claude", "copilot", "opencode", "codex"] {
             std::fs::write(bin.join(p), "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(bin.join(p), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert_eq!(names(&bin), ["root", "claude", "antigravity", "opencode", "codex"]);
+        assert_eq!(names(&bin), ["root", "claude", "antigravity", "copilot", "opencode", "codex"]);
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
@@ -13809,7 +13832,7 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
-    const KEYS: &[&str] = &["claude", "antigravity", "opencode", "codex", "root"];
+    const KEYS: &[&str] = &["claude", "antigravity", "copilot", "opencode", "codex", "root"];
 
     fn clear_usage(st: &AppState) {
         for k in KEYS {

@@ -3132,7 +3132,7 @@ pub(crate) mod tests {
         let (code, rows) = req("GET", &format!("{url}/harness"), &[], None).await;
         assert_eq!(code, 200, "{rows}");
         let names: Vec<&str> = rows.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["root", "claude", "antigravity", "opencode", "codex"]);
+        assert_eq!(names, ["root", "claude", "antigravity", "copilot", "opencode", "codex"]);
         let by = |rows: &Value, n: &str| rows.as_array().unwrap().iter().find(|r| r["name"] == n).cloned().unwrap();
         let (root, claude, opencode) = (by(&rows, "root"), by(&rows, "claude"), by(&rows, "opencode"));
         assert_eq!((root["installed"].clone(), root["may_use"].clone(), root["default_model"].as_str()), (json!(true), json!(true), Some("glm-5.3")));

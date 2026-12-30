@@ -43,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 YGG = os.path.join(HERE, "..", "root")
 # Owner policy (11-29): only the coordinator runs on the root; every other role runs on a harness.
-# The sim's harnesses are deterministic fakes (sim/fake-harness: `claude` and `agy`), first on the
+# The sim's harnesses are deterministic fakes (sim/fake-harness: `claude`, `agy` and `copilot`), first on the
 # brains' PATH — claude is not runnable in the sim and the real agy may be out of quota.
 FAKE_BIN = os.path.join(HERE, "fake-harness")
 # the sim's roles on Claude Code (opus is the engine's pinned model); the coordinator stays on the root
@@ -711,7 +711,7 @@ def main():
             # home reads Claude Code's sessions from a scratch config dir (one fake terminal session)
             extra = {"YGG_EXTENSIONS": f"librarian=http://127.0.0.1:{LIB_PORT}", "CLAUDE_CONFIG_DIR": os.path.join(tmp, "claude"),
                      "YGG_HARNESS_HELPER": f"http://127.0.0.1:{HELPER_PORT}", "YGG_HARNESS_HELPER_TOKEN": "helper-token"} if name == "home" else {"YGG_ROOT_MAIN": "1"}  # lab joined home, as root.sh writes it: a root that is not told so is a home of its own, and takes no orders from another (R1227-2)
-            unit(f"{pre}-{name}", [a.bin], dict(base, PATH=FAKE_BIN + ":" + os.environ["PATH"], E2E_BRAIN_API=f"http://127.0.0.1:{port}", YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"), YGG_PROFILES=os.path.join(d, "agents.json"),
+            unit(f"{pre}-{name}", [a.bin], dict(base, PATH=FAKE_BIN + ":" + os.environ["PATH"], FAKE_CLI_LOG=os.path.join(d, "fake-cli.log"), E2E_BRAIN_API=f"http://127.0.0.1:{port}", YGG_LISTEN=f"127.0.0.1:{port}", YGG_DATA_DIR=os.path.join(d, "data"), YGG_PROFILES=os.path.join(d, "agents.json"),
                  YGG_PROJECT_DIR=os.path.join(d, "work"), YGG_ROOT_NAME=name, YGG_PEERS=f"{other}=http://127.0.0.1:{oport}", **extra))
         # the mock too: on a busy machine python came up after the brains, and the first turn was a 500 (12-27)
         check("the mock model is up", wait(lambda: socket.create_connection(("127.0.0.1", MOCK_PORT), 1).close() or True, 30))
@@ -869,8 +869,8 @@ def main():
             except urllib.error.HTTPError as e:
                 check(f"{old} is no role any more (404)", e.code == 404, e.code)
         engines = {e["name"]: e for e in req(HOME_PORT, "GET", "/engine")}
-        check("the engines: root, Claude Code, Antigravity; opencode and Codex behind the fold",
-              list(engines) == ["root", "claude", "antigravity", "opencode", "codex"] and [n for n, e in engines.items() if e["more"]] == ["opencode", "codex"]
+        check("the engines: root, Claude Code, Antigravity, Copilot; opencode and Codex behind the fold",
+              list(engines) == ["root", "claude", "antigravity", "copilot", "opencode", "codex"] and [n for n, e in engines.items() if e["more"]] == ["opencode", "codex"]
               and engines["claude"]["word"] == "claude" and engines["antigravity"]["word"] == "agy" and engines["root"]["word"] is None, list(engines))
         cl = engines["claude"]
         check("Claude Code's default model is opus (the old claude agent's)", cl["model"] == "opus" and cl["label"] == "Claude Code", cl)
@@ -1170,7 +1170,7 @@ def main():
         agy = req(HOME_PORT, "PUT", "/agent/agy-custom", {"harness": "antigravity", "description": "Antigravity"})
         check("a role can run on Antigravity by default", agy["harness"] == "antigravity" and agy["customizable"] == ["description", "model", "fallback"], (agy.get("harness"), agy.get("customizable")))
         mbh = agy["models_by_harness"]
-        check("Gemini CLI is no longer a harness", "gemini" not in mbh and set(mbh) == {"root", "claude", "opencode", "codex", "antigravity"}, list(mbh))
+        check("Gemini CLI is no longer a harness", "gemini" not in mbh and set(mbh) == {"root", "claude", "opencode", "codex", "antigravity", "copilot"}, list(mbh))
         am = mbh["antigravity"]
         al = agy["model_labels"]["antigravity"]
         agy_bin = shutil.which("agy", path=FAKE_BIN + ":" + os.environ["PATH"]) or next((p for p in [os.path.expanduser("~/.local/bin/agy")] if os.access(p, os.X_OK)), None)
@@ -1191,6 +1191,35 @@ def main():
         req(HOME_PORT, "PUT", "/agent/agy-custom", {"model": am[1]})
         check("an Antigravity agent takes a model of its list", req(HOME_PORT, "GET", "/agent/agy-custom")["model"] == am[1])
         req(HOME_PORT, "DELETE", "/agent/agy-custom")
+        # 12-30: GitHub's Copilot, the same way: its list from its own server, a role on it, a session that
+        # answers, goes on in the same conversation, and takes another model
+        def cop_row():
+            return next(r for r in req(HOME_PORT, "GET", "/harness") if r["name"] == "copilot")
+        wait(lambda: cop_row()["signed_in"] is not None, 30)
+        cr = cop_row()
+        check("Copilot: installed, signed in, its own pick and then the models its plan serves (one turned off by policy left out)",
+              cr["installed"] and cr["signed_in"] is True and cr["account"] == "GitHub account" and cr["models"] == ["default", "gpt-6-astra", "claude-haiku-4.5"], cr)
+        cop = req(HOME_PORT, "PUT", "/agent/cop-custom", {"harness": "copilot", "model": "gpt-6-astra", "description": "Copilot"})
+        check("a role can run on Copilot by default", cop["harness"] == "copilot" and cop["model"] == "gpt-6-astra" and cop["customizable"] == ["description", "model", "fallback"], (cop.get("harness"), cop.get("customizable")))
+        cs = req(HOME_PORT, "POST", "/session", {"title": "on copilot", "agent": "cop-custom", "test": True})
+        def cop_say(t):
+            req(HOME_PORT, "POST", f"/session/{cs['id']}/message", {"parts": [{"type": "text", "text": t}]})
+            m = req(HOME_PORT, "GET", f"/session/{cs['id']}/message")[-1]
+            return "".join(p.get("text", "") for p in m["parts"] if p["type"] == "text").strip()
+        first = cop_say("reply with exactly: COP-ONE")
+        conv = req(HOME_PORT, "GET", f"/session/{cs['id']}")["harness"]
+        req(HOME_PORT, "POST", f"/api/session/{cs['id']}/model", {"model": {"id": "claude-haiku-4.5", "providerID": "copilot"}})
+        second = cop_say("reply with exactly: COP-TWO")
+        after = req(HOME_PORT, "GET", f"/session/{cs['id']}")
+        with open(os.path.join(tmp, "home", "fake-cli.log")) as f:
+            calls = [c["args"] for c in map(json.loads, f) if c["cli"] == "copilot"]
+        check("a session on Copilot answers, and its next message goes on in the same conversation on the model picked since",
+              cs["engine"] == "copilot" and (first, second) == ("COP-ONE", "COP-TWO") and conv["kind"] == "copilot" and conv["id"] and after["harness"]["id"] == conv["id"]
+              and "--model=gpt-6-astra" in calls[0] and not any(a.startswith("--resume") for a in calls[0])
+              and "--model=claude-haiku-4.5" in calls[1] and f"--resume={conv['id']}" in calls[1], (first, second, conv, calls))
+        by_word = req(HOME_PORT, "POST", "/session", {"title": "a build on copilot", "agent": "build", "engine": "copilot", "test": True})
+        check("any role's session takes Copilot when asked", by_word["engine"] == "copilot" and by_word["agent"] == "build" and by_word["model"]["providerID"] == "copilot", (by_word.get("engine"), by_word.get("model")))
+        req(HOME_PORT, "DELETE", "/agent/cop-custom")
         old = req(HOME_PORT, "GET", "/agent/gem-old")
         check("an agent saved on Gemini CLI loads on Antigravity (its model dropped: agy does not run it)", old["harness"] == "antigravity" and old["model"] is None, (old.get("harness"), old.get("model")))
         olds = req(HOME_PORT, "GET", "/session/ses_gemold")

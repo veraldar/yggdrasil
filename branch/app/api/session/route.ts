@@ -92,7 +92,7 @@ function treeFields(s: {
   return {
     // the role (the badge); the brain keeps the field name `agent`
     agent: runs?.role || s.agent || null,
-    // what runs it (the grey word): root · claude · antigravity · opencode · codex
+    // what runs it (the grey word): root · claude · antigravity · copilot · opencode · codex
     engine: runs ? runs.engine || null : engineOf(s),
     runs,
     // the owner's own terminal conversation continued here: its kind (badge [TRM]), else null

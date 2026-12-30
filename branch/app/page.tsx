@@ -806,7 +806,7 @@ export default function SessionsPage() {
                 working
               </span>
             )}
-            {/* the engine, one small grey word (none on the root): claude · agy · opencode · codex */}
+            {/* the engine, one small grey word (none on the root): claude · agy · copilot · opencode · codex */}
             {engineWord(s.engine) && (
               <span className="oz-eng" data-testid="engine-word">
                 {engineWord(s.engine)}

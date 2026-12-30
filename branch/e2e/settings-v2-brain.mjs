@@ -43,6 +43,7 @@ const mkRole = (n) => ({
 const HARNESS_META = {
   claude: { label: 'Claude Code', account: 'Claude account', hint: 'claude → /login', models: ['fable', 'opus', 'sonnet', 'haiku', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'opus-think-high', 'sonnet-think-high'] },
   antigravity: { label: 'Antigravity', account: 'Google account', hint: 'agy login', models: ['gemini-4-neon-medium', 'gemini-4-neon-high'] },
+  copilot: { label: 'Copilot', account: 'GitHub account', hint: 'copilot login', models: ['default', 'gpt-6-astra', 'claude-haiku-4.5'] },
   codex: { label: 'Codex', account: 'ChatGPT account', hint: 'codex login', models: ['gpt-6.3-astra'] },
   opencode: { label: 'opencode', account: 'its own keys', hint: null, models: ['default'] },
 };
@@ -107,6 +108,7 @@ export function makeState() {
       programs: {
         claude: { signed_in: true },
         antigravity: { signed_in: true },
+        copilot: { signed_in: true },
         codex: { signed_in: false },
         opencode: { signed_in: true },
       },
@@ -177,6 +179,7 @@ function detailOf(root, role) {
     root: ['description', 'model', 'variant', 'prompt', 'tools', 'steps', 'sessions'],
     claude: ['description', 'model', 'prompt'],
     antigravity: ['description', 'model'],
+    copilot: ['description', 'model'],
     codex: ['description', 'model'],
     opencode: ['description', 'model'],
   }[harness];
