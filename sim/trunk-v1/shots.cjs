@@ -189,8 +189,8 @@ function totp(secret) {
   await page.click('#p-regen');
   await page.waitForTimeout(400);
   await shot('pair-qr-regenerated');
-  await page.click('#p-done'); // done: burns it and goes to /devices
-  await page.waitForURL(url + '/devices');
+  await page.click('#p-done'); // done: burns it and goes to /trunk
+  await page.waitForURL(url + '/trunk');
   await must('#d-list');
   await page.waitForFunction(() => document.querySelectorAll('#d-list .dev-row').length >= 2);
   await shot('devices');
