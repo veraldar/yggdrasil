@@ -202,6 +202,9 @@ with tempfile.TemporaryDirectory() as t:
     n = len(posts)
     v, items = scan()
     check("added: it goes with tonight's batch, by day nobody is woken", items["feat/lost"]["group"] == "tonight" and v["night"]["line"] == "1 piece · starts at 23:00" and len(posts) == n, v["night"])
+    integ["archived"] = True
+    check("no integrator is open: the page says so", "no integrator session is open" in scan()[0]["night"]["line"])
+    del integ["archived"]
     clock[0] = DAYTIME + 8 * 3600 + 60
     deaf.append(1)
     scan()

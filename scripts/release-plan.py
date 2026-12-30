@@ -452,7 +452,7 @@ def due(rec, items, rows, to, at):
                 told.update({i["id"]: f"{i['full']} {i['goes']}" for i in batch})
 
 
-def night_view(rec, items, rows, at):
+def night_view(rec, items, to, at):
     n, open_ = rec.get("night") or {}, {i["id"]: i for i in items}
     count = sum(i["group"] in ("tonight", "now") for i in items)
     left = [open_[x["id"]] for x in n.get("items", []) if x["id"] in open_]
@@ -466,6 +466,8 @@ def night_view(rec, items, rows, at):
         out["line"] = f"{count} {'piece' if count == 1 else 'pieces'} · starts at {out['from']}" if count else "nothing waits for tonight"
         if not is_night(at):
             out["late"] = [f"{i['title']}: {i['waits']}" for i in left if i["group"] != "hold"]
+    if count and not to:
+        out["state"], out["line"] = "nobody", out["line"] + " · no integrator session is open to hand it to"
     return out
 
 
@@ -511,8 +513,9 @@ def scan():
         ships = shipped(done, at)
         rows = roots(me, ships, read(view_path, {}).get("roots", []), at)
         reach(ships, rows)
-        due(rec, items, rows, integrator(rec, sessions), at)
-        night = night_view(rec, items, rows, at)
+        to = integrator(rec, sessions)
+        due(rec, items, rows, to, at)
+        night = night_view(rec, items, to, at)
     said = moments(items, ships, rows, at)
     write(view_path, {"at": int(at * 1000), "night": night, "moments": said, "items": items, "shipped": ships, "roots": rows, "lagging": lagging(runs, newest)})
 
