@@ -150,6 +150,34 @@ with tempfile.TemporaryDirectory() as t:
     check("noticed work stays in the plan, however old", set(items) == {"fix/icon", "feat/think", "feat/lost"}, set(items))
     clock[0] -= 5 * 86400
 
+    # ── a pause of a session is not a pause of what was begun after it ──
+    lead = S("ses_lead", "Machines", "lead", {"headline": f"its fix says: done on fix/icon {fix[:8]}", "status": "done"})
+    kid = S("ses_kid", "The icon's fix", "fix", {"headline": "done on fix/icon", "status": "done"}, parentID="ses_lead")
+    usual = brain["/session"]
+    brain["/session"] = [lead, kid, *[s for s in usual if s["id"] != "ses_a"]]
+
+    def pause(who, at):
+        with open(f"{data}/holds.json", "w") as f:
+            json.dump({"holds": [{"id": who, "at": int(at * 1000), "reason": "pause this: the other thing"}]}, f)
+        return scan()[1]["fix/icon"]
+
+    began = DAYTIME - 3600
+    i = pause("ses_lead", began - 86400)
+    check("a lead's card that repeats its sub-session: the work is the sub-session's", i["session"] == "ses_kid", i)
+    check("a pause from before the work began does not stop it, and its words are not its reason", i["group"] == "now" and "pause this" not in i["waits"], i)
+    check("…the one who ships it is told of the pause", "pause this" in i.get("beside", ""), i)
+    i = pause("ses_lead", began + 60)
+    check("a pause given after it began stops it, also from the lead above", (i["group"], i["waits"]) == ("hold", "stopped: pause this: the other thing"), i)
+    check("…and from the session itself", pause("ses_kid", began + 60)["group"] == "hold")
+    check("another session's pause does not", pause("ses_b", began + 60)["group"] == "now")
+    os.remove(f"{data}/holds.json")
+    brain["/session"] = usual
+    posts.clear()
+    with open(f"{data}/release-plan/records.json") as f:
+        r = json.load(f)
+    with open(f"{data}/release-plan/records.json", "w") as f:
+        json.dump({**r, "told": {"fix/icon": f"{fix} now"}}, f)
+
     # ── why a check has not started, and what the machine has left ──
     def look(*a, **k):
         clock[0] += 60
