@@ -1,6 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import path from 'path';
 import { type Page, expect, test } from '@playwright/test';
+import { FRAME, opened, openedUrl, sealedFrame } from './opened';
 
 /**
  * Sealed live artifacts (<name>.live.html), end to end in Chromium and Firefox. Run:
@@ -34,7 +35,7 @@ test.beforeEach(() => writeFileSync(LOG, ''));
 
 /** the sealed frame under the envelope */
 async function sealed(page: Page) {
-  const h = await page.locator('iframe').elementHandle();
+  const h = await sealedFrame(page).elementHandle();
   const f = await h!.contentFrame();
   expect(f).toBeTruthy();
   return f!;
@@ -43,7 +44,7 @@ async function sealed(page: Page) {
 test('the envelope frames the page; the page runs and draws (three.js from the shelf)', async ({ page }) => {
   // the app: set a cookie and a localStorage pin on the app origin — the sealed page must reach neither
   await page.goto('/api/artifact/cube.live.html');
-  await expect(page.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
+  await expect(sealedFrame(page)).toHaveAttribute('sandbox', 'allow-scripts');
   const f = await sealed(page);
   await expect(f.locator('html')).toHaveAttribute('data-drawn', '1');
   await page.waitForTimeout(600);
@@ -86,12 +87,14 @@ test('everything the page tries fails, and the server hears none of it', async (
     expect(String(R[k]), k).toMatch(/^ERR:/);
   expect(String(R.popup)).toMatch(/^(blocked|ERR:)/);
   await page.waitForTimeout(1500);
-  expect(page.url()).toContain('/api/artifact/probe.live.html'); // top never moved
+  expect(page.url()).toMatch(openedUrl('probe.live.html')); // top never moved
   expect(probed(), 'the server was asked for a probe URL').toEqual([]);
   for (const r of seen()) {
     // (the shelf script is an anonymous CORS fetch: Origin null is its normal shape; it asks for a public file)
     if (!r.url.startsWith('/shelf/')) expect(r.origin, r.url).not.toBe('null');
-    expect(r.method === 'GET' || r.method === 'HEAD', r.method + ' ' + r.url).toBe(true);
+    // the view around the page is the app's: it posts its own load times
+    const own = r.method === 'POST' && r.url.startsWith('/api/diag');
+    expect(own || r.method === 'GET' || r.method === 'HEAD', r.method + ' ' + r.url).toBe(true);
   }
   // the shelf was fetched without any credential, and the cookie never rode a probe
   expect(seen().filter((r) => r.url.startsWith('/shelf/')).length).toBeGreaterThan(0);
@@ -101,17 +104,17 @@ test('everything the page tries fails, and the server hears none of it', async (
 for (const mode of ['app', 'out', 'data', 'js']) {
   test(`the frame navigating itself (${mode}) reaches nothing`, async ({ page }) => {
     await page.goto(`/api/artifact/nav.live.html?mode=${mode}`);
-    await expect(page.frameLocator('iframe').locator('html')).toHaveAttribute('data-started', '1');
+    await expect(opened(page).frameLocator('iframe').locator('html')).toHaveAttribute('data-started', '1');
     await page.waitForTimeout(3000); // the page navigates itself 1.5 s after it starts
     expect(seen().filter((r) => /probe-nav/.test(r.url)), `nav ${mode} reached the server`).toEqual([]);
-    expect(page.url()).toContain('/api/artifact/nav.live.html');
+    expect(page.url()).toMatch(openedUrl('nav.live.html'));
   });
 }
 
 test('a normal artifact runs no script; its headers are unchanged; .js is never script', async ({ page, request }) => {
   await page.goto('/api/artifact/plain.html');
-  expect(await page.evaluate(() => (window as any).__ran)).toBeUndefined();
-  const r = await request.get('/api/artifact/plain.html', { headers: { 'sec-fetch-dest': 'document', accept: 'text/html' } });
+  expect(await opened(page).locator('html').evaluate(() => (window as any).__ran)).toBeUndefined();
+  const r = await request.get('/api/artifact/plain.html?plain=1', { headers: FRAME });
   expect(r.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
   const j = await request.get('/api/artifact/probe-evil.js');
   expect(j.headers()['x-content-type-options']).toBe('nosniff');

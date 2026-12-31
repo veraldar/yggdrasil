@@ -5,6 +5,7 @@ import * as http from 'http';
 import type { AddressInfo } from 'net';
 import path from 'path';
 import { type Page, expect, test } from '@playwright/test';
+import { opened, openedUrl, sealedFrame } from './opened';
 
 const ART = process.env.AC_ARTIFACTS || '';
 const RUN = Date.now().toString(36);
@@ -63,7 +64,8 @@ test('the artifact link opens with a box under each point; the words survive a r
   await expect(send(page)).toBeDisabled();
   await box(page, '1').fill(`keep me ${RUN}`);
   await box(page, '2').fill('a second line\nand a third\nand a fourth');
-  await expect(send(page)).toHaveText(/send back 2 comments to MAIN/);
+  await expect(send(page)).toHaveText('send back 2');
+  await expect(said(page)).toHaveText('to MAIN');
   await page.reload();
   await expect(box(page, '1')).toHaveValue(`keep me ${RUN}`);
   await expect(box(page, '2')).toHaveValue('a second line\nand a third\nand a fourth');
@@ -80,7 +82,7 @@ test('the artifact link opens with a box under each point; the words survive a r
   expect(await page.title()).not.toBe('PWNED');
 });
 
-test('at 360 px: nothing wider than the screen, one scroll, the key at the end', async ({
+test('at 360 px: nothing wider than the screen, one scroll, the bar always there', async ({
   page,
 }) => {
   await page.goto(`/api/artifact/${NAME}`);
@@ -94,8 +96,6 @@ test('at 360 px: nothing wider than the screen, one scroll, the key at the end',
         frame: f.getBoundingClientRect().height,
         page: d.documentElement.getBoundingClientRect().height,
         boxes: [...d.querySelectorAll('textarea')].map((t) => t.getBoundingClientRect().right),
-        keyTop: document.querySelector('[data-testid=comments-send]')!.getBoundingClientRect().top,
-        frameEnd: f.getBoundingClientRect().bottom,
       };
     });
   const at = await fits();
@@ -105,7 +105,8 @@ test('at 360 px: nothing wider than the screen, one scroll, the key at the end',
   // and it stays so: the fixture is sized by the screen (min-height:100vh), which must not feed back
   await page.waitForTimeout(1500);
   expect((await fits()).frame).toBe(at.frame);
-  expect(at.keyTop).toBeGreaterThanOrEqual(at.frameEnd);
+  await expect(page.getByTestId('comment-field')).toBeInViewport({ ratio: 1 });
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
   // a point opened makes the page taller, and the frame with it (no scroll inside the frame)
   await page
     .frameLocator('[data-testid=comments-page]')
@@ -114,11 +115,43 @@ test('at 360 px: nothing wider than the screen, one scroll, the key at the end',
   await expect.poll(async () => (await fits()).frame).toBeGreaterThan(at.frame + 500);
   const open = await fits();
   expect(Math.abs(open.frame - open.page)).toBeLessThan(2);
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
+  // scrolled to the end, the bar covers nothing of the page
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  const [frame, bar] = [
+    (await page.getByTestId('comments-page').boundingBox())!,
+    (await page.getByTestId('comment-bar').boundingBox())!,
+  ];
+  expect(frame.y + frame.height).toBeLessThanOrEqual(bar.y + 1);
   // and a long comment grows its box
   const h = () => box(page, '1').evaluate((t) => t.getBoundingClientRect().height);
   const short = await h();
   await box(page, '1').fill('word '.repeat(60));
   await expect.poll(h).toBeGreaterThan(short * 2);
+});
+
+test('a page with boxes of its own has the field for the whole of it too, sent with them', async ({
+  page,
+}) => {
+  const name = `ac-both-${RUN}.html`; // a page no other test wrote on
+  writeFileSync(path.join(ART, name), PAGE);
+  await page.goto(`/api/artifact/${name}`);
+  await expect(box(page, '1')).toBeVisible();
+  const whole = page.getByTestId('comment-field');
+  await whole.fill(`${RUN}-w all of it`);
+  await box(page, '2').fill(`${RUN}-w second`);
+  await expect(send(page)).toHaveText('send back 2');
+  await page.reload();
+  await expect(whole).toHaveValue(`${RUN}-w all of it`);
+  await send(page).click();
+  await expect(said(page)).toHaveText(/^sent to MAIN/);
+  await expect(whole).toHaveValue('');
+  await arrives(page, `${RUN}-w`, 1);
+  expect((await inMain(page, `${RUN}-w`))[0]).toBe(
+    `Comments on /api/artifact/${name}\n\nPoint 2: ${RUN}-w second\n\n${RUN}-w all of it`
+  );
+  rmSync(path.join(ART, name), { force: true });
+  rmSync(path.join(ART, 'comments', `${name}.json`), { force: true });
 });
 
 test('send back: the words reach MAIN once, a change goes alone, no page title goes', async ({
@@ -144,7 +177,7 @@ test('send back: the words reach MAIN once, a change goes alone, no page title g
   await expect(box(page, '1')).toHaveValue(`no ${RUN}-a`);
   await expect(send(page)).toBeDisabled();
   await box(page, '2').fill(`now ${RUN}-c`);
-  await expect(send(page)).toHaveText(/send back 1 comment to MAIN/);
+  await expect(send(page)).toHaveText('send back');
   await send(page).click();
   await arrives(page, `${RUN}-c`, 1);
   expect((await inMain(page, `${RUN}-c`))[0]).toBe(
@@ -186,7 +219,7 @@ test.describe('a bad line', () => {
 test('a point whose session is gone goes to MAIN, and says who it was for', async ({ page }) => {
   await page.goto(`/api/artifact/${NAME}`);
   await box(page, '3').fill(`${RUN}-e`);
-  await expect(send(page)).toHaveText(new RegExp(`to nobody lead ${RUN}`));
+  await expect(said(page)).toHaveText(new RegExp(`to nobody lead ${RUN}`));
   await send(page).click();
   await expect(said(page)).toHaveText(/^sent to MAIN/);
   await arrives(page, `${RUN}-e`, 1);
@@ -215,7 +248,8 @@ test('a phone with an emptied cache shows the words again, sent ones as sent', a
   await expect(
     fresh.frameLocator('[data-testid=comments-page]').locator('.ygg-c small').first()
   ).toHaveText('sent ✓');
-  await expect(send(fresh)).toHaveText(/send back 1 comment to/);
+  await expect(send(fresh)).toBeEnabled(); // the one that is not sent
+  await expect(send(fresh)).toHaveText('send back');
   await other.close();
 });
 
@@ -281,4 +315,141 @@ test('a page that comes in two pieces has a box under every point, not only the 
     door.closeAllConnections();
     door.close();
   }
+});
+
+// ── a page that marks no points: one field for the whole of it, back to the session that made it ──
+// needs e2e/artifact-comment-seed.mjs in the twin's data dir before its brain starts
+const DECK = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Deck</title>
+<style>a{color:red!important;display:block!important;position:static!important}body{margin:0}section{height:100vh;background:#eef}</style></head>
+<body><section><h1>One</h1><a id="next" href="/api/artifact/ac-made.md">the notes</a></section><section id="two">Two</section>
+<script>parent.document.title='PWNED'</script></body></html>`;
+const LIVE = `<!doctype html><title>Live</title><p id="p">still</p><script>document.getElementById('p').textContent='alive '+location.search</script>`;
+const PAGES: Record<string, string> = {
+  'ac-made.html': DECK,
+  'ac-made.live.html': LIVE,
+  'ac-made.md': '# Some words\n\nmore',
+  'ac-made.txt': 'some words',
+  'ac-made.json': '{"some words": 1}',
+  'ac-made.svg':
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#22c55e"/></svg>',
+  'ac-nomark.html':
+    '<!doctype html><head><meta name="ygg-comments" content="ses_gone1"></head><body><h1>No point</h1><p data-comment="yes">x</p></body>',
+  [`ac-nobody-${RUN}.html`]: DECK,
+};
+test.beforeAll(() => {
+  for (const [n, text] of Object.entries(PAGES)) writeFileSync(path.join(ART, n), text);
+});
+test.afterAll(() => {
+  for (const n of Object.keys(PAGES)) {
+    rmSync(path.join(ART, n), { force: true });
+    rmSync(path.join(ART, 'comments', `${n}.json`), { force: true });
+  }
+});
+const field = (page: Page) => page.getByTestId('comment-field');
+const target = (page: Page) => page.getByTestId('comments-said');
+async function inMaker(page: Page, mark: string): Promise<string[]> {
+  const r = await page.request.get('/api/session/ses_acpagemaker/messages');
+  expect(r.ok()).toBeTruthy();
+  const d = await r.json();
+  const list: Array<{ role: string; text: string }> = Array.isArray(d) ? d : d.messages;
+  return list.filter((m) => m.role === 'user' && m.text.includes(mark)).map((m) => m.text);
+}
+
+test('any page: itself, the field and "send back" on the first screen, to the session that made it', async ({
+  page,
+}) => {
+  await page.goto('/artifacts');
+  const t0 = Date.now();
+  await page.goto('/api/artifact/ac-made.html#two');
+  await expect(page).toHaveURL(openedUrl('ac-made.html'));
+  await expect(opened(page).locator('h1')).toBeAttached();
+  await expect(field(page)).toBeInViewport({ ratio: 1 });
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
+  console.log(`[open] page and field ${Date.now() - t0} ms after the tap`);
+  await expect(send(page)).toHaveText('send back');
+  await expect(send(page)).toBeDisabled();
+  await expect(target(page)).toHaveText('to Page maker');
+  // the place in the page its link named
+  await expect(opened(page).locator('#two')).toBeInViewport();
+  // a slide sized by the screen is one frame tall, and no script of the page ran
+  const inner = page.frameLocator('[data-testid=comments-page]');
+  const [frame, slide] = [
+    (await page.getByTestId('comments-page').boundingBox())!,
+    (await inner.locator('section').first().boundingBox())!,
+  ];
+  expect(Math.abs(frame.height - slide.height)).toBeLessThan(2);
+  await expect(page).toHaveTitle('ac-made.html');
+  await field(page).fill(`bigger title ${RUN}`);
+  if (process.env.AC_SHOTS)
+    await page.screenshot({ path: `${process.env.AC_SHOTS}/2-comment.png` });
+  await page.waitForTimeout(1200); // past the pause after which the box keeps a copy
+  await page.evaluate(() => localStorage.removeItem('ygg-comments:ac-made.html'));
+  await page.reload();
+  await expect(field(page)).toHaveValue(`bigger title ${RUN}`);
+  await send(page).tap();
+  await expect(said(page)).toHaveText(/^sent to Page maker · \d\d:\d\d$/);
+  await expect(field(page)).toHaveValue('');
+  await expect
+    .poll(() => inMaker(page, RUN), { timeout: 30_000 })
+    .toEqual([`Comments on /api/artifact/ac-made.html\n\nbigger title ${RUN}`]);
+  expect(await inMain(page, `bigger title ${RUN}`)).toEqual([]);
+  // the same words again are a second message, not a repeat of the first
+  await field(page).fill(`bigger title ${RUN}`);
+  await send(page).tap();
+  await expect.poll(async () => (await inMaker(page, RUN)).length, { timeout: 30_000 }).toBe(2);
+});
+
+test('nobody known to have made it: MAIN; a link in the page leaves the view', async ({ page }) => {
+  await page.goto('/artifacts');
+  await page.goto(`/artifacts/comments?name=ac-nobody-${RUN}.html`);
+  await expect(target(page)).toHaveText('to MAIN');
+  await field(page).fill(`nobody ${RUN}`);
+  await send(page).tap();
+  await arrives(page, `nobody ${RUN}`, 1);
+  await page.frameLocator('[data-testid=comments-page]').locator('#next').tap();
+  await expect(page).toHaveURL(openedUrl('ac-made.md'));
+});
+
+test('a sealed live page still runs, sealed, with the field under it', async ({ page }) => {
+  await page.goto('/artifacts');
+  await page.goto('/api/artifact/ac-made.live.html?mode=x');
+  await expect(sealedFrame(page)).toHaveAttribute('sandbox', 'allow-scripts');
+  await expect(opened(page).frameLocator('iframe').locator('#p')).toHaveText(
+    'alive ?mode=x&sealed=1'
+  );
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
+  await expect(target(page)).toHaveText('to Page maker');
+  if (process.env.AC_SHOTS) await page.screenshot({ path: `${process.env.AC_SHOTS}/3-live.png` });
+});
+
+test('every other kind: the file, the field and the button on one screen', async ({ page }) => {
+  await page.goto('/artifacts');
+  for (const [n, shown] of [
+    ['ac-made.md', 'h1'],
+    ['ac-made.txt', 'body'],
+    ['ac-made.json', 'body'],
+  ]) {
+    await page.goto(`/api/artifact/${n}`);
+    await expect(opened(page).locator(shown)).toContainText(/some words/i);
+    await expect(field(page)).toBeInViewport({ ratio: 1 });
+    await expect(send(page)).toBeInViewport({ ratio: 1 });
+  }
+  await page.goto('/api/artifact/ac-made.svg');
+  const img = page.locator('img[data-testid=comments-page]');
+  await expect.poll(() => img.evaluate((e: HTMLImageElement) => e.naturalWidth)).toBe(120);
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
+  if (process.env.AC_SHOTS) await page.screenshot({ path: `${process.env.AC_SHOTS}/4-image.png` });
+});
+
+test('a page that opts in and marks no point: one field; a file that is gone says so', async ({
+  page,
+}) => {
+  await page.goto('/artifacts');
+  // it says it marks one, and the mark is no point; it names its session by id
+  await page.goto('/api/artifact/ac-nomark.html');
+  await expect(field(page)).toBeInViewport({ ratio: 1 });
+  await expect(opened(page).locator('h1')).toHaveText('No point');
+  await expect(target(page)).toHaveText('to its session');
+  await page.goto('/artifacts/comments?name=ac-gone.html&whole=1');
+  await expect(page.getByTestId('comments-problem')).toHaveText('ac-gone.html could not be opened');
 });

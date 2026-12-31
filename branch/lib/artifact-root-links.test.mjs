@@ -147,10 +147,13 @@ const get = (name, query = '', headers = {}) =>
     params: Promise.resolve({ name }),
   });
 const doc = { 'sec-fetch-dest': 'document', accept: 'text/html,*/*;q=0.8' };
+const frame = { 'sec-fetch-dest': 'iframe', accept: 'text/html' };
 
 test("far's report opened as a page: its files come from far, with no ?root= in the report", async () => {
-  for (const headers of [doc, { 'sec-fetch-dest': 'iframe', accept: 'text/html' }, {}]) {
-    const res = await get('report.html', '?root=far&session=ses_far', headers);
+  const opened = await (await get('report.html', '?root=far&session=ses_far', doc)).text();
+  assert.ok(opened.includes('/artifacts/comments?name=report.html&root=far&session=ses_far'));
+  for (const headers of [frame, {}]) {
+    const res = await get('report.html', '?root=far&session=ses_far&plain=1', headers);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('x-artifact-source'), 'far');
     const t = await res.text();
@@ -166,7 +169,7 @@ test("far's report opened as a page: its files come from far, with no ?root= in 
 });
 
 test("far's md: rendered as a page and fetched raw, its links carry far", async () => {
-  const page = await (await get('notes.md', '?root=far', doc)).text();
+  const page = await (await get('notes.md', '?root=far&plain=1&page=1', frame)).text();
   assert.match(page, /src="\/api\/artifact\/shot\.jpg\?root=far"/);
   assert.match(page, /href="\/api\/artifact\/clip\.mp4\?root=far"/);
   const raw = await (await get('notes.md', '?root=far')).text();
@@ -201,6 +204,6 @@ test("far's sealed live page loads as its frame (one read of the body) with link
 });
 
 test("the home root's own report is served as it is", async () => {
-  const t = await (await get('home.html', '', doc)).text();
+  const t = await (await get('home.html', '?plain=1', frame)).text();
   assert.equal(t, '<img src="/api/artifact/a.jpg"><img src="b.jpg">');
 });

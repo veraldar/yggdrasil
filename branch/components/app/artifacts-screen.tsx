@@ -20,6 +20,7 @@
  *  puts every computer's files in one list (GET /api/artifacts) — except an incognito root's: those
  *  wait behind one line. A file's ⋮ key opens its own keys (components/perms/file-panel): open,
  *  link, rename, and delete once that is turned on for its root. */
+import { ArtifactCommentBar } from '@/components/app/artifact-comment-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
@@ -165,8 +166,8 @@ function dayLabel(t: number): string {
 
 /** Full-page viewer for the non-html artifacts — rendering rules match the
  *  chat (session-message ArtifactView): md rendered, text fetched and
- *  capped, pdf a tap-out card, audio inline. Html goes straight to its
- *  raw URL (/api/artifact/<name>) — browser renders it full screen. */
+ *  capped, pdf a tap-out card, audio inline. Html goes to its own address
+ *  (/api/artifact/<name>). Either way the comment field stands under it. */
 function Viewer({ file, src }: { file: Entry; src: string }) {
   const kind = kindOf(file.name);
   const [text, setText] = useState<string | null>(null);
@@ -658,6 +659,11 @@ function Gallery({ root, name, slug }: { root: string; name?: string; slug?: str
             {fmtTime(open.mtime)} · {fmtSize(open.size)}
           </div>
           <Viewer file={open} src={srcOf(open)} />
+          <ArtifactCommentBar
+            key={srcOf(open)}
+            name={open.name}
+            at={open.there ? { root: open.there } : {}}
+          />
         </div>
       ) : viewRows.length === 0 ? (
         <div className="pt-6 text-center text-xs text-[var(--oz-dim)]">{emptyMsg}</div>
