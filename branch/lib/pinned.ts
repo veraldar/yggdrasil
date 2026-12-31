@@ -301,6 +301,8 @@ let link: Link | null = null;
 let opening: Promise<void> | null = null;
 /** this page had the channel up once: a later failure is a loss (reconnecting), never a fallback */
 let wasPinned = false;
+/** an answer to this page's /offer carried the pinned key (assertPinned) */
+let keyOk = false;
 let retryMs = RETRY_FIRST_MS;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 /** when this page lost its channel (0: not lost now), and when it last became visible */
@@ -460,7 +462,9 @@ export function usePinState(): PinSnap {
 
 function tellWorker() {
   try {
-    navigator.serviceWorker?.controller?.postMessage({ bifrostPin: state, at: stateAt });
+    // `opened`: had this page the channel, ever? `keyOk`: the box's answer carried the right key — what
+    // the worker needs to know of a channel that never opens (public/sw.js)
+    navigator.serviceWorker?.controller?.postMessage({ bifrostPin: state, at: stateAt, opened: wasPinned, keyOk });
   } catch {
     /* no worker: nothing to tell */
   }
@@ -570,6 +574,10 @@ async function openLinkSteps(
     }
     const answer = (await r.json()) as RTCSessionDescriptionInit;
     assertPinned(answer.sdp || '', pin); // a swapped key ends it HERE: PinMismatch
+    if (!keyOk) {
+      keyOk = true;
+      tellWorker();
+    }
     await pc.setRemoteDescription(answer);
     await new Promise<void>((done, fail) => {
       if (dc.readyState === 'open') return done();

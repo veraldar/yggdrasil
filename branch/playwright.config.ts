@@ -10,8 +10,9 @@ export default defineConfig({
   // fix-it-session is fully self-mocked (own config, own server)
   // brain-drain-send needs an app whose brain is its in-spec fake — playwright.brain-drain.config.ts
   // cross-site-write starts its own app, fake brain and "website" — playwright.cross-site.config.ts
+  // no-channel starts its own app and door — playwright.no-channel.config.ts
   // permissions starts its own app and fake brain — playwright.permissions.config.ts
-  testIgnore: /(watchdog-zombie|tree-first|first-turn-voice|site-door|voice-wait|door-repro|stt-phone|herdr-sim|ux-calm-teach|fix-it-session|brain-drain-send|cross-site-write|permissions|permissions-real)\.spec\.ts/,
+  testIgnore: /(watchdog-zombie|tree-first|first-turn-voice|site-door|voice-wait|door-repro|stt-phone|herdr-sim|ux-calm-teach|fix-it-session|brain-drain-send|cross-site-write|no-channel|permissions|permissions-real)\.spec\.ts/,
   timeout: 120_000,
   expect: { timeout: 20_000 },
   workers: 1, // sessions are shared server state — never parallel
