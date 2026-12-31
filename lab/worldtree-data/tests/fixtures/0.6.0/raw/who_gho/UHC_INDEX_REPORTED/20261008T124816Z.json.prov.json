@@ -9,7 +9,7 @@
  "license_url": "https://www.who.int/about/policies/publishing/copyright",
  "path": "raw/who_gho/UHC_INDEX_REPORTED/20261008T124816Z.json",
  "request_headers": {
-  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org; dweeb.xyz@gmail.com)"
+  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org)"
  },
  "retrieved_at": "2026-10-08T12:48:16Z",
  "schema": "worldtree.prov/1",

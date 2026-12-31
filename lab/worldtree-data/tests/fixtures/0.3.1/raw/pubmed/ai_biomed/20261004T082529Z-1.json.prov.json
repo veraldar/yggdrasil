@@ -9,7 +9,7 @@
  "license_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/",
  "path": "raw/pubmed/ai_biomed/20261004T082529Z-1.json",
  "request_headers": {
-  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org; dweeb.xyz@gmail.com)"
+  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org)"
  },
  "retrieved_at": "2026-10-04T08:25:29Z",
  "schema": "worldtree.prov/1",
