@@ -17,8 +17,10 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
+import { usePathname } from 'next/navigation';
 import { diagEvent } from '@/lib/diag';
 import {
   type RootCaps,
@@ -27,6 +29,7 @@ import {
   type TreeLike,
   skinInTree,
 } from '@/lib/skin/choice';
+import { type Dress, dressVeil, useDressHeld } from '@/lib/skin/dress';
 import { currentSkinOff } from '@/lib/skin/flag';
 import { manifestOf } from '@/lib/skin/manifest';
 import {
@@ -39,7 +42,14 @@ import {
   themeOf,
   voiceOf,
 } from '@/lib/skin/pack';
-import { clearPainted, paintScope, rememberPaint } from '@/lib/skin/paint';
+import {
+  SKIN_WAIT,
+  clearPainted,
+  paintScope,
+  paintedSkin,
+  paintedVars,
+  rememberPaint,
+} from '@/lib/skin/paint';
 import { useDeviceScheme, usePackSchemes } from '@/lib/skin/schemes';
 import { WORD_KEYS, setWorn } from '@/lib/skin/worn';
 
@@ -75,7 +85,8 @@ export const useSkinSettled = (): boolean => useContext(SkinCtx).settled;
  *  page of its root, MAIN's included (addendum 14, ruling Q: `flow` is retired). */
 export function useSkinScope(rootId: string | null | undefined): void {
   const { setScope } = useContext(SkinCtx);
-  useEffect(() => {
+  // before the paint: a page opened from another root's must not show one frame of that root's skin (R1230-2)
+  useLayoutEffect(() => {
     setScope(rootId);
     return () => setScope(null);
   }, [rootId, setScope]);
@@ -166,6 +177,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const [manifest, setManifest] = useState<{ sha: string; m: Manifest } | null>(null);
   // the pack's manifest was asked for (answered or refused): nothing is left that could still dress this page
   const [tried, setTried] = useState<string | null>(null);
+  const [refused, setRefused] = useState<string | null>(null); // … and refused: the page stays as it is without a skin
   useEffect(() => {
     if (!choice) {
       setManifest(null);
@@ -175,6 +187,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     void manifestOf(choice.sha256).then((m) => {
       if (!live) return;
       setTried(choice.sha256);
+      setRefused(m ? null : choice.sha256);
       if (m) setManifest({ sha: choice.sha256, m });
       else {
         setManifest(null);
@@ -191,7 +204,8 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   // rule (a): the worn skin's own stored theme when the pack has it; else the one that fits this phone's scheme (live on a switch)
   const device = useDeviceScheme();
   const stored = choice?.theme || null;
-  const schemes = usePackSchemes(choice?.sha256, m?.themes, !!m && !m.themes.includes(stored ?? ''));
+  const askSchemes = !!m && !m.themes.includes(stored ?? '');
+  const schemes = usePackSchemes(choice?.sha256, m?.themes, askSchemes);
   const worn: Worn | null = useMemo(
     () =>
       choice && m
@@ -217,6 +231,9 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   // the page's skin question is answered: nothing more can come to dress it (the pre-paint gives way only then)
   const settled = looked && (off || (tree !== null && (!choice || tried === choice.sha256)));
   const wordsFile = worn?.manifest.words ?? null;
+  // what of the skin is on the page: its theme (`sha|theme`) and its words (`sha`)
+  const [themeOn, setThemeOn] = useState<string | null>(null);
+  const [wordsOn, setWordsOn] = useState<string | null>(null);
   useLayoutEffect(() => {
     const keep = (t: ThemeLook | null) =>
       // a skin dresses every page of its root: the next load paints its set and colours before the first frame
@@ -237,6 +254,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
       applyTheme(null);
       applyUi(ui);
       keep(null);
+      setThemeOn(`${sha}|`);
       return () => applyUi('plain');
     }
     let live = true;
@@ -246,6 +264,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
       applyTheme(t);
       applyUi(ui);
       keep(t);
+      setThemeOn(`${sha}|${themeId}`);
     });
     return () => {
       live = false;
@@ -257,11 +276,14 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     const voice = voiceOf(worn?.manifest ?? null, worn?.look ?? '');
     if (!sha || !wordsFile) {
       setWorn({ words: null, voice });
+      setWordsOn(sha ?? null);
       return;
     }
     let live = true;
     void jsonOf(sha, wordsFile).then((j) => {
-      if (live) setWorn({ words: cleanWords(j, WORD_KEYS), voice });
+      if (!live) return;
+      setWorn({ words: cleanWords(j, WORD_KEYS), voice });
+      setWordsOn(sha);
     });
     return () => {
       live = false;
@@ -269,6 +291,68 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sha, wordsFile, worn?.look]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // one page, not two (lib/skin/dress.ts): the loading screen stands until the theme, the words and whatever the page holds for are in
+  const pathname = usePathname();
+  const held = useDressHeld();
+  const screen = useRef<HTMLDivElement>(null);
+  const veil = useRef<ReturnType<typeof dressVeil> | null>(null);
+  const dressed =
+    refused === choice?.sha256 ||
+    (!!worn &&
+      (!askSchemes || !!schemes) &&
+      themeOn === `${worn.sha}|${worn.theme}` &&
+      wordsOn === worn.sha);
+  const asked = tree !== null && scope !== undefined;
+  useLayoutEffect(() => {
+    if (!looked) return; // what the pre-paint script put up stands
+    const el = document.documentElement;
+    veil.current ??= dressVeil(
+      {
+        show: () => {
+          for (const [k, v] of Object.entries(paintedVars()))
+            if (k.startsWith('--oz-')) screen.current?.style.setProperty(k, v);
+          el.setAttribute(SKIN_WAIT, '1');
+        },
+        hide: (late) => {
+          el.removeAttribute(SKIN_WAIT);
+          screen.current?.removeAttribute('style');
+          if (late) diagEvent('skin', 'the page is shown before its skin was complete');
+        },
+        settle: (f) => {
+          let id = requestAnimationFrame(() => (id = requestAnimationFrame(f)));
+          return () => cancelAnimationFrame(id);
+        },
+        timer: (f, ms) => {
+          const id = setTimeout(f, ms);
+          return () => clearTimeout(id);
+        },
+      },
+      el.hasAttribute(SKIN_WAIT)
+    );
+    const dress: Dress = off
+      ? 'ready'
+      : choice
+        ? dressed && !held
+          ? 'ready'
+          : 'wait'
+        : asked
+          ? 'ready'
+          : paintedSkin()
+            ? 'wait'
+            : 'unknown';
+    veil.current.set(`${pathname}|${scope === undefined ? '?' : (scope ?? '')}`, dress);
+  }, [looked, off, choice, dressed, held, asked, pathname, scope]);
+  useEffect(() => () => veil.current?.stop(), []);
+
   const ctx = useMemo(() => ({ worn, ui, settled, setScope }), [worn, ui, settled, setScope]);
-  return <SkinCtx.Provider value={ctx}>{children}</SkinCtx.Provider>;
+  return (
+    <SkinCtx.Provider value={ctx}>
+      <div ref={screen} className="oz-skinwait" data-testid="skin-wait" role="status" aria-label="loading">
+        <i />
+        <i />
+        <i />
+      </div>
+      {children}
+    </SkinCtx.Provider>
+  );
 }

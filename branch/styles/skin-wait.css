@@ -1,0 +1,13 @@
+/* § one page (R1230-2): the loading screen over a page whose skin is not complete yet (lib/skin/dress.ts). The mark on <html> is there
+   from the first frame (lib/skin/paint.ts), so this has to work without the app: no class of it is ever added later. The dots wait a
+   moment, so a page that is dressed at once shows no flicker. The page behind it goes on loading, and the figure draws there. */
+.oz-skinwait { display: none; }
+html[data-skin-wait] .oz-skinwait { position: fixed; inset: 0; z-index: 2000; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--oz-bg); }
+html[data-skin-wait] .oz-skinwait i { width: 10px; height: 10px; border-radius: 50%; background: var(--oz-info); animation: oz-skinwait-in .2s ease-out .15s backwards, oz-lb-bead 1.4s ease-in-out infinite; }
+html[data-skin-wait] .oz-skinwait i:nth-child(2) { animation-delay: .15s, .18s; }
+html[data-skin-wait] .oz-skinwait i:nth-child(3) { animation-delay: .15s, .36s; }
+html[data-skin-wait][data-ui='edge'] .oz-skinwait { gap: 6px; }
+html[data-skin-wait][data-ui='edge'] .oz-skinwait i { width: 4px; height: 20px; border-radius: 0; animation-name: oz-skinwait-in, oz-lb-bar; }
+/* no fade of the figure under the screen: it is there when the screen goes */
+html[data-skin-wait] .oz-skin-stage { transition: none !important; }
+@keyframes oz-skinwait-in { from { opacity: 0; } }
