@@ -9,7 +9,7 @@
  "license_url": "https://creativecommons.org/licenses/by/4.0/",
  "path": "raw/worldbank/IT.CEL.SETS.P2/20261004T170357Z.json",
  "request_headers": {
-  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org; dweeb.xyz@gmail.com)"
+  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org)"
  },
  "retrieved_at": "2026-10-04T17:03:57Z",
  "schema": "worldtree.prov/1",

@@ -9,7 +9,7 @@
  "license_url": "https://creativecommons.org/licenses/by/4.0/",
  "path": "raw/owid/deaths-in-armed-conflicts-by-region/20261003T202615Z.csv",
  "request_headers": {
-  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org; dweeb.xyz@gmail.com)"
+  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org)"
  },
  "retrieved_at": "2026-10-03T20:26:15Z",
  "schema": "worldtree.prov/1",
