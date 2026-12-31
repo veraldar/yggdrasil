@@ -11,6 +11,7 @@
  *  other address of the app — shows them again. A page that marks no points of its own gets the bar alone
  *  (components/app/artifact-comment-whole). */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Typed } from '@/components/app/artifact-comment-bar';
 import { ArtifactCommentWhole } from '@/components/app/artifact-comment-whole';
 import {
   type Batch,
@@ -80,7 +81,19 @@ export function ArtifactCommentsScreen() {
     at: Where;
     to: string | null;
     ask?: string;
+    typed?: Typed;
   } | null>(null);
+  /** the other view takes over the field: what was typed in this one goes along */
+  const openWhole = useCallback(
+    (w: { name: string; at: Where; to: string | null; ask?: string }) => {
+      const f = wholeBox.current;
+      setWhole({
+        ...w,
+        typed: { words: f?.value ?? '', focus: !!f && document.activeElement === f },
+      });
+    },
+    []
+  );
   /** the page's own ground, for a page shorter than the screen */
   const [ground, setGround] = useState('');
   const [waiting, setWaiting] = useState<Batch[]>([]);
@@ -97,14 +110,14 @@ export function ArtifactCommentsScreen() {
     // only a page of this box that runs nothing marks points of its own; the server may have said it does
     // not (lib/artifact-comments, commentsBounce)
     if (q.get('whole') || at.root || !/\.html$/i.test(n) || /\.live\.html$/i.test(n))
-      return setWhole({ name: n, at, to: null, ask: q.get('ask') || '' });
+      return openWhole({ name: n, at, to: null, ask: q.get('ask') || '' });
     let live = true;
     fetch(`/api/artifact/${n}?plain=1`, { headers: { accept: '*/*' }, cache: 'no-store' })
       .then(async (r) => {
         if (!r.ok) throw new Error(r.status === 404 ? 'no such page' : `error ${r.status}`);
         const text = await r.text();
         const to = commentsTarget(text);
-        if (!to || !marksPoints(text)) return live && setWhole({ name: n, at, to });
+        if (!to || !marksPoints(text)) return live && openWhole({ name: n, at, to });
         const copy = await loadCopy(n);
         if (!live) return;
         kept.current = copy.store;
@@ -116,7 +129,7 @@ export function ArtifactCommentsScreen() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [openWhole]);
 
   /** the store into localStorage */
   const keep = useCallback(() => {
@@ -207,7 +220,7 @@ export function ArtifactCommentsScreen() {
     if (doc.URL === 'about:blank' || doc.querySelector('.ygg-c')) return; // not the page yet, or done
     // it says it marks points and none of them is one: the field for the whole page
     if (!marked.some((el) => pointId(el.dataset.comment)))
-      return setWhole({ name, at: {}, to: main });
+      return openWhole({ name, at: {}, to: main });
     store.current = mergeStores(parseStore(localStorage.getItem(storeKey(name))), kept.current);
     keep();
     // words this phone holds and the box does not (written before the box kept any, or offline)
@@ -251,7 +264,7 @@ export function ArtifactCommentsScreen() {
     }
     read();
     fit();
-  }, [name, main, read, fit, keep, owe]);
+  }, [name, main, read, fit, keep, owe, openWhole]);
 
   useEffect(() => {
     if (!name) return;

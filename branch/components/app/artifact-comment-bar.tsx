@@ -34,11 +34,15 @@ const SAVE_QUIET_MS = 800;
 /** the field grows with the words up to this, then scrolls */
 const FIELD_MAX_PX = 160;
 
+/** what was in the field that stood here before this one, and whether it was being typed in */
+export type Typed = { words: string; focus: boolean };
+
 export function ArtifactCommentBar({
   name,
   at: { root, session },
   to = null,
   onLoaded,
+  typed,
 }: {
   name: string;
   at: Where;
@@ -46,11 +50,13 @@ export function ArtifactCommentBar({
   to?: string | null;
   /** the box has answered: a run-out sign-in is renewed by now */
   onLoaded?: () => void;
+  typed?: Typed;
 }) {
   const at = useMemo<Where>(() => ({ root, session }), [root, session]);
   const field = useRef<HTMLTextAreaElement>(null);
   const store = useRef<Store>({});
   const loaded = useRef(onLoaded);
+  const before = useRef(typed);
   const [text, setText] = useState('');
   /** undefined = not known yet: nothing is sent before it is */
   const [maker, setMaker] = useState<Maker | null | undefined>();
@@ -88,7 +94,10 @@ export function ArtifactCommentBar({
   useEffect(() => {
     let here = true;
     store.current = parseStore(localStorage.getItem(storeKey(name, at)));
-    setText(store.current[WHOLE]?.t ?? '');
+    const was = before.current;
+    before.current = undefined;
+    setText(was?.words || (store.current[WHOLE]?.t ?? ''));
+    if (was?.focus) field.current?.focus();
     void loadCopy(name, at).then((d) => {
       if (!here) return;
       loaded.current?.();
