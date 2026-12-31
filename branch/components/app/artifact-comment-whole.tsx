@@ -41,9 +41,10 @@ export function ArtifactCommentWhole({
     setTries(1);
     setFailed(false);
   }, [again]);
+  // again once the box has answered: the app writes its own title when it wakes
   useEffect(() => {
     document.title = name;
-  }, [name]);
+  }, [name, renewed]);
   const onLoaded = useCallback(() => setRenewed(true), []);
 
   return (
@@ -104,7 +105,7 @@ function Shown({
         alt={name}
         onError={onFail}
         data-testid="comments-page"
-        className={`${FILL} object-contain`}
+        className={`${FILL} object-scale-down`}
       />
     );
   if (kind === 'video')

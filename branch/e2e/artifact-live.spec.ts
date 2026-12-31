@@ -92,7 +92,9 @@ test('everything the page tries fails, and the server hears none of it', async (
   for (const r of seen()) {
     // (the shelf script is an anonymous CORS fetch: Origin null is its normal shape; it asks for a public file)
     if (!r.url.startsWith('/shelf/')) expect(r.origin, r.url).not.toBe('null');
-    expect(r.method === 'GET' || r.method === 'HEAD', r.method + ' ' + r.url).toBe(true);
+    // the view around the page is the app's: it posts its own load times
+    const own = r.method === 'POST' && r.url.startsWith('/api/diag');
+    expect(own || r.method === 'GET' || r.method === 'HEAD', r.method + ' ' + r.url).toBe(true);
   }
   // the shelf was fetched without any credential, and the cookie never rode a probe
   expect(seen().filter((r) => r.url.startsWith('/shelf/')).length).toBeGreaterThan(0);
