@@ -1091,7 +1091,7 @@ async fn broker(st: &AppState, id: &str, body: &Value, wire: &modnet::Wire) -> R
         "sessions.list" => Some("sessions.read".into()),
         "roots.sessions" => Some("sessions.read.all".into()),
         "usage.get" => Some("usage.read".into()),
-        "releases.get" | "releases.ask" => Some("releases.read".into()),
+        "releases.get" => Some("releases.read".into()),
         "releases.choose" => Some("releases.choose".into()),
         "net.get" => {
             let site = args["site"].as_str().filter(|s| !s.is_empty() && s.len() <= 253).ok_or_else(|| No::new("bad_args", "site required"))?;
@@ -1131,7 +1131,6 @@ async fn broker(st: &AppState, id: &str, body: &Value, wire: &modnet::Wire) -> R
         // the plan is home's, whichever root the app is on for
         "releases.get" => releases::get(st).ok_or_else(|| No::new("offline", "home keeps no release plan")),
         "releases.choose" => releases::choose(st, args).map_err(|e| No::new("bad_args", e)),
-        "releases.ask" => releases::ask(st, args).await.map_err(|(code, why)| No::new(code, why)),
         "net.get" => {
             let (site, path) = (args["site"].as_str().unwrap_or_default(), args["path"].as_str().ok_or_else(|| No::new("bad_args", "path required"))?);
             let key = format!("{}|{id}", st.data_dir.display());

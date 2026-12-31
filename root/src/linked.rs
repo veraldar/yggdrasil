@@ -71,24 +71,25 @@ fn one(sessions: &HashMap<String, Session>, may: &dyn Fn(&str) -> bool, reader: 
 }
 
 /// What stands in front of the turn `reader` is about to answer, for the links its message `text` and the reports it
-/// carries (`lines`) hold. A session reads only what it may read (`tree::may_read`); a link the owner sent himself opens
-/// for whoever he sent it to.
+/// carries (`lines`) hold, and the release plan when he wrote under it (`releases::told`). A session reads only what it
+/// may read (`tree::may_read`); a link the owner sent himself opens for whoever he sent it to.
 pub fn block(st: &AppState, reader: &str, owner: bool, text: &str, lines: &[String]) -> Option<String> {
+    let plan = owner.then(|| crate::releases::told(st, text)).flatten();
     let his = links(text);
     let mut all = his.clone();
     all.extend(links(&lines.join("\n")).into_iter().filter(|l| !his.contains(l)));
     all.truncate(LINKS);
     if all.is_empty() {
-        return None;
+        return plan;
     }
     let sessions = st.sessions.lock().unwrap();
-    let out: Vec<String> = all
+    let read = all
         .iter()
         .map(|(ses, msg)| {
             let sent_by_him = owner && his.iter().any(|(_, m)| m == msg);
             one(&sessions, &|id| sent_by_him || crate::tree::may_read(st, &sessions, reader, id), reader, ses, msg)
-        })
-        .collect();
+        });
+    let out: Vec<String> = plan.into_iter().chain(read).collect();
     Some(out.join("\n"))
 }
 

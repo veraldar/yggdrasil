@@ -970,7 +970,7 @@ async function groupR() {
   const item = (id, title, group, state, line, note = '') => ({ id, title, group, goes: group === 'now' ? 'now' : 'tonight', kind: 'repair', head: 'abcdef12', waits: 'its checks are running', checks: { state, line }, note, ready_at: Date.now() });
   const view = {
     at: Date.now(), night: { from: '23:00', line: '1 piece · starts at 23:00', late: [] }, lagging: [],
-    brief: 'reply with exactly: the-plan-is-only-told', machine: { free: 62, test: 30, running: true, waiting: 2, mem_gb: 12 },
+    brief: 'the-plan-is-only-told', machine: { free: 62, test: 30, running: true, waiting: 2, mem_gb: 12 },
     moments: [{ kind: 'refused', title: 'The icon', line: 'tree-e2e 2 · being tried again' }, { kind: 'off', title: 'Lab', line: 'its update waits · it is missing: one row per skin' }],
     items: [item('fix/icon', 'The icon', 'now', 'repeating', 'tree-e2e 2 · being tried again'), item('feat/a', 'Night work', 'tonight', 'running', '12 green so far'), { ...item('fix/q', 'Held work', 'now', 'none', 'its checks have not started'), held: 'queue', waits: 'another check runs first' }],
     shipped: [{ id: 'r1', at: Date.now(), what: ['One row per skin'], where: 'home', note: 'release-r1.html' }],
@@ -998,16 +998,22 @@ async function groupR() {
     check(g, `${root}: Motoko is drawn`, (await painted(page, inner(page).locator('.mo').first())) > 300);
     const pics = await inner(page).locator('.card', { hasText: 'Held work' }).locator('[role=img]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')));
     check(g, `${root}: held work shows why, the CPU left now and if it is pushed`, pics.join(' | ') === 'held: another check runs first, 2 more wait | now: 62 percent of the CPU left | if it is pushed now: 32 percent of the CPU left' && !/integrator|have not started/.test(t), pics.join(' | '));
-    const field = inner(page).getByLabel('ask about the schedule'), at = await field.boundingBox(), shell = await tid(page, 'app-page').boundingBox();
-    check(g, `${root}: the question field is at the bottom of the open app`, at && at.y + at.height <= shell.y + shell.height && shell.y + shell.height - at.y - at.height < 24, JSON.stringify([at, shell]));
-    const before = (await req(`${BRAIN}/session`)).body.length;
-    await field.fill('reply with exactly: held-by-the-queue');
-    await inner(page).getByRole('button', { name: 'send' }).click();
-    const said = inner(page).locator('#said p').last();
-    await until(async () => /held-by-the-queue/.test(await said.innerText()));
-    check(g, `${root}: a question is answered in the app, with no new sheet and no session made`, /held-by-the-queue/.test(await said.innerText()) && (await ask.count()) === 0 && (await req(`${BRAIN}/session`)).body.length === before, await said.innerText());
-    await page.screenshot({ path: path.join(OUT, `releases-asked-${root === LAB ? 'joined' : 'home'}.png`) });
-    await inner(page).getByRole('button', { name: 'close the answer' }).click();
+    // the field is bifrost's, under the sealed page; what is written goes to home's MAIN, wherever the app is open
+    const field = tid(page, 'schedule-field'), at = await field.boundingBox(), shell = await tid(page, 'app-page').boundingBox(), pageBox = await tid(page, 'app-frame').boundingBox();
+    check(g, `${root}: the field and its key stand at the bottom, under the page and not in it`, at && at.y >= pageBox.y + pageBox.height && at.y + at.height <= shell.y + shell.height && shell.y + shell.height <= page.viewportSize().height && (await inner(page).locator('input, textarea').count()) === 0, JSON.stringify([at, pageBox, shell]));
+    const words = `why is held work waiting? (${root})`;
+    const inMain = async () => (await req(`${BRAIN}/session/${SID}/message`)).body.filter((m) => m.info.role === 'user' && m.parts.some((p) => (p.text || '').includes(words)));
+    const sessions = (await req(`${BRAIN}/session`)).body.length;
+    await field.fill(words);
+    check(g, `${root}: written is not sent`, (await inMain()).length === 0);
+    await page.screenshot({ path: path.join(OUT, `releases-field-${root === LAB ? 'joined' : 'home'}.png`) });
+    await tid(page, 'schedule-send').click();
+    await until(async () => /sent to MAIN/.test(await text(tid(page, 'schedule-said'))));
+    const [got, ...more] = await inMain();
+    check(g, `${root}: it is in home's MAIN once, as the owner's own message, and says where it came from`, got && !more.length && got.parts[0].text === `From the release schedule\n\n${words}` && got.info.meta?.person === 'owner', JSON.stringify(got || null).slice(0, 400));
+    check(g, `${root}: MAIN has the plan with it`, /the-plan-is-only-told/.test(got?.info.meta?.linked || ''), got?.info.meta?.linked);
+    check(g, `${root}: the field is empty, no new sheet, no new session`, (await field.inputValue()) === '' && (await ask.count()) === 0 && (await req(`${BRAIN}/session`)).body.length === sessions);
+    await page.screenshot({ path: path.join(OUT, `releases-sent-${root === LAB ? 'joined' : 'home'}.png`) });
     const hold = inner(page).locator('.card', { hasText: 'Night work' }).getByRole('button', { name: 'hold' });
     await hold.click();
     await ask.waitFor({ timeout: 20000 });
@@ -1030,6 +1036,16 @@ async function groupR() {
     await page.goBack({ waitUntil: 'domcontentloaded' });
     await page.locator('main').first().waitFor({ timeout: 30000 });
     check(g, `${root}: back is the chat again`, /\/session\/main/.test(page.url()), page.url());
+    // from the open app to MAIN: his words are there
+    await openBar(page);
+    await openApp(page, 'releases');
+    const again = tid(page, 'schedule-field');
+    await again.fill('and tonight?');
+    await tid(page, 'schedule-send').click();
+    await tid(page, 'schedule-open-main').click();
+    await until(async () => (await tid(page, 'app-page').count()) === 0);
+    const chat = await until(async () => /why is held work waiting/.test(await page.locator('main').innerText()) && (await page.locator('main').innerText()));
+    check(g, `${root}: "open MAIN" shows home's MAIN with the message, without the plan`, /\/session\/main(\?|$)/.test(page.url()) && chat && !/the-plan-is-only-told/.test(chat), `${page.url()} ${String(chat).slice(-300)}`);
     check(g, `${root}: no page errors`, page.errors.length === 0, page.errors.join(' | '));
     await ctx.close();
   }

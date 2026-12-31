@@ -115,36 +115,15 @@ pub(crate) async fn run(st: &AppState, id: &str, messages: &mut [Value], turn: &
 }
 
 async fn ask(st: &AppState, id: &str, before: &str, text: &str) -> Result<String, String> {
-    let convo = [
-        json!({ "role": "system", "content": PROMPT }),
-        json!({ "role": "user", "content": format!("Conversation just before:\n{before}\n\nThe owner's new message:\n{text}") }),
-    ];
-    let up = first_up(st, id)?;
-    if !takes_off(st, &up).await {
+    let up = crate::ups_for(st, &crate::session_model(st, id))?.into_iter().next().ok_or("no upstream")?;
+    if up.dialect != Dialect::OpenAi || !think::takes(&st.http, &up.base_url, up.key.as_deref(), &up.model).await {
         return Err("its server takes no thinking level".into());
     }
-    unthinking(st, &up, &convo, 50).await
-}
-
-fn first_up(st: &AppState, id: &str) -> Result<crate::Up, String> {
-    crate::ups_for(st, &crate::session_model(st, id))?.into_iter().next().ok_or("no upstream".into())
-}
-
-async fn takes_off(st: &AppState, up: &crate::Up) -> bool {
-    up.dialect == Dialect::OpenAi && think::takes(&st.http, &up.base_url, up.key.as_deref(), &up.model).await
-}
-
-/// One short answer from the model of session `id`, without thinking where its server can switch that off.
-pub(crate) async fn quick(st: &AppState, id: &str, convo: &[Value], max_tokens: u64) -> Result<String, String> {
-    let up = first_up(st, id)?;
-    if takes_off(st, &up).await {
-        return unthinking(st, &up, convo, max_tokens).await;
-    }
-    crate::side_call(st, &crate::session_model(st, id), convo, Some(max_tokens.max(2000))).await
-}
-
-async fn unthinking(st: &AppState, up: &crate::Up, convo: &[Value], max_tokens: u64) -> Result<String, String> {
-    let mut body = json!({ "model": up.model, "messages": convo, "stream": false, "max_tokens": max_tokens, "temperature": 0 });
+    let convo = json!([
+        { "role": "system", "content": PROMPT },
+        { "role": "user", "content": format!("Conversation just before:\n{before}\n\nThe owner's new message:\n{text}") },
+    ]);
+    let mut body = json!({ "model": up.model, "messages": convo, "stream": false, "max_tokens": 50, "temperature": 0 });
     think::put(&mut body, "off");
     let _permit = st.upstream.acquire().await.map_err(|e| e.to_string())?;
     let mut req = st.http.post(format!("{}/chat/completions", up.base_url.trim_end_matches('/'))).json(&body);
