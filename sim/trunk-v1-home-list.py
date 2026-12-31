@@ -12,9 +12,11 @@ is touched.
             its open stream ends and it is out; a new root waits, the command at the computer says yes;
             switched off = as before, at once
   browser   (--app DIR: a built branch/) the real app: a new phone shows its number, the owner's
-            phone asks with the same number, yes, the new phone goes on; the list in settings; remove
+            phone asks with the same number, yes, the new phone goes on; the list in settings; remove.
+            With --pinned the root has its channel key, so the phones' calls go through the pinned
+            channel, which opens only with the pass; checked in the bridge's own meter
 
-    sim/trunk-v1-home-list.py [--bin trunk/target/release/trunk] [--app branch] [--shots DIR] [--without]
+    sim/trunk-v1-home-list.py [--bin trunk/target/release/trunk] [--app branch [--pinned]] [--shots DIR] [--without]
 
 --without: the bridge runs with the list off; the checks that stand for the list must then FAIL
 (exit 0 = they did). Exit 0 = every check passed.
@@ -94,6 +96,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(REPO, "trunk/target/release/trunk"))
     ap.add_argument("--app")
+    ap.add_argument("--pinned", action="store_true")
     ap.add_argument("--shots", default="")
     ap.add_argument("--without", action="store_true")
     a = ap.parse_args()
@@ -122,7 +125,8 @@ def main():
             rk, wk = bn("root-key", os.path.join(folder, "root.key")), bn("wg-key", os.path.join(folder, "wg.key"))
             inst = t.client(xff="127.0.0.1")  # the approver's own region: no code asked
             r = inst.post("/t/roots/enroll", {"hostname": name, "os": "linux", "arch": "x86_64", "root_pub": rk["public_key"],
-                                              "wg_pub": wk["public_key"], "has_app": has_app, "has_voice": False})
+                                              "wg_pub": wk["public_key"], "has_app": has_app, "has_voice": False,
+                                              "dtls_fp": bn("dtls-id", dtls)["fingerprint"] if has_app and a.pinned else ""})
             code, step = totp_fresh(out["totp_secret"], step)
             owner.post("/t/auth/step-up", {"totp": code})
             ok = owner.post("/t/roots/enroll/%s/approve" % r.j("id"), {"name": name})
@@ -132,6 +136,7 @@ def main():
             return got
 
         rd = os.path.join(d, "door")
+        dtls = os.path.join(rd, "bridge-dtls.json")
         res = enroll("door", rd, True)
         state = os.path.join(rd, "trunk-state.json")
         listf = os.path.join(rd, "home-list.json")
@@ -146,12 +151,19 @@ def main():
         else:
             app_port, live, srv = v1auth.sse_app()
 
+        ip = "127.0.0.1"
+        if a.pinned:  # a browser opens no channel to loopback: this machine's own address
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+                u.connect(("192.0.2.1", 9))  # sends nothing
+                ip = u.getsockname()[0]
+
         def bridge():
             cfg = os.path.join(rd, "bridge.toml")
             with open(cfg, "w") as f:
                 f.write('[node]\nname = "door"\nprivate_key = "%s"\n\n' % bn("keygen")["private_key"]
-                        + '[bridge]\nhttp = "127.0.0.1:%d"\nmedia = "127.0.0.1:%d"\ntokens_file = "%s/devices.json"\nopencode_url = "http://127.0.0.1:9"\n\n'
-                        % (free_port(18870, 18889), v1auth.udp_free(18870, 18889), rd)
+                        + '[bridge]\nhttp = "127.0.0.1:%d"\nmedia = "%s:%d"\ncandidates = ["%s"]\ndtls_cert_file = "%s"\n'
+                          'tokens_file = "%s/devices.json"\nopencode_url = "http://127.0.0.1:9"\n\n'
+                        % (free_port(18870, 18889), ip, v1auth.udp_free(18870, 18889), ip, dtls, rd)
                         + '[trunk]\nurl = "%s"\ntrunk_key = "%s"\nroot_key_file = "%s/root.key"\nroot_id = "%s"\nstate_file = "%s"\n'
                           'upstream = "127.0.0.1:%d"\nlivekit = "127.0.0.1:9"\nice_tcp = []\n'
                         % (t.url, res.j("trunk")["trunk_key"], rd, res.j("root_id"), state, app_port))
@@ -186,6 +198,10 @@ def main():
             for row in rows:
                 check("browser: " + row["name"], row["ok"], row.get("detail", ""))
             check("browser: the walk went to its end", r.returncode == 0 and len(rows) > 0, r.stderr[-1500:])
+            seen = [json.loads(l) for f in os.listdir(os.path.join(d, "obs")) if f.startswith("bridge-events-") for l in open(os.path.join(d, "obs", f))]
+            through = {e.get("device") for e in seen if e.get("via") == "tunnel" and e.get("st") == 200}
+            check("browser: %s" % ("both phones' calls went through the pinned channel" if a.pinned else "no pinned channel in this walk"),
+                  len(through - {None}) == (2 if a.pinned else 0), through)
         else:
             http(a, t, owner, newcomer, enroll, switch, live, listf, d)
     finally:
