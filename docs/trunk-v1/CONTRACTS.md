@@ -113,7 +113,7 @@ Unknown keys are an error (same rule as today's bridge config).
 ```
   Times are unix ms. Readers: the app (`BIFROST_TRUNK_STATE`), `bifrost-net wg` (directory → peers), the brain via `/_wg/_roots`
   (P6 per-root peer tokens: a peer request is accepted when sha256(token) = the claimed sender root's `peer_token_sha256`),
-  `hub-units.sh` v1 health (`link.state == "up"` and `written` < 30 s old).
+  `hub-units.sh` v1 health (`link.state == "up"` and `written` < 30 s old). See A11 for the copy written before the sync.
 - v1 never writes the v0.9 files (`devices.json`, `roots.json`, `joins-pending.json`, `bridge-dtls.json`) — spec §11 data rule.
 
 ## C6 · App seam (`BIFROST_AUTH=trunk`)
@@ -186,3 +186,9 @@ Unknown keys are an error (same rule as today's bridge config).
   its next page, only until the `/offer` answer shows the right key. The label then says "no channel yet — via the trunk's TLS".
   Unchanged: a channel that was up and dropped sends nothing until it is back, `refused` sends nothing at all, and websockets to
   `/rtc` (voice) wait for the channel. The price: a trunk that blocks the channel can keep such a page on its TLS.
+- **A11 (C5, 12-31 — a removal does not wait for the disk)** The bridge writes each change twice: first `trunk-state.json.now` (the same
+  JSON, atomic rename, 0600, **no sync**), then `trunk-state.json` as before (synced). A reader that acts on removals (the app's
+  `lib/trunk-state-file.ts`, the wg node's `StateFile::read`) takes the `.now` copy when it parses, has the same `version`, `root.id` and
+  `trunk.trunk_key`, and its `link.written` is not older; otherwise the synced file. Without `trunk-state.json` the copy counts for
+  nothing, so removing that one file still removes the state. After a crash the copy may be empty or cut; the synced file never is.
+  Readers that only show names or health may go on reading `trunk-state.json` alone.

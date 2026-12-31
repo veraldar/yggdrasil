@@ -425,12 +425,14 @@ struct Source {
     trunk: Option<TrunkSource>,
 }
 
+type TrunkStamp = (Option<(std::time::SystemTime, u64)>, Option<(std::time::SystemTime, u64)>);
+
 /// Trunk v1: the peers of a node are the other roots in the trunk's signed directory.
 struct TrunkSource {
     path: PathBuf,
     key: Option<[u8; 32]>,
-    /// (mtime, len) of the file last read, and what it gave
-    seen: Option<(std::time::SystemTime, u64)>,
+    /// the stamp of what was last read (the file and its `.now` copy, v1/state.rs), and what it gave
+    seen: Option<TrunkStamp>,
     held: (Option<(Ipv4Addr, u8)>, Vec<PeerSpec>, u64),
     prefix: u8,
 }
@@ -438,7 +440,7 @@ struct TrunkSource {
 impl TrunkSource {
     /// (this node's address, the other roots) — from the file when it changed, else as held.
     fn read(&mut self, me: &[u8; 32], warn: &mut dyn FnMut(String)) -> (Option<(Ipv4Addr, u8)>, Vec<PeerSpec>) {
-        let stamp = std::fs::metadata(&self.path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+        let stamp = Some(crate::v1::state::stamp(&self.path)).filter(|s| s.0.is_some());
         if stamp.is_some() && stamp == self.seen {
             return (self.held.0, self.held.1.clone());
         }
