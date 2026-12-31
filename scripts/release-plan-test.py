@@ -346,7 +346,29 @@ with tempfile.TemporaryDirectory() as t:
     git("checkout", "-q", "tree-next")
     heard = news()
     check("a commit the train does not have is told", len(heard) == 1, heard)
-    run("drop", "fix/again", "a test")
+    git("branch", "fix/begun", "fix/again")
+    heard, items = news(), scan()[1]
+    check("a branch just begun from another has no work of its own: not told, not in the list", not heard and "fix/begun" not in items and "fix/again" in items, heard)
+    git("checkout", "-q", "fix/begun")
+    commit("root/begun.rs", "its own commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    heard = news()
+    check("…its first commit is told, by its own title", len(heard) == 1 and "Its own commit: fix/begun" in heard[0], heard)
+    git("checkout", "-q", "--detach", "fix/begun")
+    loose = commit("root/loose.rs", "made on no branch", at=clock[0] - 3600)
+    git("branch", "fix/loose")
+    git("checkout", "-q", "tree-next")
+    git("branch", "release-x", loose)
+    heard = news()
+    check("work made before its branch is told, also when a train has it since", len(heard) == 1 and "fix/loose" in heard[0], heard)
+    fixer["card"].update(headline="done on fix/ask", ask=["Shall we also do another thing? I suggest yes."])
+    branch("fix/ask", "root/ask.rs")
+    heard, i = news(), scan()[1]["fix/ask"]
+    check("a repair does not wait for a question of its session: the one who ships it reads the question", i["group"] == "now" and len(heard) == 1 and "Shall we also do another thing?" in heard[0], (i, heard))
+    run("add", "fix/ask", "--ask", "Ship it? I suggest yes.")
+    check("…it does when the question was put on it", scan()[1]["fix/ask"]["group"] == "yes")
+    for name in ("fix/again", "fix/begun", "fix/loose", "fix/ask"):
+        run("drop", name, "a test")
     brain["/session"] = usual
 
     # ── run everything now ──
