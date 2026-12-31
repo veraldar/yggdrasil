@@ -614,7 +614,7 @@ def run_view(rec, items, to, at):
         elif i["group"] not in ("now", "tonight"):
             step = "held"
         else:
-            step = {"none": "line", "running": "testing" if i["done"] else "line", "green": "green"}.get(i["checks"]["state"], "red")
+            step = {"none": "line", "running": "testing" if i["done"] else "line", "repeating": "testing", "green": "green"}.get(i["checks"]["state"], "red")
         out.append({"id": x["id"], "title": (i or x)["title"], "step": step})
     steps, took = {x["step"] for x in out}, gate_took(rec) or {}
     if not steps - {"live", "out", "held"}:
