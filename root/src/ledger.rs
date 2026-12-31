@@ -24,6 +24,8 @@
 //! the live `[tree]` view, so history keeps its bytes), and a session whose items are open is not
 //! closed (`open_ids_for`). R1227-30/31: an item in work keeps the branch its session reported (`Branch`); a session
 //! whose branch nobody has on record is not closed (`unreleased`), and the release that carries the branch ends the item.
+//! R1230-10/11: a New item is an idea until the owner says yes to it; his yes is kept (`Approval`) and it is work like a
+//! Broken one from then on.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
@@ -38,6 +40,10 @@ pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken → one sessio
 
 /// What the `ROUTE open:` line may grow to; the rest is counted.
 const LINE_CHARS: usize = 1100;
+/// What its items get at least, however long the ways to close them read.
+const ITEMS_CHARS: usize = 600;
+/// What the ids of the repairs that do not fit may take of it.
+const IDS_CHARS: usize = 180;
 /// How much of an item's text the line shows.
 const LABEL_CHARS: usize = 56;
 /// How much of an item's ending (its target: "a review pitch", "one fix session") the line shows — always shown.
@@ -71,6 +77,16 @@ pub struct Branch {
     /// the release that carries this head — its own, not the newest one
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<String>,
+}
+
+/// R1230-10: the owner's yes to a pitch, in his own words. It does not lapse; only his own no takes it back.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Approval {
+    pub words: String,
+    pub at: u64,
+    /// the review sessions that wrote the pitch: `Item::sessions` holds the builders from here on
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pitched: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -123,6 +139,9 @@ pub struct Item {
     /// `told` when the reply says it, else it is open again (`turn_ended`)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tell_check: bool,
+    /// R1230-10: a New item the owner said yes to: work to build from then on (`to_build`), no idea any more
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<Approval>,
 }
 
 fn one() -> u32 {
@@ -139,14 +158,22 @@ impl Item {
     /// a "dispatched" end, which hid it: 11 of 125 such items were still in no release on 12-27, R1226-20 ("…was never
     /// released") among them. A hand-off is no end, whenever it was made.
     fn in_work(&self) -> bool {
-        self.kind == "Broken" && self.state == "dispatched" && self.closed_by.as_ref().is_none_or(|c| c.how == "dispatched")
+        self.to_build() && self.state == "dispatched" && self.closed_by.as_ref().is_none_or(|c| c.how == "dispatched")
     }
     /// R1225-15: a New line is a pitch. It closes only when a `review` (or an `architect`) is started with
     /// its id in the brief, or on the owner's own "no", quoted — never on a skip's reason, never by a build
     /// (12-24 07:50, #8711: R1224-23..30, eight "— a review pitch" lines, were skipped on "Owner is testing
-    /// live (rule 26)" and never pitched).
+    /// live (rule 26)" and never pitched). Once the owner said yes to it, it is work to build (R1230-10).
     fn is_pitch(&self) -> bool {
-        self.kind == "New"
+        self.kind == "New" && self.approved.is_none()
+    }
+    /// Work with a go: a Broken item (the report was the go), or a New one the owner said yes to.
+    fn to_build(&self) -> bool {
+        self.kind == "Broken" || self.approved.is_some()
+    }
+    /// R1230-11: the owner said yes and no builder has it (waiting for a slot of MAIN's too).
+    fn awaits_builder(&self) -> bool {
+        self.approved.is_some() && (self.is_open() || self.wait_slot)
     }
     fn is_alert(&self) -> bool {
         self.kind == "Alert"
@@ -323,6 +350,9 @@ struct Door {
     seq: BTreeMap<String, u32>,
     #[serde(default)]
     items: Vec<Item>,
+    /// R1230-10: his messages from before his yes was kept were read once (`read_past_yes`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    past_yes_read: bool,
 }
 
 type Book = BTreeMap<String, Door>;
@@ -714,6 +744,26 @@ fn quotes(brief: &str, text: &str) -> bool {
     hit as f64 >= 0.8 * want.len() as f64
 }
 
+/// R1229-8: how many words in a row make a text carry an idea's own words.
+const IDEA_RUN: usize = 6;
+
+/// R1229-8/10: the idea's words that `brief` carries: the first run of `IDEA_RUN` of them in a row (all of them, four
+/// at least, for a shorter idea), as far as it goes. `quotes` counted words strewn over the brief: R1228-27, twenty
+/// words of which 17 are "main", "session", "report" and the like, matched 123 of 596 briefs that were not about it.
+/// Two of the run must tell something (four letters at least, no filler): "only on the owner's own" and "to the session that made it" stand in any brief.
+fn idea_run(brief: &str, text: &str) -> Option<String> {
+    let (want, have) = (tokens(text), tokens(brief));
+    let n = want.len().min(IDEA_RUN);
+    if n < 4 {
+        return None;
+    }
+    (0..=want.len() - n).find_map(|a| {
+        let b = have.windows(n).position(|w| w == &want[a..a + n]).filter(|_| content_words(&want[a..a + n].join(" ")).iter().filter(|w| w.chars().count() > 3).count() >= 2)?;
+        let more = want[a + n..].iter().zip(&have[b + n..]).take_while(|(x, y)| x == y).count();
+        Some(want[a..a + n + more].join(" "))
+    })
+}
+
 /// `R1217-2` named in `text` (not a prefix of `R1217-21`).
 fn mentions_id(text: &str, id: &str) -> bool {
     let (low, id) = (text.to_lowercase(), id.to_lowercase());
@@ -1063,8 +1113,10 @@ pub fn owner_said(st: &AppState, door: &str, text: &str) {
         return;
     }
     let now = now_ms();
+    let page = |name: &str| page_text(st, door, name);
     edit(st, door, |d| {
-        let mut any = false;
+        // R1230-10: his yes to a pitch is kept
+        let mut any = d.keep_verdicts(text, now, page);
         for i in d.items.iter_mut().filter(|i| i.kind == "Owner's call" && i.closed_by.as_ref().is_some_and(|c| c.how == "asked")) {
             if answers_call(text, &i.id, &i.text) {
                 i.closed_by = Some(ClosedBy { how: "answered".into(), reason: Some(format!("the owner: {}", clip(text.trim(), 80))), at: now, ..Default::default() });
@@ -1072,6 +1124,182 @@ pub fn owner_said(st: &AppState, door: &str, text: &str) {
             }
         }
         ((), any)
+    });
+}
+
+/// What a few words of the owner say to a pitch: yes, no, or neither ("not yet", a question, a thought).
+/// "ok" is a yes, and so are his typos of it; "yes, I think …" is an opinion and "yes but what is new?" a question,
+/// as `ask_turn::kind` reads them.
+fn verdict(said: &str) -> Option<bool> {
+    let w = crate::ask_turn::words(said);
+    let first = w.iter().map(String::as_str).find(|x| !matches!(*x, "and" | "also" | "then" | "so" | "to"))?;
+    if said.trim_end().ends_with('?') || w.windows(2).any(|p| p[0] == "not" && matches!(p[1].as_str(), "yet" | "now" | "sure")) || w.iter().any(|x| matches!(x.as_str(), "later" | "wait" | "hold")) {
+        return None;
+    }
+    if matches!(first, "no" | "nope" | "drop" | "skip" | "cancel" | "never" | "dont") {
+        // "dont know", "no idea", "no problem" take nothing back
+        if w.windows(2).any(|p| matches!((p[0].as_str(), p[1].as_str()), ("dont", "know" | "understand" | "remember") | ("no", "idea" | "problem" | "worries"))) {
+            return None;
+        }
+        return Some(false);
+    }
+    if matches!(first, "yes" | "yep" | "yeah" | "yea" | "ok" | "okay" | "approved" | "ysa" | "yse" | "ues") {
+        let rest: Vec<&str> = w.iter().map(String::as_str).skip_while(|x| *x != first).skip(1).collect();
+        return (crate::ask_turn::kind(&format!("yes {}", rest.join(" "))) == crate::ask_turn::Kind::Order).then_some(true);
+    }
+    None
+}
+
+/// The route ids in the section of a pitch page that stands under point `n` (`data-comment="n"`).
+fn point_ids(page: &str, n: &str) -> Vec<String> {
+    let mark = format!("data-comment=\"{n}\"");
+    let Some(from) = page.find(&mark).map(|i| i + mark.len()) else { return Vec::new() };
+    let to = ["data-comment=", "</section>"].iter().filter_map(|e| page[from..].find(e)).min().map_or(page.len(), |i| from + i);
+    let mut ids: Vec<String> = Vec::new();
+    for w in page[from..to].split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        if w.strip_prefix('R').and_then(|r| r.split_once('-')).is_some_and(|(d, k)| d.len() == 4 && !k.is_empty() && d.bytes().chain(k.bytes()).all(|b| b.is_ascii_digit())) {
+            ids.push(w.to_string());
+        }
+    }
+    ids
+}
+
+/// R1230-10: the pitches a message of the owner says yes or no to, as `(id, yes, his words)`. Two forms, both his own
+/// words on one idea, so nothing is guessed:
+/// - the comments he sends back from a pitch page ("Comments on /api/artifact/<page>", "Point 1: yes", "Point 12: ok"):
+///   the idea is the last New item its point names (a point may mention others before it);
+/// - a clause that names the id ("R1229-26 ok, R1229-31 no"). Ids with no verdict of their own take the one before
+///   ("yes to R1229-26 and R1229-29").
+fn verdicts(said: &str, page: impl Fn(&str) -> Option<String>, is_new: impl Fn(&str) -> bool) -> Vec<(String, bool, String)> {
+    let mut out: Vec<(String, bool, String)> = Vec::new();
+    if let Some(name) = said.trim_start().strip_prefix("Comments on ").and_then(|r| r.split_whitespace().next()).and_then(|l| l.rsplit('/').next()) {
+        let html = page(name).unwrap_or_default();
+        let mut points: Vec<(String, String)> = Vec::new();
+        for l in said.lines().skip(1) {
+            let head = l.strip_prefix("Point ").and_then(|r| r.split_once(':')).map(|(n, t)| (n.trim_end_matches(" (changed)").trim(), t));
+            match head {
+                Some((n, t)) if !n.contains(' ') => points.push((n.to_string(), t.trim().to_string())),
+                _ => {
+                    if let Some(p) = points.last_mut() {
+                        p.1 = format!("{} {}", p.1, l.trim()).trim().to_string();
+                    }
+                }
+            }
+        }
+        for (n, words) in points {
+            if let (Some(yes), Some(id)) = (verdict(&words), point_ids(&html, &n).into_iter().rfind(|i| is_new(i))) {
+                out.push((id, yes, words));
+            }
+        }
+        return out;
+    }
+    for (s, asks) in sentences(&crate::ask_turn::bare(said)) {
+        if asks {
+            continue;
+        }
+        let mut last: Option<bool> = None;
+        for c in s.split([',', ';']).flat_map(|c| c.split(" but ")) {
+            let ids: Vec<String> = ids_in(c).into_iter().filter(|i| is_new(i)).collect();
+            // his words without the ids: "R1229-26 ok", "yes to R1229-26"
+            let rest = c.split_whitespace().filter(|w| ids_in(w).is_empty()).collect::<Vec<_>>().join(" ");
+            last = verdict(&rest).or(if crate::ask_turn::words(&rest).iter().all(|w| w == "and") { last } else { None });
+            if let Some(yes) = last {
+                out.extend(ids.into_iter().map(|i| (i, yes, s.trim().to_string())));
+            }
+        }
+    }
+    out
+}
+
+impl Door {
+    /// Keeps what a message of his, sent at `at`, says yes or no to.
+    fn keep_verdicts(&mut self, said: &str, at: u64, page: impl Fn(&str) -> Option<String>) -> bool {
+        let is_new = |id: &str| self.items.iter().any(|i| i.kind == "New" && i.id.eq_ignore_ascii_case(id) && i.opened_at <= at);
+        let mut any = false;
+        for (id, yes, words) in verdicts(said, page, is_new) {
+            let Some(i) = self.items.iter_mut().find(|i| i.id.eq_ignore_ascii_case(&id)) else { continue };
+            if yes {
+                any |= i.approve(&words, at);
+            } else if i.awaits_builder() {
+                // his no takes his yes back
+                i.approved = None;
+                i.wait_slot = false;
+                i.state = "skipped".into();
+                i.closed_by = Some(ClosedBy { how: "skipped".into(), reason: Some(format!("the owner: {}", clip(&words, 80))), at, ..Default::default() });
+                any = true;
+            }
+        }
+        any
+    }
+}
+
+impl Item {
+    /// The owner said yes: it waits for a builder, whatever its pitch was (handed to a review, skipped at the cap).
+    /// One that is over ("live") or approved already stays as it is.
+    fn approve(&mut self, words: &str, at: u64) -> bool {
+        if self.approved.is_some() || self.state == "closed" {
+            return false;
+        }
+        self.approved = Some(Approval { words: clip(words, 200), at, pitched: std::mem::take(&mut self.sessions) });
+        self.state = "open".into();
+        self.closed_by = None;
+        self.wait_slot = false;
+        self.turn = None;
+        true
+    }
+    /// " — the owner said yes 12-29 08:03 (\"ok\")", for a line that lists it.
+    fn yes_note(&self) -> String {
+        self.approved.as_ref().map(|a| format!(" — the owner said yes {} (\"{}\")", crate::usage::short_time(a.at), clip(&a.words, 40))).unwrap_or_default()
+    }
+}
+
+/// When the owner wrote `quote` as an answer to the idea `i`: his message holds the quote and names the idea (its id or
+/// its words), or it follows a reply of MAIN that does.
+fn his_answer_to(messages: &[Value], quote: &str, i: &Item) -> Option<u64> {
+    let mut reply = String::new();
+    for m in messages {
+        if m["info"]["role"] == "assistant" {
+            let t = crate::message_text(m);
+            if !t.trim().is_empty() && !crate::is_quiet(&t) {
+                reply = t;
+            }
+        } else if crate::asks::is_owner_turn(m) && crate::tree::owner_said_exactly(std::slice::from_ref(m), quote, i.opened_at) {
+            if names_call(&crate::message_text(m), &i.id, &i.text) || names_call(&reply, &i.id, &i.text) {
+                return m["info"]["time"]["created"].as_u64();
+            }
+        }
+    }
+    None
+}
+
+/// A page of the owner's artifacts, by its name.
+fn page_text(st: &AppState, door: &str, name: &str) -> Option<String> {
+    if !crate::files::safe_artifact_name(name) {
+        return None;
+    }
+    crate::files::artifact_dirs(st, Some(door)).iter().find_map(|d| std::fs::read_to_string(d.join(name)).ok())
+}
+
+/// R1230-10: his yes from before it was kept (12-29 08:03: nine points approved on a page, none of them stored). Read
+/// once per door, from the messages it still holds, oldest first.
+pub fn read_past_yes(st: &AppState, door: &str) {
+    if read(st, door, |d| d.past_yes_read || d.items.is_empty()) {
+        return;
+    }
+    let his: Vec<(u64, String)> = st
+        .sessions
+        .lock()
+        .unwrap()
+        .get(door)
+        .map(|s| s.messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| (m["info"]["time"]["created"].as_u64().unwrap_or(0), crate::message_text(m))).collect())
+        .unwrap_or_default();
+    let dirs = |name: &str| page_text(st, door, name);
+    edit(st, door, |d| {
+        for (at, said) in &his {
+            d.keep_verdicts(said, *at, dirs);
+        }
+        d.past_yes_read = true;
+        ((), true)
     });
 }
 
@@ -1093,6 +1321,24 @@ pub fn answered(st: &AppState, door: &str, id: &str, quote: &str) -> Result<Stri
             let calls: Vec<String> = d.items.iter().filter(|i| i.is_asked() || (i.is_open() && i.kind == "Owner's call")).map(|i| i.id.clone()).collect();
             return (Err(format!("no ledger item {id}; Owner's calls waiting: {}", if calls.is_empty() { "none".into() } else { calls.join(", ") })), false);
         };
+        // R1230-10: his yes to a pitch, said in the chat: the quote must be his, say yes, and answer this very idea
+        if i.is_pitch() {
+            let yes = verdict(quote) == Some(true) || crate::go_guard::says_go(quote);
+            let Some(at) = his_answer_to(&his, quote, i).filter(|_| yes) else {
+                return (
+                    Err(format!(
+                        "not recorded: {} is an idea, and \"{}\" is not the owner's own yes to it. route_answered needs his words, word for word, from a message he wrote after {} that names {} or answers your message about it.",
+                        i.id,
+                        clip(quote, 120),
+                        crate::usage::short_time(i.opened_at),
+                        i.id
+                    )),
+                    false,
+                );
+            };
+            i.approve(quote, at);
+            return (Ok(format!("recorded: the owner said yes to {}: \"{}\" — start a building session with {} in the brief", i.id, clip(quote, 120), i.id)), true);
+        }
         if i.kind != "Owner's call" {
             return (Err(format!("{} is a {} item, not an Owner's call: route_answered records the owner's answer to a question put to him", i.id, i.kind)), false);
         }
@@ -1241,6 +1487,8 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         .or_else(|| input["id"].as_str().map(String::from));
     let now = now_ms();
     let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
+    // R1230-11: a pitch or a design is no builder: it does not end the wait of an item the owner said yes to
+    let builds = !crate::ask_turn::role_of(st, name, input).is_some_and(|r| crate::ask_turn::READERS.contains(&r.as_str()));
     // R1225-15: what a New item takes — a review started with its id in the brief
     let pitch_start = name == "session_start" && matches!(input["agent"].as_str().map(str::trim), Some("review" | "architect"));
     edit(st, door, |d| {
@@ -1248,7 +1496,7 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot || i.in_work()) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
             let need = i.need.max(1);
             let by_id = mentions_id(brief, &i.id) || mentions_id(title, &i.id);
-            if i.is_pitch() && !(pitch_start && by_id) {
+            if i.is_pitch() && !(pitch_start && by_id) || i.approved.is_some() && !(builds && by_id) {
                 continue;
             }
             // quoting the text closes only an item that takes one session (a MAIN-itself send: its id only)
@@ -1268,7 +1516,7 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
             if i.sessions.len() as u32 >= need {
                 i.state = "dispatched".into();
                 i.wait_slot = false;
-                i.closed_by = (i.kind != "Broken").then(|| ClosedBy { how: "dispatched".into(), session: session.clone(), at: now, ..Default::default() });
+                i.closed_by = (!i.to_build()).then(|| ClosedBy { how: "dispatched".into(), session: session.clone(), at: now, ..Default::default() });
             }
         }
         ((), any)
@@ -1305,7 +1553,7 @@ pub fn settle_live(st: &AppState, door: &str) {
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| i.in_work()) {
+        for i in d.items.iter_mut().filter(|i| i.in_work() || (i.awaits_builder() && live.routes.contains(&i.id))) {
             for b in i.branches.iter_mut().filter(|b| b.release.is_none()) {
                 b.release = live.of_head(&b.head).cloned();
                 any |= b.release.is_some();
@@ -1319,6 +1567,7 @@ pub fn settle_live(st: &AppState, door: &str) {
                 continue;
             };
             i.state = "closed".into();
+            i.wait_slot = false;
             i.closed_by = Some(ClosedBy { how: "live".into(), reason: Some(reason), at: now, ..Default::default() });
             any = true;
         }
@@ -1798,6 +2047,18 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
                 false,
             );
         }
+        // R1230-10: what he said yes to is not let go on MAIN's reason
+        if i.approved.is_some() && !at_cap && !says_live(reason) && !says_no_fix(reason) && !owner_no(&his, reason) {
+            return (
+                Err(format!(
+                    "{} is approved{}: a reason does not drop it. Start a building session with {} in the brief; or route_skip it with where it is live (\"live on …\"), \"duplicate of …\", or the owner's own no, quoted.",
+                    i.id,
+                    i.yes_note(),
+                    i.id
+                )),
+                false,
+            );
+        }
         i.state = "skipped".into();
         i.closed_by = Some(ClosedBy { how: "skipped".into(), reason: Some(reason.to_string()), at: now, ..Default::default() });
         // R1223-9: a tell-the-owner item is not let go by a reason: this turn's reply decides
@@ -1812,7 +2073,7 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
                 true,
             );
         }
-        i.wait_slot = at_cap && (i.is_pitch() || (matches!(i.kind.as_str(), "Broken" | "Other" | "More") && for_the_cap(reason)));
+        i.wait_slot = at_cap && (i.is_pitch() || ((i.approved.is_some() || matches!(i.kind.as_str(), "Broken" | "Other" | "More")) && for_the_cap(reason)));
         let tail = if i.wait_slot { " — it waits for a slot: it is open again once one of your sessions closes" } else { "" };
         (Ok(format!("skipped {} ({}): {reason}{tail}", i.id, clip(&i.text, LABEL_CHARS))), true)
     })
@@ -1892,16 +2153,20 @@ pub fn names_call(said: &str, id: &str, text: &str) -> bool {
     mentions_id(said, id) || shares_words(&tokens(said).into_iter().collect(), text)
 }
 
-/// The New items (ideas, `is_pitch`) `brief` carries by id, or by their words; `None` when it carries none.
-/// A pitched one (`dispatched` to its review) is still an idea until the owner orders it (ask_turn).
-pub(crate) fn ideas_named(st: &AppState, door: &str, brief: &str) -> Option<String> {
-    let ids: Vec<String> = read(st, door, |d| d.items.iter().filter(|i| i.is_pitch() && (mentions_id(brief, &i.id) || quotes(brief, &i.text))).map(|i| i.id.clone()).collect());
-    (!ids.is_empty()).then(|| ids.join(", "))
+/// The New items (ideas, `is_pitch`) `brief` carries, each with the words of it the brief holds (`idea_run`; `None`:
+/// it names the id). A pitched one (`dispatched` to its review) is still an idea until the owner orders it (ask_turn);
+/// one he said yes to is none (R1230-10), nor is one that was let go (R1229-9: skipped or closed).
+pub(crate) fn ideas_named(st: &AppState, door: &str, brief: &str) -> Vec<(String, Option<String>)> {
+    read(st, door, |d| {
+        let on = d.items.iter().filter(|i| i.is_pitch() && matches!(i.state.as_str(), "open" | "dispatched"));
+        on.filter_map(|i| if mentions_id(brief, &i.id) { Some((i.id.clone(), None)) } else { idea_run(brief, &i.text).map(|w| (i.id.clone(), Some(w))) }).collect()
+    })
 }
 
-/// Does `brief` name the id of a Broken item still to be fixed? Its report was the go (ask_turn).
-pub(crate) fn names_broken(st: &AppState, door: &str, brief: &str) -> bool {
-    read(st, door, |d| d.items.iter().any(|i| i.kind == "Broken" && (i.is_open() || i.wait_slot || i.in_work()) && mentions_id(brief, &i.id)))
+/// Does `brief` name the id of an item still to be built that has its go (`to_build`): a Broken one, its report was the
+/// go, or an idea the owner said yes to (ask_turn)?
+pub(crate) fn names_ordered(st: &AppState, door: &str, brief: &str) -> bool {
+    read(st, door, |d| d.items.iter().any(|i| i.to_build() && (i.is_open() || i.wait_slot || i.in_work()) && mentions_id(brief, &i.id)))
 }
 
 /// Every item of the door (tests and the phone's view).
@@ -1928,6 +2193,8 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
     for i in &all {
         let when = |t: u64| crate::usage::short_time(t);
         match (i.state.as_str(), i.closed_by.as_ref()) {
+            // R1230-11: filed as done once its pitch was handed to a review; the owner's yes makes it work nobody has
+            _ if i.awaits_builder() => owed.push(format!("{}{}, waiting for a builder: nobody has begun it", label(i), i.yes_note())),
             ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
             ("open", _) => owed.push(label(i)),
             _ if i.in_work() => owed.push(format!("{} — in work with {}, not live yet", label(i), i.sessions.join(", "))),
@@ -2012,22 +2279,56 @@ pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
     ))
 }
 
-/// The one line every MAIN turn carries while anything is open: oldest first, capped. Each item
-/// says its kind (and its dispatch count when it takes several sessions); the tail names the way
-/// to close each kind that is open.
+/// Ids as short as they go: `R1231-8 to -27, R1230-4`.
+fn id_ranges(ids: &[&str]) -> String {
+    let mut out: Vec<(String, u32, u32)> = Vec::new();
+    for id in ids {
+        let Some((day, n)) = id.rsplit_once('-').and_then(|(d, n)| Some((d, n.parse::<u32>().ok()?))) else { continue };
+        match out.last_mut() {
+            Some((d, _, to)) if d == day && n == *to + 1 => *to = n,
+            _ => out.push((day.to_string(), n, n)),
+        }
+    }
+    let one = |(d, a, b): &(String, u32, u32)| match b - a {
+        0 => format!("{d}-{a}"),
+        1 => format!("{d}-{a}, {d}-{b}"),
+        _ => format!("{d}-{a} to -{b}"),
+    };
+    out.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
+/// The one line every MAIN turn carries while anything is open, capped. R1230-12: it was oldest first, so on 12-30 the
+/// 45 items it cut off held every new repair. What nobody has comes first: an alert, what the owner said yes to, the
+/// repairs; then his calls, MAIN's own jobs and the pitches — each group oldest first, and the repairs that do not fit
+/// are named by id. Each item says its kind (and its dispatch count when it takes several sessions); the tail names the
+/// way to close each kind that is open.
 pub fn open_line(st: &AppState, door: &str) -> Option<String> {
     let mut open: Vec<Item> = read(st, door, |d| d.items.iter().filter(|i| i.is_open()).cloned().collect());
     if open.is_empty() {
         return None;
     }
-    open.sort_by_key(|i| i.opened_at);
+    let nobody_has = |i: &Item| i.sessions.is_empty() && (i.to_build() || matches!(i.kind.as_str(), "Other" | "More")) && !i.asks_tell();
+    let rank = |i: &Item| match i.kind.as_str() {
+        _ if i.is_alert() => 0,
+        _ if i.approved.is_some() && nobody_has(i) => 1,
+        _ if nobody_has(i) => 2,
+        // some of the sessions it takes have it, not all
+        "Broken" | "Other" | "More" if !i.asks_tell() => 3,
+        "Owner's call" => 4,
+        "New" => 6,
+        _ => 5,
+    };
+    open.sort_by_key(|i| (rank(i), i.opened_at));
     let has = |k: &str| open.iter().any(|i| i.kind == k);
     let mut tail = String::from(" — ");
     let mut ways: Vec<&str> = Vec::new();
     if open.iter().any(|i| matches!(i.kind.as_str(), "Broken" | "Other" | "More")) {
         ways.push("Broken: a session_start per item with its id in the brief (an item that takes N sessions needs N, each naming the id)");
     }
-    if has("New") {
+    if open.iter().any(|i| i.approved.is_some()) {
+        ways.push("approved: the owner's yes is on record — a building session_start with its id in the brief");
+    }
+    if open.iter().any(Item::is_pitch) {
         ways.push("New: one `review` session_start with its id in the brief writes the pitch — only the owner's yes builds it, only his quoted no drops it, never a skip");
     }
     if has("Owner's call") {
@@ -2049,11 +2350,9 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
     tail.push_str(&ways.join("; "));
     tail.push_str("; or route_skip <id> <reason>");
     let mut line = String::from("ROUTE open: ");
-    let budget = LINE_CHARS.saturating_sub(tail.chars().count() + 24);
-    let mut shown = 0;
-    for (n, i) in open.iter().enumerate() {
+    let label = |i: &Item| {
         let progress = if i.need > 1 { format!(" {}/{} sessions", i.sessions.len(), i.need) } else { String::new() };
-        let label = if i.is_alert() {
+        if i.is_alert() {
             let rec = i.recovered_at.map(|t| format!(", recovered {}", crate::usage::short_time(t))).unwrap_or_default();
             format!("{} alert ({}{rec})", i.id, clip(i.text.trim_start_matches("[trunk alert]").trim(), LABEL_CHARS))
         } else {
@@ -2068,20 +2367,30 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
             // text is cut: MAIN saw `R1224-26 New (coordinator rule: while the owner tests live with you, s…)` and
             // read a pitch as a rule in force (12-24 07:50)
             let end = if i.target.trim().is_empty() { String::new() } else { format!(" — {}", clip(&i.target, TARGET_CHARS)) };
-            format!("{} {}{send}{progress} ({}{end})", i.id, i.kind, clip(&i.text, LABEL_CHARS))
-        };
-        let sep = if n == 0 { 0 } else { 2 };
-        if shown > 0 && line.chars().count() + sep + label.chars().count() > budget {
+            format!("{} {}{send}{progress} ({}{end}){}", i.id, i.kind, clip(&i.text, LABEL_CHARS), i.yes_note())
+        }
+    };
+    let labels: Vec<String> = open.iter().map(label).collect();
+    // never less than ITEMS_CHARS, however long the tail; when they do not all fit, room for the ids of the rest
+    let mut budget = LINE_CHARS.saturating_sub(tail.chars().count() + 24).max(ITEMS_CHARS);
+    if labels.iter().map(|l| l.chars().count() + 2).sum::<usize>() + line.chars().count() > budget && open.iter().any(nobody_has) {
+        budget -= IDS_CHARS;
+    }
+    let mut shown = 0;
+    for label in &labels {
+        if shown > 0 && line.chars().count() + 2 + label.chars().count() > budget {
             break;
         }
-        if n > 0 {
+        if shown > 0 {
             line.push_str(", ");
         }
-        line.push_str(&label);
+        line.push_str(label);
         shown += 1;
     }
     if shown < open.len() {
-        line.push_str(&format!(", +{} more open", open.len() - shown));
+        let left: Vec<&str> = open[shown..].iter().filter(|i| nobody_has(i)).map(|i| i.id.as_str()).collect();
+        let ids = if left.is_empty() { String::new() } else { format!(" (nobody has: {})", clip(&id_ranges(&left), IDS_CHARS - 20)) };
+        line.push_str(&format!(", +{} more open{ids}", open.len() - shown));
     }
     line.push_str(&tail);
     Some(line)

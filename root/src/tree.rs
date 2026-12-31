@@ -3742,6 +3742,7 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push_str(&l);
             out.push('\n');
         }
+        crate::ledger::read_past_yes(st, caller);
         // R1222-56: an item skipped at the cap is back once a slot is free
         crate::ledger::reopen_for_slots(st, caller, st.config.tree.max_children.saturating_sub(counted.len()));
         if let Some(l) = crate::ledger::open_line(st, caller) {
@@ -6563,6 +6564,10 @@ mod tells_1228_tests;
 #[cfg(test)]
 #[path = "ask_turn_tests.rs"]
 mod ask_turn_tests;
+
+#[cfg(test)]
+#[path = "idea_yes_tests.rs"]
+mod idea_yes_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

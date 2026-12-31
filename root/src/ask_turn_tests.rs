@@ -40,7 +40,7 @@ const PLAIN_EVOLUTION: &str = "Add charts A, B and C to the #evolution tab, ship
 
 const ORDER: &str = "ok build it";
 
-fn world(tag: &str) -> AppState {
+pub(super) fn world(tag: &str) -> AppState {
     let st = tree_state(tag);
     let mut m = st.sessions.lock().unwrap();
     for (id, title, parent, agent) in [
@@ -60,7 +60,7 @@ fn world(tag: &str) -> AppState {
 }
 
 /// `sid` starts answering `text` with `meta`: the message and the reply that is being written.
-fn answers(st: &AppState, sid: &str, text: &str, meta: Value) -> Value {
+pub(super) fn answers(st: &AppState, sid: &str, text: &str, meta: Value) -> Value {
     let mut asked = crate::make_message(sid, "user", vec![text_part(text)]);
     asked["info"]["meta"] = meta;
     let mut reply = crate::make_message(sid, "assistant", Vec::new());
@@ -74,24 +74,24 @@ fn answers(st: &AppState, sid: &str, text: &str, meta: Value) -> Value {
 }
 
 /// The owner's own message, the door's mark on it.
-fn he_says(st: &AppState, sid: &str, text: &str) {
+pub(super) fn he_says(st: &AppState, sid: &str, text: &str) {
     answers(st, sid, text, json!({ "key": "k_owner" }));
 }
 
 /// The last user message `sid` got, if another session sent it.
-fn got(st: &AppState, sid: &str) -> Option<Value> {
+pub(super) fn got(st: &AppState, sid: &str) -> Option<Value> {
     st.sessions.lock().unwrap().get(sid)?.messages.iter().rev().find(|m| m["info"]["role"] == "user" && m["info"]["meta"]["from"].is_object()).cloned()
 }
 
-fn done(st: AppState) {
+pub(super) fn done(st: AppState) {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
-async fn send_to(st: &AppState, to: &str, message: &str) -> Out {
+pub(super) async fn send_to(st: &AppState, to: &str, message: &str) -> Out {
     run(st, "main", "session_send", &json!({ "id": to, "message": message })).await
 }
 
-async fn start_one(st: &AppState, agent: &str, title: &str, brief: &str) -> Out {
+pub(super) async fn start_one(st: &AppState, agent: &str, title: &str, brief: &str) -> Out {
     run(st, "main", "session_start", &json!({ "agent": agent, "title": title, "brief": brief })).await
 }
 
