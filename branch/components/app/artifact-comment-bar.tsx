@@ -53,7 +53,7 @@ export function ArtifactCommentBar({
   const loaded = useRef(onLoaded);
   const [text, setText] = useState('');
   /** undefined = not known yet: nothing is sent before it is */
-  const [maker, setMaker] = useState<Maker | null | undefined>(to ? null : undefined);
+  const [maker, setMaker] = useState<Maker | null | undefined>();
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<Said>(null);
 
@@ -92,7 +92,7 @@ export function ArtifactCommentBar({
     void loadCopy(name, at).then((d) => {
       if (!here) return;
       loaded.current?.();
-      if (!to) setMaker(d.maker);
+      setMaker(d.maker);
       const mine = store.current;
       store.current = mergeStores(mine, d.store);
       // words typed while the copy was on its way are newer than it
@@ -117,7 +117,7 @@ export function ArtifactCommentBar({
   }, [text, keep, save]);
 
   const goal = to ?? maker?.session ?? DEFAULT_TARGET;
-  const label = to ? targetLabel(to) : (maker?.title ?? targetLabel(DEFAULT_TARGET));
+  const label = targetLabel(goal, maker);
   const words = text.trim();
   const ready = !!words && !sending && maker !== undefined;
 

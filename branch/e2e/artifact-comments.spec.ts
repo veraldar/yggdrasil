@@ -64,7 +64,8 @@ test('the artifact link opens with a box under each point; the words survive a r
   await expect(send(page)).toBeDisabled();
   await box(page, '1').fill(`keep me ${RUN}`);
   await box(page, '2').fill('a second line\nand a third\nand a fourth');
-  await expect(send(page)).toHaveText(/send back 2 comments to MAIN/);
+  await expect(send(page)).toHaveText('send back 2');
+  await expect(said(page)).toHaveText('to MAIN');
   await page.reload();
   await expect(box(page, '1')).toHaveValue(`keep me ${RUN}`);
   await expect(box(page, '2')).toHaveValue('a second line\nand a third\nand a fourth');
@@ -81,7 +82,7 @@ test('the artifact link opens with a box under each point; the words survive a r
   expect(await page.title()).not.toBe('PWNED');
 });
 
-test('at 360 px: nothing wider than the screen, one scroll, the key at the end', async ({
+test('at 360 px: nothing wider than the screen, one scroll, the bar always there', async ({
   page,
 }) => {
   await page.goto(`/api/artifact/${NAME}`);
@@ -95,8 +96,6 @@ test('at 360 px: nothing wider than the screen, one scroll, the key at the end',
         frame: f.getBoundingClientRect().height,
         page: d.documentElement.getBoundingClientRect().height,
         boxes: [...d.querySelectorAll('textarea')].map((t) => t.getBoundingClientRect().right),
-        keyTop: document.querySelector('[data-testid=comments-send]')!.getBoundingClientRect().top,
-        frameEnd: f.getBoundingClientRect().bottom,
       };
     });
   const at = await fits();
@@ -106,7 +105,8 @@ test('at 360 px: nothing wider than the screen, one scroll, the key at the end',
   // and it stays so: the fixture is sized by the screen (min-height:100vh), which must not feed back
   await page.waitForTimeout(1500);
   expect((await fits()).frame).toBe(at.frame);
-  expect(at.keyTop).toBeGreaterThanOrEqual(at.frameEnd);
+  await expect(page.getByTestId('comment-field')).toBeInViewport({ ratio: 1 });
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
   // a point opened makes the page taller, and the frame with it (no scroll inside the frame)
   await page
     .frameLocator('[data-testid=comments-page]')
@@ -115,11 +115,43 @@ test('at 360 px: nothing wider than the screen, one scroll, the key at the end',
   await expect.poll(async () => (await fits()).frame).toBeGreaterThan(at.frame + 500);
   const open = await fits();
   expect(Math.abs(open.frame - open.page)).toBeLessThan(2);
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
+  // scrolled to the end, the bar covers nothing of the page
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  const [frame, bar] = [
+    (await page.getByTestId('comments-page').boundingBox())!,
+    (await page.getByTestId('comment-bar').boundingBox())!,
+  ];
+  expect(frame.y + frame.height).toBeLessThanOrEqual(bar.y + 1);
   // and a long comment grows its box
   const h = () => box(page, '1').evaluate((t) => t.getBoundingClientRect().height);
   const short = await h();
   await box(page, '1').fill('word '.repeat(60));
   await expect.poll(h).toBeGreaterThan(short * 2);
+});
+
+test('a page with boxes of its own has the field for the whole of it too, sent with them', async ({
+  page,
+}) => {
+  const name = `ac-both-${RUN}.html`; // a page no other test wrote on
+  writeFileSync(path.join(ART, name), PAGE);
+  await page.goto(`/api/artifact/${name}`);
+  await expect(box(page, '1')).toBeVisible();
+  const whole = page.getByTestId('comment-field');
+  await whole.fill(`${RUN}-w all of it`);
+  await box(page, '2').fill(`${RUN}-w second`);
+  await expect(send(page)).toHaveText('send back 2');
+  await page.reload();
+  await expect(whole).toHaveValue(`${RUN}-w all of it`);
+  await send(page).click();
+  await expect(said(page)).toHaveText(/^sent to MAIN/);
+  await expect(whole).toHaveValue('');
+  await arrives(page, `${RUN}-w`, 1);
+  expect((await inMain(page, `${RUN}-w`))[0]).toBe(
+    `Comments on /api/artifact/${name}\n\nPoint 2: ${RUN}-w second\n\n${RUN}-w all of it`
+  );
+  rmSync(path.join(ART, name), { force: true });
+  rmSync(path.join(ART, 'comments', `${name}.json`), { force: true });
 });
 
 test('send back: the words reach MAIN once, a change goes alone, no page title goes', async ({
@@ -145,7 +177,7 @@ test('send back: the words reach MAIN once, a change goes alone, no page title g
   await expect(box(page, '1')).toHaveValue(`no ${RUN}-a`);
   await expect(send(page)).toBeDisabled();
   await box(page, '2').fill(`now ${RUN}-c`);
-  await expect(send(page)).toHaveText(/send back 1 comment to MAIN/);
+  await expect(send(page)).toHaveText('send back');
   await send(page).click();
   await arrives(page, `${RUN}-c`, 1);
   expect((await inMain(page, `${RUN}-c`))[0]).toBe(
@@ -187,7 +219,7 @@ test.describe('a bad line', () => {
 test('a point whose session is gone goes to MAIN, and says who it was for', async ({ page }) => {
   await page.goto(`/api/artifact/${NAME}`);
   await box(page, '3').fill(`${RUN}-e`);
-  await expect(send(page)).toHaveText(new RegExp(`to nobody lead ${RUN}`));
+  await expect(said(page)).toHaveText(new RegExp(`to nobody lead ${RUN}`));
   await send(page).click();
   await expect(said(page)).toHaveText(/^sent to MAIN/);
   await arrives(page, `${RUN}-e`, 1);
@@ -216,7 +248,8 @@ test('a phone with an emptied cache shows the words again, sent ones as sent', a
   await expect(
     fresh.frameLocator('[data-testid=comments-page]').locator('.ygg-c small').first()
   ).toHaveText('sent ✓');
-  await expect(send(fresh)).toHaveText(/send back 1 comment to/);
+  await expect(send(fresh)).toBeEnabled(); // the one that is not sent
+  await expect(send(fresh)).toHaveText('send back');
   await other.close();
 });
 
@@ -300,7 +333,7 @@ const PAGES: Record<string, string> = {
   'ac-made.svg':
     '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#22c55e"/></svg>',
   'ac-nomark.html':
-    '<!doctype html><head><meta name="ygg-comments" content="main"></head><body><h1>No point</h1><p data-comment="yes">x</p></body>',
+    '<!doctype html><head><meta name="ygg-comments" content="ses_gone1"></head><body><h1>No point</h1><p data-comment="yes">x</p></body>',
   [`ac-nobody-${RUN}.html`]: DECK,
 };
 test.beforeAll(() => {
@@ -412,10 +445,11 @@ test('a page that opts in and marks no point: one field; a file that is gone say
   page,
 }) => {
   await page.goto('/artifacts');
-  // it says it marks one, and the mark is no point
+  // it says it marks one, and the mark is no point; it names its session by id
   await page.goto('/api/artifact/ac-nomark.html');
   await expect(field(page)).toBeInViewport({ ratio: 1 });
   await expect(opened(page).locator('h1')).toHaveText('No point');
+  await expect(target(page)).toHaveText('to its session');
   await page.goto('/artifacts/comments?name=ac-gone.html&whole=1');
   await expect(page.getByTestId('comments-problem')).toHaveText('ac-gone.html could not be opened');
 });

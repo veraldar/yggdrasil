@@ -181,5 +181,9 @@ export function mergeStores(mine: Store, theirs: Store): Store {
 export const storeWithin = (a: Store, b: Store): boolean =>
   Object.entries(a).every(([id, v]) => b[id]?.t === v.t && b[id]?.sent === v.sent);
 
-/** "MAIN" for the home MAIN, else the slug as words */
-export const targetLabel = (to: string) => (to === 'main' ? 'MAIN' : to.replace(/[-_]+/g, ' '));
+/** "MAIN" for the home MAIN, the title of the page's maker, else the slug as words; an id says nothing */
+export function targetLabel(to: string, maker?: Maker | null): string {
+  if (to === 'main') return 'MAIN';
+  if (maker?.session === to) return maker.title;
+  return /^ses_/.test(to) ? 'its session' : to.replace(/[-_]+/g, ' ');
+}

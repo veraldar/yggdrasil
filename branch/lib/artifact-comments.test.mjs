@@ -50,6 +50,8 @@ const C = await import('./artifact-comments.ts');
 const route = await import('../app/api/artifact/[name]/route.ts');
 const { ArtifactCommentWhole: Whole } =
   await import('../components/app/artifact-comment-whole.tsx');
+const { ArtifactCommentsScreen: Screen } =
+  await import('../components/app/artifact-comments-screen.tsx');
 const drawn = (component, props) => renderToStaticMarkup(createElement(component, props));
 const get = async (name, headers = {}, q = '') => {
   const r = await route.GET(new Request(`https://hub.test/api/artifact/${name}${q}`, { headers }), {
@@ -282,6 +284,20 @@ test('the view: the artifact, the field and the button, for every kind', () => {
     assert.match(html, /<textarea[^>]*data-testid="comment-field"/, name);
     assert.match(html, /<button[^>]*data-testid="comments-send"[^>]*>send back<\/button>/, name);
   }
+});
+
+test('a page with boxes of its own: the field and the button stand under it from the first moment', () => {
+  const html = drawn(Screen, {});
+  assert.match(html, /<textarea[^>]*data-testid="comment-field"/);
+  assert.match(html, /<button[^>]*data-testid="comments-send"[^>]*>send back<\/button>/);
+});
+
+test('who it goes to is a name, never an id', () => {
+  const maker = { session: 'ses_1a', title: 'Page maker' };
+  assert.equal(C.targetLabel('main', maker), 'MAIN');
+  assert.equal(C.targetLabel('ses_1a', maker), 'Page maker');
+  assert.equal(C.targetLabel('ses_2b', maker), 'its session');
+  assert.equal(C.targetLabel('voice-full-duplex-lead'), 'voice full duplex lead');
 });
 
 test("the artifacts page's own viewer carries them too", () => {
