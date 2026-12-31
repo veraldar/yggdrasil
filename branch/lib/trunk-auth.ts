@@ -31,7 +31,7 @@ import {
   sign as edSign,
   verify as edVerify,
 } from 'node:crypto';
-import { readStateText, stateStamp } from './trunk-state-file.ts';
+import { readStateText, stateStamp } from '@/lib/trunk-state-file';
 
 export type Why = 'missing' | 'invalid' | 'expired' | 'region' | 'revoked';
 export type Reauth = 'refresh' | 'login';

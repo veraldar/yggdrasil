@@ -4,10 +4,18 @@
 // Run: node --test lib/trunk-auth.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+// the app's alias
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec.startsWith('@/lib/')) return next(new URL(`./${spec.slice(6)}.ts`, import.meta.url).href, ctx);
+    return next(spec, ctx);
+  },
+});
 const t = await import('./trunk-auth.ts');
 
 // ── the official PASETO v4 vectors (github.com/paseto-standard/test-vectors, v4.json) ──────────────
