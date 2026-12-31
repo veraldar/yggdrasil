@@ -23,6 +23,8 @@ import {
   type Store,
   WHOLE,
   type Where,
+  answerOf,
+  answersLine,
   commentsMessage,
   commentsTarget,
   isPage,
@@ -72,6 +74,8 @@ export function ArtifactCommentsScreen() {
   const owed = useRef({ dirty: false, busy: false, due: 0 });
   const points = useRef<Point[]>([]);
   const boxes = useRef(new Map<string, { box: HTMLTextAreaElement; note: HTMLElement | null }>());
+  /** the points answered by a tap: their radios, and the one that was on when last looked at */
+  const taps = useRef(new Map<string, { radios: HTMLInputElement[]; on?: HTMLInputElement }>());
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
   const [maker, setMaker] = useState<Maker | null>(null);
@@ -194,6 +198,13 @@ export function ArtifactCommentsScreen() {
       const h = `${box.scrollHeight + 2}px`;
       if (box.scrollHeight + 2 > box.offsetHeight) box.style.height = h;
     }
+    for (const [id, tap] of taps.current) {
+      const on = tap.radios.find((r) => r.checked);
+      if (on === tap.on) continue;
+      tap.on = on;
+      store.current[id] = { ...store.current[id], t: answerOf(on?.value) ?? '', at: Date.now() };
+      changed = true;
+    }
     if (changed) {
       keep();
       owe();
@@ -218,7 +229,7 @@ export function ArtifactCommentsScreen() {
     // without one for good. The timer and the load event come back.
     if (!doc?.body || !name || doc.readyState === 'loading') return;
     const marked = [...doc.querySelectorAll<HTMLElement>('[data-comment]')];
-    if (doc.URL === 'about:blank' || doc.querySelector('.ygg-c')) return; // not the page yet, or done
+    if (doc.URL === 'about:blank' || doc.documentElement.dataset.taps) return; // not the page yet, or done
     // it says it marks points and none of them is one: the field for the whole page
     if (!marked.some((el) => pointId(el.dataset.comment)))
       return openWhole({ name, at: {}, to: main });
@@ -228,6 +239,9 @@ export function ArtifactCommentsScreen() {
     if (!storeWithin(store.current, kept.current)) owe();
     points.current = [];
     boxes.current.clear();
+    taps.current.clear();
+    // the page can say "send" where it would say "write" to an app that takes no taps
+    doc.documentElement.dataset.taps = 'on';
     // the frame is as tall as the page: a page sized by the screen (height:100%, min-height:100vh)
     // would be cut, or grow the frame for ever
     for (const el of [doc.documentElement, doc.body]) {
@@ -236,7 +250,20 @@ export function ArtifactCommentsScreen() {
     }
     for (const el of marked) {
       const id = pointId(el.dataset.comment);
-      if (!id || boxes.current.has(id)) continue;
+      if (!id || boxes.current.has(id) || taps.current.has(id)) continue;
+      const to = targetOf(el.dataset.commentTo, main);
+      const radios = [
+        ...doc.querySelectorAll<HTMLInputElement>(`input[type=radio][data-answer="${id}"]`),
+      ].filter((r) => answerOf(r.value) !== null);
+      if (radios.length) {
+        const was = store.current[id]?.t;
+        const kept = was ? radios.find((r) => r.value === was) : undefined;
+        if (kept) kept.checked = true;
+        // what is on now is the page's own or already kept: not a tap
+        taps.current.set(id, { radios, on: radios.find((r) => r.checked) });
+        points.current.push({ id, to });
+        continue;
+      }
       const wrap = doc.createElement('div');
       wrap.className = 'ygg-c';
       wrap.style.cssText = WRAP_CSS;
@@ -253,7 +280,7 @@ export function ArtifactCommentsScreen() {
       wrap.append(box, note);
       el.after(wrap);
       boxes.current.set(id, { box, note });
-      points.current.push({ id, to: targetOf(el.dataset.commentTo, main) });
+      points.current.push({ id, to });
     }
     const css = doc.defaultView!.getComputedStyle(doc.body);
     setGround(css.backgroundColor);
@@ -349,6 +376,7 @@ export function ArtifactCommentsScreen() {
     );
 
   const targets = [...new Set((waiting.length ? waiting.map((b) => b.to) : [main]).map(label))];
+  const tapped = answersLine(waiting, new Set(taps.current.keys()));
   const n = waiting.reduce((sum, b) => sum + b.items.length, 0);
   return (
     <main
@@ -387,7 +415,7 @@ export function ArtifactCommentsScreen() {
           ready={!sending && n > 0}
           sending={sending}
           onSend={() => void send()}
-          said={said}
+          said={said ?? (tapped ? { tone: 'ok', text: tapped } : null)}
         >
           <textarea
             ref={wholeBox}

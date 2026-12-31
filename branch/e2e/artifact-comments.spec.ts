@@ -222,10 +222,7 @@ test.describe('a bad line', () => {
 test('a point whose session is gone goes to MAIN, and says who it was for', async ({ page }) => {
   await page.goto(`/api/artifact/${NAME}`);
   await box(page, '3').fill(`${RUN}-e`);
-  await expect(target(page)).toHaveAttribute(
-    'placeholder',
-    new RegExp(`to nobody lead ${RUN}`)
-  );
+  await expect(target(page)).toHaveAttribute('placeholder', new RegExp(`to nobody lead ${RUN}`));
   await send(page).click();
   await expect(said(page)).toHaveText(/^sent to MAIN/);
   await arrives(page, `${RUN}-e`, 1);
@@ -443,7 +440,9 @@ test('the foot is one low line: the field and an icon as big as its words, no ca
     expect(m.wide).toBeLessThanOrEqual(0);
     await expect(send(page)).toHaveAccessibleName(/^send to /);
     if (process.env.AC_SHOTS)
-      await page.screenshot({ path: `${process.env.AC_SHOTS}/foot-${url.includes(NAME) ? 'points' : 'whole'}.png` });
+      await page.screenshot({
+        path: `${process.env.AC_SHOTS}/foot-${url.includes(NAME) ? 'points' : 'whole'}.png`,
+      });
   }
 });
 
@@ -525,4 +524,62 @@ test('a page that opts in and marks no point: one field; a file that is gone say
   await expect(target(page)).toHaveAttribute('placeholder', 'comment to its session');
   await page.goto('/artifacts/comments?name=ac-gone.html&whole=1');
   await expect(page.getByTestId('comments-problem')).toHaveText('ac-gone.html could not be opened');
+});
+
+test('a tap in the page is an answer: named in the foot, kept, sent once; what the page sets is not', async ({
+  page,
+}) => {
+  const name = `ac-tap-${RUN}.html`;
+  const radio = (p: string, v: string, on = '') =>
+    `<label><input type="radio" name="${p}" data-answer="${p}" value="${v}" ${on}>${v}</label>`;
+  writeFileSync(
+    path.join(ART, name),
+    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="ygg-comments" content="main"><title>Taps</title><style>.typed{display:block}[data-taps] .typed{display:none}</style></head><body>
+<p class="typed">write</p>
+<section data-comment="A1">${radio('A1', 'yes')}${radio('A1', 'no')}${radio('A1', 'none')}</section>
+<section data-comment="A2">${radio('A2', 'yes', 'checked')}${radio('A2', 'no')}</section>
+<section data-comment="A3">${radio('A3', 'yes')}${radio('A3', 'yes-delete-all')}</section>
+<section data-comment="4">typed</section></body></html>`
+  );
+  try {
+    await page.goto(`/api/artifact/${name}`);
+    const tap = (p: string, v: string) =>
+      page
+        .frameLocator('[data-testid=comments-page]')
+        .locator(`input[data-answer="${p}"][value="${v}"]`);
+    await expect(box(page, '4')).toBeVisible();
+    for (const id of ['A1', 'A2', 'A3']) await expect(box(page, id)).toHaveCount(0);
+    await expect(page.frameLocator('[data-testid=comments-page]').locator('.typed')).toBeHidden();
+    // the page's own "yes" on A2 is a picture of one
+    await page.waitForTimeout(700);
+    await expect(send(page)).toBeDisabled();
+    await tap('A1', 'yes').check();
+    await expect(said(page)).toHaveText('A1 yes');
+    await tap('A1', 'none').check();
+    await expect(send(page)).toBeDisabled();
+    await tap('A1', 'no').check();
+    await tap('A2', 'no').check();
+    // a value of the page's own making says nothing
+    await tap('A3', 'yes-delete-all').check();
+    await expect(said(page)).toHaveText('A1 no · A2 no');
+    await page.reload();
+    await expect(tap('A1', 'no')).toBeChecked();
+    await expect(said(page)).toHaveText('A1 no · A2 no');
+    await tap('A2', 'yes').check();
+    await expect(said(page)).toHaveText('A1 no · A2 yes');
+    await send(page).click();
+    await expect(said(page)).toContainText('sent to MAIN');
+    await arrives(page, name, 1);
+    expect((await inMain(page, name))[0]).toBe(
+      `Comments on /api/artifact/${name}\n\nPoint A1: no\n\nPoint A2: yes`
+    );
+    await page.reload();
+    await expect(tap('A1', 'no')).toBeChecked();
+    await page.waitForTimeout(700);
+    await expect(send(page)).toBeDisabled();
+  } finally {
+    rmSync(path.join(ART, name), { force: true });
+    rmSync(path.join(ART, 'comments', `${name}.json`), { force: true });
+  }
 });

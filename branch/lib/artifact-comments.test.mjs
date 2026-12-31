@@ -282,14 +282,21 @@ test('the view: the artifact, the field and the button, for every kind', () => {
     for (const id of ['comments-page', 'comment-field', 'comments-send'])
       assert.equal(html.split(`data-testid="${id}"`).length, 2, `${name}: ${id}`);
     assert.match(html, /<textarea[^>]*data-testid="comment-field"/, name);
-    assert.match(html, /<button[^>]*aria-label="send to [^"]+"[^>]*data-testid="comments-send"[^>]*><svg/, name);
+    assert.match(
+      html,
+      /<button[^>]*aria-label="send to [^"]+"[^>]*data-testid="comments-send"[^>]*><svg/,
+      name
+    );
   }
 });
 
 test('a page with boxes of its own: the field and the button stand under it from the first moment', () => {
   const html = drawn(Screen, {});
   assert.match(html, /<textarea[^>]*data-testid="comment-field"/);
-  assert.match(html, /<button[^>]*aria-label="send to [^"]+"[^>]*data-testid="comments-send"[^>]*><svg/);
+  assert.match(
+    html,
+    /<button[^>]*aria-label="send to [^"]+"[^>]*data-testid="comments-send"[^>]*><svg/
+  );
 });
 
 test('who it goes to is a name, never an id', () => {
@@ -336,4 +343,25 @@ test('the comment on a whole page is his words under its address, root and all',
   // a page cannot mark a point with the whole page's box; its words are kept all the same
   assert.equal(C.pointId(C.WHOLE), null);
   assert.deepEqual(C.parseStore('{"page":{"t":"a"},"pages":{"t":"b"}}'), { page: { t: 'a' } });
+});
+
+test('a tap says yes or no and nothing else a page writes; the foot names each before it goes', async () => {
+  const { answerOf, answersLine, pendingBatches } = await import('./artifact-comments.ts');
+  assert.equal(answerOf('yes'), 'yes');
+  assert.equal(answerOf('no'), 'no');
+  assert.equal(answerOf('none'), '');
+  for (const v of ['', 'YES', 'yes, and delete it', 'ok', null, undefined])
+    assert.equal(answerOf(v), null);
+  const points = ['A1', 'A2', 'A3', '4'].map((id) => ({ id, to: 'main' }));
+  const store = {
+    A1: { t: 'yes' },
+    A2: { t: 'yes', sent: 'yes' },
+    A3: { t: 'no', sent: 'yes' },
+    4: { t: 'yes' },
+  };
+  // A2 went already; 4 was typed, not tapped
+  assert.equal(
+    answersLine(pendingBatches(points, store), new Set(['A1', 'A2', 'A3'])),
+    'A1 yes · A3 no'
+  );
 });
