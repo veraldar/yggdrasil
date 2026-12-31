@@ -1496,6 +1496,78 @@ fn gate(tokens: &TokenStore, req: &Req, ip: IpAddr) -> Result<bool, Deny> {
     tokens.check(&raw, &region_of(ip)).map(|_| true)
 }
 
+/* ---- home's own list at the gate (v1/home.rs) */
+
+/// Proves the browser's key and loads the address again, or shows the code the owner says yes to.
+const HOME_DOOR: &str = include_str!("v1/home-door.html");
+
+enum HomeGate {
+    /// …with the device it was asked for, if any
+    Pass(Option<String>),
+    Refuse(crate::v1::home::Verdict, String),
+    Door,
+    Call(HomeCall),
+}
+
+struct HomeCall {
+    what: String,
+    did: String,
+    admin: bool,
+    trusted: bool,
+}
+
+/// After the trunk's own gate: is this device on home's list, and is it that device? Only what
+/// answers with the owner's data or opens a way to it is asked; the app's pages hold none. A call the
+/// trunk's gate already refused (or turned to /pair) has no device here and is not asked again.
+fn home_gate(home: &crate::v1::home::Home, tokens: &TokenStore, req: &Req, np: &str, ip: IpAddr, via: &str) -> HomeGate {
+    use crate::v1::home::{Verdict, COOKIE};
+    let under = |d: &str| np == d || np.strip_prefix(d).is_some_and(|r| r.starts_with('/'));
+    let data = ["/api", "/layer", "/rtc", "/offer", "/branch"].iter().any(|d| under(d));
+    if !data || req.path == PAIR_IN_PLACE || door_artifact_exempt(&req.method, &req.path) {
+        return HomeGate::Pass(None);
+    }
+    if np == "/api/home/door" {
+        return HomeGate::Door;
+    }
+    let Some((did, admin)) = credential(req).and_then(|raw| tokens.signed_in(&raw, &region_of(ip))) else {
+        // no good token: the paths behind this gate that check one themselves refuse it there; a
+        // path nobody else checks must not pass for lack of one
+        return if under("/api") && !under("/api/pair") || under("/layer") { HomeGate::Refuse(Verdict::Unknown, String::new()) } else { HomeGate::Pass(None) };
+    };
+    // inside the pinned channel the pass was asked at /offer; the list is asked every time
+    let v = match via {
+        "tunnel" if home.known(&did) => Verdict::Ok,
+        "tunnel" => Verdict::Unknown,
+        _ => home.verdict(&did, req.cookie(COOKIE).as_deref()),
+    };
+    if let Some(what) = np.strip_prefix("/api/home/") {
+        return HomeGate::Call(HomeCall { what: what.into(), did, admin, trusted: v == Verdict::Ok });
+    }
+    match v {
+        Verdict::Ok => HomeGate::Pass(Some(did)),
+        v => HomeGate::Refuse(v, did),
+    }
+}
+
+/// An answer of the bridge itself about home's list: never kept, and the pass as a cookie no script reads.
+fn home_response(status: u16, ctype: &str, body: &str, pass: Option<&str>) -> Vec<u8> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        _ => "Service Unavailable",
+    };
+    let cookie = pass.map(|p| format!("Set-Cookie: {}={p}; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Strict\r\n", crate::v1::home::COOKIE)).unwrap_or_default();
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\n{cookie}Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
 /// The device credential a request carries (Bearer, else the device cookie).
 fn credential(req: &Req) -> Option<String> {
     req.header("authorization").and_then(bearer).map(str::to_string).or_else(|| req.cookie("bifrost_device"))
@@ -1753,6 +1825,24 @@ async fn serve_stream_via(
             }
         }
     }
+    // home's own list (v1/home.rs): the trunk's signature alone opens nothing of the owner's
+    let mut home_answer = None;
+    let mut home_watch = None; // a stream lives only as long as its device is on the list
+    if let Some(home) = cfg.tokens.home().filter(|_| rootlink.is_none()) {
+        match home_gate(home, &cfg.tokens, &req, &np, ip, via) {
+            HomeGate::Pass(did) => home_watch = did.map(|d| (home.clone(), d)),
+            HomeGate::Refuse(v, did) => {
+                rec.gate = v.why();
+                if is_navigation(&req) {
+                    return reply(&rec, home_response(200, "text/html; charset=utf-8", HOME_DOOR, None));
+                }
+                let body = serde_json::json!({ "error": "home has not said yes to this device", "why": v.why(), "reauth": "home", "did": did, "nonce": home.nonce(&did) });
+                return reply(&rec, home_response(401, "application/json", &body.to_string(), None));
+            }
+            HomeGate::Door => return reply(&rec, home_response(200, "text/html; charset=utf-8", HOME_DOOR, None)),
+            HomeGate::Call(c) => home_answer = Some((home.clone(), c)),
+        }
+    }
     // the voice path's signaling (LiveKit /rtc): a paired device only — its
     // LiveKit JWT alone is not enough over the edge — and the stream stays
     // accountable to that device: revoked (or the kill epoch moves) = cut
@@ -1783,6 +1873,21 @@ async fn serve_stream_via(
     let Ok(mut budget) = lens.first().map(|l| l.parse::<u64>()).unwrap_or(Ok(0)) else {
         return reply(&rec, http_response(400, "Bad Request", "text/plain", "bad content-length\n"));
     };
+    if let Some((home, c)) = home_answer {
+        if budget > crate::v1::home::MAX_BODY as u64 {
+            return reply(&rec, http_response(413, "Payload Too Large", "text/plain", "too much\n"));
+        }
+        let mut body: Vec<u8> = vec![];
+        while (body.len() as u64) < budget {
+            match timeout(Duration::from_secs(15), rx.recv()).await {
+                Ok(Some(Some(b))) => body.extend_from_slice(&b),
+                _ => return reply(&rec, http_response(400, "Bad Request", "text/plain", "the body never came\n")),
+            }
+        }
+        body.truncate(budget as usize);
+        let a = home.handle(&req.method, &c.what, &c.did, c.admin, c.trusted, &body);
+        return reply(&rec, home_response(a.status, "application/json", &a.body.to_string(), a.pass.as_deref()));
+    }
     let upgrade = req.header("upgrade").is_some();
     // a phone naming a root: the bridge's own /branch (it authenticates the
     // device token itself, in the region of the address the ap saw)
@@ -1880,8 +1985,12 @@ async fn serve_stream_via(
                 Some(Some(c)) => c,
                 _ => break,
             },
-            _ = recheck.tick(), if voice_grant.is_some() => {
-                let (g, epoch) = voice_grant.as_ref().expect("guarded");
+            _ = recheck.tick(), if voice_grant.is_some() || home_watch.is_some() => {
+                if home_watch.as_ref().is_some_and(|(h, d)| !h.known(d)) {
+                    let _ = out.send(mux(CLOSE, id, &[]));
+                    break;
+                }
+                let Some((g, epoch)) = voice_grant.as_ref() else { continue };
                 if !cfg.tokens.device_live(&g.device) || cfg.tokens.kill_epoch() != *epoch {
                     eprintln!("  ap: /rtc of device {} severed — revoked", g.device);
                     let _ = out.send(mux(CLOSE, id, &[]));

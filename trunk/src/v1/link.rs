@@ -354,6 +354,9 @@ impl Link {
         if held.is_some_and(|h| seq < h) {
             return false; // an older copy (a replay or a reorder): keep the newer one
         }
+        if let Some(h) = self.cfg.dial.tokens.home() {
+            h.saw_roots(&roots); // before the directory is written: the wg node drops what is not on the list
+        }
         let me = roots.iter().find(|r| r.id == self.cfg.root_id).map(|r| r.name.clone());
         self.cfg.state.update(|s| {
             s.directory = dir.clone();
@@ -821,7 +824,7 @@ pub fn run_light_bridge(path: &str) -> Result<(), String> {
         .ok_or("config has no [trunk] section (the root build has no WebRTC bridge; configure [trunk])")?;
     meter::init("bridge", meter::dir_from_env(meter::dir_beside(std::path::Path::new(&t.state_file))));
     let st = TrunkState::open(Some(t.state_file.clone().into()), &t.url, &t.trunk_key, &t.root_id);
-    let tokens = Arc::new(crate::tokens::TokenStore::open_trunk(st.clone()));
+    let tokens = Arc::new(crate::tokens::TokenStore::open_trunk(st.clone()).with_home(super::home::from_config(t, &st)?));
     let root_key = SignKey::load(&t.root_key_file)?;
     let wg = match (t.wg_relay.as_deref(), t.wg_local.as_deref()) {
         (Some(r), Some(l)) => Some((

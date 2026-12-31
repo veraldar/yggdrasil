@@ -76,6 +76,7 @@ fn main() {
         Some("trunk-ctl") => v1::ctl::cmd_ctl(&args[1..]),
         #[cfg(feature = "trunk")]
         Some("trunk-kek") => v1::cmd_trunk_kek(&args[1..]),
+        Some("home-list") => v1::home::cmd(&args[1..]),
         Some("keygen") => cmd_keygen(),
         // trunk v1: this root's Ed25519 link key (the installer makes it; the bridge's [trunk] root_key_file)
         Some("root-key") => match args.get(1) {

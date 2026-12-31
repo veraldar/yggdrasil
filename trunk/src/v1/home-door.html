@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Bifrost</title>
+<style>
+  :root { color-scheme: dark light }
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; font: 17px/1.5 system-ui, sans-serif;
+         background: light-dark(#f6f6f4, #101214); color: light-dark(#1b1d1f, #e8e8e4) }
+  main { max-width: 21rem; padding: 1.5rem; text-align: center }
+  h1 { font-size: 1.25rem; font-weight: 600; margin: 0 0 .75rem }
+  p { margin: .5rem 0; opacity: .85 }
+  #code { font: 600 3rem/1.2 ui-monospace, monospace; letter-spacing: .15em; margin: 1rem 0 }
+  small { display: block; margin-top: 1.5rem; opacity: .65 }
+  code { font-family: ui-monospace, monospace }
+  [hidden] { display: none }
+</style>
+<main>
+  <h1 id="head">One moment…</h1>
+  <p id="code" hidden></p>
+  <p id="say"></p>
+  <small id="alt" hidden>No other device at hand? At the computer: <code>trunk home-list yes <span id="alt-code"></span></code></small>
+</main>
+<script>
+// The same key and the same call as the app's lib/home-proof.ts; this page stands alone so that it works before the app loads.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const show = (head, say, code) => {
+    $('head').textContent = head;
+    $('say').textContent = say || '';
+    $('code').hidden = $('alt').hidden = !code;
+    $('code').textContent = $('alt-code').textContent = code || '';
+  };
+  const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const store = (mode, f) => new Promise((ok, bad) => {
+    const o = indexedDB.open('ygg-home', 1);
+    o.onupgradeneeded = () => o.result.createObjectStore('keys');
+    o.onerror = () => bad(o.error);
+    o.onsuccess = () => {
+      const t = o.result.transaction('keys', mode), r = f(t.objectStore('keys'));
+      t.oncomplete = () => { o.result.close(); ok(r.result); };
+      t.onabort = t.onerror = () => { o.result.close(); bad(t.error); };
+    };
+  });
+  const pair = async () => {
+    const held = await store('readonly', (s) => s.get('device'));
+    if (held) return held;
+    const fresh = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    // another tab may have been first: what the store holds wins
+    await store('readwrite', (s) => { const g = s.get('device'); g.onsuccess = () => { if (!g.result) s.put(fresh, 'device'); }; return g; });
+    return store('readonly', (s) => s.get('device'));
+  };
+  const did = () => fetch('/api/home/prove', { method: 'POST', body: '{}' });
+  const name = () => {
+    const u = navigator.userAgent;
+    const os = /iPhone|iPad/.test(u) ? 'iPhone' : /Android/.test(u) ? 'Android' : /Mac/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : /Linux/.test(u) ? 'Linux' : 'device';
+    const br = /Edg\//.test(u) ? 'Edge' : /Firefox\//.test(u) ? 'Firefox' : /Chrome\//.test(u) ? 'Chrome' : /Safari\//.test(u) ? 'Safari' : 'browser';
+    return os + ' (' + br + ')';
+  };
+  const next = () => {
+    const n = new URLSearchParams(location.search).get('next');
+    if (location.pathname !== '/api/home/door') return location.reload();
+    location.replace(n && n[0] === '/' && !/^\/[/\\]/.test(n) ? n : '/');
+  };
+  const run = async () => {
+    const k = await pair();
+    const key = b64u(await crypto.subtle.exportKey('raw', k.publicKey));
+    let r = await (await did()).json(); // the first answer brings the nonce and this device's id
+    for (;;) {
+      if (r.reauth === 'refresh') {
+        const f = await fetch('/t/auth/refresh', { method: 'POST' });
+        if (!f.ok) return location.replace('/login');
+        r = await (await did()).json();
+        continue;
+      }
+      if (r.reauth && r.reauth !== 'home') return location.replace('/login');
+      if (r.did && r.nonce) {
+        const sig = b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, k.privateKey, new TextEncoder().encode(['ygg-home prove', r.did, r.nonce, key].join('\n'))));
+        const a = await fetch('/api/home/prove', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, name: name(), nonce: r.nonce, sig }) });
+        r = await a.json();
+      } else {
+        r = await (await did()).json();
+      }
+      if (r.state === 'ok') return next();
+      if (r.state === 'waiting') show('This device is new', 'On a device you already use, open Bifrost and say yes to this number.', r.code);
+      else if (r.state === 'no') return show('Not let in', 'You said no to this device. It can ask again in an hour.');
+      else if (r.state === 'full') show('Too many are waiting', 'Answer the ones that wait first. This page goes on by itself.');
+      else if (r.state === 'bad') return show('This browser cannot prove itself', 'Close this page and open Bifrost again.');
+      if (r.state !== 'again') await new Promise((t) => setTimeout(t, 3000));
+    }
+  };
+  let tries = 0;
+  const go = () => run().catch(() => {
+    show('No answer from home', 'Trying again…');
+    setTimeout(go, Math.min(3000 * ++tries, 15000));
+  });
+  if (!window.crypto?.subtle || !window.indexedDB) show('This browser cannot be let in', 'It needs a secure page (https) and storage. A private window may block it.');
+  else go();
+})();
+</script>
+</html>

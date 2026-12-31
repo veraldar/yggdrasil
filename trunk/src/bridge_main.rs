@@ -101,7 +101,10 @@ pub fn run(path: &str) -> Result<(), String> {
         crate::v1::state::TrunkState::open(Some(t.state_file.clone().into()), &t.url, &t.trunk_key, &t.root_id)
     });
     let tokens = match &trunk_state {
-        Some(st) => std::sync::Arc::new(crate::tokens::TokenStore::open_trunk(st.clone())),
+        Some(st) => {
+            let home = trunk.as_ref().map(|t| crate::v1::home::from_config(t, st)).transpose()?.flatten();
+            std::sync::Arc::new(crate::tokens::TokenStore::open_trunk(st.clone()).with_home(home))
+        }
         None => std::sync::Arc::new(crate::tokens::TokenStore::open(cfg.tokens_file.clone())),
     };
     let resolve_ice = |list: &Option<Vec<String>>, url_host: &str| -> Vec<std::net::SocketAddr> {

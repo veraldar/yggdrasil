@@ -132,6 +132,8 @@ pub struct TokenStore {
     /// trunk mode (v1): PASETO access tokens checked offline against the trunk's keys, kill epoch
     /// and deny-list (trunk-state.json, kept live by the bridge's link) — never devices.json
     trunk: Option<std::sync::Arc<crate::v1::state::TrunkState>>,
+    /// trunk mode: home's own list, when the config names one
+    home: Option<std::sync::Arc<crate::v1::home::Home>>,
 }
 
 const RELOAD: Duration = Duration::from_millis(300);
@@ -142,6 +144,7 @@ impl TokenStore {
             path: path.into(),
             cache: std::sync::Mutex::new((Instant::now() - Duration::from_secs(3600), Snapshot::default())),
             trunk: None,
+            home: None,
         }
     }
 
@@ -152,7 +155,23 @@ impl TokenStore {
             path: state.path.clone().unwrap_or_default(),
             cache: std::sync::Mutex::new((Instant::now(), Snapshot::default())),
             trunk: Some(state),
+            home: None,
         }
+    }
+
+    pub fn with_home(mut self, home: Option<std::sync::Arc<crate::v1::home::Home>>) -> TokenStore {
+        self.home = home;
+        self
+    }
+
+    pub fn home(&self) -> Option<&std::sync::Arc<crate::v1::home::Home>> {
+        self.home.as_ref()
+    }
+
+    /// (device, is it an admin's) of a token the trunk signed and that is good here and now.
+    pub fn signed_in(&self, raw: &str, region: &str) -> Option<(String, bool)> {
+        let c = self.trunk.as_ref()?.check(raw, region).ok()?;
+        Some((c.did, c.role == "admin"))
     }
 
     pub fn is_trunk(&self) -> bool {
@@ -243,7 +262,7 @@ impl TokenStore {
     /// The device still exists and is not revoked.
     pub fn device_live(&self, id: &str) -> bool {
         if let Some(t) = &self.trunk {
-            return !id.is_empty() && t.with(|s| !s.denied(id, now_ms()));
+            return !id.is_empty() && t.with(|s| !s.denied(id, now_ms())) && self.home.as_ref().is_none_or(|h| h.known(id));
         }
         self.with(|s| s.revoked.get(id) == Some(&false))
     }
