@@ -10,6 +10,7 @@ import {
   expect,
   test,
 } from '@playwright/test';
+import { opened, openedUrl } from './opened';
 
 /**
  * THE OWNER'S TAP (12-02 18:17): the chat said [ljoolq-claim-qr-2.png](/api/artifact/ljoolq-claim-qr-2.png);
@@ -302,15 +303,15 @@ test("no tap on the box's own files opens a new tab — chat (link, corner key, 
     .toBeGreaterThan(0);
   // the html preview's corner key: the page itself, here; back = the chat
   await chat.getByRole('link', { name: `open ${PAGE}`, exact: true }).tap();
-  await expect(chat).toHaveURL(new RegExp(`/api/artifact/${PAGE}$`));
-  await expect(chat.locator('#page-proof')).toHaveText('the page itself');
+  await expect(chat).toHaveURL(openedUrl(PAGE));
+  await expect(opened(chat).locator('#page-proof')).toHaveText('the page itself');
   await chat.goBack();
   await expect(chat).toHaveURL(/\/session\/main/);
   // the gallery's corner key, the same
   await chat.goto(`${DOOR}/artifacts`);
   await chat.getByRole('button', { name: `open ${PAGE}`, exact: true }).tap();
-  await expect(chat).toHaveURL(new RegExp(`/api/artifact/${PAGE}$`));
-  await expect(chat.locator('#page-proof')).toHaveText('the page itself');
+  await expect(chat).toHaveURL(openedUrl(PAGE));
+  await expect(opened(chat).locator('#page-proof')).toHaveText('the page itself');
   await chat.goBack();
   await expect(chat).toHaveURL(/\/artifacts$/);
   // and the gallery plays a film (it showed "loading…" for ever)
@@ -450,10 +451,10 @@ test('a big html page opened in place from the gallery paints whole over the pin
     await expect(key).toBeVisible({ timeout: 30_000 });
     const t0 = Date.now();
     await key.tap();
-    await expect(page).toHaveURL(new RegExp(`/api/artifact/${BIG}$`), { timeout: 10_000 });
-    await expect(page.locator('#page-top')).toBeVisible({ timeout: 15_000 });
+    await expect(page).toHaveURL(openedUrl(BIG), { timeout: 10_000 });
+    await expect(opened(page).locator('#page-top')).toBeVisible({ timeout: 15_000 });
     const firstMs = Date.now() - t0;
-    await expect(page.locator('#page-end'), 'the last element of the page arrives').toHaveText(
+    await expect(opened(page).locator('#page-end'), 'the last element of the page arrives').toHaveText(
       'the end of the page',
       { timeout: 15_000 }
     );

@@ -11,13 +11,11 @@ import { NextResponse } from 'next/server';
 import { readFile, stat } from 'fs/promises';
 import path from 'path';
 import {
-  type Where,
+  askOf,
   commentsBounce,
-  commentsHref,
-  isPage,
-  marksPoints,
+  commentsTarget,
+  opensOnItsOwn,
   whereOf,
-  withCommentKey,
 } from '@/lib/artifact-comments';
 import { isCompressibleType, maybeGzip } from '@/lib/artifact-gzip';
 import { bytesWithRoot, linksRoot } from '@/lib/artifact-root-links';
@@ -72,36 +70,20 @@ async function serve(
   bytes: () => Promise<Uint8Array>,
   stream: (() => ReadableStream<Uint8Array>) | null,
   source: string,
-  tag?: string,
-  at: Where = {}
+  tag?: string
 ): Promise<Response> {
-  // top-level navigation (address bar / new tab / gallery corner button):
-  // md renders as a phone-readable page, other text wraps raw in the
-  // app's black — browsers paint raw text white, and an opened .log must
-  // still read like bifrost. Chat fetches (sec-fetch-dest: empty, accept: */*)
-  // get the raw bytes they .text() — the md viewer in the chat renders markdown
-  // itself. Through the pinned tunnel Chromium's sec-fetch-dest is unreadable
-  // (the SW stamps e.request.destination as x-bifrost-dest — lib/pinned.ts
-  // forwards it). An iframe load carries Accept: text/html too, so exclude
-  // dest === 'iframe' to avoid sending CSP sandbox onto thumbnail frames.
-  const dest = req.headers.get('x-bifrost-dest') || req.headers.get('sec-fetch-dest');
-  const accept = req.headers.get('accept') || '';
-  const doc =
-    dest === 'document' ||
-    (dest !== 'iframe' && (!dest || dest === 'empty') && accept.includes('text/html'));
+  // The chat's fetches get the raw bytes they .text() — its md viewer renders markdown itself. The comment
+  // view's frame (lib/artifact-comments) asks with ?page=1: md renders as a phone-readable page, other text
+  // wraps raw in the app's black — browsers paint raw text white, and an opened .log must still read like
+  // bifrost. An artifact opened on its own never comes this far (`opened`, below).
   const html = type.startsWith('text/html');
   const svg = type.startsWith('image/svg+xml');
   const md = type.startsWith('text/markdown');
   const q = new URL(req.url).searchParams;
-  const sealedFlag = q.get('sealed') === '1';
-  // a page opened on its own carries the key to its comment field (lib/artifact-comments). Only a load that
-  // says it is one: a frame, a fetch, ?plain=1 and the app's own films are the file as it is.
-  const keyed = dest === 'document' && isPage(name) && source !== 'builtin' && !q.has('plain');
-  // a sealed live page (<name>.live.html): top-level loads get the app's envelope that frames it
-  // (an explicit document load always; an ambiguous one unless it IS the frame, ?sealed=1)
-  if (html && isLiveName(name) && (dest === 'document' || (doc && !sealedFlag))) {
-    const href = keyed ? commentsHref(name, at) : undefined;
-    return new Response(envelopeHtml(name, new URL(req.url).search, href), {
+  const page = q.get('page') === '1';
+  // a sealed live page (<name>.live.html) in the comment view: the app's envelope that frames it
+  if (html && isLiveName(name) && q.get('framed') === '1') {
+    return new Response(envelopeHtml(name, new URL(req.url).search), {
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -114,27 +96,11 @@ async function serve(
       },
     });
   }
-  // a page that marks its points (lib/artifact-comments), opened on its own: on to the app's view of
-  // it. Only this box's own files (they carry a tag): another root's points name its own sessions.
-  if (html && doc && tag && !isLiveName(name) && !q.has('plain')) {
-    if (marksPoints(Buffer.from(await bytes()).toString('utf-8'))) {
-      return new Response(commentsBounce(name), {
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'X-Content-Type-Options': 'nosniff',
-          'X-Artifact-Source': source,
-        },
-      });
-    }
-  }
-  // ?page=1: the comment view frames the readable page, not the source
-  if (md && (doc || q.get('page') === '1')) {
+  if (md && page) {
     try {
-      const page = new TextEncoder().encode(
+      const rendered = new TextEncoder().encode(
         renderMdPage(name, Buffer.from(await bytes()).toString('utf-8'))
       );
-      const rendered = keyed ? withCommentKey(page, name, at) : page;
       return await respondCompressed(
         req,
         'text/html; charset=utf-8',
@@ -147,7 +113,7 @@ async function serve(
           'Content-Security-Policy': 'sandbox allow-same-origin',
           'X-Content-Type-Options': 'nosniff',
         },
-        tag ? `${name}:${tag}:md-doc${keyed ? ':key' : ''}` : undefined
+        tag ? `${name}:${tag}:md-doc` : undefined
       );
     } catch {
       /* the parser refused the file: it still reads, below, as plain text */
@@ -156,13 +122,13 @@ async function serve(
   // Html is NOT text to wrap (it is text/html too — opened, it showed
   // its source): it goes out as itself, below. (An .md whose render threw
   // lands here too — the source still reads, wrapped, never white.)
-  if (type.startsWith('text/') && !html && doc) {
+  if (page && !html && (type.startsWith('text/') || type === 'application/json')) {
     const esc = Buffer.from(await bytes())
       .toString('utf-8')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
-    const page = new TextEncoder().encode(
+    const wrapped = new TextEncoder().encode(
       `<!doctype html><meta charset="utf-8">` +
         `<meta name="viewport" content="width=device-width,initial-scale=1">` +
         `<title>${name}</title>` +
@@ -174,7 +140,7 @@ async function serve(
     return await respondCompressed(
       req,
       'text/html; charset=utf-8',
-      page,
+      wrapped,
       {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -192,7 +158,7 @@ async function serve(
     // long enough to cache during a chat, short enough to pick up rewrites
     'Cache-Control': 'no-store',
     'X-Artifact-Source': source,
-    // an html page opened on its own (gallery tap, new tab) — and any svg — renders
+    // an html page in the comment view — and any svg — renders
     // as sandboxed as the chat's frames (allow-same-origin, no allow-scripts):
     // no scripts, and the origin stays so its media rides the SW's pinned channel
     // (without it a text/plain .js artifact would run as a classic script: review F2)
@@ -203,7 +169,7 @@ async function serve(
           'Content-Security-Policy': sealedCsp(liveText!),
           'Permissions-Policy': SEALED_PERMISSIONS,
         }
-      : (html && doc) || svg
+      : (html && q.has('plain')) || svg
         ? { 'Content-Security-Policy': 'sandbox allow-same-origin' }
         : {}),
   };
@@ -240,14 +206,13 @@ async function serve(
     return new Response(stream(), { headers });
   }
   // a sealed page goes out behind the WebRTC lock-out prelude (lib/live-artifact: sealedBody)
-  const withKey = html && !live && keyed;
   const raw = liveText !== null ? new TextEncoder().encode(sealedBody(liveText)) : await bytes();
   return await respondCompressed(
     req,
     type,
-    withKey ? withCommentKey(raw, name, at) : raw,
+    raw,
     headers,
-    tag ? `${name}:${tag}:${live ? 'sealed' : withKey ? 'key' : 'raw'}` : undefined
+    tag ? `${name}:${tag}:${live ? 'sealed' : 'raw'}` : undefined
   );
 }
 
@@ -283,8 +248,21 @@ async function remote(req: Request, name: string, type: string, root: string, se
       .then((b) =>
         pageLinks ? bytesWithRoot(new Uint8Array(b), root, session) : new Uint8Array(b)
       ));
-  const from = whereOf(new URLSearchParams({ root, session }));
-  return serve(req, name, type, bytes, pageLinks ? null : () => body, root, undefined, from);
+  return serve(req, name, type, bytes, pageLinks ? null : () => body, root);
+}
+
+/** an artifact opened on its own: always the app's view of it, with the comment field and "send back" */
+function opened(name: string, q: URLSearchParams, whole: boolean, source: string): Response {
+  const at = source === q.get('root') ? whereOf(q) : {};
+  const ask = isLiveName(name) ? askOf(q) : '';
+  return new Response(commentsBounce(name, at, whole, ask), {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Artifact-Source': source,
+    },
+  });
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ name: string }> }) {
@@ -308,10 +286,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ name: string }>
   const type = ARTIFACT_TYPES[ext];
   if (!type) return NextResponse.json({ error: 'unsupported type' }, { status: 415 });
   const q = new URL(req.url).searchParams;
+  const own = opensOnItsOwn(req.headers, q, name);
   const root = q.get('root') || '';
   // a brain that names no root of its own (opencode) reaches no other: the local file
   const here = root ? await homeRoot() : null;
   if (root && ROOT_RE.test(root) && here && root !== here) {
+    if (own) return opened(name, q, true, root);
     const session = q.get('session') || '';
     return remote(req, name, type, root, /^[A-Za-z0-9_-]{1,128}$/.test(session) ? session : '');
   }
@@ -319,6 +299,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ name: string }>
   if (hit) {
     try {
       const [data, st] = await Promise.all([readFile(hit.file), stat(hit.file).catch(() => null)]);
+      // which session it names, if any, is the page's own to say (live pages, run sealed, say nothing)
+      if (own) {
+        const says = hit.type.startsWith('text/html') && !isLiveName(name);
+        const whole = !says || commentsTarget(data.toString('utf-8')) === null;
+        return opened(name, q, whole, hit.source);
+      }
       const tag = st ? `${st.mtimeMs}:${st.size}` : `${data.length}`;
       return await serve(req, name, hit.type, async () => data, null, hit.source, tag);
     } catch {

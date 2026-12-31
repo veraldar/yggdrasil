@@ -10,11 +10,9 @@ export const STORE_MAX_BYTES = 1_000_000;
 
 const fileOf = (name: string) => path.join(ARTIFACTS_DIR, 'comments', `${name}.json`);
 
-/** a page that is here: nothing else gets a file, the app's own films neither */
+/** an artifact that is here: nothing else gets a file */
 export async function takesComments(name: string): Promise<boolean> {
-  if (!isPage(name)) return false;
-  const a = await resolveArtifact(name);
-  return !!a && a.source !== 'builtin';
+  return isPage(name) && !!(await resolveArtifact(name));
 }
 
 export async function readCopy(name: string): Promise<Store> {

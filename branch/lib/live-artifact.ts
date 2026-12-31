@@ -3,7 +3,7 @@
  *  (rev 2), owner yes 12-05. WebRTC lock-out (prelude, below): skin-spec §11.3 phase M0.
  *
  *  Two responses, one URL (/api/artifact/<name>.live.html):
- *   · the ENVELOPE — what a top-level load gets: a small app page (its own CSP: no page scripts,
+ *   · the ENVELOPE — what the comment view frames (?framed=1; a top-level load goes to that view): a small app page (its own CSP: no page scripts,
  *     frame-src 'self') holding <iframe sandbox="allow-scripts"> on the same URL with ?sealed=1;
  *   · the SEALED page — the file itself, with a CSP `sandbox allow-scripts` (no allow-same-origin: an
  *     opaque origin — no cookies, storage, service worker, no same-origin fetch), default-src 'none'
@@ -118,7 +118,7 @@ export const SEALED_PERMISSIONS =
   'display-capture=(), payment=(), usb=(), serial=(), bluetooth=(), ' +
   'publickey-credentials-get=(), publickey-credentials-create=()';
 
-const BACK_JS = `document.getElementById('b').addEventListener('click',function(e){e.preventDefault();history.length>1?history.back():location.href='/'})`;
+const BACK_JS = `document.getElementById('b').addEventListener('click',function(e){e.preventDefault();history.length>1?history.back():top.location.href='/'})`;
 const BACK_HASH = `'sha256-${createHash('sha256').update(BACK_JS).digest('base64')}'`;
 
 /** the envelope's own CSP. frame-src names the sealed file's own URL and nothing else — NOT 'self':
@@ -147,10 +147,11 @@ const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** `search` = the request's own query (?root=&session= for another root's artifact), kept so the
- *  frame asks for the same file; sealed=1 tells the route this load is the frame, never an envelope.
- *  `comment` = where the page's comment field is (lib/artifact-comments) */
-export function envelopeHtml(name: string, search: string, comment?: string): string {
+ *  frame asks for the same file; sealed=1 tells the route this load is the frame, never an envelope. */
+export function envelopeHtml(name: string, search: string): string {
   const q = new URLSearchParams(search);
+  q.delete('framed');
+  q.delete('plain');
   q.set('sealed', '1');
   const src = `/api/artifact/${encodeURIComponent(name)}?${q.toString()}`;
   return (
@@ -163,12 +164,10 @@ export function envelopeHtml(name: string, search: string, comment?: string): st
     `body{display:flex;flex-direction:column;font:13px/1.4 "Commit Mono",ui-monospace,Menlo,monospace}` +
     `header{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #ffffff22}` +
     `header a{color:#fff;text-decoration:none;padding:4px 10px;border:1px solid #ffffff44;border-radius:6px}` +
-    `header span{flex:1;opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}` +
+    `header span{opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}` +
     `iframe{flex:1;width:100%;border:0;background:#080810}` +
     `</style>` +
-    `<header><a id="b" href="/" aria-label="back">←</a><span>${esc(name)} · sealed</span>` +
-    (comment ? `<a id="ygg-comment-key" href="${esc(comment)}">comment</a>` : '') +
-    `</header>` +
+    `<header><a id="b" href="/" aria-label="back">←</a><span>${esc(name)} · sealed</span></header>` +
     `<iframe sandbox="allow-scripts" allow="" referrerpolicy="no-referrer" src="${esc(src)}" title="${esc(name)}"></iframe>` +
     `<script>${BACK_JS}</script></html>`
   );

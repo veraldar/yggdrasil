@@ -1,20 +1,33 @@
 // Comments on an artifact page: which pages opt in, what goes into the owner's message, and which
 // loads of /api/artifact are sent on to the app's view.
 // Run: node --test lib/artifact-comments.test.mjs
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import ts from 'typescript';
 
 registerHooks({
   resolve(spec, ctx, next) {
+    if (spec.startsWith('@/components/')) {
+      return next(new URL(`../${spec.slice(2)}.tsx`, import.meta.url).href, ctx);
+    }
     if (spec.startsWith('@/lib/')) {
       return next(new URL(`./${spec.slice(6)}.ts`, import.meta.url).href, ctx);
     }
     if (spec === 'next/server') return next('next/server.js', ctx);
     return next(spec, ctx);
+  },
+  load(url, ctx, next) {
+    if (!url.endsWith('.tsx')) return next(url, ctx);
+    const { outputText: source } = ts.transpileModule(readFileSync(new URL(url), 'utf8'), {
+      compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: 99 },
+    });
+    return { format: 'module', source, shortCircuit: true };
   },
 });
 
@@ -35,6 +48,9 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 
 const C = await import('./artifact-comments.ts');
 const route = await import('../app/api/artifact/[name]/route.ts');
+const { ArtifactCommentWhole: Whole } =
+  await import('../components/app/artifact-comment-whole.tsx');
+const drawn = (component, props) => renderToStaticMarkup(createElement(component, props));
 const get = async (name, headers = {}, q = '') => {
   const r = await route.GET(new Request(`https://hub.test/api/artifact/${name}${q}`, { headers }), {
     params: Promise.resolve({ name }),
@@ -42,7 +58,7 @@ const get = async (name, headers = {}, q = '') => {
   return { r, text: await r.text() };
 };
 const bounced = (t) =>
-  t.includes('http-equiv="refresh"') && t.includes('/artifacts/comments?name=');
+  t.includes('http-equiv="refresh"') && t.includes('location.replace("/artifacts/comments?name=');
 
 test('a page opts in by its meta, in the head', () => {
   assert.equal(C.commentsTarget(PLAN), 'main');
@@ -113,20 +129,18 @@ test('a top-level load of an opted-in page goes on to the app view', async () =>
   }
 });
 
-test('frames, fetches, ?plain=1, other pages and sealed pages are served as before', async () => {
-  const doc = { 'sec-fetch-dest': 'document', accept: 'text/html' };
+test('frames and fetches are served as before', async () => {
   for (const [name, headers, q] of [
     ['plan.html', { 'sec-fetch-dest': 'iframe', accept: 'text/html' }],
     ['plan.html', { 'x-bifrost-dest': 'iframe', accept: 'text/html' }],
     ['plan.html', { accept: '*/*' }],
-    ['plan.html', doc, '?plain=1'],
-    ['plain.html', doc],
+    ['plan.html', { 'sec-fetch-dest': 'iframe' }, '?plain=1'],
     ['plan.live.html', { 'sec-fetch-dest': 'iframe' }, '?sealed=1'],
   ]) {
     const { text } = await get(name, headers, q);
     assert.ok(!bounced(text), `${name} ${JSON.stringify(headers)} ${q ?? ''}`);
   }
-  assert.equal((await get('plan.html', doc, '?plain=1')).text, PLAN);
+  assert.equal((await get('plan.html', { accept: '*/*' }, '?plain=1')).text, PLAN);
 });
 
 test('two copies of the words: the later change wins, nothing is taken away', () => {
@@ -180,7 +194,7 @@ test('the box keeps a copy: a fresh phone reads back what was written', async ()
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), got.body.store);
   // the gallery and the artifact route do not show the file
   const L = await import('./artifacts.ts');
-  assert.ok(!(await L.listArtifacts()).some((e) => e.name.includes('.json')));
+  assert.ok(!(await L.listArtifacts()).some((e) => e.name.includes('.html.json')));
   assert.equal(await L.resolveArtifact('plan.html.json'), null);
 });
 
@@ -195,14 +209,7 @@ test('saves at the same time keep every point', async () => {
 
 test('only a page that is here gets a file, and only the app writes it', async () => {
   const body = { store: { 1: { t: 'x' } } };
-  for (const name of [
-    'gone.html',
-    'log.txt',
-    'door-tree.html',
-    '../x.html',
-    'plan.html.json',
-    '',
-  ]) {
+  for (const name of ['gone.html', '../x.html', 'plan.html.json', 'plan.exe', '']) {
     assert.equal((await put(name, body)).status, 404, name);
     assert.equal((await load(name)).status, 404, name);
   }
@@ -229,46 +236,69 @@ test("another root's page keeps no copy here", async () => {
   assert.deepEqual(await r.json(), { store: {}, maker: null });
 });
 
-// ── a comment field on every page ──
+// ── the rule: no artifact opens on its own without the comment field and "send back" ──
+const { ARTIFACT_TYPES } = await import('./artifacts.ts');
 const DOC = { 'sec-fetch-dest': 'document', accept: 'text/html' };
-const keyed = (t) => t.includes('id="ygg-comment-key"');
+const ENDINGS = Object.keys(ARTIFACT_TYPES);
+const nameFor = (ending) => `every${ending}`;
+for (const e of ENDINGS) writeFileSync(path.join(dir, nameFor(e)), `the file itself ${e}`);
 
-test('a page opened on its own is itself plus the comment key', async () => {
-  const { r, text } = await get('plain.html', DOC);
-  assert.ok(text.startsWith(PLAIN), 'not one byte of the page is changed');
-  assert.equal(text.match(/id="ygg-comment-key"/g).length, 1);
-  assert.ok(text.includes('href="/artifacts/comments?name=plain.html"'));
-  assert.equal(r.headers.get('content-security-policy'), 'sandbox allow-same-origin');
-  for (const name of ['notes.md', 'plan.live.html'])
-    assert.ok(keyed((await get(name, DOC)).text), name);
-  // the pinned channel says it is a document under its own name
-  assert.ok(keyed((await get('plain.html', { 'x-bifrost-dest': 'document' })).text));
+test('every kind of artifact there is opens as the comment view, whatever its address asks for', async () => {
+  assert.ok(ENDINGS.length > 30);
+  for (const name of [...ENDINGS.map(nameFor), 'plain.html', 'plan.live.html', 'door-tree.html'])
+    for (const q of ['', '?plain=1', '?page=1', '?sealed=1', '?framed=1', '?whole=1'])
+      for (const headers of [DOC, { 'x-bifrost-dest': 'document' }]) {
+        if (name === 'every.pdf' && q === '?plain=1') continue; // the one way past, below
+        const { r, text } = await get(name, headers, q);
+        const what = `${name}${q} ${JSON.stringify(headers)}`;
+        assert.equal(r.status, 200, what);
+        assert.ok(bounced(text) && text.includes(`name=${name}`), what);
+        assert.ok(!text.includes('the file itself'), what);
+      }
+  // a browser that does not say what the load is
+  for (const e of ENDINGS)
+    assert.ok(bounced((await get(nameFor(e), { accept: 'text/html,*/*' })).text), e);
+  // no phone draws a pdf inside a page: the view links to the file itself
+  assert.ok(!bounced((await get('every.pdf', DOC, '?plain=1')).text));
 });
 
-test('frames, fetches, ?plain=1 and other files carry no key', async () => {
-  for (const [name, headers, q] of [
-    ['plain.html', { 'sec-fetch-dest': 'iframe', accept: 'text/html' }],
-    ['plain.html', { accept: '*/*' }],
-    ['plain.html', { accept: 'text/html,*/*' }], // does not say what it is
-    ['plain.html', DOC, '?plain=1'],
-    ['notes.md', { 'sec-fetch-dest': 'empty', accept: '*/*' }],
-    ['plan.live.html', { 'sec-fetch-dest': 'iframe' }, '?sealed=1'],
-    ['log.txt', DOC],
-    ['door-tree.html', DOC],
-  ]) {
-    assert.ok(
-      !keyed((await get(name, headers, q)).text),
-      `${name} ${JSON.stringify(headers)} ${q ?? ''}`
-    );
+test('the view takes every kind the store serves, and nothing else', () => {
+  for (const e of ENDINGS) assert.ok(C.isPage(nameFor(e)), e);
+  for (const no of ['a.exe', '../a.html', 'a..html', '.x.html', 'a.html/b', 'html', ''])
+    assert.ok(!C.isPage(no), no);
+});
+
+test('a page that names no session and marks no points is shown at once', async () => {
+  assert.ok((await get('plain.html', DOC)).text.includes('&whole=1"'));
+  assert.ok((await get('every.png', DOC)).text.includes('&whole=1"'));
+  assert.ok(!(await get('plan.html', DOC)).text.includes('whole=1'));
+});
+
+test('the view: the artifact, the field and the button, for every kind', () => {
+  for (const name of [...ENDINGS.map(nameFor), 'plan.live.html']) {
+    const html = drawn(Whole, { name, at: {} });
+    for (const id of ['comments-page', 'comment-field', 'comments-send'])
+      assert.equal(html.split(`data-testid="${id}"`).length, 2, `${name}: ${id}`);
+    assert.match(html, /<textarea[^>]*data-testid="comment-field"/, name);
+    assert.match(html, /<button[^>]*data-testid="comments-send"[^>]*>send back<\/button>/, name);
   }
-  assert.equal((await get('plain.html', DOC, '?plain=1')).text, PLAIN);
+});
+
+test("the artifacts page's own viewer carries them too", () => {
+  const src = readFileSync(
+    new URL('../components/app/artifacts-screen.tsx', import.meta.url),
+    'utf8'
+  );
+  const viewers = src.split('<Viewer ').length - 1;
+  assert.equal(viewers, 1);
+  assert.match(src, /<Viewer [^>]*\/>\s*<ArtifactCommentBar\b/);
 });
 
 test('the comment view frames an md page readable, and a page with points as before', async () => {
   const frame = { 'sec-fetch-dest': 'iframe', accept: 'text/html' };
   const { r, text } = await get('notes.md', frame, '?plain=1&page=1');
   assert.match(r.headers.get('content-type'), /text\/html/);
-  assert.ok(text.includes('<h1') && !keyed(text));
+  assert.ok(text.includes('<h1'));
   assert.ok(C.marksPoints(PLAN) && !C.marksPoints(PLAIN));
   // it opts in and marks nothing: the field for the whole page
   assert.ok(!C.marksPoints(PLAN.replace(' data-comment="1"', '')));
@@ -290,6 +320,4 @@ test('the comment on a whole page is his words under its address, root and all',
   // a page cannot mark a point with the whole page's box; its words are kept all the same
   assert.equal(C.pointId(C.WHOLE), null);
   assert.deepEqual(C.parseStore('{"page":{"t":"a"},"pages":{"t":"b"}}'), { page: { t: 'a' } });
-  for (const no of ['a.png', '../a.html', 'a..html', '.x.html', 'a.html/b'])
-    assert.ok(!C.isPage(no), no);
 });

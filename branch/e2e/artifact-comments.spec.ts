@@ -5,6 +5,7 @@ import * as http from 'http';
 import type { AddressInfo } from 'net';
 import path from 'path';
 import { type Page, expect, test } from '@playwright/test';
+import { opened, openedUrl, sealedFrame } from './opened';
 
 const ART = process.env.AC_ARTIFACTS || '';
 const RUN = Date.now().toString(36);
@@ -289,11 +290,17 @@ const DECK = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewp
 <style>a{color:red!important;display:block!important;position:static!important}body{margin:0}section{height:100vh;background:#eef}</style></head>
 <body><section><h1>One</h1><a id="next" href="/api/artifact/ac-made.md">the notes</a></section><section id="two">Two</section>
 <script>parent.document.title='PWNED'</script></body></html>`;
-const LIVE = `<!doctype html><title>Live</title><p id="p">still</p><script>document.getElementById('p').textContent='alive'</script>`;
+const LIVE = `<!doctype html><title>Live</title><p id="p">still</p><script>document.getElementById('p').textContent='alive '+location.search</script>`;
 const PAGES: Record<string, string> = {
   'ac-made.html': DECK,
   'ac-made.live.html': LIVE,
-  'ac-made.md': '# Notes\n\nsome words',
+  'ac-made.md': '# Some words\n\nmore',
+  'ac-made.txt': 'some words',
+  'ac-made.json': '{"some words": 1}',
+  'ac-made.svg':
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#22c55e"/></svg>',
+  'ac-nomark.html':
+    '<!doctype html><head><meta name="ygg-comments" content="main"></head><body><h1>No point</h1><p data-comment="yes">x</p></body>',
   [`ac-nobody-${RUN}.html`]: DECK,
 };
 test.beforeAll(() => {
@@ -306,7 +313,7 @@ test.afterAll(() => {
   }
 });
 const field = (page: Page) => page.getByTestId('comment-field');
-const key = (page: Page) => page.locator('#ygg-comment-key');
+const target = (page: Page) => page.getByTestId('comments-said');
 async function inMaker(page: Page, mark: string): Promise<string[]> {
   const r = await page.request.get('/api/session/ses_acpagemaker/messages');
   expect(r.ok()).toBeTruthy();
@@ -315,30 +322,29 @@ async function inMaker(page: Page, mark: string): Promise<string[]> {
   return list.filter((m) => m.role === 'user' && m.text.includes(mark)).map((m) => m.text);
 }
 
-test('any page: the key in its corner, the page as it is, the comment to the session that made it', async ({
+test('any page: itself, the field and "send back" on the first screen, to the session that made it', async ({
   page,
 }) => {
   await page.goto('/artifacts');
-  await page.goto('/api/artifact/ac-made.html');
-  await expect(page).toHaveURL(/\/api\/artifact\/ac-made\.html$/); // it opens as it always did
-  const k = (await key(page).boundingBox())!;
-  expect(k.x + k.width).toBeGreaterThan(330); // the page's own a{…!important} does not reach the key
-  expect(k.y + k.height).toBeGreaterThan(740);
-  expect(k.height).toBeGreaterThanOrEqual(38);
-  if (process.env.AC_SHOTS) await page.screenshot({ path: `${process.env.AC_SHOTS}/1-page.png` });
-  await key(page).tap();
-  await expect(page).toHaveURL(/\/artifacts\/comments\?name=ac-made\.html$/);
-  await expect(send(page)).toHaveText('send back to Page maker');
+  const t0 = Date.now();
+  await page.goto('/api/artifact/ac-made.html#two');
+  await expect(page).toHaveURL(openedUrl('ac-made.html'));
+  await expect(opened(page).locator('h1')).toBeAttached();
+  await expect(field(page)).toBeInViewport({ ratio: 1 });
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
+  console.log(`[open] page and field ${Date.now() - t0} ms after the tap`);
+  await expect(send(page)).toHaveText('send back');
   await expect(send(page)).toBeDisabled();
+  await expect(target(page)).toHaveText('to Page maker');
+  // the place in the page its link named
+  await expect(opened(page).locator('#two')).toBeInViewport();
   // a slide sized by the screen is one frame tall, and no script of the page ran
   const inner = page.frameLocator('[data-testid=comments-page]');
-  await expect(inner.locator('h1')).toBeVisible();
   const [frame, slide] = [
     (await page.getByTestId('comments-page').boundingBox())!,
     (await inner.locator('section').first().boundingBox())!,
   ];
   expect(Math.abs(frame.height - slide.height)).toBeLessThan(2);
-  await expect(inner.locator('#ygg-comment-key')).toHaveCount(0);
   await expect(page).toHaveTitle('ac-made.html');
   await field(page).fill(`bigger title ${RUN}`);
   if (process.env.AC_SHOTS)
@@ -363,24 +369,53 @@ test('any page: the key in its corner, the page as it is, the comment to the ses
 test('nobody known to have made it: MAIN; a link in the page leaves the view', async ({ page }) => {
   await page.goto('/artifacts');
   await page.goto(`/artifacts/comments?name=ac-nobody-${RUN}.html`);
-  await expect(send(page)).toHaveText('send back to MAIN');
+  await expect(target(page)).toHaveText('to MAIN');
   await field(page).fill(`nobody ${RUN}`);
   await send(page).tap();
   await arrives(page, `nobody ${RUN}`, 1);
   await page.frameLocator('[data-testid=comments-page]').locator('#next').tap();
-  await expect(page).toHaveURL(/\/api\/artifact\/ac-made\.md$/);
+  await expect(page).toHaveURL(openedUrl('ac-made.md'));
 });
 
-test('a sealed live page still runs, sealed; an md page is readable', async ({ page }) => {
+test('a sealed live page still runs, sealed, with the field under it', async ({ page }) => {
   await page.goto('/artifacts');
-  await page.goto('/api/artifact/ac-made.live.html');
-  await key(page).tap();
-  await expect(send(page)).toHaveText('send back to Page maker');
-  const frame = page.getByTestId('comments-page');
-  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
-  await expect(page.frameLocator('[data-testid=comments-page]').locator('#p')).toHaveText('alive');
-  await page.goto('/api/artifact/ac-made.md');
-  await key(page).tap();
-  await expect(page.frameLocator('[data-testid=comments-page]').locator('h1')).toHaveText('Notes');
-  await expect(send(page)).toHaveText('send back to Page maker');
+  await page.goto('/api/artifact/ac-made.live.html?mode=x');
+  await expect(sealedFrame(page)).toHaveAttribute('sandbox', 'allow-scripts');
+  await expect(opened(page).frameLocator('iframe').locator('#p')).toHaveText(
+    'alive ?mode=x&sealed=1'
+  );
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
+  await expect(target(page)).toHaveText('to Page maker');
+  if (process.env.AC_SHOTS) await page.screenshot({ path: `${process.env.AC_SHOTS}/3-live.png` });
+});
+
+test('every other kind: the file, the field and the button on one screen', async ({ page }) => {
+  await page.goto('/artifacts');
+  for (const [n, shown] of [
+    ['ac-made.md', 'h1'],
+    ['ac-made.txt', 'body'],
+    ['ac-made.json', 'body'],
+  ]) {
+    await page.goto(`/api/artifact/${n}`);
+    await expect(opened(page).locator(shown)).toContainText(/some words/i);
+    await expect(field(page)).toBeInViewport({ ratio: 1 });
+    await expect(send(page)).toBeInViewport({ ratio: 1 });
+  }
+  await page.goto('/api/artifact/ac-made.svg');
+  const img = page.locator('img[data-testid=comments-page]');
+  await expect.poll(() => img.evaluate((e: HTMLImageElement) => e.naturalWidth)).toBe(120);
+  await expect(send(page)).toBeInViewport({ ratio: 1 });
+  if (process.env.AC_SHOTS) await page.screenshot({ path: `${process.env.AC_SHOTS}/4-image.png` });
+});
+
+test('a page that opts in and marks no point: one field; a file that is gone says so', async ({
+  page,
+}) => {
+  await page.goto('/artifacts');
+  // it says it marks one, and the mark is no point
+  await page.goto('/api/artifact/ac-nomark.html');
+  await expect(field(page)).toBeInViewport({ ratio: 1 });
+  await expect(opened(page).locator('h1')).toHaveText('No point');
+  await page.goto('/artifacts/comments?name=ac-gone.html&whole=1');
+  await expect(page.getByTestId('comments-problem')).toHaveText('ac-gone.html could not be opened');
 });

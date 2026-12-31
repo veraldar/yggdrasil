@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { gotoHome } from './home';
+import { opened, openedUrl } from './opened';
 
 // the artifacts dir the pwa serves from (playwright cwd = branch/; E2E_ARTIFACTS_DIR overrides on twins)
 const DIR = process.env.E2E_ARTIFACTS_DIR || path.join(process.cwd(), '..', 'artifacts');
@@ -104,10 +105,10 @@ test('html thumbnail opens full-screen view page', async ({ page }) => {
   // anchored: the card also has a sibling "open …" corner button
   const card = page.getByRole('button', { name: new RegExp(`^${hn}$`) });
   await expect(card).toBeVisible();
-  // tap → straight to the raw artifact URL, browser renders it full screen
+  // tap → the page itself, over its comment field
   await card.click();
-  await expect(page).toHaveURL(new RegExp(`/api/artifact/${hn}$`));
-  await expect(page.getByText('view page payload')).toBeVisible();
+  await expect(page).toHaveURL(openedUrl(hn));
+  await expect(opened(page).getByText('view page payload')).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/artifacts$/);
 });
@@ -126,8 +127,8 @@ test('card corner opens the raw artifact in place — never a new tab', async ({
   let popups = 0;
   page.context().on('page', () => popups++);
   await corner.click();
-  await expect(page).toHaveURL(new RegExp(`/api/artifact/${hn}$`));
-  await expect(page.getByText('corner payload')).toBeVisible();
+  await expect(page).toHaveURL(openedUrl(hn));
+  await expect(opened(page).getByText('corner payload')).toBeVisible();
   expect(popups, 'no new tab').toBe(0);
   // back is the gallery again
   await page.goBack();
@@ -146,11 +147,8 @@ test('md opened directly gets the black page, fetched stays raw', async ({ page,
   // bifrost black — the .md became a real page, by construction
   const nav = await page.goto(`/api/artifact/${hn}`);
   expect(nav?.headers()['content-type']).toContain('text/html');
-  expect(nav?.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
-  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
-    'rgb(8, 8, 16)'
-  );
-  await expect(page.getByRole('heading', { name: 'black bg spec' })).toBeVisible();
+  await expect(opened(page).getByRole('heading', { name: 'black bg spec' })).toBeVisible();
+  await expect(opened(page).locator('body')).toHaveCSS('background-color', 'rgb(8, 8, 16)');
 });
 
 test('svg artifact serves with sandbox CSP and blocks inline scripts while img renders', async ({
@@ -167,10 +165,12 @@ test('svg artifact serves with sandbox CSP and blocks inline scripts while img r
   );
   await page.goto('/artifacts');
   await page.evaluate(() => localStorage.removeItem('e2e-svg-pwned'));
-  const nav = await page.goto(`/api/artifact/${sn}`);
-  expect(nav?.headers()['content-type']).toContain('image/svg+xml');
-  expect(nav?.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
-  expect(await page.evaluate(() => document.documentElement.getAttribute('data-pwned'))).toBeNull();
+  const file = await page.request.get(`/api/artifact/${sn}`);
+  expect(file.headers()['content-type']).toContain('image/svg+xml');
+  expect(file.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
+  await page.goto(`/api/artifact/${sn}`);
+  const alone = page.locator('img[data-testid=comments-page]');
+  await expect.poll(() => alone.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(120);
   expect(await page.evaluate(() => localStorage.getItem('e2e-svg-pwned'))).toBeNull();
 
   // gallery "all" view still renders the SVG cleanly via <img>
@@ -180,6 +180,9 @@ test('svg artifact serves with sandbox CSP and blocks inline scripts while img r
   const img = page.locator(`img[alt="${sn}"]`);
   await expect(img).toBeVisible();
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(120);
+  // the viewer carries the field and the button too
+  await expect(page.getByTestId('comment-field')).toBeVisible();
+  await expect(page.getByTestId('comments-send')).toBeVisible();
 });
 
 test('api: artifact list is newest-first, names stay sanitized', async ({ request }) => {

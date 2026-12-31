@@ -72,7 +72,12 @@ export function ArtifactCommentsScreen() {
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
   const [problem, setProblem] = useState('');
-  const [whole, setWhole] = useState<{ name: string; at: Where; to: string | null } | null>(null);
+  const [whole, setWhole] = useState<{
+    name: string;
+    at: Where;
+    to: string | null;
+    ask?: string;
+  } | null>(null);
   const [skin, setSkin] = useState<Skin | null>(null);
   const [waiting, setWaiting] = useState<Batch[]>([]);
   const [count, setCount] = useState(0);
@@ -86,9 +91,10 @@ export function ArtifactCommentsScreen() {
     const n = q.get('name') || '';
     if (!isPage(n)) return setProblem('no such page');
     const at = whereOf(q);
-    // only a page of this box that runs nothing marks points of its own
-    if (at.root || !/\.html$/i.test(n) || /\.live\.html$/i.test(n))
-      return setWhole({ name: n, at, to: null });
+    // only a page of this box that runs nothing marks points of its own; the server may have said it does
+    // not (lib/artifact-comments, commentsBounce)
+    if (q.get('whole') || at.root || !/\.html$/i.test(n) || /\.live\.html$/i.test(n))
+      return setWhole({ name: n, at, to: null, ask: q.get('ask') || '' });
     let live = true;
     fetch(`/api/artifact/${n}?plain=1`, { headers: { accept: '*/*' }, cache: 'no-store' })
       .then(async (r) => {
@@ -193,7 +199,10 @@ export function ArtifactCommentsScreen() {
     // without one for good. The timer and the load event come back.
     if (!doc?.body || !name || doc.readyState === 'loading') return;
     const marked = [...doc.querySelectorAll<HTMLElement>('[data-comment]')];
-    if (!marked.length || doc.querySelector('.ygg-c')) return;
+    if (doc.URL === 'about:blank' || doc.querySelector('.ygg-c')) return; // not the page yet, or done
+    // it says it marks points and none of them is one: the field for the whole page
+    if (!marked.some((el) => pointId(el.dataset.comment)))
+      return setWhole({ name, at: {}, to: main });
     store.current = mergeStores(parseStore(localStorage.getItem(storeKey(name))), kept.current);
     keep();
     // words this phone holds and the box does not (written before the box kept any, or offline)
@@ -369,9 +378,6 @@ export function ArtifactCommentsScreen() {
             {said?.text ?? (n ? '' : 'Write under a point, then send.')}
           </p>
         </div>
-      )}
-      {skin && count === 0 && (
-        <p className="px-[14px] pb-8 text-[13px]">this page marks no points</p>
       )}
     </main>
   );
