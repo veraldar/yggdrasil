@@ -40,6 +40,7 @@ const PERM_OF: Record<string, (a: Record<string, unknown>) => string | null> = {
   'usage.get': () => 'usage.read',
   'releases.get': () => 'releases.read',
   'releases.choose': () => 'releases.choose',
+  'releases.ask': () => 'releases.read',
   'net.get': (a) => (typeof a.site === 'string' ? SITE + a.site : null),
 };
 

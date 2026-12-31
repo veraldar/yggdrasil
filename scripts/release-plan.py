@@ -10,6 +10,7 @@ line, what each root is missing, and the night's batch, handed over on time. The
     release-plan.py train SHA SUMMARY            the checks of the merged commit SHA are written to the file SUMMARY by a gate
                                                  script: `ok  NAME …` / `RED NAME rc=N …` a line, `GATES DONE` at the end
     release-plan.py check SHA NAME green|red|repeating [LINE]   one check by hand, or what became of a red one
+    release-plan.py title BRANCH TEXT            what BRANCH does, in the owner's words (without it: its commit's first line)
     release-plan.py integrator SESSION           who is woken (without it: the newest open integrator session)
     release-plan.py may-ship SHA                 exit 0 = SHA may go live. hub-units.sh deploy asks this first
     release-plan.py show                         the plan as text
@@ -43,6 +44,11 @@ SETTLED_S = 600  # a repair is handed over when its branch has been still this l
 NIGHT_FROM, NIGHT_TO = 23, 7
 OFF_S = 180  # a root that does not answer for this long is off; shorter is a hiccup of its link
 SILENT_S = 3 * 3600  # checks that wrote nothing for this long are not running any more
+PROC = os.environ.get("RELEASE_PLAN_PROC") or "/proc"
+SLICE = os.environ.get("RELEASE_PLAN_SLICE") or f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/app-heavy.slice"
+LOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "ygg-heavy.lock")  # scripts/heavy.sh
+TEST_CPU = 30  # percent of the machine a gate run takes until it was measured (12-30: 47 CPU minutes in 10, of 16 cores)
+TEST_MEM_GB = 6  # what heavy.sh gives a job
 ROOT_UNITS = {"brain", "bridge", "wg"}  # what a joined root runs too; the pages are served by home
 KINDS = ("repair", "security", "batch")
 
@@ -161,6 +167,79 @@ def checks_of(rec, sha, at):
     return {"state": state, "line": line, "green": ok, "red": names}
 
 
+# ── the machine, and why a check has not started ─────────────────────────────
+
+
+def cpu_now():
+    """(all, idle) ticks since the start, over every core."""
+    with open(f"{PROC}/stat") as f:
+        n = [int(x) for x in f.readline().split()[1:9]]
+    return sum(n), n[3] + n[4]
+
+
+def machine(rec, at):
+    """What this machine has left, in percent of its CPU: now, and what a run of the checks takes of it (measured while one
+    runs). Heavy jobs go one at a time (scripts/heavy.sh): is one running, and how many wait. None: it cannot be read."""
+    try:
+        total, idle = cpu_now()
+        with open(f"{PROC}/meminfo") as f:
+            mem = int(re.search(r"^MemAvailable:\s+(\d+)", f.read(), re.M)[1]) / 1048576
+        try:
+            ino = os.stat(LOCK).st_ino
+            with open(f"{PROC}/locks") as f:
+                rows = [x for x in f if re.search(rf"FLOCK .*:{ino} ", x)]
+        except FileNotFoundError:
+            rows = []
+        try:
+            with open(f"{SLICE}/cpu.stat") as f:
+                spent = int(f.readline().split()[1])
+        except (OSError, ValueError, IndexError):
+            spent = 0
+        holder = next((re.search(r"(\d+) \w+:\w+:", x)[1] for x in rows if "->" not in x), "")
+        was, last = rec.get("cpu") or {}, rec.get("cpu") or {}
+        if not (20 <= at - was.get("at", 0) <= 300 and total > was.get("total", total)):
+            time.sleep(0.5)  # no look a minute ago to compare with
+            was = {"total": total, "idle": idle}
+            total, idle = cpu_now()
+        if total <= was["total"]:
+            rec["cpu"] = {"at": at, "total": total, "idle": idle, "spent": spent, "holder": holder}
+            return None
+        free = max(0, min(100, round(100 * (idle - was["idle"]) / (total - was["total"]))))
+        cores = os.cpu_count() or 1
+        if holder and holder == last.get("holder") and 20 <= at - last["at"] <= 300 and spent > last.get("spent", spent):
+            took = 100 * (spent - last["spent"]) / 1e6 / (at - last["at"]) / cores
+            rec["test_cpu"] = [*rec.get("test_cpu", []), round(min(100, took), 1)][-240:]
+        rec["cpu"] = {"at": at, "total": total, "idle": idle, "spent": spent, "holder": holder}
+        seen = sorted(rec.get("test_cpu", []))
+        # three of four minutes of a run take no more than this
+        test = round(seen[len(seen) * 3 // 4]) if len(seen) >= 10 else TEST_CPU
+        return {"free": free, "test": max(1, test), "running": bool(holder), "waiting": sum("->" in x for x in rows), "mem_gb": round(mem, 1)}
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+HELD = {
+    "night": "goes with tonight’s batch, then its checks start",
+    "cpu": "not enough CPU left for its checks",
+    "memory": "not enough memory left for its checks",
+    "queue": "another check runs first, they go one at a time",
+    "next": "next in line for its checks",
+}
+
+
+def not_started(goes, m, at):
+    """Why the checks of a piece have not started (a word of HELD)."""
+    if goes == "tonight" and not is_night(at):
+        return "night"
+    if m and m["free"] < m["test"]:
+        return "cpu"
+    if m and m["running"]:
+        return "queue"
+    if m and m["mem_gb"] < TEST_MEM_GB:
+        return "memory"
+    return "next"
+
+
 # ── the work ─────────────────────────────────────────────────────────────────
 
 
@@ -212,13 +291,25 @@ def session_of(name, head, sessions):
     return None
 
 
-def title_of(name, session):
+def does(name, newest):
+    """What a branch does, in the first line of the commit that says it: the one that shares a word with the branch's name,
+    else its first. Codes in brackets are not for a title."""
+    lines = [x for x in git("log", "--no-merges", "--reverse", "--format=%s", f"{newest}..refs/heads/{name}").split("\n") if x.strip()]
+    words = {w for w in re.split(r"[^a-z]+", name.split("/", 1)[-1].lower()) if len(w) > 3}
+    best = next((x for x in lines if words & set(re.split(r"[^a-z]+", x.lower()))), lines[0] if lines else "")
+    return re.sub(r"\s*\([^()]*\)", "", best).strip().rstrip(".")
+
+
+def title_of(name, session, newest):
+    t = does(name, newest)
+    if len(t) > 12:
+        return t[:1].upper() + t[1:]
     t = re.sub(r"^fix:\s*|\s+lead$", "", str((session or {}).get("title") or ""), flags=re.I).strip()
     t = t or name.split("/", 1)[-1].replace("-", " ")
     return t[:1].upper() + t[1:]
 
 
-def work(rec, choices, newest, sessions, busy, at):
+def work(rec, choices, newest, sessions, busy, at, m=None):
     out, held = [], {h.get("id"): h.get("reason") or "on hold" for h in read(os.path.join(DATA, "holds.json"), {}).get("holds", [])}
     for name, head, made in branches(rec, at):
         r = rec["items"].get(name, {})
@@ -226,6 +317,7 @@ def work(rec, choices, newest, sessions, busy, at):
             continue
         if went_out(head, newest):
             rec["seen"].pop(name, None)
+            rec.get("titles", {}).pop(name, None)
             continue
         s = session_of(name, head, sessions) if not r.get("session") else next((x for x in sessions if x.get("id") == r["session"]), None)
         card = (s or {}).get("card") or {}
@@ -243,7 +335,7 @@ def work(rec, choices, newest, sessions, busy, at):
         goes = choice or ("now" if kind in ("repair", "security") else "tonight")
         train = next((t for t in sorted(rec["trains"], key=lambda t: -rec["trains"][t]["at"]) if holds(t, head)), None)
         checks = checks_of(rec, train, at) if train else checks_of(rec, head, at)
-        item = {"id": name, "title": r.get("title") or title_of(name, s), "kind": kind, "head": head[:8], "ready_at": made * 1000, "session": (s or {}).get("id"), "choice": choice, "goes": goes, "checks": {k: checks[k] for k in ("state", "line")}, "note": r.get("note") or ""}
+        item = {"id": name, "title": rec.get("titles", {}).get(name) or r.get("title") or title_of(name, s, newest), "kind": kind, "head": head[:8], "ready_at": made * 1000, "session": (s or {}).get("id"), "choice": choice, "goes": goes, "checks": {k: checks[k] for k in ("state", "line")}, "note": r.get("note") or ""}
         if held.get(item["session"]):
             item["group"], item["waits"] = "hold", f"stopped: {held[item['session']]}"[:400]
         elif goes == "hold":
@@ -254,10 +346,13 @@ def work(rec, choices, newest, sessions, busy, at):
             item["group"], item["waits"] = "building", "its session is still at work on it"
         elif not known and not choice and not train:
             item["group"], item["waits"] = "found", "finished, and nobody has passed it on"
+            item["held"] = "nobody"
         else:
             item["group"] = goes
+            if checks["state"] == "none":
+                item["held"] = not_started(goes, m, at)
             item["waits"] = {
-                "none": "waits for the integrator to start its checks" if goes == "now" else "goes with tonight’s batch, then its checks start",
+                "none": HELD.get(item.get("held"), ""),
                 "running": "its checks are running",
                 "repeating": "a red check is being tried again",
                 "red": "nothing ships while a check is red",
@@ -407,7 +502,7 @@ def line(i):
     return f"- {i['title']}: {i['id']} at {i['head']} ({i['kind']}; checks: {i['checks']['line']})"
 
 
-HOW = "Register the merged commit's gate summary with `scripts/release-plan.py train SHA SUMMARY`; the deploy refuses a red, unfinished or missing one. A branch that is not for release: `release-plan.py drop BRANCH WHY`."
+HOW = "Register the merged commit's gate summary with `scripts/release-plan.py train SHA SUMMARY`; the deploy refuses a red, unfinished or missing one. A branch that is not for release: `release-plan.py drop BRANCH WHY`. The owner reads each title in the app: where one does not say in plain words what the work does, `release-plan.py title BRANCH TEXT`."
 
 
 def due(rec, items, rows, to, at):
@@ -493,6 +588,31 @@ def moments(items, ships, rows, at):
     return out
 
 
+def brief(items, ships, rows, night, m, at):
+    """The plan as plain text: what a question about it is answered from (root/src/releases.rs)."""
+    clock = lambda ms: time.strftime("%H:%M", time.localtime(ms / 1000))
+    day = lambda ms: time.strftime("%Y-%m-%d", time.localtime(ms / 1000))
+    when = lambda ms: ("today" if day(ms) == day(at * 1000) else "yesterday" if day(ms) == day((at - DAY) * 1000) else time.strftime("%A", time.localtime(ms / 1000))) + " at " + clock(ms)
+    out = [f"It is {time.strftime('%A', time.localtime(at))}, {clock(at * 1000)}.", "", "THIS COMPUTER"]
+    if m:
+        out += [f"CPU free now: {m['free']} %", f"CPU one check run takes: about {m['test']} %", f"CPU free if one more check run started now: {max(0, m['free'] - m['test'])} %",
+                f"Check runs go one at a time. Running now: {int(m['running'])}. Waiting in line: {m['waiting']}."]
+    else:
+        out.append("not measured")
+    why = {"cpu": "there is not enough CPU free for its checks", "memory": "there is not enough memory free for its checks", "queue": "another check run is going and only one goes at a time (this is not a lack of CPU)", "night": f"it goes with tonight's batch, which starts at {night.get('from', '23:00')}", "next": "nothing blocks it, it is next in line", "nobody": "it is finished, but nobody has put it in the plan"}
+    place = {"now": "ships as soon as its checks are green", "tonight": "goes with tonight's batch", "yes": "waits for the owner's yes", "hold": "on hold", "found": "finished, in nobody's plan", "building": "still being built"}
+    out += ["", "NOT SHIPPED YET"]
+    for n, i in enumerate(items, 1):
+        out += [f"{n}. {i['title']}", f"   place: {place[i['group']]}", f"   held because: {why[i['held']]}" if i.get("held") in why else f"   now: {i['waits']}", f"   checks: {'not started' if i['checks']['state'] == 'none' else i['checks']['line']}"]
+    out += [] if items else ["nothing"]
+    batch = [i["title"] for i in items if i["group"] == "tonight"]
+    out += ["", "TONIGHT'S BATCH", f"{night['line']}{': ' + '; '.join(batch) if batch else ''}"] + [f"did not ship last night: {x}" for x in night.get("late", [])]
+    out += ["", "SHIPPED"] + ([f"{when(s['at'])}{' (' + s['where'] + ')' if s['where'] else ''}: {'; '.join(s['what'])}" for s in ships[:12]] or ["nothing"])
+    say = {"same": "up to date", "off": "off", "unknown": "version not known"}
+    out += ["", "ROOTS (computers)"] + [f"{r['name']}: {say.get(r['state'], 'not up to date')}" + (f", missing: {'; '.join(r['missing'])}" if r["missing"] else "") for r in rows]
+    return "\n".join(out)[:12000]
+
+
 def scan():
     at = now()
     for f in notes.render_all(ART):
@@ -510,7 +630,8 @@ def scan():
         rec["trains"] = {k: t for k, t in rec["trains"].items() if at - t["at"] < KEEP_DAYS * DAY}
         rec["checks"] = {k: c for k, c in rec["checks"].items() if at - max(x["at"] for x in c.values()) < KEEP_DAYS * DAY}
         choices = read(os.path.join(DIR, "choices.json"), {})
-        items = work(rec, choices, newest, sessions, busy, at)
+        box = machine(rec, at)
+        items = work(rec, choices, newest, sessions, busy, at, box)
         ships = shipped(done, at)
         rows = roots(me, ships, read(view_path, {}).get("roots", []), at)
         reach(ships, rows)
@@ -518,7 +639,7 @@ def scan():
         due(rec, items, rows, to, at)
         night = night_view(rec, items, to, at)
     said = moments(items, ships, rows, at)
-    write(view_path, {"at": int(at * 1000), "night": night, "moments": said, "items": items, "shipped": ships, "roots": rows, "lagging": lagging(runs, newest)})
+    write(view_path, {"at": int(at * 1000), "brief": brief(items, ships, rows, night, box, at), "machine": box, "night": night, "moments": said, "items": items, "shipped": ships, "roots": rows, "lagging": lagging(runs, newest)})
 
 
 # ── the gate in front of a deploy ────────────────────────────────────────────
@@ -586,6 +707,9 @@ def main():
     c.add_argument("name")
     c.add_argument("state", choices=("green", "red", "repeating"))
     c.add_argument("line", nargs="?", default="")
+    n = sub.add_parser("title")
+    n.add_argument("branch")
+    n.add_argument("text")
     sub.add_parser("integrator").add_argument("session")
     sub.add_parser("may-ship").add_argument("sha")
     x = p.parse_args()
@@ -601,11 +725,13 @@ def main():
     ms = lambda: now()
     if x.cmd in ("train", "check"):
         x.sha = git("rev-parse", "--verify", x.sha + "^{commit}").strip()
-    if x.cmd == "add":
+    if x.cmd in ("add", "title"):
         git("rev-parse", "--verify", f"refs/heads/{x.branch}")
     with records() as rec:
         if x.cmd == "integrator":
             rec["integrator"] = x.session
+        elif x.cmd == "title":
+            rec.setdefault("titles", {})[x.branch] = x.text.strip()
         elif x.cmd == "drop":
             rec["items"].setdefault(x.branch, {})["dropped"] = x.why or "not for release"
         elif x.cmd == "train":
@@ -615,8 +741,10 @@ def main():
         else:
             r = rec["items"].setdefault(x.branch, {})
             r.pop("dropped", None)
+            if x.title:
+                rec.setdefault("titles", {})[x.branch] = x.title
             r["added"] = r.get("added") or ms()
-            r.update({k: v for k, v in (("title", x.title), ("kind", x.kind), ("note", x.note), ("session", x.session), ("ask", "" if x.no_ask else x.ask)) if v is not None})
+            r.update({k: v for k, v in (("kind", x.kind), ("note", x.note), ("session", x.session), ("ask", "" if x.no_ask else x.ask)) if v is not None})
 
 
 if __name__ == "__main__":

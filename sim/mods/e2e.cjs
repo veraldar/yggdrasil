@@ -969,9 +969,10 @@ async function groupR() {
   const real = process.env.RELEASE_VIEW && JSON.parse(fs.readFileSync(process.env.RELEASE_VIEW, 'utf8'));
   const item = (id, title, group, state, line, note = '') => ({ id, title, group, goes: group === 'now' ? 'now' : 'tonight', kind: 'repair', head: 'abcdef12', waits: 'its checks are running', checks: { state, line }, note, ready_at: Date.now() });
   const view = {
-    at: Date.now(), night: { line: '1 piece · starts at 23:00', late: [] }, lagging: [],
+    at: Date.now(), night: { from: '23:00', line: '1 piece · starts at 23:00', late: [] }, lagging: [],
+    brief: 'reply with exactly: the-plan-is-only-told', machine: { free: 62, test: 30, running: true, waiting: 2, mem_gb: 12 },
     moments: [{ kind: 'refused', title: 'The icon', line: 'tree-e2e 2 · being tried again' }, { kind: 'off', title: 'Lab', line: 'its update waits · it is missing: one row per skin' }],
-    items: [item('fix/icon', 'The icon', 'now', 'repeating', 'tree-e2e 2 · being tried again'), item('feat/a', 'Night work', 'tonight', 'running', '12 green so far')],
+    items: [item('fix/icon', 'The icon', 'now', 'repeating', 'tree-e2e 2 · being tried again'), item('feat/a', 'Night work', 'tonight', 'running', '12 green so far'), { ...item('fix/q', 'Held work', 'now', 'none', 'its checks have not started'), held: 'queue', waits: 'another check runs first' }],
     shipped: [{ id: 'r1', at: Date.now(), what: ['One row per skin'], where: 'home', note: 'release-r1.html' }],
     roots: [{ id: HOME, name: HOME, home: true, state: 'same', version: '7dfc426f', missing: [] }, { id: LAB, name: 'Lab', state: 'off', version: 'a51c722a', missing: ['One row per skin'] }],
   };
@@ -995,6 +996,18 @@ async function groupR() {
     const t = await body.innerText();
     check(g, `${root}: the page shows home's plan`, /Refused/.test(t) && /A root is off/.test(t) && /1 piece · starts at 23:00/.test(t) && /12 green so far/.test(t) && /One row per skin/.test(t), t.slice(0, 300));
     check(g, `${root}: Motoko is drawn`, (await painted(page, inner(page).locator('.mo').first())) > 300);
+    const pics = await inner(page).locator('.card', { hasText: 'Held work' }).locator('[role=img]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')));
+    check(g, `${root}: held work shows why, the CPU left now and if it is pushed`, pics.join(' | ') === 'held: another check runs first, 2 more wait | now: 62 percent of the CPU left | if it is pushed now: 32 percent of the CPU left' && !/integrator|have not started/.test(t), pics.join(' | '));
+    const field = inner(page).getByLabel('ask about the schedule'), at = await field.boundingBox(), shell = await tid(page, 'app-page').boundingBox();
+    check(g, `${root}: the question field is at the bottom of the open app`, at && at.y + at.height <= shell.y + shell.height && shell.y + shell.height - at.y - at.height < 24, JSON.stringify([at, shell]));
+    const before = (await req(`${BRAIN}/session`)).body.length;
+    await field.fill('reply with exactly: held-by-the-queue');
+    await inner(page).getByRole('button', { name: 'send' }).click();
+    const said = inner(page).locator('#said p').last();
+    await until(async () => /held-by-the-queue/.test(await said.innerText()));
+    check(g, `${root}: a question is answered in the app, with no new sheet and no session made`, /held-by-the-queue/.test(await said.innerText()) && (await ask.count()) === 0 && (await req(`${BRAIN}/session`)).body.length === before, await said.innerText());
+    await page.screenshot({ path: path.join(OUT, `releases-asked-${root === LAB ? 'joined' : 'home'}.png`) });
+    await inner(page).getByRole('button', { name: 'close the answer' }).click();
     const hold = inner(page).locator('.card', { hasText: 'Night work' }).getByRole('button', { name: 'hold' });
     await hold.click();
     await ask.waitFor({ timeout: 20000 });

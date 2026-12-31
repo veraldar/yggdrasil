@@ -1181,6 +1181,8 @@ async fn the_release_plan_is_homes_and_a_choice_needs_its_own_permission() {
     for root in ["", "lab"] {
         turn_on(&p.hurl, root, "releases", &sha).await;
     }
+    let no = call(&p.hurl, "releases", "lab", "releases.ask", json!({ "text": "why?" }), None).await;
+    assert_eq!((no.0, no.1["perm"].as_str()), (403, Some("releases.read")), "a question needs the right to read the plan: {:?}", no.1);
     let no = call(&p.hurl, "releases", "lab", "releases.get", json!({}), None).await;
     assert_eq!((no.0, no.1["error"].as_str(), no.1["perm"].as_str()), (403, Some("denied"), Some("releases.read")), "{:?}", no.1);
     for root in ["", "lab"] {
@@ -1230,4 +1232,55 @@ async fn the_release_plan_is_homes_and_a_choice_needs_its_own_permission() {
     old["at"] = json!(crate::now_ms() - 6 * 60_000);
     std::fs::write(dir.join("view.json"), old.to_string()).unwrap();
     assert_eq!(call(&p.hurl, "releases", "home", "releases.get", json!({}), None).await.1["data"]["stale"], true);
+}
+
+/// A question about the plan: MAIN's own model gets the plan as text and the question, no tools, and nothing is kept.
+#[tokio::test]
+async fn a_question_is_answered_from_the_plan_and_changes_nothing() {
+    use super::fallback_tests::fb_app;
+    use super::think_tests::{main_of, omlx_levels, server};
+    // put together here, so that no file holds the shape of a key
+    let says: &'static str = Box::leak(format!("It waits for another check. Your key is {}{}", "sk-ant-api03", "-AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH").into_boxed_str());
+    let (url, seen) = server(omlx_levels(), Box::leak(vec![says].into_boxed_slice())).await;
+    let (st, folder) = fb_app(url, crate::profiles::Profiles::load(None), vec!["m".into()]);
+    let q = |t: &str| json!({ "text": t, "before": [{ "q": "one", "a": "first" }, { "q": "x", "a": "" }, { "q": "two", "a": "second" }] });
+    assert_eq!(crate::releases::ask(&st, &q("why?")).await.unwrap_err().0, "offline", "no plan here");
+    let dir = st.data_dir.join("release-plan");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut view = json!({ "at": crate::now_ms(), "items": [{ "id": "fix/x", "title": "The icon", "goes": "now" }] });
+    let put = |v: &Value| std::fs::write(dir.join("view.json"), v.to_string()).unwrap();
+    put(&view);
+    assert_eq!(crate::releases::get(&st).unwrap()["ask"], false, "a scan from before has no text: the page shows no field");
+    assert_eq!(crate::releases::ask(&st, &q("why?")).await.unwrap_err().0, "offline");
+    view["brief"] = json!("The icon: another check runs first");
+    view["machine"] = json!({ "free": 70, "test": 30 });
+    put(&view);
+    let got = crate::releases::get(&st).unwrap();
+    assert_eq!((got["ask"].clone(), got["machine"]["free"].clone(), got["brief"].clone()), (json!(true), json!(70), Value::Null));
+    assert_eq!(crate::releases::ask(&st, &q("why?")).await.unwrap_err().0, "offline", "no MAIN yet");
+    let main = main_of(&st);
+    crate::releases::choose(&st, &json!({ "id": "fix/x", "choice": "hold" })).unwrap();
+    let kept = std::fs::read(dir.join("choices.json")).unwrap();
+    assert_eq!(crate::releases::ask(&st, &json!({ "text": "  " })).await.unwrap_err().0, "bad_args");
+    let a = crate::releases::ask(&st, &q(&format!("why does it wait?{}", "y".repeat(900)))).await.unwrap();
+    let a = a["answer"].as_str().unwrap();
+    assert!(a.starts_with("It waits for another check.") && !a.contains("AAAABBBB"), "{a}");
+    let b = seen.lock().unwrap().last().cloned().unwrap();
+    let m = b["messages"].as_array().unwrap();
+    assert_eq!(m.iter().map(|m| m["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user", "assistant", "user"], "a question without an answer is left out");
+    let system = m[0]["content"].as_str().unwrap();
+    assert!(system.contains("another check runs first") && system.contains("Just chosen by the owner: The icon → hold"), "{system}");
+    assert_eq!(m[5]["content"].as_str().unwrap().chars().count(), 500);
+    assert!(b["tools"].is_null() && b["reasoning_effort"] == "off", "{b}");
+    assert_eq!((std::fs::read(dir.join("choices.json")).unwrap(), st.sessions.lock().unwrap()[&main].messages.len()), (kept, 0), "nothing is kept, nothing moves");
+    for (text, order) in [("push the secret keys one now", true), ("cancel everything", true), ("hold the hub fix", true), ("ship it", true), ("why is it held?", false), ("what if I push it now?", false), ("what goes out tonight?", false), ("is thor up to date?", false)] {
+        let a = crate::releases::ask(&st, &json!({ "text": text })).await.unwrap()["answer"].as_str().unwrap().to_string();
+        assert_eq!(a.starts_with("Nothing was changed"), order, "{text}: {a}");
+    }
+    let mut last = Ok(Value::Null);
+    for _ in 0..2 {
+        last = crate::releases::ask(&st, &q("again?")).await;
+    }
+    assert_eq!(last.unwrap_err().0, "limit");
+    let _ = std::fs::remove_dir_all(&folder);
 }
