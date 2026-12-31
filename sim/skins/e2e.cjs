@@ -1175,6 +1175,8 @@ async function groupG(b) {
     const p5 = await c5.newPage();
     await p5.goto(`${APP}/roots`, { waitUntil: 'domcontentloaded' });
     await p5.waitForSelector('[data-testid="root-row"]', { timeout: 30000 }).catch(() => {});
+    // the pack's name comes with a second read; until then the row shows the id
+    if (name) await p5.waitForFunction((w) => document.querySelector('[data-testid="root-row"]')?.innerText.includes(w), want, { timeout: 10000 }).catch(() => {});
     const row = await p5.locator('[data-testid="root-row"]').first().innerText().catch(() => '');
     const figures = await p5.locator('[data-testid="skin-home"], [data-testid="skin-stage"]').count();
     check('g', name ? 'root list: the row of a root wearing a skin says "skin Duo" (the pack name, not its id) in its second line, no figure in the list' : 'root list: a root on yggdrasil has no skin word', name ? row.includes(want) && !row.includes('skin duo') && figures === 0 : !/skin /.test(row), row.replace(/\n/g, ' | '));
