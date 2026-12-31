@@ -184,10 +184,20 @@ def main():
         def switch(what):
             subprocess.run([a.bin, "home-list", "--file", listf, what], check=True, capture_output=True)
 
+        mine = out["device"] if isinstance(out["device"], str) else out["device"]["id"]
+        if a.app:  # home saw the owner's phone before it had a list: taken over at the start, no key yet
+            os.makedirs(os.path.join(d, "obs"), exist_ok=True)
+            with open(os.path.join(d, "obs", time.strftime("bridge-events-%Y-%m-%d.jsonl", time.gmtime())), "a") as f:
+                f.write(json.dumps({"ev": "stream", "gate": "ok", "device": mine}, separators=(",", ":")) + "\n")
+
+        def entry():
+            return next((x for x in json.load(open(listf))["devices"] if x["did"] == mine), {})
+
         if not a.without:
             switch("on")
         bridge()
         if a.app:
+            check("browser: the phone home knew is on the list from the start, without a key", entry().get("by") == "start" and not entry().get("key"), entry())
             ok, q = t.ctl("pair-qr")
             shots = a.shots or d
             os.makedirs(shots, exist_ok=True)
@@ -198,6 +208,7 @@ def main():
             for row in rows:
                 check("browser: " + row["name"], row["ok"], row.get("detail", ""))
             check("browser: the walk went to its end", r.returncode == 0 and len(rows) > 0, r.stderr[-1500:])
+            check("browser: it brought its key by itself", entry().get("by") == "start" and bool(entry().get("key")), entry())
             seen = [json.loads(l) for f in os.listdir(os.path.join(d, "obs")) if f.startswith("bridge-events-") for l in open(os.path.join(d, "obs", f))]
             through = {e.get("device") for e in seen if e.get("via") == "tunnel" and e.get("st") == 200}
             check("browser: %s" % ("both phones' calls went through the pinned channel" if a.pinned else "no pinned channel in this walk"),

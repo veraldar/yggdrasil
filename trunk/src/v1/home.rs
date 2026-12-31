@@ -283,7 +283,7 @@ impl Answer {
 }
 
 impl Home {
-    /// Open the list, or begin it: the devices home itself saw pass its gate in the last 30 days and
+    /// Open the list, or begin it: the devices home itself saw pass its gate in the last 14 days and
     /// the roots of the directory it holds now. A list that cannot be read is an error, never "empty":
     /// the bridge must not start by trusting the trunk again.
     pub fn open(state_file: &Path, root_id: &str, seen: impl FnOnce() -> Vec<String>, dir: &[DirRoot]) -> Result<Arc<Home>, String> {
@@ -533,9 +533,9 @@ fn signed(key: &str, lines: &[&str], sig: &str) -> bool {
         && ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, k).verify(lines.join("\n").as_bytes(), &s).is_ok()
 }
 
-/// The devices this home let through its own gate in the last 30 days (its meter's `stream` lines).
+/// The devices this home let through its own gate (its meter's `stream` lines; the meter keeps 14 days).
 pub fn seen_devices(obs: &Path) -> Vec<String> {
-    let oldest = SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+    let oldest = SystemTime::now() - std::time::Duration::from_secs(crate::meter::KEEP_DAYS * 86_400);
     let mut out = std::collections::BTreeSet::new();
     for e in std::fs::read_dir(obs).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
