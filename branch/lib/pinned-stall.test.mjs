@@ -17,10 +17,11 @@ const ts = createRequire(import.meta.url)('typescript');
 registerHooks({
   resolve(spec, ctx, next) {
     if (spec === '@/lib/p2p') return next(new URL('./p2p.ts', import.meta.url).href, ctx);
+    if (spec === '@/lib/home-proof') return next(new URL('./home-proof.ts', import.meta.url).href, ctx);
     return next(spec, ctx);
   },
   load(url, ctx, next) {
-    if (/\/lib\/(pinned|p2p)\.ts(\?|$)/.test(url)) {
+    if (/\/lib\/(pinned|p2p|home-proof)\.ts(\?|$)/.test(url)) {
       const src = readFileSync(new URL(url.replace(/\?.*$/, '')), 'utf8');
       const out = ts.transpileModule(src, {
         compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },

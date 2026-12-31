@@ -168,7 +168,9 @@ self.addEventListener('message', (e) => {
 });
 
 const tunnelled = (p) =>
-  (p.startsWith('/api/') && !p.startsWith('/api/pair')) || p === '/rtc' || p.startsWith('/rtc/');
+  (p.startsWith('/api/') && !p.startsWith('/api/pair') && p !== '/api/home/prove' && p !== '/api/home/door') ||
+  p === '/rtc' ||
+  p.startsWith('/rtc/');
 
 function waitState(id, ms) {
   return new Promise((done) => {

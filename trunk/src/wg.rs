@@ -425,14 +425,16 @@ struct Source {
     trunk: Option<TrunkSource>,
 }
 
-type TrunkStamp = (Option<(std::time::SystemTime, u64)>, Option<(std::time::SystemTime, u64)>);
+type Stamp = (std::time::SystemTime, u64);
+type TrunkStamp = (Option<Stamp>, Option<Stamp>);
 
 /// Trunk v1: the peers of a node are the other roots in the trunk's signed directory.
 struct TrunkSource {
     path: PathBuf,
     key: Option<[u8; 32]>,
-    /// the stamp of what was last read (the file and its `.now` copy, v1/state.rs), and what it gave
-    seen: Option<TrunkStamp>,
+    /// the stamps of what was last read (the state file with its `.now` copy, v1/state.rs, and home's own list
+    /// beside it), and what they gave
+    seen: (TrunkStamp, Option<Stamp>),
     held: (Option<(Ipv4Addr, u8)>, Vec<PeerSpec>, u64),
     prefix: u8,
 }
@@ -440,11 +442,13 @@ struct TrunkSource {
 impl TrunkSource {
     /// (this node's address, the other roots) — from the file when it changed, else as held.
     fn read(&mut self, me: &[u8; 32], warn: &mut dyn FnMut(String)) -> (Option<(Ipv4Addr, u8)>, Vec<PeerSpec>) {
-        let stamp = Some(crate::v1::state::stamp(&self.path)).filter(|s| s.0.is_some());
-        if stamp.is_some() && stamp == self.seen {
+        let list = crate::v1::home::beside(&self.path);
+        let one = std::fs::metadata(&list).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+        let now = (crate::v1::state::stamp(&self.path), one);
+        if now.0 .0.is_some() && now == self.seen {
             return (self.held.0, self.held.1.clone());
         }
-        self.seen = stamp;
+        self.seen = now;
         let Some(st) = crate::v1::state::StateFile::read(&self.path) else { return (self.held.0, self.held.1.clone()) };
         let key = self.key.or_else(|| crate::v1::proto::public_from_b64u(&st.trunk.trunk_key));
         let Some(key) = key else {
@@ -461,6 +465,15 @@ impl TrunkSource {
             return (self.held.0, self.held.1.clone()); // never go back to an older directory
         }
         let me_b64 = B64.encode(me);
+        // home's own list: a root that is not on it reaches nothing, whatever the trunk signed
+        let roots = match crate::v1::home::List::read(&list) {
+            Ok(Some(l)) if l.holds() => roots.into_iter().filter(|r| r.wg_pub == me_b64 || l.allows(r)).collect(),
+            Ok(_) => roots,
+            Err(e) => {
+                warn(format!("{e} — keeping the last good peers"));
+                return (self.held.0, self.held.1.clone());
+            }
+        };
         let mine = roots.iter().find(|r| r.wg_pub == me_b64);
         let addr = mine.and_then(|r| r.wg_addr.parse::<Ipv4Addr>().ok()).map(|ip| (ip, self.prefix));
         let home = home_of(&roots);
@@ -1939,7 +1952,7 @@ pub fn start(cfg: NodeConfig) -> Result<NodeHandle, String> {
                 Some(k) => Some(crate::v1::proto::public_from_b64u(k).ok_or("wg.trunk_key: not a b64url Ed25519 public key")?),
                 None => None,
             },
-            seen: None,
+            seen: ((None, None), None),
             held: (None, vec![], 0),
             prefix: address.map(|a| a.1).unwrap_or(24),
         }),
@@ -2185,6 +2198,50 @@ mod tests {
 
     /// 12-15 switch-v1: the v1 hub's wg-hub.toml has no devices_file, so its meter fell back to the key
     /// file's folder (~/.config/yggdrasil/obs) and the wg meter left ~/.local/share/yggdrasil/hub/obs.
+    /// R1227-37: what the trunk signs is not enough: a root that is not on home's list is no peer,
+    /// and no home either; it is one from the owner's yes on, with the directory unchanged.
+    #[test]
+    fn a_root_off_homes_list_is_no_peer() {
+        use crate::v1::{home, proto};
+        let d = std::env::temp_dir().join(format!("ygg-wg-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("trunk-state.json");
+        let trunk = proto::SignKey::load_or_create(d.join("trunk.key").to_str().unwrap()).unwrap();
+        let me = [1u8; 32];
+        let root = |id: &str, k: u8| proto::DirRoot {
+            id: id.into(),
+            name: id.into(),
+            wg_pub: B64.encode([k; 32]),
+            wg_addr: format!("10.77.0.{k}"),
+            dtls_fp: String::new(),
+            has_app: true,
+            has_voice: false,
+            online: true,
+            peer_token_sha256: "t".into(),
+        };
+        let (evil, mine, thor) = (root("evil", 9), root("mine", 1), root("thor", 2));
+        let st = crate::v1::state::TrunkState::open(Some(path.clone()), "https://t", &trunk.public_b64u(), "mine");
+        st.update(|s| s.directory = proto::sign_directory(&trunk, 1, 1, &[evil.clone(), mine.clone(), thor.clone()]));
+        st.write_now().unwrap();
+        let new = || TrunkSource { path: path.clone(), key: None, seen: ((None, None), None), held: (None, vec![], 0), prefix: 24 };
+        let ids = |s: &mut TrunkSource| s.read(&me, &mut |_| ()).1.iter().map(|p| (p.id.clone(), p.home)).collect::<Vec<_>>();
+        let mut src = new();
+        assert_eq!(ids(&mut src), [("evil".to_string(), true), ("thor".to_string(), false)], "no list: the trunk's word");
+        home::edit(&home::beside(&path), |l| (true, l.on = true)).unwrap();
+        assert_eq!(ids(&mut src).len(), 2, "switched on, not filled yet: nobody is cut off");
+        let h = home::Home::open(&path, "mine", Vec::new, &[thor.clone()]).unwrap();
+        h.saw_roots(&[evil.clone(), mine, thor]);
+        assert_eq!(ids(&mut src), [("thor".to_string(), false)]);
+        let code = h.list().asks[0].code.clone();
+        home::edit(&home::beside(&path), |l| (true, l.answer(&code, true, "console", 1).unwrap())).unwrap();
+        assert_eq!(ids(&mut src).len(), 2);
+        // a list that cannot be read: the last good peers stay, and a fresh start has none
+        std::fs::write(home::beside(&path), "{ broken").unwrap();
+        assert_eq!(ids(&mut src).len(), 2);
+        assert!(ids(&mut new()).is_empty());
+    }
+
     #[test]
     fn meter_folder_follows_the_state_the_node_reads() {
         let dir = |c: &NodeConfig| crate::meter::dir_beside(std::path::Path::new(meter_anchor(c))).unwrap();
