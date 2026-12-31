@@ -23,7 +23,8 @@ const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ser
     const b = await other.newPage();
     await b.goto(QR);
     await b.waitForURL((u) => !u.pathname.startsWith('/pair'), { timeout: 20000 });
-    await b.goto(`${BASE}/settings`);
+    // the landing may still be on its way to the waiting page itself: that load wins, then once more
+    await b.goto(`${BASE}/settings`).catch(() => b.goto(`${BASE}/settings`));
     const head = b.getByText('This device is new');
     await head.waitFor({ timeout: 20000 });
     const code = (await b.locator('#code').innerText()).trim();
@@ -66,6 +67,14 @@ const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ser
     await a.getByTestId('home-ask-no').click({ timeout: 20000 });
     await b.getByText('Not let in').waitFor({ timeout: 10000 });
     say('a no is told to the new phone', true);
+  } catch (e) {
+    let i = 0;
+    for (const c of browser.contexts())
+      for (const p of c.pages()) {
+        console.error(p.url(), (await p.evaluate(() => document.body.innerText).catch(String)).slice(0, 300));
+        await p.screenshot({ path: `${SHOTS}/failed-${i++}.png` }).catch(() => {});
+      }
+    throw e;
   } finally {
     await browser.close();
   }

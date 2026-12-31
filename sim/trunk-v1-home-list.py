@@ -19,7 +19,7 @@ is touched.
 --without: the bridge runs with the list off; the checks that stand for the list must then FAIL
 (exit 0 = they did). Exit 0 = every check passed.
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, json, os, shutil, socket, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "trunk-v1"))
@@ -37,6 +37,14 @@ def check(name, ok, detail=""):
     (PASSES if ok else FAILS).append(name)
     print(("  PASS  " if ok else "  FAIL  ") + name + ("" if ok else "   %s" % (str(detail)[:400],)), flush=True)
     return ok
+
+
+def listens(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        return True
+    except OSError:
+        return False
 
 
 def fresh(client):
@@ -128,11 +136,13 @@ def main():
         state = os.path.join(rd, "trunk-state.json")
         listf = os.path.join(rd, "home-list.json")
         if a.app:
-            app_port, live = free_port(18870, 18889), None
+            app_port, live = free_port(18890, 18899), None  # its own range: it listens long after the bridge picked a port
             app_env = {"PATH": os.environ["PATH"], "HOME": d, "NODE_ENV": "production", "PORT": str(app_port), "HOST": "127.0.0.1", "BIFROST_AUTH": "trunk",
                        "BIFROST_TRUST_PROXY": "1", "BIFROST_TRUNK_STATE": state, "BIFROST_TRUNK_URL": t.public_url, "OPENCODE_URL": "http://127.0.0.1:9",
                        "ARTIFACTS_DIR": d, "YGG_DOOR_TOKEN": "rig-door", "NEXT_TELEMETRY_DISABLED": "1"}
             procs.append(subprocess.Popen(["node", "server.mjs"], cwd=a.app, env=app_env, stdout=open(os.path.join(d, "app.log"), "ab"), stderr=subprocess.STDOUT))
+            if not v1auth.wait_until(lambda: listens(app_port), 30):
+                raise SystemExit("the app did not start: " + open(os.path.join(d, "app.log")).read()[-600:])
         else:
             app_port, live, srv = v1auth.sse_app()
 
@@ -215,8 +225,9 @@ def http(a, t, owner, newcomer, enroll, switch, live, listf, d):
     for name, path, h in [("a call", "/api/x", None), ("a page of the owner's data", "/layer", None), ("voice", "/rtc", None),
                           ("the pinned channel", "/offer", None), ("home's list", "/api/home/list", None), ("a dressed-up address", "/x/../%61pi//x", None)]:
         r = evil.post(path, {}) if path == "/offer" else evil.get(path, headers=h)
-        # a dressed-up path may be refused by the trunk itself (400): what counts is that it opens nothing
-        check("the server's own device: %s is refused" % name, r.status in (400, 401, 404) and "fake-door" not in str(r.data), r)
+        # a dressed-up path may be refused by the trunk itself; every other one by home, in its own words
+        ok = r.status in (400, 401, 404) if "%" in path else r.status == 401 and r.j("reauth") == "home"
+        check("the server's own device: %s is refused" % name, ok and "fake-door" not in str(r.data), r)
     r = evil.get("/api/artifact/x.html", headers=HTML)
     check("the server's own device: a link gets the waiting page, not the file", r.status == 200 and "ygg-home prove" in str(r.data) and "fake-door" not in str(r.data), r)
     r = evil_key.prove(evil)
