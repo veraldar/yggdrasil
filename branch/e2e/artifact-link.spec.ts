@@ -1,4 +1,5 @@
 import { type BrowserContext, type Page, expect, test } from '@playwright/test';
+import { opened } from './opened';
 
 /**
  * A tapped artifact link is a page NAVIGATION: no Authorization header, only the cookie — and the
@@ -40,7 +41,7 @@ const proofOn = async (p: Page) => {
   await p.waitForLoadState('domcontentloaded');
   // the failure this pins: a bare JSON 401 where the artifact should be
   await expect(p.locator('body')).not.toContainText('device token required', { timeout: 1 });
-  await expect(p.locator('#proof')).toHaveText(PROOF, { timeout: 20_000 });
+  await expect(opened(p).locator('#proof')).toHaveText(PROOF, { timeout: 20_000 });
 };
 
 test('a paired phone taps the link from another site (Strict cookie withheld): the artifact opens', async ({
