@@ -182,24 +182,20 @@ async function seedChat(reply = `here it is [${NAME}](/api/artifact/${NAME})`): 
   return '/session/main';
 }
 
-/** what the owner must see: the file itself — never the JSON line */
+/** what the owner must see: the picture itself, over its comment field — never the JSON line */
 async function expectArtifact(p: Page, what: string) {
   await p.waitForLoadState('domcontentloaded');
+  const why = `${what}: the artifact must open (not a JSON 401, not the pair page)`;
+  await expect(p, why).toHaveURL(openedUrl(NAME), { timeout: 20_000 });
+  const img = p.locator('img[data-testid=comments-page]');
   await expect
-    .poll(
-      async () => {
-        const [type, text] = await p
-          .evaluate(() => [document.contentType, document.body?.innerText.slice(0, 160) || ''])
-          .catch(() => ['', '']);
-        return `${type} ${type === 'image/png' ? '' : text}`.trim();
-      },
-      {
-        message: `${what}: the artifact must open (not a JSON 401, not the pair page)`,
-        timeout: 20_000,
-      }
-    )
-    .toBe('image/png');
-  expect(await p.evaluate(() => document.images[0]?.naturalWidth || 0)).toBe(24);
+    .poll(() => img.evaluate((e: HTMLImageElement) => e.naturalWidth).catch(() => 0), {
+      message: why,
+      timeout: 20_000,
+    })
+    .toBe(24);
+  await expect(p.getByTestId('comment-field')).toBeVisible();
+  await expect(p.getByTestId('comments-send')).toBeVisible();
 }
 
 test("the owner's tap (12-02 18:17): the chat's artifact link lands on the artifact", async ({
@@ -220,7 +216,7 @@ test("the owner's tap (12-02 18:17): the chat's artifact link lands on the artif
     (p) => ({ p }),
     () => null
   );
-  const inPlace = chat.waitForURL(/\/api\/artifact\//, { timeout: 8_000 }).then(
+  const inPlace = chat.waitForURL(openedUrl(NAME), { timeout: 8_000 }).then(
     () => 'in-place' as const,
     () => null
   );
@@ -454,10 +450,10 @@ test('a big html page opened in place from the gallery paints whole over the pin
     await expect(page).toHaveURL(openedUrl(BIG), { timeout: 10_000 });
     await expect(opened(page).locator('#page-top')).toBeVisible({ timeout: 15_000 });
     const firstMs = Date.now() - t0;
-    await expect(opened(page).locator('#page-end'), 'the last element of the page arrives').toHaveText(
-      'the end of the page',
-      { timeout: 15_000 }
-    );
+    await expect(
+      opened(page).locator('#page-end'),
+      'the last element of the page arrives'
+    ).toHaveText('the end of the page', { timeout: 15_000 });
     const wholeMs = Date.now() - t0;
     console.log(`[open] ${BIG}: top painted ${firstMs} ms, whole page ${wholeMs} ms after the tap`);
     test
