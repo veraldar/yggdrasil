@@ -630,6 +630,18 @@ fn link_syncs_has_voice_when_root_enables_or_disables_voice_after_enroll() {
 /// A root from before the `has_voice` field (every root older than 0d042e4b): the trunk's own
 /// handshake, the auth exactly as `proto::auth` builds it — no `has_voice` — and the welcome back.
 fn old_root_handshake(addr: SocketAddr, trunk_key: &str, root_id: &str, key: &SignKey) -> Value {
+    old_root(addr, trunk_key, root_id, key, |welcome| welcome)
+}
+
+/// The same root, linked until the returned end is dropped.
+fn old_root_link(addr: SocketAddr, trunk_key: &str, root_id: &str, key: &Arc<SignKey>) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let (trunk_key, root_id, key) = (trunk_key.to_string(), root_id.to_string(), key.clone());
+    std::thread::spawn(move || old_root(addr, &trunk_key, &root_id, &key, |_| drop(rx.recv())));
+    tx
+}
+
+fn old_root<X>(addr: SocketAddr, trunk_key: &str, root_id: &str, key: &SignKey, linked: impl FnOnce(Value) -> X) -> X {
     use crate::v1::wsio::{self, OP_BIN};
     use tokio::io::AsyncWriteExt;
     async fn recv<R: tokio::io::AsyncRead + Unpin>(rd: &mut R) -> Value {
@@ -658,7 +670,7 @@ fn old_root_handshake(addr: SocketAddr, trunk_key: &str, root_id: &str, key: &Si
         let auth = proto::auth(key, root_id, &trunk_id, &trunk_nonce, &proto::nonce());
         assert!(auth.get("has_voice").is_none(), "an old root's auth: {auth}");
         wsio::ws_send(&mut wr, OP_BIN, &proto::ctrl(&auth), true).await.unwrap();
-        recv(&mut rd).await
+        linked(recv(&mut rd).await)
     })
 }
 
@@ -690,4 +702,207 @@ fn a_root_that_does_not_report_has_voice_keeps_what_it_enrolled_with() {
         assert_eq!(has_voice(), (Some(json!(enrolled)), Some(json!(enrolled))), "{host}: an old root's link leaves has_voice as enrolled");
     }
     let _ = std::fs::remove_dir_all(&t.dir);
+}
+
+/* ------------------------------------------------------------------ roles.rs, through the server */
+
+const SEED: [u8; 20] = [7; 20];
+
+impl T {
+    /// The account's authenticator, and a code it accepts now (each code works once: forget the last one).
+    fn code(&self) -> String {
+        let blob = self.st.kek.seal("totp:acc_1", &SEED);
+        self.st
+            .db
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO totp (account_id, secret_enc, enrolled_at, last_step) VALUES ('acc_1', ?1, 1, 0)
+                     ON CONFLICT(account_id) DO UPDATE SET last_step = 0",
+                    params![blob],
+                )
+            })
+            .unwrap();
+        crate::v1::idp::totp::code_at(&SEED, now_ms() / 1000)
+    }
+
+    /// Enroll and approve a root, link it. → (its id, the live link, its state file)
+    fn join(&self, host: &'static str, has_app: bool) -> (String, Arc<Link>, std::path::PathBuf) {
+        let admin = self.token("dev_admin", "admin");
+        let i = installer();
+        let (_, start) = self.call("POST", "/t/roots/enroll", Some(&enroll_body(&i, host, has_app)), None, false);
+        let id = start["id"].as_str().unwrap().to_string();
+        let (st, ok) = self.call("POST", &format!("/t/roots/enroll/{id}/approve"), Some(&json!({})), Some(&admin), true);
+        assert_eq!(st, 200, "{ok}");
+        let (_, result) = self.call("POST", &format!("/t/roots/enroll/{id}/poll"), Some(&json!({ "secret": start["poll_secret"] })), None, false);
+        let (l, state) = link(self, &result, &i.root_key, fake_app(host));
+        wait("linked", || l.is_up());
+        (result["root_id"].as_str().unwrap().to_string(), l, state)
+    }
+
+    fn save(&self, user: Value) -> (u16, Value) {
+        self.call("PUT", "/t/roles", Some(&json!({ "totp": self.code(), "user": user })), Some(&self.token("dev_admin", "admin")), true)
+    }
+}
+
+fn user_rule(get: bool, join: bool, roots: Value) -> Value {
+    json!({ "every": { "get": get, "post": get, "patch": false, "delete": false }, "roots": roots, "join": join, "branches": false })
+}
+
+fn names(v: &Value) -> Vec<&str> {
+    v.as_array().unwrap().iter().filter_map(|r| r["name"].as_str()).collect()
+}
+
+/// Until an admin saves the page, a user branch does exactly what it did; then the rules hold on the trunk
+/// and reach every root.
+#[test]
+fn a_saved_rule_holds_on_the_trunk_and_reaches_the_roots() {
+    let t = trunk();
+    let (admin, user) = (t.token("dev_admin", "admin"), t.token("dev_member", "member"));
+    let (a, la, state_a) = t.join("alpha", true);
+    let (b, _lb, state_b) = t.join("beta", true);
+    let roles = |p: &std::path::Path| StateFile::read(p).map(|s| s.roles).unwrap_or_default();
+
+    // nothing saved: the page shows the suggestion, nothing is in force, nothing was sent
+    let (st, page) = t.call("GET", "/t/roles", None, Some(&admin), false);
+    assert_eq!((st, page["state"].as_str(), page["user"]["join"].as_bool()), (200, Some("never"), Some(true)), "{page}");
+    assert_eq!(names(&t.call("GET", "/t/me/roots", None, Some(&user), false).1), ["alpha", "beta"]);
+    assert_eq!(t.call("GET", "/api/x", None, Some(&user), false).0, 200);
+    let g = installer();
+    let (_, start) = t.call("POST", "/t/roots/enroll", Some(&enroll_body(&g, "gamma", false)), None, false);
+    let eid = start["id"].as_str().unwrap().to_string();
+    assert_eq!(t.call("GET", &format!("/t/roots/enroll/{eid}"), None, Some(&user), false).0, 403, "an update alone gives no right to join");
+    assert!(roles(&state_a).is_null());
+
+    // who may save: an admin, from the trunk's own page, with a code in the same call
+    let rule = user_rule(true, true, json!({ &a: { "get": false } }));
+    let put = |body: Value, tok: &str, origin: bool| t.call("PUT", "/t/roles", Some(&body), Some(tok), origin);
+    assert_eq!(put(json!({ "totp": t.code(), "user": rule }), &user, true).0, 403, "a user");
+    assert_eq!(put(json!({ "totp": t.code(), "user": rule }), &admin, false).0, 403, "another site");
+    let (st, r) = put(json!({ "user": rule }), &admin, true);
+    assert_eq!((st, r["step_up"].as_bool()), (403, Some(true)), "a 2FA of a minute ago is not enough");
+    assert_eq!(put(json!({ "totp": "000000", "user": rule }), &admin, true).0, 401);
+    assert_eq!(put(json!({ "totp": t.code(), "user": user_rule(true, true, json!({ "rt_none": { "get": false } })) }), &admin, true).0, 400, "no such root");
+    assert_eq!(t.call("GET", "/t/roles", None, Some(&admin), false).1["state"], "never", "none of these saved anything");
+
+    // saved: alpha is hidden from the user, for the admin nothing changed
+    let (st, page) = t.save(rule.clone());
+    assert_eq!((st, page["state"].as_str()), (200, Some("saved")), "{page}");
+    assert_eq!(names(&t.call("GET", "/t/me/roots", None, Some(&user), false).1), ["beta"]);
+    assert_eq!(names(&t.call("GET", "/t/roots", None, Some(&user), false).1), ["beta"]);
+    assert_eq!(names(&t.call("GET", "/t/roots", None, Some(&admin), false).1), ["alpha", "beta"]);
+    let (_, own) = t.call("GET", "/t/roles", None, Some(&user), false);
+    assert_eq!((own["role"].as_str(), names(&own["roots"]), own["user"]["roots"].clone()), (Some("user"), vec!["beta"], json!({})), "a hidden root is not even named");
+    // its door: alpha was the first, now beta; it cannot choose alpha
+    assert_eq!(t.call("GET", "/api/x", None, Some(&admin), false).1["app"], "alpha");
+    assert_eq!(t.call("GET", "/api/x", None, Some(&user), false).1["app"], "beta");
+    assert_eq!(t.call("PUT", "/t/me/door", Some(&json!({ "root_id": a })), Some(&user), true).0, 403);
+    assert_eq!(t.call("PUT", "/t/me/door", Some(&json!({ "root_id": b })), Some(&user), true).0, 200);
+    // both roots hold it, with the id of the user branch
+    for p in [&state_a, &state_b] {
+        wait("the rules in the state file", || roles(p)["user"]["every"]["get"] == true);
+        let r = roles(p);
+        assert_eq!((r["user"]["roots"][&a]["post"].as_bool(), r["users"].clone()), (Some(false), json!(["dev_member"])), "{r}");
+    }
+
+    // the user joins a root now, with a code of its own
+    assert_eq!(t.call("GET", &format!("/t/roots/enroll/{eid}"), None, Some(&user), false).0, 200);
+    let approve = format!("/t/roots/enroll/{eid}/approve");
+    let (st, r) = t.call("POST", &approve, Some(&json!({})), Some(&user), true);
+    assert_eq!((st, r["step_up"].as_bool()), (403, Some(true)), "no code yet");
+    assert_eq!(t.call("POST", "/t/auth/step-up", Some(&json!({ "totp": t.code() })), Some(&user), true).0, 200);
+    // that code opens nothing else: the sign-in, other branches, roots, the rules stay an admin's
+    for (m, p) in [("POST", "/t/account/totp/reset"), ("POST", "/t/account/recovery/regenerate"), ("POST", "/t/pair/qr"), ("POST", "/t/kill"), ("DELETE", "/t/devices/dev_stale")] {
+        assert_eq!(t.call(m, p, Some(&json!({})), Some(&user), true).0, 403, "{m} {p}");
+    }
+    assert_eq!(t.call("DELETE", &format!("/t/roots/{b}"), None, Some(&user), true).0, 403);
+    assert_eq!(t.call("PATCH", "/t/devices/dev_member", Some(&json!({ "role": "admin" })), Some(&user), true).0, 403, "nobody raises itself");
+    assert_eq!(t.call("POST", &approve, Some(&json!({})), Some(&user), true).0, 200);
+
+    // join off: the waiting cards are not shown either
+    let d = installer();
+    t.call("POST", "/t/roots/enroll", Some(&enroll_body(&d, "delta", false)), None, false);
+    assert_eq!(t.call("GET", "/t/roots/pending", None, Some(&user), false).1.as_array().map(Vec::len), Some(1));
+    assert_eq!(t.save(user_rule(true, false, json!({}))).0, 200);
+    assert_eq!(t.call("GET", "/t/roots/pending", None, Some(&user), false).1, json!([]));
+    assert_eq!(t.call("GET", "/t/roots/pending", None, Some(&admin), false).1.as_array().map(Vec::len), Some(1));
+
+    // a row that cannot be read shuts a user out, never an admin
+    t.st.db.meta_set("roles", "{").unwrap();
+    assert_eq!(t.call("GET", "/t/me/roots", None, Some(&user), false).1, json!([]));
+    assert_eq!(t.call("GET", "/api/x", None, Some(&user), false).0, 503);
+    assert_eq!(t.call("GET", "/api/x", None, Some(&admin), false).0, 200);
+    assert_eq!(t.call("GET", "/t/roles", None, Some(&admin), false).1["state"], "unreadable");
+    drop(la);
+}
+
+/// Roles, one by one: an admin needs its own sign-in, one admin stays, a branch that stops being one is a
+/// user at once (its 15-minute token still says admin), and a removal asks a code.
+#[test]
+fn roles_move_at_once_and_one_admin_stays() {
+    let t = trunk();
+    let (admin, user) = (t.token("dev_admin", "admin"), t.token("dev_member", "member"));
+    let (a, _la, state) = t.join("alpha", true);
+    assert_eq!(t.save(user_rule(true, true, json!({ &a: { "get": false } }))).0, 200);
+    let put = |b: Value| t.call("PUT", "/t/roles", Some(&json!({ "totp": t.code(), "branches": b })), Some(&admin), true);
+    let role = |did: &str| t.st.db.with(|c| c.query_row("SELECT role FROM devices WHERE id = ?1", [did], |r| r.get::<_, String>(0))).unwrap();
+
+    // a branch that came by QR never becomes one, with a 2FA typed on it or not
+    let q = |v: &str, at: Option<i64>| t.st.db.with(|c| c.execute("UPDATE devices SET created_via = ?1, last_2fa_at = ?2 WHERE id = 'dev_member'", params![v, at])).unwrap();
+    for at in [None, Some(now_ms())] {
+        q("qr", at);
+        assert_eq!(put(json!({ "dev_member": "admin" })).0, 403);
+        assert_eq!(t.call("PATCH", "/t/devices/dev_member", Some(&json!({ "role": "admin" })), Some(&admin), true).0, 403);
+    }
+    q("login", Some(now_ms()));
+    let (st, page) = put(json!({ "dev_member": "admin", "dev_stale": "user" }));
+    assert_eq!(st, 200, "{page}");
+    assert_eq!((role("dev_member"), role("dev_stale")), ("admin".into(), "member".into()));
+    // dev_stale's token still says admin: the trunk and the root both know better
+    let was = t.token("dev_stale", "admin");
+    assert_eq!(t.call("GET", "/t/me/roots", None, Some(&was), false).1, json!([]));
+    wait("the root knows who is a user", || StateFile::read(&state).is_some_and(|s| s.roles["users"] == json!(["dev_stale"])));
+
+    // the last admin stays, whichever way it is asked
+    assert_eq!(put(json!({ "dev_member": "user" })).0, 200);
+    let (st, r) = put(json!({ "dev_admin": "user" }));
+    assert_eq!((st, r["why"].as_str()), (409, Some("last-admin")), "{r}");
+    assert_eq!(t.call("PATCH", "/t/devices/dev_admin", Some(&json!({ "role": "member" })), Some(&admin), true).0, 409);
+    assert_eq!(role("dev_admin"), "admin");
+
+    // removing asks a code; signing oneself out does not
+    t.st.db.with(|c| c.execute("UPDATE devices SET last_2fa_at = NULL WHERE id = 'dev_admin'", [])).unwrap();
+    for p in ["/t/devices/dev_stale".to_string(), format!("/t/roots/{a}")] {
+        let (st, r) = t.call("DELETE", &p, None, Some(&admin), true);
+        assert_eq!((st, r["step_up"].as_bool()), (403, Some(true)), "{p}");
+    }
+    assert_eq!(t.call("DELETE", "/t/devices/dev_member", None, Some(&user), true).0, 200);
+}
+
+/// A root whose bridge does not know the roles would let a user do everything there: it is no door for one.
+#[test]
+fn a_root_from_before_the_roles_is_no_door_for_a_limited_branch() {
+    let t = trunk();
+    let (admin, user) = (t.token("dev_admin", "admin"), t.token("dev_member", "member"));
+    let i = installer();
+    let (_, start) = t.call("POST", "/t/roots/enroll", Some(&enroll_body(&i, "old", true)), None, false);
+    let id = start["id"].as_str().unwrap();
+    assert_eq!(t.call("POST", &format!("/t/roots/enroll/{id}/approve"), Some(&json!({})), Some(&admin), true).0, 200);
+    let (_, res) = t.call("POST", &format!("/t/roots/enroll/{id}/poll"), Some(&json!({ "secret": start["poll_secret"] })), None, false);
+    let root = res["root_id"].as_str().unwrap().to_string();
+    let sock = old_root_link(t.addr, res["trunk"]["trunk_key"].as_str().unwrap(), &root, &i.root_key);
+    let hub = crate::v1::relay::hub(&t.st).clone();
+    wait("the old root is linked", || hub.holds_roles(&root) == Some(false));
+    let door = |did: &str| super::door_for(&t.st, did);
+    assert_eq!(door("dev_member").as_deref(), Some(root.as_str()), "nothing saved: as before");
+    assert_eq!(t.save(user_rule(true, true, json!({}))).0, 200);
+    assert_eq!((door("dev_member"), door("dev_admin").as_deref()), (None, Some(root.as_str())));
+    let (_, page) = t.call("GET", "/t/roles", None, Some(&admin), false);
+    assert_eq!(page["roots"][0]["holds"], false, "the page can say which root needs an update: {page}");
+    // everything on for a user: there is nothing to keep, the old root is a door again
+    let all = json!({ "get": true, "post": true, "patch": true, "delete": true });
+    assert_eq!(t.save(json!({ "every": all, "roots": {}, "join": true, "branches": true })).0, 200);
+    assert_eq!(door("dev_member").as_deref(), Some(root.as_str()));
+    let (_, list) = t.call("GET", "/t/devices", None, Some(&user), false);
+    assert_eq!(list["devices"].as_array().map(Vec::len), Some(3), "branches on: it sees them all");
+    drop(sock);
 }

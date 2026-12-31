@@ -17,6 +17,9 @@
 #                            gets /rtc through the trunk and ICE-TCP at the trunk's listen_ice (127.0.0.1:$ICE_PORT).
 #                            G53.3-smoke (default mode): a paired Pixel 7 speaks a question, MAIN's mock reply is spoken back.
 #
+# G51_PERMS=1: the same stack, sim/trunk-v1/permissions-chain.py instead of the drive (what an admin saved on
+# the trunk holds on the root's app).
+#
 # Spec §9 G5.1 8-step drive:
 #   1. sign in (Pixel 7 on /login)
 #   2. tree door / home screen
@@ -34,6 +37,9 @@ DRY=${G51_DRY_RUN:-0}
 BIN=${BIFROST_NET_BIN:-$ROOT/trunk/target/release/trunk}
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 B=$ROOT/branch
+# mixed versions: another build's trunk (TRUNK_BIN) or app folder (G51_APP) beside this one's bridge and brain
+TBIN=${TRUNK_BIN:-$BIN}
+APPD=${G51_APP:-$B}
 [ -x "$BIN" ] || { echo "build the trunk first: (cd trunk && cargo build --release)"; exit 2; }
 [ -x "$YGG_BIN" ] || { echo "build the brain first: (cd root && cargo build --release)"; exit 2; }
 [ -f "$B/.next/BUILD_ID" ] || { echo "build the app first: (cd branch && npm run build)"; exit 2; }
@@ -71,7 +77,7 @@ cleanup() {
 trap cleanup EXIT
 
 # ---- 1. loopback v1 trunk on 18600 ----
-"$BIN" trunk-kek "$STATE/trunk/cred/trunk-kek" >/dev/null
+"$TBIN" trunk-kek "$STATE/trunk/cred/trunk-kek" >/dev/null
 cat >"$STATE/trunk/trunk.toml" <<TOML
 public_url = "$TRUNK_URL"
 listen_http = "127.0.0.1:$TRUNK_PORT"
@@ -86,14 +92,14 @@ origins = ["$TRUNK_URL"]
 ice_owner_from = ["127.0.0.1/32"]
 TOML
 chmod 600 "$STATE/trunk/trunk.toml"
-"$BIN" trunk -c "$STATE/trunk/trunk.toml" >"$STATE/trunk.log" 2>&1 &
+"$TBIN" trunk -c "$STATE/trunk/trunk.toml" >"$STATE/trunk.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 60); do curl -sf "$TRUNK_URL/t/state" >/dev/null && break; sleep 0.25; done
 
 # ---- 2. claim admin + enroll twin (has_app) and mac (light) ----
 python3 "$ROOT/sim/trunk-v1/claim-admin.py" \
   --url "$TRUNK_URL" --origin "$TRUNK_URL" \
-  --ctl "$BIN trunk-ctl --sock $STATE/trunk/ctl.sock" \
+  --ctl "$TBIN trunk-ctl --sock $STATE/trunk/ctl.sock" \
   --email "owner@g51.test" >"$STATE/admin.json"
 chmod 600 "$STATE/admin.json"
 
@@ -195,7 +201,8 @@ fi
 
 # Start twin brain + librarian via twin-up.sh, then point app at the REAL loopback trunk-state.json
 rm -rf "$HOME/.cache/root-sim/acc-$RUN"
-TWIN_AUTH=tailnet TWIN_SEED_MAIN=1 TWIN_TAP=0 bash "$ROOT/sim/acceptance/twin-up.sh" "$RUN" >"$STATE/twin-up.log" 2>&1 ||
+[ "${G51_PERMS:-0}" = 1 ] && export YGG_ROOT_NAME="$TWIN_ID" YGG_PEERS="$MAC_ID=http://127.0.0.1:$MAC_BRAIN"  # so the home app lists a second root
+TWIN_AUTH=tailnet TWIN_SEED_MAIN=1 TWIN_TAP=0 bash "$ROOT/sim/acceptance/twin-up.sh" "$RUN" "$YGG_BIN" >"$STATE/twin-up.log" 2>&1 ||
   { echo "twin-up failed: $(tail -1 "$STATE/twin-up.log")"; exit 2; }
 # Replace the tailnet next-start app with server.mjs in BIFROST_AUTH=trunk reading the real bridge's trunk-state.json
 systemctl --user stop "acc-$RUN-app" >/dev/null 2>&1 || true
@@ -232,7 +239,7 @@ TWIN_DOOR="$HOME/.cache/root-sim/acc-$RUN/door-token"
 mkdir -p "$STATE/twin/artifacts"
 printf '<!doctype html><h1>G5.1 sandbox artifact</h1><script>window.__xss=1</script>\n' >"$STATE/twin/artifacts/g51-check.html"
 (
-  cd "$B"
+  cd "$APPD"
   exec env -i PATH="$PATH" HOME="$HOME" NODE_ENV=production \
     PORT=8250 HOST=127.0.0.1 BIFROST_AUTH=trunk BIFROST_TRUST_PROXY=1 \
     BIFROST_TRUNK_STATE="$STATE/twin/trunk-state.json" BIFROST_TRUNK_URL="$TRUNK_URL" \
@@ -303,7 +310,7 @@ pids+=($!)
 # ---- G5.3 (voice personas through the v1 trunk) replaces the G5.1 drive ----
 if [ "${G53:-0}" = 1 ]; then
   G53_DRY=${G53_DRY_RUN:-1}
-  PAIR_CMD="$BIN trunk-ctl --sock $STATE/trunk/ctl.sock pair-qr"
+  PAIR_CMD="$TBIN trunk-ctl --sock $STATE/trunk/ctl.sock pair-qr"
   VOUT="$STATE/voice-suite"; mkdir -p "$VOUT"
   : >"$STATE/steps.tsv"
   g53_step() { # name, command...
@@ -327,6 +334,13 @@ if [ "${G53:-0}" = 1 ]; then
   while IFS=$'\t' read -r n res what; do printf '%-22s %-8s %s\n' "$n" "$res" "$what"; [ "$res" = PASS ] || fails=$((fails + 1)); done <"$STATE/steps.tsv"
   echo "TRUNK-V1-VOICE (G5.3 dry=$G53_DRY): fails=$fails (state: $STATE)"
   [ "$fails" -eq 0 ]
+  exit $?
+fi
+
+# ---- G51_PERMS=1: the trunk's permissions through the whole chain, instead of the drive ----
+if [ "${G51_PERMS:-0}" = 1 ]; then
+  for _ in $(seq 60); do grep -q '"state": "up"' "$STATE/mac/trunk-state.json" 2>/dev/null && break; sleep 0.25; done
+  python3 "$ROOT/sim/trunk-v1/permissions-chain.py" --url "$TRUNK_URL" --admin "$STATE/admin.json" --ctl "$TBIN trunk-ctl --sock $STATE/trunk/ctl.sock" --home "$TWIN_ID" --other "$MAC_ID"
   exit $?
 fi
 

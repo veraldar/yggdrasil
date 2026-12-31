@@ -13,9 +13,8 @@
 //!   YGG_MAX_TOKENS         anthropic dialect's required `max_tokens` (default 16384); in both dialects also the
 //!                          ceiling of the coordinator's replies (at most 8192 on openai) and of a roll-up's summary
 //!   YGG_DEFAULT_VARIANT    thinking variant stamped on every NEW session as `info.model.variant`:
-//!                          `high` (default) | `low` | `off`. Anthropic dialect only: `high` adds
-//!                          `thinking:{type:enabled,budget_tokens:YGG_THINK_HIGH}` to the body, low/off
-//!                          omit it. Resolved once at session create (cache law: constant for the
+//!                          `high` (default) | `medium` | `low` | `off`. Anthropic dialect: a `thinking` budget
+//!                          (`high` = YGG_THINK_HIGH). OpenAI dialect: think.rs (`high` sends nothing). Resolved once at session create (cache law: constant for the
 //!                          session's life; a model switch keeps it; unstamped legacy sessions follow
 //!                          this default, so `off` here is the one-line rollback for them too)
 //!   YGG_THINK_HIGH         thinking budget_tokens for `high` (default 8192; must be < YGG_MAX_TOKENS)
@@ -83,6 +82,7 @@ mod anthropic;
 mod artifact_edit;
 mod artifact_owners;
 mod ask_turn;
+mod first_pass;
 mod asks;
 // the root-part id is computed by build.rs (it includes the same file); here only its tests run
 #[cfg(test)]
@@ -215,6 +215,11 @@ mod shipped_1227_tests;
 #[cfg(test)]
 mod linked_1227_tests;
 mod switch;
+mod think;
+#[cfg(test)]
+mod think_tests;
+#[cfg(test)]
+mod first_pass_tests;
 mod tools;
 mod transcript_pull;
 mod tree;
@@ -610,7 +615,7 @@ struct Config {
     /// Voice-first mode: speech-shaped system prompt + speech sanitizer on stored text.
     voice: bool,
     voice_max_words: usize,
-    /// variant stamped on new sessions (high|low|off) + the `high` thinking budget
+    /// variant stamped on new sessions (high|medium|low|off) + the `high` thinking budget
     default_variant: String,
     think_high: u64,
 }
@@ -619,16 +624,16 @@ struct Config {
 fn resolve_variant(raw: &str) -> Result<String, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" => Ok("high".into()),
-        v @ ("high" | "low" | "off") => Ok(v.into()),
-        other => Err(format!("YGG_DEFAULT_VARIANT: unknown variant {other:?} (high | low | off)")),
+        v if think::is_level(v) => Ok(v.into()),
+        other => Err(format!("YGG_DEFAULT_VARIANT: unknown variant {other:?} ({})", think::LEVELS.join(" | "))),
     }
 }
 
-/// A role's or session's variant as the ROOT engine reads it: `high | low | off` only. The word may
-/// be a codex effort (`ultra`, ...) a role pinned for its codex turns — meaningless to the root's
+/// A role's or session's variant as the ROOT engine reads it: `high | medium | low | off` only. The word may
+/// be `auto` (the coordinator's: first_pass.rs, then `medium`), or a codex effort (`ultra`, ...) a role pinned for its codex turns — meaningless to the root's
 /// thinking budget, so it counts as no stamp there.
 fn root_variant(v: Option<String>) -> Option<String> {
-    v.filter(|v| matches!(v.as_str(), "high" | "low" | "off"))
+    v.filter(|v| think::is_level(v) || v == think::AUTO)
 }
 
 /// What a variant word may be at all: the root's thinking level or a codex effort.
@@ -1681,7 +1686,7 @@ fn new_session(st: &AppState, title: &str, parent: Option<&str>, agent: Option<&
 
 /// Creates + stores a session. Its role (`agent`), engine, model and thinking variant are stamped
 /// ONCE here (cache law): explicit args win, then the role's defaults, then the engine's, then the
-/// brain's. `engine`: root | claude | antigravity | opencode | codex (`None` = the role's default);
+/// brain's. `engine`: root | claude | antigravity | copilot | opencode | codex (`None` = the role's default);
 /// an old engine-agent's word as the agent (`claude`, `agy`) is a build on that engine. MAIN runs
 /// on the root, always.
 fn new_session_on(st: &AppState, title: &str, parent: Option<&str>, agent: Option<&str>, engine: Option<&str>, model: Option<&str>, variant: Option<&str>) -> Value {
@@ -1909,7 +1914,7 @@ async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Op
         };
     }
     if let Some(e) = engine.filter(|e| profiles::engine_name(e).is_none()) {
-        return bad_request(&format!("unknown engine {e:?} (root | claude | antigravity | opencode | codex)"));
+        return bad_request(&format!("unknown engine {e:?} (root | claude | antigravity | copilot | opencode | codex)"));
     }
     if engine.is_some_and(|e| profiles::engine_name(e) != Some("root")) && is_main_title(title) {
         return bad_request("MAIN runs on the root");
@@ -2106,6 +2111,7 @@ fn harness_label(kind: harness::Kind) -> &'static str {
         harness::Kind::Opencode => "opencode",
         harness::Kind::Codex => "Codex",
         harness::Kind::Antigravity => "Antigravity",
+        harness::Kind::Copilot => "Copilot",
     }
 }
 
@@ -2243,9 +2249,43 @@ async fn tree_report(State(st): State<AppState>, headers: HeaderMap, Json(body):
 /// `POST /session/:id/close` — archive a session and its sub-sessions, aborting their runs.
 async fn close_session(State(st): State<AppState>, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
     let reason = body.as_ref().and_then(|b| b["reason"].as_str()).unwrap_or("closed").to_string();
+    // what this root started on another one stops there too, as with the session_close tool
+    for (root, rid) in tree::made_elsewhere(&st, &id) {
+        let (st2, reason) = (st.clone(), reason.clone());
+        perms::spawn(async move {
+            if let Err(e) = peers::call(&st2, &root, "POST", &format!("/session/{rid}/close"), Some(json!({ "reason": reason })), 15).await {
+                eprintln!("close on {root}: {e}");
+            }
+        });
+    }
     match tree::archive_family(&st, &id, &reason) {
         Some(n) => Json(json!({ "closed": n })).into_response(),
         None => not_found(&id),
+    }
+}
+
+/// `POST /session/:id/reopen` — a closed session and the ones closed with it, open again.
+/// `{undo: true}` takes back the close just made (a suggestion it carried comes back).
+async fn reopen_session(State(st): State<AppState>, Path(id): Path<String>, body: Option<Json<Value>>) -> Response {
+    let undo = body.as_ref().is_some_and(|b| b["undo"] == true);
+    if !st.sessions.lock().unwrap().contains_key(&id) {
+        return not_found(&id);
+    }
+    Json(json!({ "reopened": tree::reopen(&st, &id, undo) })).into_response()
+}
+
+/// `POST /session/:id/suggest-close` — `{by, reason}` marks it as suggested to close on the
+/// sessions page; `{keep: true}` is the owner keeping it, `{keep: true, undo: true}` takes that back.
+async fn suggest_close_session(State(st): State<AppState>, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if !st.sessions.lock().unwrap().contains_key(&id) {
+        return not_found(&id);
+    }
+    if body["keep"] == true {
+        return Json(json!({ "kept": tree::keep_open(&st, &id, body["undo"] == true) })).into_response();
+    }
+    match tree::suggest_close(&st, &id, body["by"].as_str().unwrap_or("MAIN"), body["reason"].as_str().unwrap_or("")) {
+        Ok(()) => Json(json!({ "suggested": true })).into_response(),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response(),
     }
 }
 
@@ -3550,7 +3590,7 @@ async fn switch_model(State(st): State<AppState>, Path(id): Path<String>, Json(b
     // the root's providers are pickable by any role's session now (owner 12-12 lifted the 11-29
     // bar); the silent-glm protections below are untouched
     // a session on a harness picks from that harness's models (providerID = the harness)
-    if matches!(pid, "claude" | "opencode" | "codex" | "antigravity") {
+    if matches!(pid, "claude" | "opencode" | "codex" | "antigravity" | "copilot") {
         let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone());
         let on = info.as_ref().and_then(|i| engine_of(&st, i)).map(harness::Kind::name);
         if on != Some(pid) {
@@ -3596,6 +3636,13 @@ async fn switch_model(State(st): State<AppState>, Path(id): Path<String>, Json(b
         _ => (mid, None),
     };
     let mut model = json!({ "id": mid, "providerID": pid });
+    // MAIN's level is the coordinator's setting: a pick on its own page is saved there
+    if let Some(l) = &level
+        && st.sessions.lock().unwrap().get(&id).is_some_and(|s| is_main_title(s.info["title"].as_str().unwrap_or_default()))
+        && let Err(e) = st.config.profiles.write().unwrap().upsert("coordinator", &json!({ "variant": l }))
+    {
+        return bad_request(&e);
+    }
     match with_session(&st, &id, |s| {
         // an explicit level re-stamps thinking; otherwise the stamp survives the model switch
         match &level {
@@ -3673,7 +3720,7 @@ async fn switch_engine(State(st): State<AppState>, Path(id): Path<String>, Json(
     if let Some((root, rid)) = peers::remote_of(&st, &id) {
         return switch_remote(&st, &id, &root, &rid, "engine", body).await;
     }
-    let Some(engine) = body["engine"].as_str() else { return bad_request("engine required (root | claude | antigravity | opencode | codex)") };
+    let Some(engine) = body["engine"].as_str() else { return bad_request("engine required (root | claude | antigravity | copilot | opencode | codex)") };
     match set_engine(&st, &id, engine, body["model"].as_str().or(body["model"]["id"].as_str())) {
         Ok(info) => {
             publish(&st, "session.updated", json!({ "info": info }));
@@ -3697,7 +3744,7 @@ pub(crate) fn start_glm_refusal(_st: &AppState, title: &str, agent: Option<&str>
 /// Moves a session onto `engine` (see `switch_engine`); `Err` = the refusal to answer.
 fn set_engine(st: &AppState, id: &str, engine: &str, model: Option<&str>) -> Result<Value, Response> {
     let Some(name) = profiles::engine_name(engine) else {
-        return Err(bad_request(&format!("unknown engine {engine:?} (root | claude | antigravity | opencode | codex)")));
+        return Err(bad_request(&format!("unknown engine {engine:?} (root | claude | antigravity | copilot | opencode | codex)")));
     };
     let info = st.sessions.lock().unwrap().get(id).map(|s| s.info.clone()).ok_or_else(|| not_found(id))?;
     let kind = harness::Kind::parse(name);
@@ -3929,8 +3976,8 @@ pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<Strin
                     .collect::<Vec<_>>(),
                 Some(h) => vec![json!({ "tier": h, "models": [], "text": if h == "claude" {
                     format!("Claude Code brings its own system prompt; this role adds:\n\n{}", harness_system(&shared, &prof))
-                } else if h == "antigravity" {
-                    format!("Antigravity brings its own system prompt; this role's first message adds:\n\n{}", harness_system(&shared, &prof))
+                } else if h == "antigravity" || h == "copilot" {
+                    format!("{} brings its own system prompt; this role's first message adds:\n\n{}", engine_label(h), harness_system(&shared, &prof))
                 } else {
                     format!("{h} brings its own system prompt (it takes no extra instructions)")
                 } })],
@@ -3938,7 +3985,7 @@ pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<Strin
             // the models this agent can pick from: the upstream's for a root agent, else its harness's
             d["models"] = json!(models_listed(&st, d["harness"].as_str().unwrap_or("root")));
             // every harness's list, so the editor's picker follows a harness change before saving
-            d["models_by_harness"] = json!(["root", "claude", "opencode", "codex", "antigravity"].iter().map(|h| (h.to_string(), json!(models_listed(&st, h)))).collect::<serde_json::Map<_, _>>());
+            d["models_by_harness"] = json!(profiles::ENGINES.iter().map(|(h, _, _)| (h.to_string(), json!(models_listed(&st, h)))).collect::<serde_json::Map<_, _>>());
             d["model_labels"] = json!(st.harness_labels.lock().unwrap().clone());
             // what the chain resolves to on this root for a session on the role's own engine
             // (an automatic chain's one entry; a root model this root lacks → its best one)
@@ -3993,6 +4040,9 @@ pub(crate) async fn put_agent(State(st): State<AppState>, Path(name): Path<Strin
         Ok(()) => {
             let name = profiles::Profiles::resolve(&name).to_string();
             follow_role_model(&st, &name, old_model.as_deref());
+            if name == "coordinator" && body.get("variant").is_some() {
+                stamp_main_level(&st);
+            }
             publish(&st, "agent.updated", json!({ "name": name }));
             get_agent(State(st), Path(name)).await
         }
@@ -4038,6 +4088,43 @@ fn follow_role_model(st: &AppState, role: &str, old: Option<&str>) {
     for info in moved {
         publish(st, "session.updated", json!({ "info": info }));
     }
+}
+
+/// MAIN shows the coordinator's thinking level (`session_upstream` sends the role's): its stamp follows a save.
+fn stamp_main_level(st: &AppState) {
+    let level = agent(st, "coordinator").and_then(|p| root_variant(p.variant)).unwrap_or_else(|| st.config.default_variant.clone());
+    let mut moved = Vec::new();
+    for (id, s) in st.sessions.lock().unwrap().iter_mut() {
+        let main = is_main_title(s.info["title"].as_str().unwrap_or_default()) && !s.info["remote"].is_object() && !roots::is_root_main(s);
+        if main && s.info["model"].is_object() && s.info["model"]["variant"] != level.as_str() {
+            s.info["model"]["variant"] = json!(level);
+            persist(&st.data_dir, id, s);
+            moved.push(s.info.clone());
+        }
+    }
+    for info in moved {
+        publish(st, "session.updated", json!({ "info": info }));
+    }
+}
+
+/// The coordinator's thinking level for `GET /root/models`: what is set, what can be, and whether its model's server
+/// takes one at all (`settable`). It is set with `PUT /agent/coordinator {"variant": …}`.
+pub(crate) async fn coordinator_level(st: &AppState) -> Value {
+    let role = agent(st, "coordinator");
+    let level = role.as_ref().and_then(|p| root_variant(p.variant.clone())).unwrap_or_else(|| st.config.default_variant.clone());
+    let model = role.and_then(|p| p.model).filter(|m| root_serves(st, m)).unwrap_or_else(|| st.config.model.clone());
+    let up = ups_for(st, &model).ok().and_then(|u| u.into_iter().next());
+    let anthropic = up.as_ref().is_some_and(|u| u.dialect == Dialect::Anthropic);
+    let settable = match &up {
+        Some(u) if !anthropic => think::takes(&st.http, &u.base_url, u.key.as_deref(), &u.model).await,
+        Some(_) => true,
+        None => false,
+    };
+    let tokens = |l: &str| if anthropic { anthropic::thinking_for(Some(l), st.config.think_high).and_then(|t| t["budget_tokens"].as_u64()) } else { think::budget(l) };
+    // `auto` needs a call without thinking: only a server that takes a level gives it one
+    let auto = (settable && !anthropic).then_some(think::AUTO);
+    let levels: Vec<Value> = think::LEVELS.into_iter().chain(auto).map(|l| json!({ "id": l, "tokens": tokens(l) })).collect();
+    json!({ "level": level, "settable": settable, "levels": levels })
 }
 
 /// Claude Code's models: its own aliases, strongest first (each its family's latest; `opus` =
@@ -4185,6 +4272,27 @@ fn spawn_harness_models(app: &AppState) {
                 settings_v2::agy_listed(out.is_some(), had_list);
                 st.harness_models.lock().unwrap().insert("antigravity".into(), list);
                 st.harness_labels.lock().unwrap().insert("antigravity".into(), labels);
+            }
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+    });
+    // Copilot's own server says who is signed in and which models the plan serves: every 10 minutes too.
+    // No answer keeps what the last one said; a host without the program is asked nothing.
+    let st = app.clone();
+    tokio::spawn(async move {
+        let mut said = false;
+        loop {
+            if let Some(p) = if on_path("copilot") { harness::copilot::probe().await } else { None } {
+                if let Some(yes) = p.signed_in {
+                    settings_v2::copilot_signed_in(yes);
+                }
+                if let Some((list, labels)) = p.models.filter(|_| p.signed_in == Some(true)) {
+                    if !std::mem::replace(&mut said, true) {
+                        eprintln!("harness models: copilot offers {}", list.len());
+                    }
+                    st.harness_models.lock().unwrap().insert("copilot".into(), list);
+                    st.harness_labels.lock().unwrap().insert("copilot".into(), labels);
+                }
             }
             tokio::time::sleep(Duration::from_secs(600)).await;
         }
@@ -4756,6 +4864,9 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // R1228-2: a turn that runs in a closed session (its own self-wake, a job's, the owner's) opens it again. Test
     // traffic and automatic turns do not (a close cuts the runs it waited for, and their endings are posted to it), and
     // a turn queued before the close still never runs (RE)
+    if !auto_turn && user_msg["info"]["meta"]["internal"] != true {
+        tree::used_again(st, id);
+    }
     if !auto_turn && user_msg["info"]["meta"]["internal"] != true && tree::reopen_family(st, id) {
         eprintln!("TREE {id}: closed, but a new turn runs in it — open again");
         publish(st, "tree.updated", json!({ "sessionID": id, "archived": false }));
@@ -5186,6 +5297,10 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     }
                     text.push_str(&t);
                 }
+            }
+            if role == "user" && !compaction && !text.is_empty() && let Some(n) = first_pass::note(m) {
+                text.push_str("\n\n");
+                text.push_str(n);
             }
             if role == "user" && !compaction && !text.is_empty() && is_voice_turn(m) {
                 // last text block of the stored voice turn; a pure function of
@@ -6026,7 +6141,7 @@ fn root_reset_offset(st: &AppState) -> i32 {
 }
 
 /// `GET /usage` — each engine's plan as the walk sees it (harness chains A4): `{pct, resets_at,
-/// window, windows, source, out?, error?}` per engine — `claude`, `antigravity`, `opencode`,
+/// window, windows, source, out?, error?}` per engine — `claude`, `antigravity`, `copilot`, `opencode`,
 /// `codex`, `root` (the env upstream) and `root:<provider>` for each provider of providers.json.
 /// What is older than the cache's 5 minutes is read now (read-only calls).
 /// `GET /holds[?session=<id>]` — the holds on record; with a session, whether one covers it
@@ -6044,7 +6159,7 @@ async fn get_holds(State(st): State<AppState>, axum::extract::Query(q): axum::ex
 }
 
 async fn get_usage(State(st): State<AppState>) -> Json<Value> {
-    let mut keys: Vec<String> = ["claude", "antigravity", "opencode", "codex", "root"].iter().map(|k| k.to_string()).collect();
+    let mut keys: Vec<String> = ["claude", "antigravity", "copilot", "opencode", "codex", "root"].iter().map(|k| k.to_string()).collect();
     if let Some(ps) = providers() {
         keys.extend(ps.current().providers.iter().filter(|p| p.id != provider::ENV_PROVIDER).map(|p| format!("root:{}", p.id)));
     }
@@ -7417,7 +7532,8 @@ async fn harness_loop(
                 }
                 sys.push_str(note);
             }
-            harness::Kind::Opencode | harness::Kind::Codex => {
+            // (Copilot takes instructions on a conversation's first message only)
+            harness::Kind::Opencode | harness::Kind::Codex | harness::Kind::Copilot => {
                 prompt = format!("[system: {note}]\n\n{prompt}");
             }
         }
@@ -7615,11 +7731,15 @@ async fn agent_loop_alive(st: &AppState, id: &str, messages: Vec<Value>, tx: &mp
 async fn agent_loop(
     st: &AppState,
     id: &str,
-    messages: Vec<Value>,
+    mut messages: Vec<Value>,
     tx: &mpsc::Sender<Event>,
     run: &mut Run,
     fallback_note: Option<&str>,
 ) -> Result<(), String> {
+    if session_upstream(st, id).1 == think::AUTO {
+        let turn = run.msg["info"]["parentID"].as_str().unwrap_or_default().to_string();
+        first_pass::run(st, id, &mut messages, &turn).await;
+    }
     let (mut convo, dropped) = assemble(st, id, &messages, Mode::Live);
     if let Some(note) = fallback_note {
         let at = convo.iter().take_while(|m| m["role"] == "system").count();
@@ -8908,7 +9028,10 @@ fn session_upstream(st: &AppState, id: &str) -> (String, String, Option<Value>) 
         .map(|s| (s.info["model"]["id"].as_str().map(String::from), s.info["model"]["variant"].as_str().map(String::from)))
         .unwrap_or((None, None));
     let model = model.filter(|m| root_serves(st, m)).unwrap_or_else(|| st.config.model.clone());
-    let variant = root_variant(stamp).or(root_variant(prof.variant.clone())).unwrap_or_else(|| st.config.default_variant.clone());
+    // the coordinator's setting is MAIN's only knob, as for its model (follow_role_model): the role before the stamp
+    let role = root_variant(prof.variant.clone());
+    let variant = if prof.name == "coordinator" { role.or(root_variant(stamp)) } else { root_variant(stamp).or(role) };
+    let variant = variant.unwrap_or_else(|| st.config.default_variant.clone());
     let lite = model_tier(st, &model) == "lite";
     let tools = st.config.tools_enabled.then(|| {
         // a lite model gets the lean set: shell + files (and the tree tools if it manages)
@@ -9079,7 +9202,10 @@ async fn relay(
     tx: &mpsc::Sender<Event>,
     run: &mut Run,
 ) -> Result<Vec<ToolCall>, String> {
-    let (model, variant, tools) = session_upstream(st, session_id);
+    let (model, mut variant, tools) = session_upstream(st, session_id);
+    if variant == think::AUTO {
+        variant = "medium".into();
+    }
     let model = vision_model(st, model, run.vision);
     let ups = ups_for(st, &model)?;
     let n = ups.len();
@@ -9319,6 +9445,9 @@ async fn relay_openai(
             eprintln!("LAT-CUT session={session_id} the reply reached its limit of {cap} tokens");
         }
     };
+    let variant = if run.think_off { "off" } else { variant };
+    // `high` is no limit: nothing to send, nobody to ask
+    run.think = if variant != "high" && think::takes(&st.http, &up.base_url, up.key.as_deref(), model).await { think::put(&mut body, variant) } else { 0 };
     // G1: the exact wire body, captured before the key joins (the key rides headers, never here)
     context::capture(st, session_id, run.upstream_calls as usize + 1, model, variant, "openai", &body, run.dropped.clone());
     let _permit = st.upstream.acquire().await.map_err(|e| e.to_string())?;
@@ -9596,7 +9725,7 @@ fn models_catalog(default: &str, models: &[String], tiers: &HashMap<String, &'st
         // the tier rides the name, so the session's model picker says which prompt a model gets
         let name = tiers.get(m).map_or(m.clone(), |t| format!("{m} · {t}"));
         ms.insert(m.clone(), json!({ "id": m, "name": name, "providerID": "yggdrasil" }));
-        for l in ["high", "low", "off"] {
+        for l in think::LEVELS {
             let d = format!("{m}-think-{l}");
             ms.insert(d.clone(), json!({ "id": d, "name": format!("{m} (think {l})"), "providerID": "yggdrasil" }));
         }
@@ -10142,6 +10271,8 @@ async fn main() {
         .route("/admin/drain", post(admin_drain))
         .route("/session/{id}/notice", get(get_notice))
         .route("/session/{id}/close", post(close_session))
+        .route("/session/{id}/reopen", post(reopen_session))
+        .route("/session/{id}/suggest-close", post(suggest_close_session))
         .route("/event/feed", post(relay::feed))
         .route("/file/upload", post(files::upload_start))
         .route("/file/upload/{upload}", axum::routing::put(files::upload_piece).get(files::upload_status))
@@ -10150,6 +10281,7 @@ async fn main() {
         .route("/artifacts", get(artifact_owners::get_all).post(artifact_edit::post).layer(axum::extract::DefaultBodyLimit::max(artifact_edit::BODY_MAX)))
         .route("/artifacts/{name}", axum::routing::patch(artifact_edit::patch).delete(artifact_edit::remove).layer(axum::extract::DefaultBodyLimit::max(artifact_edit::BODY_MAX)))
         .route("/artifacts/copies", get(artifact_owners::get_copies))
+        .route("/artifacts/maker", get(artifact_edit::maker))
         .route("/file/{hash}", get(files::get_file))
         .route("/file/{hash}/info", get(files::file_info))
         .route("/root/theme", axum::routing::put(roots::put_self_theme))
@@ -13749,12 +13881,12 @@ mod fallback_tests {
         std::fs::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(bin.join("agy"), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(names(&bin), ["root", "antigravity"]);
-        // all four: all five, in order (opencode and Codex still behind the fold)
-        for p in ["claude", "opencode", "codex"] {
+        // all five: all six, in order (opencode and Codex still behind the fold)
+        for p in ["claude", "copilot", "opencode", "codex"] {
             std::fs::write(bin.join(p), "#!/bin/sh\n").unwrap();
             std::fs::set_permissions(bin.join(p), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert_eq!(names(&bin), ["root", "claude", "antigravity", "opencode", "codex"]);
+        assert_eq!(names(&bin), ["root", "claude", "antigravity", "copilot", "opencode", "codex"]);
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
@@ -13810,7 +13942,7 @@ mod fallback_tests {
         let _ = std::fs::remove_dir_all(&sdir);
     }
 
-    const KEYS: &[&str] = &["claude", "antigravity", "opencode", "codex", "root"];
+    const KEYS: &[&str] = &["claude", "antigravity", "copilot", "opencode", "codex", "root"];
 
     fn clear_usage(st: &AppState) {
         for k in KEYS {

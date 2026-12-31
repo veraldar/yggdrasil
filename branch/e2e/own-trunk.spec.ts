@@ -2,7 +2,7 @@ import { type ChildProcess, execFileSync, spawn } from 'child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { type BrowserContext, type Page, devices, expect, test } from '@playwright/test';
-import { gotoHomeOnDevice, rootsLanding } from './home';
+import { expectHomeTitle, gotoHomeOnDevice, rootsLanding } from './home';
 
 /**
  * YOUR OWN TRUNK, AS A LAY USER GETS IT — run by sim/own-trunk-e2e.sh, which builds the world in
@@ -200,7 +200,7 @@ test('own trunk: a lay user pairs a phone, talks to MAIN, joins a root, delegate
       // home decides (11-14): the door walked on this phone → the list, never straight into MAIN
       await phone.waitForURL(rootsLanding(AP), { timeout: 30_000 });
       await gotoHomeOnDevice(phone, AP);
-      await expect(phone.getByRole('heading', { name: 'BIFROST' })).toBeVisible();
+      await expectHomeTitle(phone);
       await expect(phone.getByTestId('roots')).toBeVisible();
       await expect(phone.getByTestId('tree-first')).toHaveCount(0);
       mainId = String((await phoneFetch(phone, '/api/session/main')).body.id || '');

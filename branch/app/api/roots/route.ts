@@ -6,6 +6,7 @@
  * the hub brain), then the roots only the brain knows
  * (static peers). The gate: lib/admin.ts rootsGate.
  */
+import { seen } from '@/lib/branch-limits';
 import { NextResponse } from 'next/server';
 import { NO_STORE } from '@/lib/pairing';
 import { listPendingJoins, rootsOverview } from '@/lib/roots';
@@ -17,8 +18,9 @@ export const runtime = 'nodejs';
 export async function GET(req: Request) {
   const no = await gate(req);
   if (no) return no;
+  const tree = await rootsOverview();
   return NextResponse.json(
-    { ...(await rootsOverview()), joins: listPendingJoins() },
+    { ...tree, roots: seen(req, tree.roots, (r) => r.id), joins: listPendingJoins() },
     { headers: NO_STORE }
   );
 }

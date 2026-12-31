@@ -91,6 +91,9 @@ pub struct StateFile {
     /// the trunk-signed directory as received (`{seq, issued_at, sig, roots}`), or null
     pub directory: Value,
     pub vapid_public: Option<String>,
+    /// what a user branch may do on each root, as the trunk signed it (roles.rs); null = no limit
+    #[serde(default)]
+    pub roles: Value,
 }
 
 impl StateFile {
@@ -106,6 +109,7 @@ impl StateFile {
             deny: vec![],
             directory: Value::Null,
             vapid_public: None,
+            roles: Value::Null,
         }
     }
 

@@ -12,9 +12,8 @@
  *   POST   /api/session/[id]/prompt     → {text, images?: string[](dataURL), files?: {name, content}[]}
  *   DELETE /api/session/[id]            → delete
  */
+import { mayNot, seenSessions } from '@/lib/branch-limits';
 import { NextResponse } from 'next/server';
-import { engineOf } from '@/lib/agents';
-import type { Runs } from '@/lib/card';
 import { chatText } from '@/lib/feel-plan';
 import { plainLine } from '@/lib/plain-marks';
 import { cleanRefs } from '@/lib/file-ref';
@@ -28,7 +27,9 @@ import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { ROOT_NAME } from '@/lib/roots';
 import { runState } from '@/lib/run-state';
 import { LIST_MAX, pickListed, plainPreview, subtreeAt } from '@/lib/session-list-pick';
+import { suggestedOf } from '@/lib/session-close';
 import { isAside, isOwners, readRowInTime, textOf } from '@/lib/session-row-read';
+import { treeFields } from '@/lib/session-tree-fields';
 import { slugify } from '@/lib/slug';
 import { MAIN_SLUG } from '@/lib/tree-first';
 
@@ -73,34 +74,8 @@ type BrainSession = {
   harness?: unknown;
   runs?: unknown;
   remote?: unknown;
+  close_suggested?: unknown;
 };
-
-/** root-coord tree fields off a brain session info — absent on opencode */
-function treeFields(s: {
-  agent?: unknown;
-  engine?: unknown;
-  card?: unknown;
-  archived?: unknown;
-  harness?: unknown;
-  runs?: unknown;
-}) {
-  const h =
-    s.harness && typeof s.harness === 'object' ? (s.harness as Record<string, unknown>) : null;
-  // what effectively runs it, as the brain says (12-01): a proxy of another root's MAIN is its
-  // coordinator, never this root's stand-in role or engine; after a fallback, who served
-  const runs = s.runs && typeof s.runs === 'object' ? (s.runs as Runs) : null;
-  return {
-    // the role (the badge); the brain keeps the field name `agent`
-    agent: runs?.role || s.agent || null,
-    // what runs it (the grey word): root · claude · antigravity · opencode · codex
-    engine: runs ? runs.engine || null : engineOf(s),
-    runs,
-    // the owner's own terminal conversation continued here: its kind (badge [TRM]), else null
-    harness: h && h.attached === true && typeof h.kind === 'string' ? h.kind : null,
-    card: s.card && typeof s.card === 'object' ? s.card : null,
-    archived: s.archived === true,
-  };
-}
 
 /** a list row from the brain's session info alone: its transcript could not be read */
 function plainRow(s: BrainSession, preview: string) {
@@ -110,6 +85,8 @@ function plainRow(s: BrainSession, preview: string) {
     title: s.title || s.id,
     parentId: s.parentID || null,
     ...treeFields(s),
+    // MAIN would close it: the sessions page lists it apart, a swipe decides (lib/session-close)
+    suggested: suggestedOf(s),
     updated: s.time?.updated || 0,
     userAt: s.time?.user || s.time?.created || 0,
     preview,
@@ -124,7 +101,7 @@ function plainRow(s: BrainSession, preview: string) {
   };
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     // arms the opencode event stream (idempotent, one per process): its
     // busts keep this list's working dots live for voice runs, which never
@@ -139,7 +116,9 @@ export async function GET() {
       }
     });
     // one build at a time, shared by every poll that comes while it runs (lib/oc-cache.ts)
-    return NextResponse.json(getCache() ?? (await sharedBuild(buildList)));
+    // the list is every branch's; what this one does not see is left out of its copy
+    const list = (getCache() ?? (await sharedBuild(buildList))) as Array<{ id: string }>;
+    return NextResponse.json(await seenSessions(req, list, (s) => [s.id]));
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
@@ -201,6 +180,7 @@ async function buildList(gen: number) {
           // root-coord: the brain's card (status/headline/needs) for the
           // sessions it manages, and closed ones (hidden behind a toggle)
           ...treeFields(s),
+          suggested: suggestedOf(s),
           updated: s.time?.updated || 0,
           userAt,
           // the newest owner-side time anywhere in its sub-tree (lib/session-list-pick subtreeAt)
@@ -257,6 +237,8 @@ async function post(req: Request) {
     // continue a terminal's conversation here: {attach: {kind, id, cwd, title?}} → THE bifrost
     // session on it (the same conversation both ways; the brain returns the one that exists,
     // picks the agent for the harness, checks the id and the folder and says plainly what is wrong)
+    const no = mayNot(req, 'post', typeof body?.root === 'string' ? body.root.trim() : null);
+    if (no) return no;
     if (body?.attach?.id) {
       const r = await fetch(`${OC}/session`, {
         method: 'POST',

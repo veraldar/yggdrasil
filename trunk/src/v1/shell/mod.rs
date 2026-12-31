@@ -31,6 +31,7 @@ const MONO_400: &[u8] = include_bytes!("../../../../frontend/trunk/CommitMono-40
 const MONO_700: &[u8] = include_bytes!("../../../../frontend/trunk/CommitMono-700-Regular.otf");
 
 const DEVICES: &str = include_str!("../../../../frontend/trunk/devices.html");
+const PERMISSIONS: &str = include_str!("../../../../frontend/trunk/permissions.html");
 const PAIR: &str = include_str!("../../../../frontend/trunk/pair.html");
 const AUDIT: &str = include_str!("../../../../frontend/trunk/audit.html");
 const CLAIM: &str = include_str!("../../../../frontend/trunk/claim.html");
@@ -113,6 +114,9 @@ fn route_page(st: &State, route: &str, access: Result<crate::v1::paseto::Claims,
         "/offline" => Resp::redirect("/login"),
         "/trunk" if signed_in => html(st, 200, "trunk", "BIFROST · trunk", DEVICES),
         "/trunk" => Resp::redirect("/login?next=/trunk"),
+        // read-only for a user branch; the trunk decides at the save, not this page
+        "/trunk/permissions" if signed_in => html(st, 200, "permissions", "BIFROST · permissions", PERMISSIONS),
+        "/trunk/permissions" => Resp::redirect("/login?next=/trunk/permissions"),
         "/devices" => Resp::redirect("/trunk"),
         // the phone's side of the QR: anyone with the fragment (minted by an admin)
         "/pair" if access.is_ok() => html(st, 200, "pair", "BIFROST · pair a phone", PAIR),
@@ -196,7 +200,7 @@ mod tests {
     /// The CSP allows no inline script, no inline style, nothing from elsewhere.
     #[test]
     fn pages_have_no_inline_script_style_or_third_party() {
-        for (name, body) in [("claim", CLAIM), ("claimed", CLAIMED), ("login", LOGIN), ("account", ACCOUNT), ("offline", OFFLINE), ("starting", STARTING), ("empty", EMPTY), ("devices", DEVICES), ("pair", PAIR), ("audit", AUDIT)] {
+        for (name, body) in [("claim", CLAIM), ("claimed", CLAIMED), ("login", LOGIN), ("account", ACCOUNT), ("offline", OFFLINE), ("starting", STARTING), ("empty", EMPTY), ("devices", DEVICES), ("permissions", PERMISSIONS), ("pair", PAIR), ("audit", AUDIT)] {
             let low = body.to_lowercase();
             assert!(!low.contains("<script"), "{name}: inline script");
             assert!(!low.contains("style="), "{name}: inline style");

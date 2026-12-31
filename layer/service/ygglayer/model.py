@@ -16,7 +16,7 @@ ID = re.compile(r"[A-Za-z0-9._-]{1,80}\Z")
 UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 NO_REASON = "no reason given"
 MAIN_TITLE = "[MAIN]"
-ENGINES = {"claude": "Claude", "codex": "Codex", "antigravity": "Gemini", "opencode": "OpenCode", "root": "Own models"}
+ENGINES = {"claude": "Claude", "codex": "Codex", "antigravity": "Gemini", "copilot": "Copilot", "opencode": "OpenCode", "root": "Own models"}
 
 
 def clean(value, limit):

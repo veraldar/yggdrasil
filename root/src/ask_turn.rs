@@ -147,6 +147,10 @@ fn clause_orders(c: &[String], asked: bool, opens: bool) -> bool {
     if (w0 == "lead" && matches!(w1, "need" | "needs" | "can" | "should" | "must")) || (w0 == "the" && w1 == "lead" && matches!(w2, "can" | "should" | "must" | "need" | "needs")) || (matches!(w0, "he" | "they") && w1 == "can" && verb(w2)) {
         return !asked;
     }
+    // "who baked this? (would like a darker one possible?": a wish, whatever stands around it (R1230-3)
+    if w0 == "would" && w1 == "like" && !(w2 == "to" && matches!(at(i + 3), "know" | "see" | "understand")) {
+        return true;
+    }
     if asked {
         return false;
     }
@@ -192,6 +196,35 @@ fn opens_as_question(w: &[String]) -> bool {
         "do" | "have" => matches!(b, "i" | "we" | "you" | "they" | "he"),
         _ => false,
     }
+}
+
+/// R1230-3: where a question starts inside a sentence he ran on ("this bread is lighter, use it from now on but why
+/// was the oven off", "the crust came out burnt did it bake too long"): the words before it are a sentence of their own.
+fn run_on(w: &[String]) -> Option<usize> {
+    (3..w.len()).find(|&i| {
+        let at = |k: usize| w.get(k).map(String::as_str).unwrap_or_default();
+        match at(i) {
+            "why" => true,
+            "did" | "does" | "do" | "is" | "are" | "was" | "can" | "could" | "should" | "would" | "have" | "has" => {
+                matches!(at(i + 1), "i" | "we" | "you" | "u" | "it" | "he" | "she" | "they") && !matches!(at(i - 1), "what" | "why" | "how" | "when" | "where" | "who" | "which" | "that" | "it" | "this" | "if")
+            }
+            _ => false,
+        }
+    })
+}
+
+/// R1230-3: does this part of his message, which asks nothing, say something about the work: a fault, a verdict, what must
+/// be (`TELLS`)? Not praise, not "look at …", and not what a status question tells beside it ("And the job that was
+/// updating the tills. Where is it at?", "I feel like everything was shipped. What was done?"): that orders nothing.
+fn says(w: &[String]) -> bool {
+    const LOOK: &[&str] = &["look", "check", "see", "explain", "compare", "show", "tell", "status", "maybe", "so"];
+    const PRAISE: &[&str] = &["good", "great", "nice", "cool", "thanks", "love", "perfect"];
+    const TELLS: &[&str] = &[
+        "better", "worse", "wrong", "bad", "ugly", "shit", "broken", "missing", "too", "not", "no", "never", "cannot", "cant", "dont", "doesnt", "didnt", "isnt", "wont", "arent", "wasnt", "nothing", "should",
+        "shouldnt", "must", "needs", "need", "replace", "instead", "keep", "keeps", "still", "error", "errors", "fails", "failed", "stuck", "slow", "try", "tried", "lost", "gone",
+    ];
+    let w: Vec<&str> = w.iter().map(String::as_str).skip_while(|x| matches!(*x, "and" | "but" | "also" | "ok" | "okay" | "well")).collect();
+    w.len() >= 4 && !LOOK.contains(&w[0]) && !PRAISE.contains(&w[0]) && w.iter().any(|x| TELLS.contains(x))
 }
 
 /// His message without what is not his own words here: links, message ids, "📷 image 1" (until 12-27 "[image 1]") and what it quotes.
@@ -244,16 +277,31 @@ pub(crate) fn kind(text: &str) -> Kind {
     let asks = !tagged_report && all.iter().any(|(s, q)| *q || opens_as_question(&words(s)));
     // "I don't know why" reports a failure, a trailing "if you understand" closes a spoken request
     let doubts = joined.replace(" dont know why ", " ").replace(" donno why ", " ").replace(" dont know if you understand", " ");
-    if asks || DOUBTS.iter().any(|d| doubts.contains(&format!(" {d} "))) {
+    if DOUBTS.iter().any(|d| doubts.contains(&format!(" {d} "))) {
         return Kind::Question;
     }
-    Kind::Statement
+    // R1230-3: one "?" is not the whole message. A sentence of his that says something about the work (a report, a
+    // verdict, a correction) is passed on and worked on, whatever he asks beside it.
+    let told = all.iter().any(|(s, q)| {
+        let w = words(s);
+        match run_on(&w) {
+            _ if !*q && !opens_as_question(&w) => says(&w),
+            Some(at) if !opens_as_question(&w) => says(&w[..at]),
+            _ => false,
+        }
+    });
+    if asks && !told { Kind::Question } else { Kind::Statement }
 }
 
 /// The user message the running turn of `s` answers.
 fn answering(s: &Session) -> Option<&Value> {
     let parent = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_null()).and_then(|m| m["info"]["parentID"].as_str())?;
     s.messages.iter().find(|m| m["info"]["id"] == parent)
+}
+
+/// A resend after a restart is the message it repeats.
+fn original<'a>(s: &'a Session, m: &'a Value) -> &'a Value {
+    m["info"]["meta"]["resent_of"].as_str().and_then(|id| s.messages.iter().find(|x| x["info"]["id"] == id)).unwrap_or(m)
 }
 
 /// A question turn: what was asked.
@@ -267,8 +315,7 @@ pub(crate) struct Asked {
 fn asked_in(s: &Session) -> Option<Asked> {
     let m = answering(s)?;
     let meta = &m["info"]["meta"];
-    // a resend after a restart is the message it repeats
-    let original = meta["resent_of"].as_str().and_then(|id| s.messages.iter().find(|x| x["info"]["id"] == id)).unwrap_or(m);
+    let original = original(s, m);
     let relayed = meta["asked"] == true || original["info"]["meta"]["asked"] == true;
     if !relayed && !(crate::asks::is_owner_turn(original) && kind(&crate::message_text(original)) == Kind::Question) {
         return None;
@@ -350,7 +397,7 @@ pub(crate) fn only_questions(message: &str, words: &str) -> bool {
 }
 
 /// The role a hand-off would run: `session_start`'s `agent`, or the role of the session a `session_send` names.
-fn role_of(st: &AppState, name: &str, input: &Value) -> Option<String> {
+pub(crate) fn role_of(st: &AppState, name: &str, input: &Value) -> Option<String> {
     if name == "session_start" {
         let asked = input["agent"].as_str().or(input["profile"].as_str()).map(str::trim).filter(|a| !a.is_empty())?;
         return Some(crate::profiles::Profiles::resolve(asked).to_string());
@@ -371,8 +418,12 @@ fn reported_commit(text: &str, reports: &str) -> bool {
 
 /// The check on a tree tool call of `caller`: the refusal, or `None`.
 pub(crate) fn refusal(st: &AppState, caller: &str, name: &str, input: &Value) -> Option<String> {
-    if !matches!(name, "session_start" | "session_send") {
-        return None;
+    let missing = st.sessions.lock().unwrap().get(caller).and_then(|s| {
+        let m = answering(s)?;
+        crate::first_pass::refusal(name, Some(original(s, m)))
+    });
+    if missing.is_some() || !matches!(name, "session_start" | "session_send") {
+        return missing;
     }
     let role = role_of(st, name, input)?;
     if READERS.contains(&role.as_str()) {
@@ -387,23 +438,30 @@ pub(crate) fn refusal(st: &AppState, caller: &str, name: &str, input: &Value) ->
         (asked_in(s), ordered)
     };
     // an idea is not an order, whatever the turn
-    if !ordered && let Some(ids) = crate::ledger::ideas_named(st, caller, &format!("{title}\n{text}")) {
+    let ideas = if ordered { Vec::new() } else { crate::ledger::ideas_named(st, caller, &format!("{title}\n{text}")) };
+    if !ideas.is_empty() {
         let quoted = {
             let sessions = st.sessions.lock().unwrap();
             let since = crate::now_ms().saturating_sub(crate::tree::OWNER_QUOTE_MS);
             sessions.get(caller).is_some_and(|s| crate::go_guard::quotes_owner_go(&s.messages, text, since))
         };
         if !quoted {
+            // R1229-10: what matched, so a text about something else can be put right in one go
+            let by_words = ideas.iter().any(|(_, w)| w.is_some());
+            let named: Vec<String> = ideas.iter().map(|(id, w)| w.as_ref().map_or_else(|| format!("{id} (named by its id)"), |w| format!("{id} (its words in your text: \"{w}\")"))).collect();
             return Some(format!(
-                "not {}: {ids} {} an idea (a New route item) the user has not ordered — no building brief carries it. Start a `review` with the id for the pitch; build when they say build / do it / go, or quote the words in which they did.",
+                "not {}: {} {} an idea (a New route item) the user has not ordered — no building brief carries it. Start a `review` with the id for the pitch; build when they say build / do it / go, or quote the words in which they did.{}",
                 if name == "session_start" { "started" } else { "sent" },
-                if ids.contains(", ") { "are each" } else { "is" }
+                named.join(", "),
+                if named.len() > 1 { "are each" } else { "is" },
+                if by_words { " If your text is about something else, take those words out and send it again." } else { " If your text is about something else, take the id out and send it again." }
             ));
         }
     }
     let turn = turn?;
-    // not from their message: a Broken item (their report was the go), a release of what a report of this turn names
-    if crate::ledger::names_broken(st, caller, &format!("{title}\n{text}")) || (role == "integrator" && reported_commit(text, &turn.reports)) {
+    // not from their message: a Broken item (their report was the go), an idea they said yes to, a release of what a
+    // report of this turn names
+    if crate::ledger::names_ordered(st, caller, &format!("{title}\n{text}")) || (role == "integrator" && reported_commit(text, &turn.reports)) {
         return None;
     }
     if name == "session_start" {

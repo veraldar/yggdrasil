@@ -934,7 +934,7 @@ C['remove-device'] = async (page, targetId) => {
   result.ok = detached && msgVis && /removed/i.test(msgText) && Number(countAfter) === beforeCount - 1 && stillThere === 0 && reloadCount === beforeCount - 1;
 };
 
-// Admin pulls "Kill every device" on /trunk (#2) -> redirected to /login with killed banner
+// Admin pulls "Kill every branch" on /trunk (#2) -> redirected to /login with killed banner
 C.kill = async (page) => {
   await page.goto(ORIGIN + '/trunk', { waitUntil: 'domcontentloaded', timeout: 20000 });
   if (!(await visible(page, '#d-kill-open', 15000))) throw new Error('no #d-kill-open on /trunk');

@@ -64,7 +64,9 @@ fn world(tag: &str, record: Vec<Value>, title: &str, question: &str, asked: u64)
 
 /// `m` with the clock times MAIN wrote put on this record's clock ("16:50 CET" was the time of his #9117).
 fn on_clock(m: &str, times: &[(&str, u64)]) -> String {
-    times.iter().fold(m.to_string(), |m, (said, at)| m.replace(said, &crate::usage::short_time(*at)))
+    // two steps: run at 16:59, the first time's new text is "16:54 CET", which the second would replace again
+    let marked = times.iter().enumerate().fold(m.to_string(), |m, (i, (said, _))| m.replace(said, &format!("\u{1}{i}\u{1}")));
+    times.iter().enumerate().fold(marked, |m, (i, (_, at))| m.replace(&format!("\u{1}{i}\u{1}"), &crate::usage::short_time(*at)))
 }
 
 fn say(st: &AppState, message: &str) -> Out {

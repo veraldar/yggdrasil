@@ -12,7 +12,7 @@ import {
   test,
 } from '@playwright/test';
 import { homePathOf } from '../lib/home-path-of';
-import { gotoHomeOnDevice, rootsLanding } from './home';
+import { expectHomeTitle, gotoHomeOnDevice, rootsLanding } from './home';
 
 /**
  * THE WHOLE TREE, END TO END, WITH A SIMULATED PHONE — run by sim/trunk-full-e2e.sh, which
@@ -242,7 +242,7 @@ const hydrated = (page: Page, testId: string) =>
 
 /** home after pairing, for a phone that walked the door: the list, the roots — no door */
 async function onTheList(page: Page) {
-  await expect(page.getByRole('heading', { name: 'BIFROST' })).toBeVisible({ timeout: 30_000 });
+  await expectHomeTitle(page, { timeout: 30_000 });
   await expect(page.getByTestId('roots')).toBeVisible();
   await expect(page.getByTestId('tree-first')).toHaveCount(0);
 }

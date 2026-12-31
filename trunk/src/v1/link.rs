@@ -411,6 +411,16 @@ impl Link {
         });
     }
 
+    /// What a user branch may do (roles.rs). An older copy than the one held is a replay: not taken.
+    fn apply_roles(&self, roles: &Value) {
+        let Some(seq) = roles["seq"].as_u64() else { return };
+        self.cfg.state.update(|s| {
+            if s.roles["seq"].as_u64().is_none_or(|held| seq >= held) {
+                s.roles = roles.clone();
+            }
+        });
+    }
+
     fn revoked_by_trunk(&self) {
         if !self.revoked.swap(true, Ordering::SeqCst) {
             println!("  trunk: this root was REVOKED by trunk {} — the link stays down (re-enroll to come back)", self.cfg.url);
@@ -449,6 +459,13 @@ impl Link {
             "kill" => {
                 if signed() {
                     self.apply_kill(m["epoch"].as_u64().unwrap_or(0), m["lockdown"].as_bool().unwrap_or(false));
+                } else {
+                    badsig(t);
+                }
+            }
+            "roles" => {
+                if signed() {
+                    self.apply_roles(&m["roles"]);
                 } else {
                     badsig(t);
                 }
@@ -633,6 +650,8 @@ impl Link {
         let root_nonce = proto::nonce();
         let mut auth = proto::auth(&self.cfg.root_key, &self.cfg.root_id, &trunk_id, &trunk_nonce, &root_nonce);
         auth["has_voice"] = json!(self.cfg.dial.livekit.is_some());
+        // this bridge takes the `roles` message and its app keeps the rules
+        auth["roles"] = json!(true);
         wsio::ws_send(&mut wr, OP_BIN, &proto::ctrl(&auth), true).await.map_err(|e| e.to_string())?;
         // 3. welcome (or a signed refusal)
         let welcome = recv_ctrl(&mut rd).await?;
@@ -989,6 +1008,14 @@ mod tests {
         l.on_ctrl(&proto::sign_json(&trunk, json!({ "t": "kill", "epoch": 1, "lockdown": false })));
         let s = st();
         assert_eq!((s.directory["seq"].as_u64(), s.keys.len(), s.kill_epoch, s.lockdown), (Some(7), 1, 2, true));
+        // the roles: only signed, only newer
+        let roles = |seq: u64, get: bool| json!({ "t": "roles", "roles": { "seq": seq, "user": { "every": { "get": get } } } });
+        l.on_ctrl(&roles(9, true));
+        l.on_ctrl(&proto::sign_json(&evil, roles(9, true)));
+        assert!(st().roles.is_null(), "unsigned or forged roles");
+        l.on_ctrl(&proto::sign_json(&trunk, roles(5, false)));
+        l.on_ctrl(&proto::sign_json(&trunk, roles(4, true)));
+        assert_eq!((st().roles["seq"].as_u64(), st().roles["user"]["every"]["get"].as_bool()), (Some(5), Some(false)));
         // a root.revoked for another root is not ours; ours is
         l.on_ctrl(&proto::sign_json(&trunk, json!({ "t": "root.revoked", "root_id": "rt_other" })));
         assert_ne!(st().link.state, "revoked");

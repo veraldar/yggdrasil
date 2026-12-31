@@ -51,7 +51,7 @@ type Draft = Pick<
   'description' | 'harness' | 'model' | 'variant' | 'prompt' | 'steps' | 'sessions' | 'tools'
 > & { fallback: FallbackStep[] };
 const FIELDS = ['description', 'model', 'variant', 'prompt', 'tools', 'steps', 'sessions'] as const;
-const CHIPS = ['root', 'claude', 'antigravity', 'codex', 'opencode'] as const;
+const CHIPS = ['root', 'claude', 'antigravity', 'copilot', 'codex', 'opencode'] as const;
 
 const draftOf = (d: AgentDetail): Draft => ({
   description: d.description || '',
@@ -448,7 +448,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
     const stepByKey = new Map<string, FallbackStep>();
     const items: OzPickItem[] = [];
     // owner 12-14: a role's chain never names the root — only programs this root has and may use
-    for (const eng of ['antigravity', 'claude', 'opencode', 'codex'] as const) {
+    for (const eng of ['antigravity', 'claude', 'copilot', 'opencode', 'codex'] as const) {
       if (hereNot(eng)) continue;
       const list = (byHarness[eng] || []).filter((m) => m !== 'default');
       const choices = list.length > 0 ? list : ['default'];
@@ -629,7 +629,7 @@ export function RoleEditor({ rootId, name }: { rootId: string; name: string }) {
               />
               {shows('variant') && (
                 <div className="oz-chips pt-0">
-                  {['high', 'low', 'off'].map((v) => (
+                  {['high', 'medium', 'low', 'off', ...(name === 'coordinator' ? ['auto'] : [])].map((v) => (
                     <button
                       key={v}
                       aria-pressed={draft.variant === v}

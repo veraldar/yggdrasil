@@ -65,6 +65,7 @@ import {
 } from '@/lib/skin/stage-cost';
 import { type StageGate, type StageState, stageGate } from '@/lib/skin/stage-gate';
 import { getCaption, mouthLevel, mouthShape, subscribeCaption } from '@/lib/speech';
+import { useDressHold } from '@/lib/skin/dress';
 import { type Worn, useUiSet, useWornSkin } from './skin-provider';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
@@ -504,7 +505,10 @@ function SkinStageFrame({
     if (root && scheme && root.style.colorScheme !== scheme) root.style.colorScheme = scheme;
   };
 
+  /** the theme the stage was last told: it may settle after the frame loaded (a theme that follows the phone's light/dark is read first) */
+  const told = useRef('');
   const hello = () => {
+    told.current = worn.theme;
     const w = frame.current?.getBoundingClientRect();
     frame.current?.contentWindow?.postMessage(
       liveHello(
@@ -512,7 +516,8 @@ function SkinStageFrame({
         Math.round(w?.width || size || 0),
         Math.round(w?.height || size || 0),
         motionRef.current,
-        worn.look
+        worn.look,
+        worn.theme
       ),
       '*'
     );
@@ -572,6 +577,7 @@ function SkinStageFrame({
     };
   }, [src]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useDressHold(st === 'loading'); // the page is not complete without its figure (a stage that fails, or is slow past the cap, lets go)
   useEffect(() => {
     setSlotReady(slot, st === 'ready');
     setSlotOff(slot, st === 'failed');
@@ -638,7 +644,7 @@ function SkinStageFrame({
     }
   }, [key, textKey, st, kind, text, motion]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // a live stage hears each change of feeling (with its weights) and a change of motion / size again as a hello
+  // a live stage hears each change of feeling (with its weights), and a change of motion, size or theme (contract 1.2) again as a hello
   useEffect(() => {
     if (st !== 'ready' || kind !== 'live' || !snapRef.current) return;
     frame.current?.contentWindow?.postMessage(liveMood(snapRef.current.mood), '*');
@@ -647,6 +653,9 @@ function SkinStageFrame({
     if (st !== 'ready' || kind !== 'live') return;
     hello();
   }, [motion, crop]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (st === 'ready' && kind === 'live' && told.current !== worn.theme) hello();
+  }, [st, kind, worn.theme]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The host's level loop: drawn → CSS variables; live → a small message. It exists only while something can move (the mouth, the
   // mic, a caption line) on a visible, uncovered stage — a main-thread frame every 16 ms makes Blink restyle every element with a

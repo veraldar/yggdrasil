@@ -523,7 +523,14 @@ export function RootsSheet({
       const r = trunk
         ? await removeOnTrunk(id)
         : await fetch(`/api/roots/${encodeURIComponent(id)}/remove`, { method: 'POST' });
-      if (!r.ok) return setFailed(r.status === 403 ? 'the admin removes roots' : 'failed');
+      if (!r.ok)
+        return setFailed(
+          'code' in r && r.code
+            ? 'removing asks a 2FA code: use the trunk page'
+            : r.status === 403
+              ? 'the admin removes roots'
+              : 'failed'
+        );
       setAsk(null);
       setTree((t) => (t ? { ...t, roots: t.roots.filter((x) => x.id !== id) } : t));
       void loadTree();
@@ -531,7 +538,9 @@ export function RootsSheet({
 
   /** v1: revoke the root on the trunk — by the row's id as GET /t/me/roots (C6) lists it; by name only
    *  when the id is not there and exactly one live root carries the name (thor-2 is named "thor"). */
-  async function removeOnTrunk(id: string): Promise<{ ok: boolean; status: number }> {
+  async function removeOnTrunk(
+    id: string
+  ): Promise<{ ok: boolean; status: number; code?: boolean }> {
     const m = await fetch('/t/me/roots', { cache: 'no-store' });
     if (!m.ok) return { ok: false, status: m.status };
     const list = (await m.json().catch(() => [])) as Array<{ id?: string; name?: string }>;
@@ -548,7 +557,8 @@ export function RootsSheet({
     const hit = all.find((x) => x?.id === id) ?? (named.length === 1 ? named[0] : undefined);
     if (!hit?.id || !TRUNK_ID.test(hit.id)) return { ok: false, status: 404 };
     const r = await fetch(`/t/roots/${encodeURIComponent(hit.id)}`, { method: 'DELETE' });
-    return { ok: r.ok, status: r.status };
+    const why = r.ok ? null : ((await r.json().catch(() => null)) as { step_up?: unknown } | null);
+    return { ok: r.ok, status: r.status, code: why?.step_up === true };
   }
 
   // ── press: tap opens the computer's page; hold (not home) asks to remove it ──

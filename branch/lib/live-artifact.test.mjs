@@ -73,8 +73,10 @@ test('inline code is named by hash: scripts, handlers, CRLF; data blocks and src
   assert.match(sealedCsp(PAGE), /script-src-attr 'none'/);
 });
 
-test('document load of a .live.html: the envelope, not the file', async () => {
-  const res = await get('cube.live.html', DOC);
+const FRAME = { ...DOC, 'sec-fetch-dest': 'iframe' };
+const VIEW = /location\.replace\("\/artifacts\/comments\?name=cube\.live\.html/;
+test('the comment view frames a .live.html: the envelope, not the file', async () => {
+  const res = await get('cube.live.html', FRAME, '?framed=1');
   assert.equal(res.status, 200);
   const body = await res.text();
   assert.match(body, /<iframe sandbox="allow-scripts"[^>]*src="\/api\/artifact\/cube\.live\.html\?sealed=1"/);
@@ -88,7 +90,7 @@ test('document load of a .live.html: the envelope, not the file', async () => {
 });
 
 test('envelope keeps the query, escaped', async () => {
-  const res = await get('cube.live.html', DOC, '?session=a%22b&x=1');
+  const res = await get('cube.live.html', FRAME, '?session=a%22b&x=1&framed=1');
   const body = await res.text();
   assert.match(body, /src="\/api\/artifact\/cube\.live\.html\?session=a%22b&amp;x=1&amp;sealed=1"/);
 });
@@ -107,20 +109,25 @@ test('the frame load (dest iframe, or ?sealed=1) gets the file with the seal', a
   }
 });
 
-test('an explicit document load is an envelope even with ?sealed=1 (the page is never top-level)', async () => {
-  const body = await (await get('cube.live.html', DOC, '?sealed=1')).text();
-  assert.match(body, /<iframe sandbox="allow-scripts"/);
+test('an explicit document load is the comment view whatever it asks for (the page is never top-level)', async () => {
+  for (const q of ['', '?sealed=1', '?framed=1', '?plain=1']) {
+    const body = await (await get('cube.live.html', DOC, q)).text();
+    assert.match(body, VIEW, q);
+    assert.ok(!body.includes('__ran'), q);
+  }
+  // what its address says to the page itself goes along
+  assert.ok((await (await get('cube.live.html', DOC, '?mode=a%26b')).text()).includes('ask=mode%3Da%2526b'));
 });
 
 test('through the pinned tunnel the SW stamps x-bifrost-dest', async () => {
   const env = await (await get('cube.live.html', { 'x-bifrost-dest': 'document' })).text();
-  assert.match(env, /<iframe/);
+  assert.match(env, VIEW);
   const fr = await get('cube.live.html', { 'x-bifrost-dest': 'iframe', accept: 'text/html' });
   assert.equal(await fr.text(), sealedBody(PAGE));
 });
 
 test('normal artifacts are unchanged (plus nosniff)', async () => {
-  const doc = await get('plain.html', DOC);
+  const doc = await get('plain.html', FRAME, '?plain=1');
   assert.equal(await doc.text(), PAGE);
   assert.equal(doc.headers.get('content-security-policy'), 'sandbox allow-same-origin');
   const fr = await get('plain.html', { 'sec-fetch-dest': 'iframe', accept: 'text/html' });

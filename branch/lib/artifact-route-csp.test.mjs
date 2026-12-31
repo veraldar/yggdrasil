@@ -41,31 +41,31 @@ after(() => {
 
 const route = await import('../app/api/artifact/[name]/route.ts');
 
-function get(name, headers = {}) {
+function get(name, headers = {}, q = '') {
   return route.GET(
-    new Request(`https://hub.test/api/artifact/${name}`, { headers }),
+    new Request(`https://hub.test/api/artifact/${name}${q}`, { headers }),
     { params: Promise.resolve({ name }) }
   );
 }
 
-test('svg top-level navigation gets sandbox allow-same-origin CSP', async () => {
+test('svg opened on its own is the comment view, never the svg', async () => {
   const res = await get('probe.svg', {
     'sec-fetch-dest': 'document',
     accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
   });
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get('content-type'), 'image/svg+xml');
-  assert.equal(res.headers.get('content-security-policy'), 'sandbox allow-same-origin');
+  assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.ok(!(await res.text()).includes('<svg'));
 });
 
-test('svg over pinned tunnel (x-bifrost-dest: document) gets sandbox allow-same-origin CSP', async () => {
+test('svg opened over the pinned tunnel (x-bifrost-dest: document): the same', async () => {
   const res = await get('probe.svg', {
     'x-bifrost-dest': 'document',
     accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
   });
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get('content-type'), 'image/svg+xml');
-  assert.equal(res.headers.get('content-security-policy'), 'sandbox allow-same-origin');
+  assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.ok(!(await res.text()).includes('<svg'));
 });
 
 test('svg embedded via iframe, object, embed, image, or bare fetch still gets sandbox allow-same-origin CSP', async () => {
@@ -88,11 +88,8 @@ test('svg embedded via iframe, object, embed, image, or bare fetch still gets sa
   }
 });
 
-test('regression: html document gets sandbox allow-same-origin CSP, html iframe stays without CSP', async () => {
-  const docRes = await get('probe.html', {
-    'sec-fetch-dest': 'document',
-    accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
-  });
+test('regression: html in the comment view gets sandbox allow-same-origin CSP, any other iframe stays without CSP', async () => {
+  const docRes = await get('probe.html', { 'sec-fetch-dest': 'iframe', accept: 'text/html' }, '?plain=1');
   assert.equal(docRes.status, 200);
   assert.equal(docRes.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal(docRes.headers.get('content-security-policy'), 'sandbox allow-same-origin');
@@ -106,11 +103,8 @@ test('regression: html document gets sandbox allow-same-origin CSP, html iframe 
   assert.equal(iframeRes.headers.get('content-security-policy'), null);
 });
 
-test('regression: md document gets rendered HTML with sandbox allow-same-origin CSP, raw fetch stays markdown without CSP', async () => {
-  const docRes = await get('probe.md', {
-    'sec-fetch-dest': 'document',
-    accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
-  });
+test('regression: md in the comment view gets rendered HTML with sandbox allow-same-origin CSP, raw fetch stays markdown without CSP', async () => {
+  const docRes = await get('probe.md', { 'sec-fetch-dest': 'iframe', accept: 'text/html' }, '?plain=1&page=1');
   assert.equal(docRes.status, 200);
   assert.equal(docRes.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal(docRes.headers.get('content-security-policy'), 'sandbox allow-same-origin');

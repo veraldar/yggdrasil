@@ -3,6 +3,7 @@ import http from 'http';
 import { performance } from 'perf_hooks';
 import { createHmac } from 'crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'fs';
+import { gotoHomeOnDevice } from './home';
 import { rootRolesFile } from './rig-roles';
 import { join } from 'path';
 import { type Page, devices, expect, test } from '@playwright/test';
@@ -388,6 +389,7 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
         YGG_PEER_TOKEN: r.token,
         YGG_PEERS_FROM: `http://127.0.0.1:${p.wgHttp}/_wg/_roots`,
         YGG_PEERS_VIA: `http://127.0.0.1:${p.wgHttp}/_wg/{id}`,
+        ...(name === 'home' ? {} : { YGG_ROOT_MAIN: '1' }), // it joined home, as root.sh writes it (R1227-2)
       });
     }
 
@@ -453,9 +455,9 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await phone.reload();
-    // the merged app (tree-next 8164f8cd, in v1.0.0) may land on /roots until a root is picked: pick the door root
-    await phone.waitForTimeout(1500);
-    if (new URL(phone.url()).pathname === '/roots') await phone.getByRole('button', { name: /home/ }).first().tap();
+    // a device that walked the door lands on the roots list, where a tile opens that root's MAIN (12-26);
+    // the door root's own screen, with its list, is /<name>
+    await gotoHomeOnDevice(phone);
     await expect(phone.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     const word = `G36-TURN-${Date.now().toString(36)}`;
     await phone.getByRole('button', { name: 'new session', exact: true }).tap();
@@ -682,6 +684,8 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     }, 15_000);
     expect(pinnedBefore).toBe(true);
 
+    // removing a root asks a fresh second factor (12-30); the rig's freshness lasts seconds
+    await ensureFresh();
     const t0 = Date.now();
     const del = await request.delete(`${BASE}/t/roots/${roots.lab.id}`, { headers: adminHdr });
     expect(del.status()).toBe(200);
@@ -943,8 +947,8 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(ap.locator('.root-row').first()).toBeVisible({ timeout: 15_000 });
     // R1.5 / 7a: the pill, the block order, the danger zone, a row per live root
     const t7a = (await bodyText(ap)).toLowerCase();
-    expect(t7a.indexOf('your computers'), 'computers before devices').toBeLessThan(t7a.indexOf('your devices'));
-    expect(t7a.indexOf('your devices'), 'devices before the danger zone').toBeLessThan(t7a.indexOf('danger zone'));
+    expect(t7a.indexOf('your roots'), 'computers before devices').toBeLessThan(t7a.indexOf('your branches'));
+    expect(t7a.indexOf('your branches'), 'devices before the danger zone').toBeLessThan(t7a.indexOf('danger zone'));
     await expect(ap.locator('#d-title')).toHaveText(/trunk admin/i);
     const live = (await (await request.get(`${BASE}/t/roots`, { headers: adminHdr })).json()) as Array<{ id: string; name: string }>;
     await expect(ap.locator('.root-row')).toHaveCount(live.length);
@@ -1016,7 +1020,7 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(ap.locator('#d-uc-yes')).toBeDisabled();
     // U1.9: the four rows
     const sheetTxt = await ap.locator('#d-unclaim-sheet').innerText();
-    for (const k of ['account', 'devices', 'computers', 'after']) expect(sheetTxt, `U1.9 row ${k}`).toContain(k);
+    for (const k of ['account', 'branches', 'roots', 'after']) expect(sheetTxt, `U1.9 row ${k}`).toContain(k);
     const host = ((await ap.locator('#d-uc-host').textContent()) || '').trim();
     expect(host.length).toBeGreaterThan(0);
     await ap.locator('#d-uc-name').fill('not-' + host);

@@ -1,6 +1,6 @@
 /**
  * GET → what can run a session on one root: `root` (built-in) first, then Claude Code ·
- * Antigravity · Codex · opencode, each installed / signed in / may use (`GET /root/<root>/harness`).
+ * Antigravity · Copilot · Codex · opencode, each installed / signed in / may use (`GET /root/<root>/harness`).
  * A root whose brain is older answers 409 `outdated`: the page falls back to that root's settings.
  */
 import { badRoot, brainRead, gate, rootParam } from '@/lib/roots-route';

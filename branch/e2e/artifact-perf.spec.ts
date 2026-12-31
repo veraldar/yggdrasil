@@ -1,6 +1,7 @@
 import { mkdir, unlink, utimes, writeFile } from 'fs/promises';
 import path from 'path';
 import { expect, test } from '@playwright/test';
+import { opened } from './opened';
 
 /** Artifact performance E2E at 360×780 (owner phone shape):
  *  1. Gallery thumbnails only mount & fetch cards near the viewport (not all 30+ at once)
@@ -119,20 +120,26 @@ test('360px artifact pages (html and md) serve gzipped with proper CSP and raw m
   page,
   request,
 }) => {
-  // HTML doc navigation: gzipped + sandbox allow-same-origin
-  const htmlRes = await page.goto(`/api/artifact/${BIG_NAME}`);
+  // the html page in its view: gzipped + sandbox allow-same-origin
+  const [htmlRes] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes(`/api/artifact/${BIG_NAME}?plain=1`)),
+    page.goto(`/api/artifact/${BIG_NAME}`),
+  ]);
   expect(htmlRes?.status()).toBe(200);
   expect(htmlRes?.headers()['content-encoding']).toBe('gzip');
   expect(htmlRes?.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
-  await expect(page.locator('#big-page')).toHaveText('Big Offscreen Artifact');
+  await expect(opened(page).locator('#big-page')).toHaveText('Big Offscreen Artifact');
 
-  // MD doc navigation: rendered HTML + gzipped + sandbox allow-same-origin
-  const mdRes = await page.goto(`/api/artifact/${MD_NAME}`);
+  // the md page in its view: rendered HTML + gzipped + sandbox allow-same-origin
+  const [mdRes] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes(`/api/artifact/${MD_NAME}?plain=1&page=1`)),
+    page.goto(`/api/artifact/${MD_NAME}`),
+  ]);
   expect(mdRes?.status()).toBe(200);
   expect(mdRes?.headers()['content-type']).toContain('text/html');
   expect(mdRes?.headers()['content-encoding']).toBe('gzip');
   expect(mdRes?.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
-  await expect(page.getByRole('heading', { name: 'Phone Deliverable' })).toBeVisible();
+  await expect(opened(page).getByRole('heading', { name: 'Phone Deliverable' })).toBeVisible();
 
   // Raw chat fetch (Accept: */*) still gets raw text/markdown
   const raw = await request.get(`/api/artifact/${MD_NAME}`);

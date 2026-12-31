@@ -118,5 +118,5 @@ test('MAIN: its settings are the last block of the root\'s page (one component f
 });
 
 test('M10: /trunk never wears a skin: the provider is off there', () => {
-  assert.match(read('components/skin/skin-provider.tsx'), /\(pair\|login\|trunk\)/);
+  assert.match(read('components/skin/skin-provider.tsx'), /NO_SKIN = .*\(pair\|login\|trunk\|/);
 });

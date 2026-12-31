@@ -2,7 +2,7 @@ import { mkdirSync } from 'fs';
 import { type APIRequestContext, type Page, devices, expect, test } from '@playwright/test';
 import { sessionTag } from '../lib/agents';
 import { OC } from './brain';
-import { gotoHome } from './home';
+import { gotoHome, settled } from './home';
 
 /** Roles and badges (roles rework 11-22, ROLES-CONTRACT.md). The badge is the ROLE — [MAI] for
  *  MAIN, [LEA] [BUI] [FIX] [REV] [RES], [TRM] for the owner's own terminal conversation — never
@@ -337,7 +337,7 @@ test('the roles page has no harness list; harnesses live under the root and save
   await page.goto('/settings');
   await expect(page.getByTestId('engines-block')).toHaveCount(0);
   await expect(page.getByTestId('harnesses-link')).toBeEnabled();
-  await page.getByTestId('harnesses-link').tap();
+  await (await settled(page.locator('a[data-testid="harnesses-link"]'))).tap();
   await page.waitForURL(/\/roots\/[^/]+\/harnesses$/);
   const hrow = (n: string) => page.locator(`[data-testid="harness-row"][data-harness="${n}"]`);
   for (const n of ['root', 'claude', 'antigravity']) await expect(hrow(n)).toBeVisible();
@@ -369,7 +369,7 @@ test('the roles page has no harness list; harnesses live under the root and save
   // roles page: roles with their badge and default harness, no claude/agy roles, no harness list
   await page.goto('/settings');
   await expect(page.getByTestId('agents-link')).toBeEnabled();
-  await page.getByTestId('agents-link').tap();
+  await (await settled(page.locator('a[data-testid="agents-link"]'))).tap();
   await page.waitForURL(/\/roots\/[^/]+\/roles$/);
   await expect(page.locator('header')).toContainText('roles');
   const rows = page.getByTestId('role-row');

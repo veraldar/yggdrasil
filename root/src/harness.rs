@@ -1,5 +1,6 @@
 //! Harness sessions (root-coord, 11-12): a session whose engine is another agent harness —
-//! Claude Code, opencode, OpenAI's Codex CLI or Google's Antigravity CLI (`agy`) — instead of the brain's own loop. Each turn runs
+//! Claude Code, opencode, OpenAI's Codex CLI, Google's Antigravity CLI (`agy`) or GitHub's Copilot CLI
+//! (`copilot`) — instead of the brain's own loop. Each turn runs
 //! the harness non-interactively in the session's directory, RESUMING the harness's own session
 //! (its id is kept on `info.harness.id`), so the conversation continues there with its full
 //! context and tools. Text streams into the session like any reply; the harness's tool calls are
@@ -33,6 +34,8 @@ pub enum Kind {
     /// Google's Antigravity CLI (`agy`, 11-14) — it replaced Gemini CLI, which no longer serves
     /// personal accounts; an agent saved on "gemini" loads as this one
     Antigravity,
+    /// GitHub's Copilot CLI (`copilot`, 12-30)
+    Copilot,
 }
 
 /// How a turn continues a session that came from the owner's terminal.
@@ -75,6 +78,7 @@ impl Kind {
             "opencode" => Some(Kind::Opencode),
             "codex" => Some(Kind::Codex),
             "antigravity" | "agy" => Some(Kind::Antigravity),
+            "copilot" => Some(Kind::Copilot),
             _ => None,
         }
     }
@@ -85,6 +89,7 @@ impl Kind {
             Kind::Opencode => "opencode",
             Kind::Codex => "codex",
             Kind::Antigravity => "antigravity",
+            Kind::Copilot => "copilot",
         }
     }
 
@@ -156,6 +161,7 @@ impl Kind {
                 (a, false)
             }
             Kind::Antigravity => (antigravity::argv(model, resume, antigravity::api_key(), attach.guarded), true),
+            Kind::Copilot => (copilot::argv(model, resume, attach.guarded), true),
         }
     }
 
@@ -166,14 +172,139 @@ impl Kind {
             // shape stays one line. agy has no system-prompt flag, so the agent's instructions
             // ride on the conversation's first message (a resumed conversation already has them)
             Kind::Antigravity => {
-                let text = match system.filter(|s| !s.trim().is_empty()) {
-                    Some(sys) if resume.is_none() => format!("<instructions>\n{sys}\n</instructions>\n\n{prompt}"),
-                    _ => prompt.to_string(),
-                };
-                format!("{}\n", json!({ "event": "user", "message": { "content": text } }))
+                format!("{}\n", json!({ "event": "user", "message": { "content": first_message(prompt, system, resume) } }))
             }
+            // plain text; no system-prompt flag either
+            Kind::Copilot => first_message(prompt, system, resume),
             _ => prompt.to_string(),
         }
+    }
+}
+
+/// The turn's message with the agent's instructions on top when it opens the conversation.
+fn first_message(prompt: &str, system: Option<&str>, resume: Option<&str>) -> String {
+    match system.filter(|s| !s.trim().is_empty()) {
+        Some(sys) if resume.is_none() => format!("<instructions>\n{sys}\n</instructions>\n\n{prompt}"),
+        _ => prompt.to_string(),
+    }
+}
+
+/// GitHub's Copilot CLI (`copilot`, verified against 1.0.129 — fixtures/copilot/).
+pub mod copilot {
+    use serde_json::{Value, json};
+    use std::{collections::HashMap, process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    /// A turn, headless: the prompt on stdin (Copilot reads it there when no `-p` is given), JSONL
+    /// out, every tool approved (like the other harnesses) unless the conversation came from a
+    /// terminal (`guarded`). Copilot's deny rules win over `--allow-all`: no kill by name (A19) and
+    /// not the release key's folder (R1227-4), as on a Claude Code turn. `--sync-session=off`: the
+    /// conversation is not copied to the GitHub account. A resumed conversation keeps the model it
+    /// had, so "its own pick" is said each time (`auto`).
+    pub fn argv(model: Option<&str>, resume: Option<&str>, guarded: bool) -> Vec<String> {
+        let mut a: Vec<String> = ["copilot", "--output-format", "json", "--no-ask-user", "--no-auto-update", "--sync-session=off"].map(String::from).to_vec();
+        if !guarded {
+            a.push("--allow-all".into());
+        }
+        for name in ["pkill", "killall", "killall5", "skill"] {
+            a.push(format!("--deny-tool=shell({name}:*)"));
+        }
+        for what in ["read", "write"] {
+            a.push(format!("--deny-tool={what}(~/{}/**)", crate::secrets::RELEASE_KEY_DIR));
+        }
+        a.push(format!("--model={}", model.unwrap_or("auto")));
+        if let Some(r) = resume {
+            a.push(format!("--resume={r}"));
+        }
+        a
+    }
+
+    /// What Copilot's own server says about this sign-in.
+    #[derive(Debug, Default, PartialEq)]
+    pub struct Probe {
+        pub signed_in: Option<bool>,
+        pub models: Option<(Vec<String>, HashMap<String, String>)>,
+    }
+
+    /// The picker's list from `models.list`: "default" (Copilot's Auto) first, then exactly the models
+    /// this sign-in's plan serves, in Copilot's order. A plan without a choice of model (Copilot Free,
+    /// 12-30) lists none: Auto alone, and its label says why.
+    pub fn models(answer: &Value) -> Option<(Vec<String>, HashMap<String, String>)> {
+        let listed: Vec<(String, String)> = answer["models"]
+            .as_array()?
+            .iter()
+            .filter(|m| m["policy"]["state"] != "disabled")
+            .filter_map(|m| {
+                let id = m["id"].as_str().map(str::trim).filter(|i| !i.is_empty() && *i != "auto" && *i != "default" && !i.contains(' '))?;
+                Some((id.to_string(), m["name"].as_str().unwrap_or(id).trim().to_string()))
+            })
+            .collect();
+        let auto = if listed.is_empty() { "Auto: Copilot picks the model (this Copilot plan offers no other choice)" } else { "Auto: Copilot picks the model" };
+        let mut labels: HashMap<String, String> = listed.iter().cloned().collect();
+        labels.insert("default".into(), auto.into());
+        Some((std::iter::once("default".to_string()).chain(listed.into_iter().map(|(id, _)| id)).collect(), labels))
+    }
+
+    /// Asks `copilot --headless --stdio` (the server GitHub's own Copilot SDK starts: JSON-RPC with
+    /// `Content-Length` frames) who is signed in and which models it may use. No model runs and no
+    /// quota is spent. `None`: it did not answer, which proves nothing.
+    pub async fn probe() -> Option<Probe> {
+        tokio::time::timeout(Duration::from_secs(45), ask()).await.ok().flatten()
+    }
+
+    async fn ask() -> Option<Probe> {
+        let mut cmd = tokio::process::Command::new("copilot");
+        cmd.args(["--headless", "--stdio", "--no-auto-update", "--log-level", "none"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        super::strip_brain_env(&mut cmd);
+        let mut child = cmd.spawn().ok()?;
+        let (mut sin, mut out) = (child.stdin.take()?, BufReader::new(child.stdout.take()?));
+        for (id, method) in [(1, "auth.getStatus"), (2, "models.list")] {
+            let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": {} }).to_string();
+            sin.write_all(format!("Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.ok()?;
+        }
+        sin.flush().await.ok()?;
+        let (mut p, mut left) = (Probe::default(), 2);
+        while left > 0 {
+            let v = frame(&mut out).await?;
+            match v["id"].as_i64() {
+                Some(1) => {
+                    p.signed_in = v["result"]["isAuthenticated"].as_bool();
+                    left -= 1;
+                }
+                Some(2) => {
+                    p.models = models(&v["result"]);
+                    left -= 1;
+                }
+                _ => {}
+            }
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        Some(p)
+    }
+
+    /// One `Content-Length` frame (`None`: the stream ended, or it is not one).
+    async fn frame<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R) -> Option<Value> {
+        let mut len = 0usize;
+        loop {
+            let mut line = String::new();
+            if r.read_line(&mut line).await.ok()? == 0 {
+                return None;
+            }
+            let line = line.trim();
+            if line.is_empty() {
+                break;
+            }
+            if let Some((_, n)) = line.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")) {
+                len = n.trim().parse().ok()?;
+            }
+        }
+        if len == 0 || len > 16 << 20 {
+            return None;
+        }
+        let mut body = vec![0; len];
+        r.read_exact(&mut body).await.ok()?;
+        serde_json::from_slice(&body).ok()
     }
 }
 
@@ -462,9 +593,48 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
             }
             _ => {}
         },
+        // Copilot's JSONL (1.0.129, fixtures/copilot/): {type, data, timestamp, agentId?} lines, with
+        // the message as `assistant.message_delta` chunks and then whole (`assistant.message`); one
+        // without tool requests ends the turn's work: the answer. `result` closes the run.
+        // `agentId` = a sub-agent's line, never the session's own words.
+        Kind::Copilot if v["agentId"].is_string() => {}
+        Kind::Copilot => {
+            let d = &v["data"];
+            match v["type"].as_str() {
+                Some("session.start") => out.push(Ev::Session(s(&d["sessionId"]))),
+                Some("assistant.message_delta") if !s(&d["deltaContent"]).is_empty() => out.push(Ev::Delta(s(&d["deltaContent"]))),
+                Some("assistant.message") => {
+                    let asks = d["toolRequests"].as_array().is_some_and(|t| !t.is_empty());
+                    let last = d["chunkCount"].as_u64().is_none_or(|n| d["chunkIndex"].as_u64().unwrap_or(0) + 1 >= n);
+                    if !asks && last && !s(&d["content"]).trim().is_empty() {
+                        out.push(Ev::Final(s(&d["content"])));
+                    }
+                }
+                Some("tool.execution_start") => {
+                    out.push(Ev::Tool { id: s(&d["toolCallId"]), name: s(&d["toolName"]), input: d["arguments"].clone(), output: String::new(), at: iso_ms(&v["timestamp"]) })
+                }
+                Some("tool.execution_complete") => {
+                    let said = d["result"]["content"].as_str().or(d["error"]["message"].as_str()).unwrap_or_default();
+                    // a command that ran and failed is `success: true` with its exit code beside it
+                    let failed = d["success"] == false || d["shellExecution"]["exitCode"].as_i64().is_some_and(|c| c != 0);
+                    out.push(Ev::ToolResult { id: s(&d["toolCallId"]), output: said.chars().take(4000).collect(), error: failed, at: iso_ms(&v["timestamp"]) });
+                }
+                Some("session.error") => {
+                    let msg = d["message"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or("copilot error");
+                    // the kind is said beside the words: a used-up plan is one whatever they are
+                    let quota = d["errorType"] == "quota" && !is_quota_error(msg);
+                    out.push(Ev::Error(if quota { format!("quota: {msg}") } else { msg.into() }));
+                }
+                Some("result") if v["exitCode"] == 0 => out.push(Ev::Session(s(&v["sessionId"]))),
+                _ => {}
+            }
+        }
     }
     out
 }
+
+/// What the owner reads when Copilot is not signed in (the session's error).
+pub const COPILOT_SIGNED_OUT: &str = "Copilot is not signed in — run `copilot login` once in a terminal (a GitHub CLI sign-in, `gh auth login`, works too).";
 
 /// What the owner reads when Antigravity is not signed in (the session's error).
 pub const ANTIGRAVITY_SIGNED_OUT: &str = "Antigravity is not signed in — run `agy` once in a terminal and sign in with Google, or set GEMINI_API_KEY in the brain's environment.";
@@ -511,9 +681,16 @@ pub fn is_quota_error(msg: &str) -> bool {
 #[cfg(test)]
 pub static TEST_PATH_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
-/// A harness failure, said plainly (Antigravity's, as agy 1.5.9 words them): no credentials, a key
-/// Google refuses, a model this sign-in does not serve.
+/// A harness failure, said plainly (Antigravity's, as agy 1.5.9 words them, and Copilot's): no
+/// credentials, a key Google refuses, a model this sign-in does not serve.
 fn explain(kind: Kind, msg: &str) -> Option<String> {
+    if kind == Kind::Copilot {
+        if msg.contains("No authentication information found") {
+            return Some(COPILOT_SIGNED_OUT.into());
+        }
+        let model = msg.split_once("Model \"")?.1.split_once("\" is not available")?.0;
+        return Some(format!("Copilot does not offer {model} on this sign-in — pick one its list shows, or its own pick (default)"));
+    }
     if kind != Kind::Antigravity {
         return None;
     }
@@ -782,6 +959,10 @@ pub async fn run<W: Future<Output = ()>>(
     strip_brain_env(&mut cmd);
     // the session's own id, for the deploy path's hold check (holds.rs; not a `YGG_` name)
     cmd.env(crate::holds::SESSION_ENV, session);
+    // the session's folder decides where a turn runs, not the one Copilot noted when it began
+    if kind == Kind::Copilot {
+        cmd.env("COPILOT_DISABLE_RESUME_AUTO_CD", "1");
+    }
     // opencode keeps its conversations under XDG_DATA_HOME: a brain whose own XDG folders are
     // elsewhere (the preview's sandbox) shares the owner's (YGG_OPENCODE_XDG_DATA / _CONFIG), so
     // the terminal's opencode and this one see the same conversations, both ways
@@ -1021,7 +1202,10 @@ async fn drive<W: Future<Output = ()>>(
     let text = text.trim_end().to_string();
     // a usage limit is the last thing said; a report kept above it may well name one
     let last = answers.last().unwrap_or(&text);
-    if let Some(e) = error {
+    // Copilot goes on by itself after some errors (a rate limit: it takes another model): a run that
+    // ended well with an answer is an answer
+    let recovered = kind == Kind::Copilot && status.success() && !answers.is_empty();
+    if let Some(e) = error.filter(|_| !recovered) {
         return Err(explain(kind, &e).unwrap_or_else(|| format!("{}: {e}", kind.name())));
     }
     if !status_ok && (text.trim().is_empty() || is_quota_error(last)) {
@@ -1221,6 +1405,9 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
     /// after the grace.
     #[tokio::test]
     async fn an_aborted_turn_takes_the_harnesss_bash_child_with_it() {
+        // it spawns `sh` by name: hold the PATH lock like the other process tests, or a test that strips PATH
+        // (nobalance drops every folder with claude/codex, /usr/bin included) leaves it with no `sh` (ENOENT at rd())
+        let _path_guard = TEST_PATH_LOCK.lock().await;
         for (name, trap, bound) in [("grp-term", "", Duration::from_secs(3)), ("grp-kill", "trap '' TERM; ", STOP_GRACE + Duration::from_secs(3))] {
             let dir = tmp(name);
             let _ = std::fs::remove_dir_all(&dir);
@@ -1535,6 +1722,148 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         for (id, _) in antigravity::FLOOR {
             assert!(api.iter().any(|s| s.starts_with(id)), "agy offers {id} on the API key");
         }
+    }
+
+    #[test]
+    fn copilot_argv_and_stdin() {
+        assert_eq!(Kind::parse("copilot"), Some(Kind::Copilot));
+        assert_eq!(Kind::Copilot.name(), "copilot");
+        let has = |a: &[String], x: &str| a.iter().any(|y| y == x);
+        let (first, stdin) = Kind::Copilot.argv(Some("gpt-6-astra"), None, Path::new("/w"), "secret prompt", Some("sys"), Attach::default());
+        assert_eq!((first[0].as_str(), stdin), ("copilot", true), "the prompt goes on stdin");
+        assert!(has(&first, "--model=gpt-6-astra") && has(&first, "--allow-all") && has(&first, "--no-ask-user"), "{first:?}");
+        assert!(has(&first, "--sync-session=off"), "the conversation stays on this computer: {first:?}");
+        assert!(!first.iter().any(|x| x.contains("secret prompt") || x == "sys" || x.starts_with("--resume")), "{first:?}");
+        let key = crate::secrets::RELEASE_KEY_DIR;
+        for rule in ["--deny-tool=shell(pkill:*)".to_string(), "--deny-tool=shell(killall:*)".into(), format!("--deny-tool=read(~/{key}/**)"), format!("--deny-tool=write(~/{key}/**)")] {
+            assert!(has(&first, &rule), "{rule} in {first:?}");
+        }
+        // a resumed conversation keeps its model: its own pick is said, or a session could never go back to it
+        let (again, _) = Kind::Copilot.argv(None, Some("c-1"), Path::new("/w"), "p", None, Attach::default());
+        assert!(has(&again, "--resume=c-1") && has(&again, "--model=auto"), "{again:?}");
+        let (guarded, _) = Kind::Copilot.argv(None, Some("c-1"), Path::new("/w"), "p", None, Attach { guarded: true, ..Attach::default() });
+        assert!(!has(&guarded, "--allow-all"), "{guarded:?}");
+        // the role's instructions open a conversation, once
+        assert_eq!(Kind::Copilot.stdin("hi", Some("be terse"), None), "<instructions>\nbe terse\n</instructions>\n\nhi");
+        assert_eq!(Kind::Copilot.stdin("hi", Some("be terse"), Some("c-1")), "hi");
+    }
+
+    fn cop(f: &str) -> Vec<Ev> {
+        f.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).flat_map(|v| parse(Kind::Copilot, &v)).collect()
+    }
+
+    /// REAL (12-30, copilot 1.0.129): a one-word turn, the same conversation resumed, tools, a refused tool.
+    #[test]
+    fn copilot_real_turns() {
+        let id = "0c4d8783-1f69-40c9-bdfe-e2592728cb98".to_string();
+        let pong = [Ev::Delta("pong".into()), Ev::Final("pong".into()), Ev::Session(id.clone())];
+        let evs = cop(include_str!("../fixtures/copilot/pong.stream.jsonl"));
+        assert_eq!((&evs[0], &evs[1..]), (&Ev::Session(id), &pong[..]));
+        assert_eq!(cop(include_str!("../fixtures/copilot/resume.stream.jsonl")), pong, "the same id, and it remembered");
+        let evs = cop(include_str!("../fixtures/copilot/tools.stream.jsonl"));
+        let call = evs.iter().find_map(|e| if let Ev::Tool { id, name, input, at, .. } = e { Some((id.clone(), name.clone(), input["command"].clone(), at.is_some())) } else { None }).unwrap();
+        assert_eq!((call.1.as_str(), &call.2, call.3), ("bash", &json!("echo hello-tool; cat missing.txt"), true));
+        let res = evs.iter().find_map(|e| if let Ev::ToolResult { id, output, error, .. } = e { Some((id.clone(), output.clone(), *error)) } else { None }).unwrap();
+        assert_eq!((res.0, res.2), (call.0, true), "exit code 1 is a failed call");
+        assert!(res.1.starts_with("hello-tool\ncat: missing.txt: No such file"), "{}", res.1);
+        assert_eq!(evs.iter().filter(|e| matches!(e, Ev::Final(_))).collect::<Vec<_>>(), [&Ev::Final("I ran both commands.".into())]);
+        let evs = cop(include_str!("../fixtures/copilot/denied.stream.jsonl"));
+        assert!(evs.iter().any(|e| matches!(e, Ev::ToolResult { output, error: true, .. } if output.contains("denied due to the following rules: `shell(pkill:*)`"))), "{evs:?}");
+    }
+
+    /// What the captures do not hold: a sub-agent's lines, a message that goes on to a tool, a used-up plan.
+    #[test]
+    fn copilot_lines_that_are_not_the_answer() {
+        let m = |extra: Value| {
+            let mut v = json!({ "type": "assistant.message", "data": { "content": "I look first", "toolRequests": [] } });
+            v["data"].as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        assert_eq!(parse(Kind::Copilot, &m(json!({}))), vec![Ev::Final("I look first".into())]);
+        assert!(parse(Kind::Copilot, &m(json!({ "toolRequests": [{ "name": "bash" }] }))).is_empty());
+        assert!(parse(Kind::Copilot, &m(json!({ "chunkIndex": 0, "chunkCount": 2 }))).is_empty());
+        assert_eq!(parse(Kind::Copilot, &m(json!({ "chunkIndex": 1, "chunkCount": 2 }))).len(), 1);
+        let mut sub = m(json!({}));
+        sub["agentId"] = json!("explore-1");
+        assert!(parse(Kind::Copilot, &sub).is_empty(), "a sub-agent's words are not the session's");
+        let err = |kind: &str, msg: &str| match &parse(Kind::Copilot, &json!({ "type": "session.error", "data": { "errorType": kind, "message": msg } }))[..] {
+            [Ev::Error(e)] => e.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(is_quota_error(&err("quota", "You have no requests left this month")), "a used-up plan moves the session on, whatever its words");
+        assert!(!is_quota_error(&err("rate_limit", "Too many requests, slow down")));
+    }
+
+    #[test]
+    fn copilot_real_failures() {
+        let evs = cop(include_str!("../fixtures/copilot/unknown-model.stream.jsonl"));
+        let e = evs.iter().find_map(|e| if let Ev::Error(m) = e { Some(m.clone()) } else { None }).unwrap();
+        assert_eq!(explain(Kind::Copilot, &e).unwrap(), "Copilot does not offer no-such-model on this sign-in — pick one its list shows, or its own pick (default)");
+        assert!(cop(include_str!("../fixtures/copilot/signed-out.stream.jsonl")).is_empty(), "a failed run names no conversation");
+        assert_eq!(explain(Kind::Copilot, include_str!("../fixtures/copilot/signed-out.stderr.txt")).as_deref(), Some(COPILOT_SIGNED_OUT));
+        assert_eq!(explain(Kind::Copilot, "boom"), None);
+    }
+
+    #[test]
+    fn copilot_models() {
+        // REAL (12-30): Copilot Free lists no model, only its Auto
+        let (list, labels) = copilot::models(&json!({ "models": [], "auto": { "defaultTier": "balance" } })).unwrap();
+        assert_eq!(list, ["default"]);
+        assert!(labels["default"].contains("offers no other choice"), "{labels:?}");
+        // a plan with models: in Copilot's order, one its policy turned off left out
+        let v = json!({ "models": [
+            { "id": "auto", "name": "Auto" }, { "id": "gpt-6-astra", "name": "GPT-6 Astra", "policy": { "state": "enabled" } },
+            { "id": "off-model", "name": "Off", "policy": { "state": "disabled" } }, { "id": "claude-haiku-4.5", "name": "Claude Haiku 4.5" }] });
+        let (list, labels) = copilot::models(&v).unwrap();
+        assert_eq!(list, ["default", "gpt-6-astra", "claude-haiku-4.5"]);
+        assert_eq!((labels["gpt-6-astra"].as_str(), labels["default"].as_str()), ("GPT-6 Astra", "Auto: Copilot picks the model"));
+        assert!(copilot::models(&json!({ "error": "x" })).is_none());
+    }
+
+    /// probe() and run() end to end on a stand-in `copilot` replaying REAL output.
+    #[tokio::test]
+    async fn copilot_run() {
+        let _path_guard = TEST_PATH_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!("ygg-copilot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/copilot");
+        let script = dir.join("copilot");
+        let body = r#"#!/bin/sh
+case "$*" in
+*--headless*)
+  say() { printf 'Content-Length: %s\r\n\r\n%s' "${#1}" "$1"; }
+  say '{"jsonrpc":"2.0","method":"note","params":{}}'
+  say '{"jsonrpc":"2.0","id":1,"result":{"isAuthenticated":true,"login":"me"}}'
+  say '{"jsonrpc":"2.0","id":2,"result":{"models":[{"id":"gpt-6-astra","name":"GPT-6 Astra"}]}}'
+  exec sleep 30 ;;
+*--resume=recovered*) cat >/dev/null
+  echo '{"type":"session.error","data":{"errorType":"rate_limit","message":"slow down"}}'
+  cat FX/pong.stream.jsonl ;;
+*--resume=*) cat >/dev/null; cat FX/signed-out.stream.jsonl; cat FX/signed-out.stderr.txt >&2; exit 1 ;;
+*) cat > DIR/stdin; cat FX/tools.stream.jsonl ;;
+esac
+"#;
+        std::fs::write(&script, body.replace("FX", &fx.to_string_lossy()).replace("DIR", &dir.to_string_lossy())).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        // SAFETY: every test that swaps PATH holds TEST_PATH_LOCK
+        unsafe { std::env::set_var("PATH", std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&old))).unwrap()) };
+        let probe = copilot::probe().await;
+        let go = |resume: Option<&'static str>| run(Kind::Copilot, None, resume, &dir, "do it", Some("be terse"), Attach::default(), "ses_test", std::future::pending::<()>, |_| {});
+        let first = go(None).await;
+        let recovered = go(Some("recovered")).await;
+        let out = go(Some("c1")).await;
+        // SAFETY: as above
+        unsafe { std::env::set_var("PATH", &old) };
+        let stdin = std::fs::read_to_string(dir.join("stdin")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let probe = probe.expect("it answered");
+        assert_eq!((probe.signed_in, probe.models.unwrap().0), (Some(true), vec!["default".to_string(), "gpt-6-astra".to_string()]));
+        let first = first.unwrap();
+        assert_eq!((first.text.as_str(), first.session.as_deref()), ("I ran both commands.", Some("fd2333cb-3fc3-4dce-b431-2767053e926f")));
+        assert_eq!(stdin, "<instructions>\nbe terse\n</instructions>\n\ndo it");
+        assert_eq!(recovered.unwrap().text, "pong", "an error it got over by itself is not the turn's");
+        assert_eq!(out.err().as_deref(), Some(COPILOT_SIGNED_OUT));
     }
 
     #[test]

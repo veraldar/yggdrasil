@@ -136,6 +136,7 @@ test(`trunk-full-v1 (${SCENARIO})`, async ({ browser, request }) => {
         YGG_PEERS_FROM: `http://127.0.0.1:${p.wgHttp}/_wg/_roots`,
         YGG_PEERS_VIA: `http://127.0.0.1:${p.wgHttp}/_wg/{id}`,
       };
+      if (name !== 'home') brainEnv.YGG_ROOT_MAIN = '1'; // it joined home, as root.sh writes it (R1227-2)
       if (SCENARIO === 's17' && name === 'lab') {
         brainEnv.ANTHROPIC_BASE_URL = `http://127.0.0.1:${CCM_PORT}`;
         brainEnv.ANTHROPIC_API_KEY = 'cc-rig-key';
@@ -303,15 +304,31 @@ test(`trunk-full-v1 (${SCENARIO})`, async ({ browser, request }) => {
     expect(macDone).toBe(true);
     record('F3', 'PASS', 'MAIN delegated to mac over v1 WireGuard relay; report came home');
 
-    // mac -> lab
-    const macMain = ((await (await request.post(`http://127.0.0.1:${portMap.mac.brain}/session`, { data: { title: '[MAIN]' } })).json()) as { id: string }).id;
-    const rLab = await request.post(`http://127.0.0.1:${portMap.mac.brain}/session/${macMain}/message`, {
+    // mac -> lab: mac joined home, so its MAIN starts nothing there (a read-only peer, R1222-51) …
+    const macBrain = `http://127.0.0.1:${portMap.mac.brain}`;
+    const labTitles = async () =>
+      ((await (await request.get(`http://127.0.0.1:${portMap.lab.brain}/tree`)).json()) as Array<{ title: string }>).map((x) => x.title);
+    const macMain = ((await (await request.post(`${macBrain}/session`, { data: { title: '[MAIN]' } })).json()) as { id: string }).id;
+    const rNo = await request.post(`${macBrain}/session/${macMain}/message`, {
       data: {
         parts: [{ type: 'text', text: toolCall([['session_start', { title: 'on lab', agent: 'build', brief: 'Reply with exactly: FULL-LAB-OK', root: roots.lab.id }]]) }],
       },
       timeout: 90_000,
     });
-    expect(rLab.status()).toBe(200);
+    expect(rNo.status()).toBe(200);
+    expect(await rNo.text()).toContain('read-only peer');
+    expect(await labTitles()).not.toContain('on lab');
+    // … while a session mac's own user starts on lab runs there, and its report comes back to mac
+    const made = (await (
+      await request.post(`${macBrain}/session`, { data: { title: 'on lab', agent: 'build', root: roots.lab.id } })
+    ).json()) as { id: string; remote?: { root?: string } };
+    expect(made.remote?.root).toBe(roots.lab.id);
+    expect(await labTitles()).toContain('on lab');
+    const rLab = await request.post(`${macBrain}/session/${made.id}/message?async=1`, {
+      data: { parts: [{ type: 'text', text: 'Reply with exactly: FULL-LAB-OK' }] },
+      timeout: 90_000,
+    });
+    expect(rLab.ok()).toBe(true);
     const labDone = await waitFor(async () => {
       const t = (await (await request.get(`http://127.0.0.1:${portMap.mac.brain}/tree`)).json()) as Array<{
         title: string;
@@ -321,7 +338,7 @@ test(`trunk-full-v1 (${SCENARIO})`, async ({ browser, request }) => {
       return row?.card?.status === 'done' && (row.card.headline || '').includes('FULL-LAB-OK');
     }, 45_000);
     expect(labDone).toBe(true);
-    record('F4', 'PASS', 'mac delegated to lab over v1 WireGuard relay; report returned to mac');
+    record('F4', 'PASS', "mac's MAIN is refused on lab; mac's own session ran on lab over v1 WireGuard relay, report returned to mac");
 
     // phone opens /roots/<mac>
     await phone.goto(`/roots/${roots.mac.id}`);

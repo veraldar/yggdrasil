@@ -19,7 +19,7 @@
 //!
 //! The built-in agents — the ROLES (roles rework 11-22): coordinator · lead · build · fix · research ·
 //! review · marketer — are always present; a `YGG_PROFILES` file overrides fields of built-ins and adds roles of
-//! its own. What runs a session is its ENGINE (root · claude · antigravity · opencode · codex), a fact
+//! its own. What runs a session is its ENGINE (root · claude · antigravity · copilot · opencode · codex), a fact
 //! of the session apart from its role: a role names a default engine (`harness`, none = root) and
 //! model, and each engine has its own default model (`engines` in the file). `claude` and `agy` were
 //! agents until 11-22 — engines dressed up as roles; they are old words now (`legacy_engine`).
@@ -56,7 +56,7 @@ impl FallbackEntry {
             None => (t, None),
         };
         let Some(name) = engine_name(eng) else {
-            return Err(format!("unknown engine {eng:?} in fallback {t:?} (root | claude | antigravity | opencode | codex, then /model)"));
+            return Err(format!("unknown engine {eng:?} in fallback {t:?} (root | claude | antigravity | copilot | opencode | codex, then /model)"));
         };
         Ok(FallbackEntry { harness: crate::harness::Kind::parse(name), model: model.filter(|m| m != "default") })
     }
@@ -135,11 +135,12 @@ pub fn parse_fallback(v: &Value) -> Result<FallbackSetting, String> {
 /// The engine family a role's fallback entries must belong to (owner 11-29: "most roles are not on
 /// glm — only the coordinator"; "antigravity-default roles fall back within their own engine
 /// family"). Claude-pinned and root-default roles move to Antigravity (their one allowed fallback:
-/// neon); an Antigravity role stays on Antigravity; opencode / codex keep their own.
+/// neon); an Antigravity role stays on Antigravity; opencode / codex / copilot keep their own.
 pub fn chain_family(harness: Option<&str>) -> &'static str {
     match harness {
         Some("opencode") => "opencode",
         Some("codex") => "codex",
+        Some("copilot") => "copilot",
         _ => "antigravity",
     }
 }
@@ -186,7 +187,7 @@ pub struct Profile {
     pub fold: bool,
     pub sessions: bool,
     pub rules: Vec<Rule>,
-    /// another agent harness runs this session's turns (`claude` | `opencode` | `codex` | `antigravity`)
+    /// another agent harness runs this session's turns (`claude` | `opencode` | `codex` | `antigravity` | `copilot`)
     pub harness: Option<String>,
     /// what takes over when this role's engine runs out (harness chains, v10): the ordered chain,
     /// at most `FALLBACK_CAP` entries; empty = automatic (the role's default engine, else the root)
@@ -297,7 +298,8 @@ Something the user should see is done only when it was seen where they look.
 what they can choose. A turn cut off by a restart is sent once more; a second time goes to the user.
 - When the user answers a question a session asked, `session_send` the answer to that session.
 - The user cancels or drops a topic: `session_close` (cancel=true if it is still running). Never close sessions \
-to tidy up — finished sessions stay in the tree.
+to tidy up — finished sessions stay in the tree. One you would propose to close: `session_close` with suggest=true and the \
+reason; the user's swipe on their sessions page decides.
 - A status question, or a correction to your status answer (\"is X implemented?\", \"where is it at?\", \"was that done?\", \
 \"X was not implemented\"), orders nothing: answer where X sits from the [tree] cards or `session_read`, and say in one line \
 what waits on the user's yes. The brain refuses a building order from such a turn.
@@ -512,7 +514,8 @@ pub fn builtins() -> Vec<Profile> {
         true,
         allow_only(&["read", "glob", "grep", "webfetch", "todowrite"]),
     );
-    coordinator.variant = Some("off".into());
+    // short, not off: on 30 of the owner's messages (12-27) no thinking gave 14 bad answers, short thinking 4
+    coordinator.variant = Some("low".into());
     coordinator.pinned = true;
     coordinator.prompt_lite = Some(COORDINATOR_LITE.into());
     // the suggested chains (v10, owner: "the latest fallback harness proposition is good"): every
@@ -553,7 +556,7 @@ pub fn builtins() -> Vec<Profile> {
 /// engines" fold). Claude Code and Antigravity are in real use; opencode and Codex are installed
 /// and cost nothing hidden (harness-demotion proposal, question 1).
 pub const ENGINES: &[(&str, &str, bool)] =
-    &[("root", "root", false), ("claude", "Claude Code", false), ("antigravity", "Antigravity", false), ("opencode", "opencode", true), ("codex", "Codex", true)];
+    &[("root", "root", false), ("claude", "Claude Code", false), ("antigravity", "Antigravity", false), ("copilot", "Copilot", false), ("opencode", "opencode", true), ("codex", "Codex", true)];
 
 /// An engine's name from what a caller wrote (`agy` and `claude-code` included); `None` = not one.
 pub fn engine_name(raw: &str) -> Option<&'static str> {
@@ -563,6 +566,7 @@ pub fn engine_name(raw: &str) -> Option<&'static str> {
         "antigravity" | "agy" | "Antigravity" => Some("antigravity"),
         "opencode" => Some("opencode"),
         "codex" | "Codex" => Some("codex"),
+        "copilot" | "Copilot" | "GitHub Copilot" => Some("copilot"),
         _ => None,
     }
 }
@@ -645,6 +649,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "85b25523e2cffbc2"),
     ("coordinator", "prompt", "93c503a63325652c"),
     ("coordinator", "prompt", "b6f800658269907d"),
+    ("coordinator", "prompt", "cff13b596cb3718e"),
     ("coordinator", "prompt", "e882e42bba4c1f92"),
     ("coordinator", "prompt", "ecb850566fd6ef24"),
     ("coordinator", "prompt", "f7d807bf5e71aa82"),
@@ -1111,7 +1116,7 @@ impl Profiles {
     /// Sets an engine's default model (`None` = its own pick); persisted in the file's `engines`.
     pub fn set_engine_model(&mut self, engine: &str, model: Option<&str>) -> Result<(), String> {
         let Some(name) = engine_name(engine) else {
-            return Err(format!("unknown engine {engine:?} (root | claude | antigravity | opencode | codex)"));
+            return Err(format!("unknown engine {engine:?} (root | claude | antigravity | copilot | opencode | codex)"));
         };
         let model = model.map(str::trim).filter(|m| !m.is_empty()).map(String::from);
         self.engines.insert(name.into(), model.clone());
@@ -1134,7 +1139,7 @@ impl Profiles {
     /// Turns a harness on or off for this root; persisted with the roles. The root cannot be off.
     pub fn set_engine_off(&mut self, engine: &str, off: bool) -> Result<(), String> {
         let Some(name) = engine_name(engine) else {
-            return Err(format!("unknown harness {engine:?} (claude | antigravity | opencode | codex)"));
+            return Err(format!("unknown harness {engine:?} (claude | antigravity | copilot | opencode | codex)"));
         };
         if name == "root" && off {
             return Err("the root cannot be turned off: it is this brain itself".into());
@@ -1435,9 +1440,9 @@ impl Profiles {
             }
             p.harness = match h {
                 "root" | "" => None,
-                "claude" | "opencode" | "codex" | "antigravity" => Some(h.into()),
+                "claude" | "opencode" | "codex" | "antigravity" | "copilot" => Some(h.into()),
                 "agy" => Some("antigravity".into()),
-                other => return Err(format!("unknown harness {other:?} (root | claude | opencode | codex | antigravity)")),
+                other => return Err(format!("unknown harness {other:?} (root | claude | opencode | codex | antigravity | copilot)")),
             };
         }
         if let Some(b) = body["force"].as_bool() {
@@ -1468,10 +1473,10 @@ impl Profiles {
         if body.get("variant").is_some() {
             p.variant = match body["variant"].as_str().unwrap_or("") {
                 "" => None,
-                v @ ("high" | "low" | "off") => Some(v.into()),
+                v if crate::think::is_level(v) || (door && v == crate::think::AUTO) => Some(v.into()),
                 // a codex effort: the root ignores it, a codex turn of this role runs at it
                 v if crate::harness::codex_effort(v).is_some() => Some(v.to_ascii_lowercase().trim().into()),
-                other => return Err(format!("unknown thinking level {other:?} (high | low | off, or on codex: {})", crate::harness::CODEX_EFFORTS.join(" | "))),
+                other => return Err(format!("unknown thinking level {other:?} ({}, or on codex: {})", crate::think::LEVELS.join(" | "), crate::harness::CODEX_EFFORTS.join(" | "))),
             };
         }
         if let Some(t) = body["prompt"].as_str() {

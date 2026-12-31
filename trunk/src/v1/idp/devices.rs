@@ -46,7 +46,7 @@ fn device_row_json(r: &rusqlite::Row<'_>, self_id: &str) -> rusqlite::Result<Val
         "revoked_by": r.get::<_, Option<String>>(13)?,
         "revoked_why": r.get::<_, Option<String>>(14)?,
         "current": id == self_id,
-        "can_be_admin": last_2fa_at.is_some(),
+        "can_be_admin": crate::v1::roles::can_be_admin(&r.get::<_, String>(3)?, last_2fa_at),
     }))
 }
 
@@ -54,7 +54,8 @@ const DEV_COLS: &str = "id, name, role, created_via, created_at, last_seen, firs
 
 /// GET /t/devices — admin sees active devices of the account; member sees only self.
 pub fn list(st: &State, who: &Who) -> Resp {
-    let is_admin = who.role == "admin";
+    // a user branch sees the others when an admin allowed it (roles.rs); it changes none of them
+    let is_admin = crate::v1::roles::sees_branches(st, &who.role);
     let devices: Vec<Value> = st
         .db
         .with(|c| {
@@ -86,7 +87,7 @@ pub fn list(st: &State, who: &Who) -> Resp {
 }
 
 /// PATCH /t/devices/:id `{name?, role?}` — rename (admin: any, member: self only) / role (admin + fresh).
-pub fn patch(st: &State, who: &Who, id: &str, name: Option<&str>, role: Option<&str>, ip: IpAddr) -> Resp {
+pub fn patch(st: &Arc<State>, who: &Who, id: &str, name: Option<&str>, role: Option<&str>, ip: IpAddr) -> Resp {
     let is_admin = who.role == "admin";
     if !is_admin && id != who.did {
         return Resp::json(403, &json!({ "error": "admin only", "why": "role" }));
@@ -102,19 +103,19 @@ pub fn patch(st: &State, who: &Who, id: &str, name: Option<&str>, role: Option<&
     if name.is_none() && role.is_none() {
         return Resp::json(400, &json!({ "error": "nothing to change" }));
     }
-    let existing: Option<(String, String, Option<i64>, Option<i64>)> = st
+    let existing: Option<(String, String, Option<i64>)> = st
         .db
         .with(|c| {
             c.query_row(
-                "SELECT name, role, last_2fa_at, revoked_at FROM devices WHERE id = ?1 AND account_id = ?2",
+                "SELECT name, role, revoked_at FROM devices WHERE id = ?1 AND account_id = ?2",
                 params![id, who.account],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
         })
         .ok()
         .flatten();
-    let Some((old_name, old_role, last_2fa_at, revoked_at)) = existing else {
+    let Some((old_name, old_role, revoked_at)) = existing else {
         return Resp::json(404, &json!({ "error": "no such device" }));
     };
     if revoked_at.is_some() {
@@ -128,20 +129,18 @@ pub fn patch(st: &State, who: &Who, id: &str, name: Option<&str>, role: Option<&
         None => None,
     };
     let new_role = match role {
-        Some("admin") => {
-            // §8 Roles: a device is admin only if the admin's own 2FA or passkey happened on that device
-            if last_2fa_at.is_none() {
-                return Resp::json(
-                    403,
-                    &json!({ "error": "a device can be admin only if 2FA happened on it", "why": "no-2fa-on-device" }),
-                );
-            }
-            Some("admin")
-        }
-        Some("member") => Some("member"),
-        Some(_) => return Resp::json(400, &json!({ "error": "role must be admin or member" })),
+        Some("admin") => Some("admin"),
+        Some("member" | "user") => Some("member"),
+        Some(_) => return Resp::json(400, &json!({ "error": "role must be admin or user" })),
         None => None,
     };
+    // an admin signed in with password and 2FA on that very branch, and one admin always stays
+    if let Some(nr) = new_role.filter(|nr| *nr != old_role) {
+        let change = std::collections::BTreeMap::from([(id.to_string(), nr.to_string())]);
+        if let Some(r) = crate::v1::roles::refuse_role(st, &who.account, &change) {
+            return r;
+        }
+    }
     if let Some(ref nn) = new_name {
         if let Err(e) = st.db.with(|c| c.execute("UPDATE devices SET name = ?1 WHERE id = ?2", params![nn, id]).map(|_| ())) {
             return Resp::json(500, &json!({ "error": e }));
@@ -159,10 +158,19 @@ pub fn patch(st: &State, who: &Who, id: &str, name: Option<&str>, role: Option<&
         }
     }
     if let Some(nr) = new_role {
-        if let Err(e) = st.db.with(|c| c.execute("UPDATE devices SET role = ?1 WHERE id = ?2", params![nr, id]).map(|_| ())) {
+        let saved = st.db.with(|c| {
+            let tx = c.transaction()?;
+            tx.execute("UPDATE devices SET role = ?1 WHERE id = ?2", params![nr, id])?;
+            if nr != old_role {
+                crate::v1::roles::changed(&tx)?;
+            }
+            tx.commit()
+        });
+        if let Err(e) = saved {
             return Resp::json(500, &json!({ "error": e }));
         }
         if nr != old_role {
+            relay::hub(st).push_roles();
             super::audit(
                 st,
                 Entry::new("device.role")
@@ -182,7 +190,7 @@ pub fn patch(st: &State, who: &Who, id: &str, name: Option<&str>, role: Option<&
     Resp::json(200, &json!({ "ok": true, "device": updated }))
 }
 
-/// DELETE /t/devices/:id — admin revokes any device; member revokes only itself.
+/// DELETE /t/devices/:id — admin (fresh) revokes any device; member revokes only itself.
 pub fn revoke(st: &Arc<State>, who: &Who, id: &str, ip: IpAddr) -> Resp {
     let is_admin = who.role == "admin";
     if !is_admin && id != who.did {
@@ -205,6 +213,10 @@ pub fn revoke(st: &Arc<State>, who: &Who, id: &str, ip: IpAddr) -> Resp {
     };
     if revoked_at.is_some() {
         return Resp::json(200, &json!({ "ok": true, "revoked": id, "already": true }));
+    }
+    // a branch signs itself out at any time; removing another one asks a code
+    if id != who.did && !who.fresh(st) {
+        return session::step_up_needed();
     }
     let why = if id == who.did { "signed out" } else { "revoked by admin" };
     session::revoke_device(st, id, Some(&who.did), why, Some(ip));

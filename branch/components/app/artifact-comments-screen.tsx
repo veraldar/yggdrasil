@@ -5,19 +5,26 @@
  *
  *  The page stays in a script-free frame (sandbox="allow-same-origin"): the boxes are put into its
  *  document from here and read from here on a short timer, so nothing has to run inside it. The frame
- *  is as tall as the page, so the screen scrolls as one page and the send key, which is the app's own,
- *  sits at its end. The words are kept in localStorage as they are typed, and a copy on the box
- *  (/api/artifact-comments), so a phone with an emptied cache — or the other address of the app —
- *  shows them again. */
+ *  is as tall as the page, so the screen scrolls as one page; the app's own bar, a field for the page as
+ *  a whole and the send key, stays at the foot of the screen. The words are kept in localStorage as they
+ *  are typed, and a copy on the box (/api/artifact-comments), so a phone with an emptied cache — or the
+ *  other address of the app — shows them again. A page that marks no points of its own gets the bar alone
+ *  (components/app/artifact-comment-whole). */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArtifactCommentWhole } from '@/components/app/artifact-comment-whole';
 import {
   type Batch,
   COMMENT_MAX,
   DEFAULT_TARGET,
+  type Maker,
   type Point,
   type Store,
+  WHOLE,
+  type Where,
   commentsMessage,
   commentsTarget,
+  isPage,
+  marksPoints,
   mergeStores,
   parseStore,
   pendingBatches,
@@ -25,17 +32,24 @@ import {
   storeWithin,
   targetLabel,
   targetOf,
+  whereOf,
 } from '@/lib/artifact-comments';
+import {
+  type Said,
+  clock,
+  copyUrl,
+  dropKey,
+  loadCopy,
+  post,
+  sendKey,
+  storeKey,
+} from '@/lib/artifact-comments-send';
 
-/** a bare .html artifact name, as the route takes it (lib/artifacts, which reads the disk) */
-const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.html$/i;
 /** how often the boxes are read and the frame's height set */
 const TICK_MS = 250;
 /** the box's copy: written once the typing has paused this long; after a failed write, this long */
 const SAVE_QUIET_MS = 800;
 const SAVE_RETRY_MS = 5_000;
-/** a box slow to give its copy must not hold the page: the phone's own words show without it */
-const LOAD_MS = 6_000;
 
 /** the boxes' look, in the page's own colours. On each element, not as a stylesheet: brand.css does
  *  not reach into the frame, and the app builds none at run time (lib/skin/css-scope.test.mjs) */
@@ -46,98 +60,55 @@ const BOX_CSS =
   'background:var(--p,Canvas);border:1px solid var(--l,GrayText);border-radius:12px';
 const NOTE_CSS = 'display:block;text-align:right;font-size:12px;color:var(--m,GrayText)';
 
-type Skin = { bg: string; ink: string; font: string };
-type Said = { tone: 'ok' | 'bad'; text: string } | null;
-
-const storeKey = (name: string) => `ygg-comments:${name}`;
-const copyUrl = (name: string) => `/api/artifact-comments?name=${encodeURIComponent(name)}`;
-
-async function loadCopy(name: string): Promise<Store> {
-  try {
-    const r = await fetch(copyUrl(name), {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(LOAD_MS),
-    });
-    if (!r.ok) return {};
-    return parseStore(JSON.stringify(((await r.json()) as { store?: unknown }).store ?? {}));
-  } catch {
-    return {};
-  }
-}
-const clock = () => new Date().toTimeString().slice(0, 5);
-
-/** one delivery's key: the same words to the same session keep it, so a try again after a lost
- *  answer is the same message to the app (POST /messages runs a key once) */
-function sendKey(name: string, to: string, text: string): string {
-  const slot = `${storeKey(name)}:key:${to}`;
-  try {
-    const kept = JSON.parse(localStorage.getItem(slot) || 'null') as {
-      k: string;
-      t: string;
-    } | null;
-    if (kept?.t === text) return kept.k;
-  } catch {
-    /* a new key below */
-  }
-  const k = `cm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  try {
-    localStorage.setItem(slot, JSON.stringify({ k, t: text }));
-  } catch {
-    /* no storage: the key lasts this try */
-  }
-  return k;
-}
-
-async function post(
-  to: string,
-  text: string,
-  key: string
-): Promise<{ ok: boolean; gone: boolean; why: string }> {
-  try {
-    const r = await fetch(`/api/session/${encodeURIComponent(to)}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, async: true, key }),
-    });
-    if (r.ok) return { ok: true, gone: false, why: '' };
-    const d = (await r.json().catch(() => null)) as { error?: string; code?: string } | null;
-    return { ok: false, gone: d?.code === 'session_gone', why: d?.error || `error ${r.status}` };
-  } catch {
-    return { ok: false, gone: false, why: 'no connection' };
-  }
-}
-
 export function ArtifactCommentsScreen() {
   const frame = useRef<HTMLIFrameElement>(null);
+  const wholeBox = useRef<HTMLTextAreaElement>(null);
   const store = useRef<Store>({});
   /** the box's copy as it was at the load */
   const kept = useRef<Store>({});
   /** words the box's copy does not hold yet; when to write them */
   const owed = useRef({ dirty: false, busy: false, due: 0 });
   const points = useRef<Point[]>([]);
-  const boxes = useRef(new Map<string, { box: HTMLTextAreaElement; note: HTMLElement }>());
+  const boxes = useRef(new Map<string, { box: HTMLTextAreaElement; note: HTMLElement | null }>());
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
+  const [maker, setMaker] = useState<Maker | null>(null);
+  const label = (to: string) => targetLabel(to, maker);
   const [problem, setProblem] = useState('');
-  const [skin, setSkin] = useState<Skin | null>(null);
+  const [whole, setWhole] = useState<{
+    name: string;
+    at: Where;
+    to: string | null;
+    ask?: string;
+  } | null>(null);
+  /** the page's own ground, for a page shorter than the screen */
+  const [ground, setGround] = useState('');
   const [waiting, setWaiting] = useState<Batch[]>([]);
-  const [count, setCount] = useState(0);
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<Said>(null);
 
   // the page's text first, through fetch: a run-out sign-in is renewed there (components/device-auth),
   // which a frame's own load cannot do
   useEffect(() => {
-    const n = new URLSearchParams(location.search).get('name') || '';
-    if (!NAME_RE.test(n) || n.includes('..')) return setProblem('no such page');
+    const q = new URLSearchParams(location.search);
+    const n = q.get('name') || '';
+    if (!isPage(n)) return setProblem('no such page');
+    const at = whereOf(q);
+    // only a page of this box that runs nothing marks points of its own; the server may have said it does
+    // not (lib/artifact-comments, commentsBounce)
+    if (q.get('whole') || at.root || !/\.html$/i.test(n) || /\.live\.html$/i.test(n))
+      return setWhole({ name: n, at, to: null, ask: q.get('ask') || '' });
     let live = true;
     fetch(`/api/artifact/${n}?plain=1`, { headers: { accept: '*/*' }, cache: 'no-store' })
       .then(async (r) => {
         if (!r.ok) throw new Error(r.status === 404 ? 'no such page' : `error ${r.status}`);
-        const to = commentsTarget(await r.text());
-        if (!to) throw new Error('this page takes no comments');
-        kept.current = await loadCopy(n);
+        const text = await r.text();
+        const to = commentsTarget(text);
+        if (!to || !marksPoints(text)) return live && setWhole({ name: n, at, to });
+        const copy = await loadCopy(n);
         if (!live) return;
+        kept.current = copy.store;
+        setMaker(copy.maker);
         setMain(to);
         setName(n);
       })
@@ -205,7 +176,7 @@ export function ArtifactCommentsScreen() {
             : t.trim()
               ? 'changed, not sent'
               : '';
-      if (note.textContent !== word) note.textContent = word;
+      if (note && note.textContent !== word) note.textContent = word;
       const h = `${box.scrollHeight + 2}px`;
       if (box.scrollHeight + 2 > box.offsetHeight) box.style.height = h;
     }
@@ -233,7 +204,10 @@ export function ArtifactCommentsScreen() {
     // without one for good. The timer and the load event come back.
     if (!doc?.body || !name || doc.readyState === 'loading') return;
     const marked = [...doc.querySelectorAll<HTMLElement>('[data-comment]')];
-    if (!marked.length || doc.querySelector('.ygg-c')) return;
+    if (doc.URL === 'about:blank' || doc.querySelector('.ygg-c')) return; // not the page yet, or done
+    // it says it marks points and none of them is one: the field for the whole page
+    if (!marked.some((el) => pointId(el.dataset.comment)))
+      return setWhole({ name, at: {}, to: main });
     store.current = mergeStores(parseStore(localStorage.getItem(storeKey(name))), kept.current);
     keep();
     // words this phone holds and the box does not (written before the box kept any, or offline)
@@ -268,8 +242,13 @@ export function ArtifactCommentsScreen() {
       points.current.push({ id, to: targetOf(el.dataset.commentTo, main) });
     }
     const css = doc.defaultView!.getComputedStyle(doc.body);
-    setSkin({ bg: css.backgroundColor, ink: css.color, font: css.fontFamily });
-    setCount(boxes.current.size);
+    setGround(css.backgroundColor);
+    if (wholeBox.current) {
+      // words typed before the page was there stay
+      wholeBox.current.value ||= store.current[WHOLE]?.t ?? '';
+      boxes.current.set(WHOLE, { box: wholeBox.current, note: null });
+      points.current.push({ id: WHOLE, to: main });
+    }
     read();
     fit();
   }, [name, main, read, fit, keep, owe]);
@@ -316,14 +295,22 @@ export function ArtifactCommentsScreen() {
         r = await post(to, text, sendKey(name, to, text));
       }
       if (!r.ok) {
-        failed = `not sent to ${targetLabel(to)}: ${r.why}`;
+        failed = `not sent to ${label(to)}: ${r.why}`;
         continue;
       }
       // what went, not what the box holds by now
       for (const i of b.items)
         store.current[i.id] = { t: store.current[i.id]?.t ?? i.text, sent: i.text, at: Date.now() };
-      localStorage.removeItem(`${storeKey(name)}:key:${to}`);
-      done.push(targetLabel(to));
+      // the bar's field is empty for the next one, as under any other artifact
+      const bar = wholeBox.current;
+      const went = b.items.find((i) => i.id === WHOLE);
+      if (bar && went && bar.value.trim() === went.text) {
+        bar.value = '';
+        bar.style.height = '';
+        store.current[WHOLE] = { t: '', at: Date.now() };
+      }
+      dropKey(name, to);
+      done.push(label(to));
     }
     keep();
     if (done.length) {
@@ -339,6 +326,7 @@ export function ArtifactCommentsScreen() {
     setSending(false);
   }
 
+  if (whole) return <ArtifactCommentWhole {...whole} />;
   if (problem)
     return (
       <main className="mx-auto max-w-md px-3 py-6 text-[13px]" data-testid="comments-problem">
@@ -346,20 +334,13 @@ export function ArtifactCommentsScreen() {
       </main>
     );
 
-  const targets = [
-    ...new Set((waiting.length ? waiting.map((b) => b.to) : [main]).map(targetLabel)),
-  ];
+  const targets = [...new Set((waiting.length ? waiting.map((b) => b.to) : [main]).map(label))];
   const n = waiting.reduce((sum, b) => sum + b.items.length, 0);
   return (
     <main
-      className="min-h-dvh w-full"
+      className="flex min-h-dvh w-full flex-col"
       data-testid="comments-view"
-      style={{
-        background: skin?.bg,
-        color: skin?.ink,
-        fontFamily: skin?.font,
-        colorScheme: 'light dark',
-      }}
+      style={{ background: ground || undefined }}
     >
       {name && (
         <iframe
@@ -379,39 +360,41 @@ export function ArtifactCommentsScreen() {
           style={{ colorScheme: 'light dark' }}
         />
       )}
-      {skin && count > 0 && (
-        <div className="mx-auto max-w-[640px] px-[14px] pb-16">
+      {/* the same bar as under any other artifact, always on the screen: its field is for the page as a
+          whole, its key sends that and every box */}
+      <div
+        className="sticky bottom-0 mt-auto border-t border-[var(--oz-border)] bg-[var(--oz-bg)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] text-[var(--oz-text)]"
+        data-testid="comment-bar"
+      >
+        <div className="flex items-end gap-2">
+          <textarea
+            ref={wholeBox}
+            rows={1}
+            maxLength={COMMENT_MAX}
+            placeholder="your comment"
+            aria-label={`comment on ${name}`}
+            data-testid="comment-field"
+            className="block max-h-40 min-h-12 min-w-0 flex-1 resize-none border border-[var(--oz-border)] bg-transparent px-3 py-2.5 text-[16px]"
+          />
           <button
             type="button"
             onClick={() => void send()}
             disabled={sending || n === 0}
             data-testid="comments-send"
-            className="block min-h-12 w-full rounded-xl border px-3 text-[16px] font-bold"
-            style={
-              n && !sending
-                ? { background: skin.ink, color: skin.bg, borderColor: skin.ink }
-                : { borderColor: 'currentColor', opacity: 0.55 }
-            }
+            className="min-h-12 shrink-0 border border-current px-3 text-[15px] font-bold disabled:opacity-50"
           >
-            {sending
-              ? 'sending…'
-              : n
-                ? `send back ${n} ${n === 1 ? 'comment' : 'comments'} to ${targets.join(', ')}`
-                : `send back to ${targets.join(', ')}`}
+            {sending ? 'sending…' : n > 1 ? `send back ${n}` : 'send back'}
           </button>
-          <p
-            className="mt-2 text-[13px]"
-            data-testid="comments-said"
-            data-tone={said?.tone}
-            role="status"
-          >
-            {said?.text ?? (n ? '' : 'Write under a point, then send.')}
-          </p>
         </div>
-      )}
-      {skin && count === 0 && (
-        <p className="px-[14px] pb-8 text-[13px]">this page marks no points</p>
-      )}
+        <p
+          className="mt-1 truncate text-[12px] opacity-70 data-[tone]:whitespace-normal data-[tone]:opacity-100"
+          data-testid="comments-said"
+          data-tone={said?.tone}
+          role="status"
+        >
+          {said?.text ?? `to ${targets.join(', ')}`}
+        </p>
+      </div>
     </main>
   );
 }

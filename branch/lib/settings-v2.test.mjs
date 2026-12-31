@@ -17,10 +17,11 @@ const rows = normalizeHarnesses([
   { name: 'root', providers: 2, default_model: 'glm-5.3-flash' },
   { name: 'antigravity', installed: true, signed_in: false, sign_in_hint: 'agy login', may_use: true },
   { name: 'opencode', installed: true, signed_in: null, may_use: false },
+  { name: 'copilot', installed: true, signed_in: true, account: 'GitHub account', may_use: true },
 ]);
 
 test('harness rows come in the storyboard order, root first and always on', () => {
-  assert.deepEqual(rows.map((r) => r.name), ['root', 'claude', 'antigravity', 'codex', 'opencode']);
+  assert.deepEqual(rows.map((r) => r.name), ['root', 'claude', 'antigravity', 'copilot', 'codex', 'opencode']);
   assert.equal(rows[0].may_use, true);
   assert.equal(rows[0].installed, true);
   assert.equal(rows[0].providers, 2);

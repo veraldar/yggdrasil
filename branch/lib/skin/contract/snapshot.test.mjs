@@ -165,6 +165,8 @@ test('the live message carries no text and every field of contract §4.2; drawn 
   assert.deepEqual(S.liveHello('presence', 360, 172, 'full'), { ygg: 'skin/1', kind: 'hello', slot: 'presence', w: 360, h: 172, motion: 'full' });
   // 1.1: the worn look comes with the hello, so a stage draws the right one first
   assert.deepEqual(S.liveHello('main', 360, 640, 'full', 'silver'), { ygg: 'skin/1', kind: 'hello', slot: 'main', w: 360, h: 640, motion: 'full', look: 'silver' });
+  // 1.2: and the worn theme, so a stage can dress in its colours
+  assert.deepEqual(S.liveHello('main', 360, 640, 'full', 'silver', 'dusk'), { ygg: 'skin/1', kind: 'hello', slot: 'main', w: 360, h: 640, motion: 'full', look: 'silver', theme: 'dusk' });
   assert.deepEqual(S.liveMood({ emo: 'calm', stance: null }), { ygg: 'skin/1', kind: 'mood', emo: 'calm', stance: null, weights: { calm: 1 } });
 });
 

@@ -10,6 +10,7 @@ import {
   expect,
   test,
 } from '@playwright/test';
+import { opened, openedUrl } from './opened';
 
 /**
  * THE OWNER'S TAP (12-02 18:17): the chat said [ljoolq-claim-qr-2.png](/api/artifact/ljoolq-claim-qr-2.png);
@@ -181,24 +182,20 @@ async function seedChat(reply = `here it is [${NAME}](/api/artifact/${NAME})`): 
   return '/session/main';
 }
 
-/** what the owner must see: the file itself — never the JSON line */
+/** what the owner must see: the picture itself, over its comment field — never the JSON line */
 async function expectArtifact(p: Page, what: string) {
   await p.waitForLoadState('domcontentloaded');
+  const why = `${what}: the artifact must open (not a JSON 401, not the pair page)`;
+  await expect(p, why).toHaveURL(openedUrl(NAME), { timeout: 20_000 });
+  const img = p.locator('img[data-testid=comments-page]');
   await expect
-    .poll(
-      async () => {
-        const [type, text] = await p
-          .evaluate(() => [document.contentType, document.body?.innerText.slice(0, 160) || ''])
-          .catch(() => ['', '']);
-        return `${type} ${type === 'image/png' ? '' : text}`.trim();
-      },
-      {
-        message: `${what}: the artifact must open (not a JSON 401, not the pair page)`,
-        timeout: 20_000,
-      }
-    )
-    .toBe('image/png');
-  expect(await p.evaluate(() => document.images[0]?.naturalWidth || 0)).toBe(24);
+    .poll(() => img.evaluate((e: HTMLImageElement) => e.naturalWidth).catch(() => 0), {
+      message: why,
+      timeout: 20_000,
+    })
+    .toBe(24);
+  await expect(p.getByTestId('comment-field')).toBeVisible();
+  await expect(p.getByTestId('comments-send')).toBeVisible();
 }
 
 test("the owner's tap (12-02 18:17): the chat's artifact link lands on the artifact", async ({
@@ -219,7 +216,7 @@ test("the owner's tap (12-02 18:17): the chat's artifact link lands on the artif
     (p) => ({ p }),
     () => null
   );
-  const inPlace = chat.waitForURL(/\/api\/artifact\//, { timeout: 8_000 }).then(
+  const inPlace = chat.waitForURL(openedUrl(NAME), { timeout: 8_000 }).then(
     () => 'in-place' as const,
     () => null
   );
@@ -302,15 +299,15 @@ test("no tap on the box's own files opens a new tab — chat (link, corner key, 
     .toBeGreaterThan(0);
   // the html preview's corner key: the page itself, here; back = the chat
   await chat.getByRole('link', { name: `open ${PAGE}`, exact: true }).tap();
-  await expect(chat).toHaveURL(new RegExp(`/api/artifact/${PAGE}$`));
-  await expect(chat.locator('#page-proof')).toHaveText('the page itself');
+  await expect(chat).toHaveURL(openedUrl(PAGE));
+  await expect(opened(chat).locator('#page-proof')).toHaveText('the page itself');
   await chat.goBack();
   await expect(chat).toHaveURL(/\/session\/main/);
   // the gallery's corner key, the same
   await chat.goto(`${DOOR}/artifacts`);
   await chat.getByRole('button', { name: `open ${PAGE}`, exact: true }).tap();
-  await expect(chat).toHaveURL(new RegExp(`/api/artifact/${PAGE}$`));
-  await expect(chat.locator('#page-proof')).toHaveText('the page itself');
+  await expect(chat).toHaveURL(openedUrl(PAGE));
+  await expect(opened(chat).locator('#page-proof')).toHaveText('the page itself');
   await chat.goBack();
   await expect(chat).toHaveURL(/\/artifacts$/);
   // and the gallery plays a film (it showed "loading…" for ever)
@@ -450,13 +447,13 @@ test('a big html page opened in place from the gallery paints whole over the pin
     await expect(key).toBeVisible({ timeout: 30_000 });
     const t0 = Date.now();
     await key.tap();
-    await expect(page).toHaveURL(new RegExp(`/api/artifact/${BIG}$`), { timeout: 10_000 });
-    await expect(page.locator('#page-top')).toBeVisible({ timeout: 15_000 });
+    await expect(page).toHaveURL(openedUrl(BIG), { timeout: 10_000 });
+    await expect(opened(page).locator('#page-top')).toBeVisible({ timeout: 15_000 });
     const firstMs = Date.now() - t0;
-    await expect(page.locator('#page-end'), 'the last element of the page arrives').toHaveText(
-      'the end of the page',
-      { timeout: 15_000 }
-    );
+    await expect(
+      opened(page).locator('#page-end'),
+      'the last element of the page arrives'
+    ).toHaveText('the end of the page', { timeout: 15_000 });
     const wholeMs = Date.now() - t0;
     console.log(`[open] ${BIG}: top painted ${firstMs} ms, whole page ${wholeMs} ms after the tap`);
     test

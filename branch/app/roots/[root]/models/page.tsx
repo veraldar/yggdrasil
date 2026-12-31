@@ -1,22 +1,28 @@
 'use client';
 
 /** /roots/[root]/models: the models this root runs on (owner 12-27). One block per model server its providers name:
- *  what is in memory now, what could be loaded, and how fast it is. Reading only: a server is often shared (every root
- *  runs on the Mac's), and unloading a model there would cut the replies of all of them. */
+ *  what is in memory now, what could be loaded, and how fast it is. The servers are read only: one is often shared
+ *  (every root runs on the Mac's), and unloading a model there would cut the replies of all of them. What is set here
+ *  is this root's own: how long MAIN thinks before it answers, whatever its model is (owner 12-28). */
 import { useCallback, useEffect, useState } from 'react';
 import { useRootIdentity } from '@/components/root-identity';
 import { SvHead } from '@/components/sv';
 import {
   type Model,
   type ModelServer,
+  type Thinking,
   fitsWord,
   modelLine,
   modelName,
   normalizeServers,
+  normalizeThinking,
   perfNote,
   perfRows,
   placeLine,
   split,
+  thinkNote,
+  thinkOrder,
+  thinkWord,
 } from '@/lib/models-view';
 import { useRootBundle } from '@/lib/use-root-bundle';
 
@@ -32,6 +38,7 @@ function Models({ rootId }: { rootId: string }) {
   // wears the root's own world, as its other settings pages do
   useRootBundle(rootId);
   const [servers, setServers] = useState<ModelServer[] | null>(null);
+  const [thinking, setThinking] = useState<Thinking | null>(null);
   const [err, setErr] = useState('');
 
   const load = useCallback(async () => {
@@ -43,6 +50,7 @@ function Models({ rootId }: { rootId: string }) {
       const d = (await r.json().catch(() => null)) as { error?: string; outdated?: boolean } | null;
       if (!r.ok) return setErr(d?.outdated ? `${label} needs an update for this` : `${label} did not answer`);
       setServers(normalizeServers(d));
+      setThinking(normalizeThinking(d));
       setErr('');
     } catch {
       setErr(`${label} did not answer`);
@@ -66,9 +74,73 @@ function Models({ rootId }: { rootId: string }) {
         </p>
       )}
       {!servers && !err && <p className="pt-6 text-center text-xs text-[var(--oz-dim)]">loading…</p>}
+      {thinking && <Think t={thinking} rootId={rootId} root={label} stale={!!err} onSaved={load} />}
       {servers?.length === 0 && <p className="note">{label} has no model yet</p>}
       {servers?.map((s) => <Server key={`${s.host} ${s.names.join()}`} s={s} root={label} stale={!!err} />)}
     </main>
+  );
+}
+
+/** how long MAIN thinks: saved on the coordinator's role of that root, in force from the next message */
+function Think({
+  t,
+  rootId,
+  root,
+  stale,
+  onSaved,
+}: {
+  t: Thinking;
+  rootId: string;
+  root: string;
+  stale: boolean;
+  onSaved: () => Promise<void>;
+}) {
+  const [saving, setSaving] = useState('');
+  const [no, setNo] = useState('');
+  async function pick(level: string) {
+    setSaving(level);
+    setNo('');
+    try {
+      const r = await fetch(`/api/roots/${encodeURIComponent(rootId)}/agent/coordinator`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ variant: level }),
+      });
+      const d = (await r.json().catch(() => null)) as { error?: string } | null;
+      if (!r.ok) return setNo(d?.error || `${root} did not save it (${r.status})`);
+      await onSaved();
+    } catch {
+      setNo(`${root} did not answer`);
+    } finally {
+      setSaving('');
+    }
+  }
+  const now = saving || t.level;
+  return (
+    <section className={`oz-blk ${stale ? 'oz-gone' : ''}`} data-testid="thinking" data-level={t.level}>
+      <h2 className="hd">how long MAIN thinks</h2>
+      <div className="oz-chips">
+        {thinkOrder(t.levels).map((l) => (
+          <button
+            key={l.id}
+            aria-pressed={t.settable && now === l.id}
+            disabled={!t.settable || !!saving || stale}
+            data-level={l.id}
+            onClick={() => void pick(l.id)}
+          >
+            {thinkWord(l.id)}
+          </button>
+        ))}
+      </div>
+      <p className="note" data-testid="thinking-note">
+        {thinkNote(t)}
+      </p>
+      {no && (
+        <p className="note" role="alert" data-testid="thinking-error">
+          {no}
+        </p>
+      )}
+    </section>
   );
 }
 

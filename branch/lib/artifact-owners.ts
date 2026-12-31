@@ -15,7 +15,7 @@ let known: { here: Here; at: number } | null = null;
 let asking: Promise<Here | null> | null = null;
 
 /** the brain's answer, kept a few seconds; when it does not answer, its last one (null: never one) */
-async function here(): Promise<Here | null> {
+export async function here(): Promise<Here | null> {
   if (known && Date.now() - known.at < FRESH_MS) return known.here;
   asking ??= ocFetch('/artifacts/copies', { signal: AbortSignal.timeout(WAIT_MS) })
     .then((d: Partial<Here> | null) => {

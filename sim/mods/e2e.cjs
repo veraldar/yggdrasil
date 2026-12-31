@@ -204,6 +204,8 @@ async function groupA() {
     await page.waitForTimeout(5000);
     // what later releases added on purpose, taken out before the comparison: the settings pages' "models ›" row (12-27) and "permissions ›" row (12-29)
     const added = await page.evaluate(() => [...document.querySelectorAll('[data-testid="models-link"], [data-testid="permissions-link"]')].map((e) => (e.closest('li') || e).remove()).length);
+    // Copilot is an engine since 12-30: the build before apps prints the brain's bare id, this one its name
+    await page.evaluate(() => [...document.querySelectorAll('main button')].filter((b) => /^copilot$/i.test(b.textContent.trim())).forEach((b) => b.remove()));
     const dom = await page.evaluate(() => [...document.querySelectorAll('main')].map((m) => m.outerHTML).join('\n'));
     // masked: the tree band (it walks) and the about block (the two builds are stamped with different versions)
     const png = await page.screenshot({ animations: 'disabled', caret: 'hide', mask: [page.locator('.oz-band'), page.locator('[data-testid="settings-about"]')] });

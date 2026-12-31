@@ -593,6 +593,7 @@ def main():
                   f"1 MB up {b[2]:.1f} MB/s · 1 MB down {b[3]:.1f} MB/s", flush=True)
 
         # ---- revoking lab ----
+        bn("trunk-rig", "seed-admin", "-c", cfg, "--device", "dev_rig_admin", env=fast)  # removing asks a fresh second factor (rig timers are short)
         t0 = time.time()
         st, v = call(P["trunk"], "DELETE", f"/t/roots/{ids['lab']}", headers=admin)
         check("DELETE /t/roots/<lab> (admin, same origin)", st == 200, (st, v))
@@ -652,14 +653,20 @@ def main():
               wait(lambda: all(dir_names(n).get(ids["home"]) == "home-two" for n in ("mac", "home")), 5), {n: dir_names(n) for n in ("mac", "home")})
         check("R1.4 mac's wg node lists home as home-two",
               wait(lambda: {p["id"]: p.get("name") for p in req(P["wg_http"]["mac"], "GET", "/_wg/_roots")}.get(ids["home"]) == "home-two", 5))
-        # R1.3 an admin that is NOT fresh removes a root (no step-up asked); the link is cut within 2 s
+        # R1.3 removing a root asks a fresh 2FA code: a stale admin is asked to step up; after it, the link is cut within 2 s
         st, v = call(P["trunk"], "POST", f"/t/roots/enroll/none/approve", {}, stale)
         check("R1.3 …the stale admin really is not fresh (approving asks to step up: 403 step_up)", st == 403 and isinstance(v, dict) and v.get("step_up") is True, (st, v))
         old_mac = {"id": ids["mac"], "root_pub": kv(bn("root-key", os.path.join(roots["mac"]["dir"], "root.key")))["public_key"],
                    "wg_pub": roots["mac"]["wg_pub"]}
+        st, v = call(P["trunk"], "DELETE", f"/t/roots/{ids['mac']}", headers=stale)
+        check("R1.3 a not-fresh admin DELETE /t/roots/<mac> → 403 step_up, and mac stays", st == 403 and v.get("step_up") is True and ids["mac"] in me(), (st, v))
+        con = sqlite3.connect(db_path, timeout=10)
+        con.execute("UPDATE devices SET last_2fa_at = ? WHERE id = 'dev_rig_stale'", (int(time.time() * 1000),))
+        con.commit()
+        con.close()
         t0 = time.time()
         st, v = call(P["trunk"], "DELETE", f"/t/roots/{ids['mac']}", headers=stale)
-        check("R1.3 a not-fresh admin DELETE /t/roots/<mac> → 200 (no second factor asked)", st == 200, (st, v))
+        check("R1.3 the same admin after a 2FA code → 200", st == 200, (st, v))
         cut = wait(lambda: state("mac")["link"]["state"] == "revoked" and ids["mac"] not in me(), 2, 0.02)
         check(f"R1.1 mac's link is cut {(time.time() - t0) * 1000:.0f} ms after the remove (≤ 2000), state revoked", cut, state("mac")["link"])
         check("R1.1 GET /t/roots no longer has mac's id", ids["mac"] not in {x["id"] for x in call(P["trunk"], "GET", "/t/roots", headers=admin)[1]})

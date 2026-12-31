@@ -152,6 +152,10 @@ impl Authority for DbAuthority {
             })
             .unwrap_or_default()
     }
+
+    fn roles(&self) -> Option<Value> {
+        super::roles::for_roots(&*self.st.upgrade()?)
+    }
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -187,10 +191,28 @@ pub fn admin(st: &State, who: &Claims) -> Result<(), Resp> {
     }
 }
 
-/// Admin with a fresh step-up (2FA within 600 s on this device): root approval (§8) — the IDP's
+/// Who may join a root to this trunk: an admin, or a user branch once an admin saved it so (roles.rs).
+pub fn joiner(st: &State, who: &Claims) -> Result<(), Resp> {
+    match admin(st, who) {
+        Err(r) if r.status == 403 && super::roles::may_join(st, "member") => Ok(()),
+        r => r,
+    }
+}
+
+/// [`joiner`] with a fresh step-up: the approval itself.
+fn joiner_fresh(st: &State, who: &Claims) -> Result<(), Resp> {
+    joiner(st, who)?;
+    fresh(st, who)
+}
+
+/// Admin with a fresh step-up (2FA within 600 s on this device): root removal (§8) — the IDP's
 /// `Who::fresh` (same freshness the /t/account changes use).
 pub fn admin_fresh(st: &State, who: &Claims) -> Result<(), Resp> {
     admin(st, who)?;
+    fresh(st, who)
+}
+
+fn fresh(st: &State, who: &Claims) -> Result<(), Resp> {
     let w = who_row(st, who).ok_or_else(|| Resp::json(401, &json!({ "why": "revoked", "reauth": "login" })))?;
     if w.fresh(st) {
         Ok(())
@@ -599,7 +621,7 @@ fn card(st: &State, e: &Enr, region: &str) -> Value {
 
 /// GET /t/roots/enroll/:id — the desktop card (an admin device).
 pub fn enroll_card(st: &State, inc: &Incoming, who: &Claims, id: &str) -> Resp {
-    if let Err(r) = admin(st, who) {
+    if let Err(r) = joiner(st, who) {
         return r;
     }
     match load_enr(st, id) {
@@ -611,7 +633,7 @@ pub fn enroll_card(st: &State, inc: &Incoming, who: &Claims, id: &str) -> Resp {
 /// POST /t/roots/enroll/:id/approve `{code?, name?}` — admin, fresh. A region mismatch between the
 /// installer and this browser also asks for the terminal code (anti drive-by, F3).
 pub async fn enroll_approve(st: &Arc<State>, inc: &mut Incoming, who: &Claims, id: &str) -> Resp {
-    if let Err(r) = admin_fresh(st, who) {
+    if let Err(r) = joiner_fresh(st, who) {
         return r;
     }
     let body = inc.body(4096).await.unwrap_or_default();
@@ -686,7 +708,7 @@ pub async fn enroll_approve(st: &Arc<State>, inc: &mut Incoming, who: &Claims, i
 
 /// POST /t/roots/enroll/:id/refuse — admin.
 pub fn enroll_refuse(st: &State, who: &Claims, id: &str) -> Resp {
-    if let Err(r) = admin(st, who) {
+    if let Err(r) = joiner(st, who) {
         return r;
     }
     let n = st.db.with(|c| c.execute("UPDATE enrollments SET status = 'refused' WHERE id = ?1 AND status = 'pending'", [id])).unwrap_or(0);
@@ -699,7 +721,7 @@ pub fn enroll_refuse(st: &State, who: &Claims, id: &str) -> Resp {
 
 /// POST /t/roots/enroll/by-code `{code}` — admin: the headless path's card, found by its code.
 pub async fn enroll_by_code(st: &Arc<State>, inc: &mut Incoming, who: &Claims) -> Resp {
-    if let Err(r) = admin(st, who) {
+    if let Err(r) = joiner(st, who) {
         return r;
     }
     let now = now_ms();
@@ -741,13 +763,23 @@ fn door_of(st: &State, did: &str) -> Option<String> {
 
 /// The door a device's requests go to now (its choice when online with the app, else the first).
 pub fn door_for(st: &Arc<State>, did: &str) -> Option<String> {
-    super::relay::hub(st).door_for(door_of(st, did).as_deref())
+    let rules = super::roles::limits_of(st, did);
+    let hub = super::relay::hub(st);
+    hub.door_among(door_of(st, did).as_deref(), &|id| door_open(hub, rules.as_ref(), id))
 }
 
 /// The same for a request about to be relayed: a door whose link has gone quiet is checked first and cut when it
 /// does not answer (`Hub::live_door`), so the request goes to a root that is really there.
 pub async fn live_door_for(st: &Arc<State>, did: &str) -> Option<String> {
-    super::relay::hub(st).live_door(door_of(st, did).as_deref()).await
+    let rules = super::roles::limits_of(st, did);
+    let hub = super::relay::hub(st);
+    hub.live_door(door_of(st, did).as_deref(), &|id| door_open(hub, rules.as_ref(), id)).await
+}
+
+/// May a branch held to `rules` open root `id` as its door? It must be seen, and its own software must
+/// keep the rules: an older root would let the branch do everything there.
+fn door_open(hub: &super::relay::Hub, rules: Option<&super::roles::User>, id: &str) -> bool {
+    rules.is_none_or(|u| u.on(id) == [true; 4] || (u.sees(id) && hub.holds_roles(id) == Some(true)))
 }
 
 /// GET /t/me/roots — C6: `[{id,name,online,has_app,has_voice,dtls_fp,door}]` (the pin source).
@@ -755,10 +787,12 @@ pub fn me_roots(st: &Arc<State>, who: &Claims) -> Resp {
     let hub = super::relay::hub(st);
     let door = door_for(st, &who.did);
     let now = now_ms();
+    let rules = super::roles::limits_of(st, &who.did);
     let list: Vec<Value> = hub
         .registry()
         .roots()
         .into_iter()
+        .filter(|r| rules.as_ref().is_none_or(|u| u.sees(&r.id)))
         .map(|r| {
             let _ = st.db.with(|c| {
                 c.execute("INSERT OR IGNORE INTO pins_seen (device_id, root_id, dtls_fp, first_seen) VALUES (?1, ?2, ?3, ?4)", params![who.did, r.id, r.dtls_fp, now])
@@ -777,6 +811,9 @@ pub async fn me_door(st: &Arc<State>, inc: &mut Incoming, who: &Claims) -> Resp 
     let Some(r) = super::relay::hub(st).registry().root(&id).filter(|r| !r.revoked) else { return err(404, "no such root") };
     if !r.has_app {
         return err(400, "that root runs no app: it cannot be a door");
+    }
+    if !door_open(super::relay::hub(st), super::roles::limits_of(st, &who.did).as_ref(), &id) {
+        return Resp::json(403, &json!({ "error": "this branch may not open that root", "why": "role" }));
     }
     let _ = st.db.with(|c| c.execute("UPDATE devices SET door_root = ?1 WHERE id = ?2", params![id, who.did]));
     Resp::json(200, &json!({ "door": id, "online": super::relay::hub(st).online(&id) }))
@@ -809,8 +846,10 @@ pub fn roots_list(st: &Arc<State>, who: &Claims) -> Resp {
             Ok(v)
         })
         .unwrap_or_default();
+    let rules = super::roles::limits_of(st, &who.did);
     let rows = rows
         .into_iter()
+        .filter(|r| rules.as_ref().is_none_or(|u| u.sees(r["id"].as_str().unwrap_or_default())))
         .map(|mut r| {
             let id = r["id"].as_str().unwrap_or_default().to_string();
             r["online"] = json!(hub.online(&id));
@@ -822,8 +861,11 @@ pub fn roots_list(st: &Arc<State>, who: &Claims) -> Resp {
     Resp::json(200, &Value::Array(rows))
 }
 
-/// GET /t/roots/pending — the "wants to join" cards (any device reads; only an admin approves).
-pub fn roots_pending(st: &Arc<State>, inc: &Incoming) -> Resp {
+/// GET /t/roots/pending — the "wants to join" cards (any device reads, until the roles say it may not join).
+pub fn roots_pending(st: &Arc<State>, inc: &Incoming, who: &Claims) -> Resp {
+    if super::roles::limits_of(st, &who.did).is_some_and(|u| !u.join) {
+        return Resp::json(200, &json!([]));
+    }
     let now = now_ms();
     let ids: Vec<String> = st
         .db
@@ -856,9 +898,9 @@ pub async fn root_patch(st: &Arc<State>, inc: &mut Incoming, who: &Claims, id: &
     Resp::json(200, &json!({ "id": id, "name": name }))
 }
 
-/// DELETE /t/roots/:id — admin: the root is revoked for good (P13 cut, its id never reused).
+/// DELETE /t/roots/:id — admin, fresh: the root is revoked for good (P13 cut, its id never reused).
 pub fn root_revoke(st: &Arc<State>, who: &Claims, id: &str, why: &str) -> Resp {
-    if let Err(r) = admin(st, who) {
+    if let Err(r) = admin_fresh(st, who) {
         return r;
     }
     let n = st

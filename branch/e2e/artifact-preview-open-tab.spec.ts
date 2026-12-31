@@ -2,6 +2,7 @@ import { mkdir, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { type Locator, type Page, expect, test } from '@playwright/test';
 import { OC } from './brain';
+import { opened, openedUrl } from './opened';
 
 /** Inline chat artifact previews (html, md, text) each carry a small,
  *  thumb-sized top-right corner button at 360px that opens the artifact URL
@@ -109,8 +110,8 @@ test('html inline preview at 360px: corner button visible and opens artifact in 
   await page.screenshot({ path: 'test-results/artifact-preview-html-360.png' });
 
   await openBtn.click();
-  await expect(page).toHaveURL(new RegExp(`/api/artifact/${name}$`));
-  await expect(page.locator('#inline-html')).toHaveText('Inline HTML Artifact');
+  await expect(page).toHaveURL(openedUrl(name));
+  await expect(opened(page).locator('#inline-html')).toHaveText('Inline HTML Artifact');
   await page.goBack();
 
   // back is the chat again
@@ -160,8 +161,8 @@ test('md inline preview at 360px: scrolls, keeps top-right button visible, opens
   await page.screenshot({ path: 'test-results/artifact-preview-md-360.png' });
 
   await openBtn.click();
-  await expect(page).toHaveURL(new RegExp(`/api/artifact/${name}$`));
-  await expect(page.getByRole('heading', { name: 'Inline Markdown Report' })).toBeVisible();
+  await expect(page).toHaveURL(openedUrl(name));
+  await expect(opened(page).getByRole('heading', { name: 'Inline Markdown Report' })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/session\//);
 });
@@ -199,8 +200,8 @@ test('text inline preview at 360px: corner button visible and opens artifact in 
   await page.screenshot({ path: 'test-results/artifact-preview-txt-360.png' });
 
   await openBtn.click();
-  await expect(page).toHaveURL(new RegExp(`/api/artifact/${name}$`));
-  await expect(page.getByText('line 60: build output')).toBeVisible();
+  await expect(page).toHaveURL(openedUrl(name));
+  await expect(opened(page).getByText('line 60: build output')).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/session\//);
 });

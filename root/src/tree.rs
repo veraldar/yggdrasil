@@ -63,7 +63,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "title": s("short topic title, 2-6 words, unique"), "agent": s(&format!("the role, from the work — its settings pick the engine and model (the owner's), never you — {}", offer.join(" · "))),
                   "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"), "feel": feel.clone(),
                   "root": s("optional: another root (machine) to run it on — see the roots line of the [tree] view. Only the home root's MAIN places work on another root: a joined root's MAIN is a read-only peer there (it reads that root's sessions and messages its MAIN, never starts or drives work on it)"),
-                  "variant": s("optional thinking: high | low | off"),
+                  "variant": s("optional thinking: high | medium | low | off"),
                   "related_ok": { "type": "boolean", "description": "true = start anyway after a 'related work first' refusal, when this really is new work" },
                   "attach": { "type": "boolean", "description": "true = the files in the user's current message (screenshots, documents) go to this session, unedited" },
                   "from": s("optional: start as a COPY of this conversation — a terminal session (term:…) or a session here on Claude Code/opencode/Antigravity — with its whole context; the original is never written (use it when the owner has it open in their terminal)") }), &["title", "agent", "brief", "feel"]),
@@ -83,7 +83,8 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
                   "release": { "type": "boolean", "description": "true = lift the hold" } }), &["id"]),
         f("session_close", "Cancel and archive a session and its sub-sessions — only when the user cancels or drops that work. Never to tidy up: finished sessions stay in the tree.",
           json!({ "id": s("session id (or exact title)"), "reason": s("why"),
-                  "cancel": { "type": "boolean", "description": "true = the user wants it stopped even though it is still running" } }), &["id"]),
+                  "cancel": { "type": "boolean", "description": "true = the user wants it stopped even though it is still running" },
+                  "suggest": { "type": "boolean", "description": "true = close nothing: mark it as suggested to close on the user's sessions page, with your reason; their swipe there closes or keeps it. For a finished or stalled session you would propose to close" } }), &["id"]),
     ]
 }
 
@@ -359,6 +360,9 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
     }
     if let Some(o) = run_terminal(st, caller, name, input).await {
         return o;
+    }
+    if name == "session_close" && input["suggest"] == true {
+        return suggest_close_tool(st, caller, input);
     }
     if let Some(o) = run_remote(st, caller, name, input).await {
         return o;
@@ -3189,6 +3193,7 @@ pub(crate) fn reopen_family(st: &AppState, target: &str) -> bool {
             s.info["archived"] = json!(false);
             if let Some(o) = s.info.as_object_mut() {
                 o.remove("closed_with");
+                o.remove("close_suggested");
             }
             if s.info["card"]["status"] == "archived" {
                 let b = s.info["card"]["before_close"].clone();
@@ -3471,7 +3476,7 @@ fn close_refusal(st: &AppState, caller: &str, target: &str) -> Option<String> {
     let title = sessions.get(target).map(title_of).unwrap_or_default();
     let who = if pid == target { format!("\"{title}\"") } else { format!("\"{}\" under it", sessions.get(&pid).map(title_of).unwrap_or_default()) };
     Some(format!(
-        "not closed: {who} — {why}. It closes only when the user's message in this turn asks for that close, cancel=true or not; never close a lead, a pinned session or one waiting on the owner to free a slot. If it should go, ask them in one line (\"Close {title}?\"): their yes closes it."
+        "not closed: {who} — {why}. It closes only when the user's message in this turn asks for that close, cancel=true or not; never close a lead, a pinned session or one waiting on the owner to free a slot. If it should go, ask them in one line (\"Close {title}?\"): their yes closes it. Or propose it without asking now: suggest=true marks it on their sessions page."
     ))
 }
 
@@ -3624,6 +3629,110 @@ pub fn archive_family(st: &AppState, id: &str, reason: &str) -> Option<usize> {
     Some(family.len())
 }
 
+// ── suggested to close (12-30: the sessions page) ─────────────────────────────
+// MAIN may not close a lead, a pinned session or one it merely finds idle: it marks it, and the
+// owner's swipe on the sessions page decides. `close_suggested` {by, at, why} is the mark. A swipe
+// right keeps the session: `close_kept` {at, was} holds the mark back for KEEP_MS.
+
+/// How long a session the owner kept is not suggested again.
+const KEEP_MS: u64 = 14 * 24 * 3_600_000;
+
+/// Marks `id` as suggested to close. The error says why not, in words for the caller.
+pub(crate) fn suggest_close(st: &AppState, id: &str, by: &str, why: &str) -> Result<(), String> {
+    {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(id) else { return Err("no such session".into()) };
+        if crate::is_main_title(&title_of(s)) || crate::roots::is_root_main(s) {
+            return Err("a coordinator is never closed".into());
+        }
+        if is_archived(s) {
+            return Err("it is closed already".into());
+        }
+        if s.info["close_kept"]["at"].as_u64().is_some_and(|at| now_ms().saturating_sub(at) < KEEP_MS) {
+            return Err("the user kept it on their sessions page less than 14 days ago; do not suggest it again".into());
+        }
+    }
+    with_session(st, id, |s| {
+        s.info["close_suggested"] = json!({ "by": by, "at": now_ms(), "why": clip(why.trim(), 160) });
+        if let Some(o) = s.info.as_object_mut() {
+            o.remove("close_kept");
+        }
+    });
+    publish(st, "tree.updated", json!({ "sessionID": id }));
+    Ok(())
+}
+
+/// The owner keeps `id`: the mark goes, and stays away for KEEP_MS. `undo` puts it back as it was.
+pub(crate) fn keep_open(st: &AppState, id: &str, undo: bool) -> bool {
+    if !st.sessions.lock().unwrap().contains_key(id) {
+        return false;
+    }
+    with_session(st, id, |s| {
+        let Some(o) = s.info.as_object_mut() else { return };
+        if undo {
+            if let Some(was) = o.remove("close_kept").map(|k| k["was"].clone()).filter(Value::is_object) {
+                o.insert("close_suggested".into(), was);
+            }
+        } else if let Some(was) = o.remove("close_suggested") {
+            o.insert("close_kept".into(), json!({ "at": now_ms(), "was": was }));
+        }
+    });
+    publish(st, "tree.updated", json!({ "sessionID": id }));
+    true
+}
+
+/// Someone wrote to `id`: it is in use, so the mark goes (a new one may be set later).
+pub(crate) fn used_again(st: &AppState, id: &str) {
+    if st.sessions.lock().unwrap().get(id).is_some_and(|s| !is_archived(s) && s.info["close_suggested"].is_object()) {
+        with_session(st, id, |s| {
+            s.info.as_object_mut().map(|o| o.remove("close_suggested"));
+        });
+    }
+}
+
+/// The owner opens a closed session again from the sessions page. `undo` takes back the close he
+/// just made: a mark the session carried then comes back with it.
+pub(crate) fn reopen(st: &AppState, id: &str, undo: bool) -> bool {
+    let mark = st.sessions.lock().unwrap().get(id).map(|s| s.info["close_suggested"].clone());
+    if !reopen_family(st, id) {
+        return false;
+    }
+    if let Some(m) = mark.filter(|m| undo && m.is_object()) {
+        with_session(st, id, |s| s.info["close_suggested"] = m);
+    }
+    publish(st, "tree.updated", json!({ "sessionID": id, "archived": false }));
+    true
+}
+
+/// The sessions at or under `id` that run on another root because this one started them there:
+/// (root, id there). A close here closes them there too.
+pub(crate) fn made_elsewhere(st: &AppState, id: &str) -> Vec<(String, String)> {
+    let sessions = st.sessions.lock().unwrap();
+    let mut fam = descendants(&sessions, id);
+    fam.push(id.to_string());
+    fam.iter()
+        .filter_map(|d| sessions.get(d))
+        .filter(|s| !is_archived(s) && s.info["remote"]["made"] == true && s.info["card"]["adopted"] != true && !s.info["card"]["placed_by"].is_object())
+        .filter_map(|s| Some((s.info["remote"]["root"].as_str()?.to_string(), s.info["remote"]["id"].as_str()?.to_string())))
+        .collect()
+}
+
+fn suggest_close_tool(st: &AppState, caller: &str, input: &Value) -> Out {
+    let target = match target_of(st, caller, input) {
+        Ok(t) => t,
+        Err(o) => return o,
+    };
+    let (title, by) = {
+        let sessions = st.sessions.lock().unwrap();
+        (sessions.get(&target).map(title_of).unwrap_or_default(), sessions.get(caller).map(title_of).unwrap_or_default())
+    };
+    let by = if crate::is_main_title(&by) { "MAIN".to_string() } else { by };
+    match suggest_close(st, &target, &by, input["reason"].as_str().unwrap_or("")) {
+        Ok(()) => ok(format!("NOT closed: \"{title}\" is marked as suggested to close on the user's sessions page. Their swipe there closes or keeps it; do not ask them about it as well.")),
+        Err(e) => err(format!("not suggested: \"{title}\": {e}")),
+    }
+}
+
 // ── the [tree] view ──────────────────────────────────────────────────────────
 
 /// The [tree] view's line budget for what lies below the caller's own sessions; those are listed
@@ -3742,6 +3851,7 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push_str(&l);
             out.push('\n');
         }
+        crate::ledger::read_past_yes(st, caller);
         // R1222-56: an item skipped at the cap is back once a slot is free
         crate::ledger::reopen_for_slots(st, caller, st.config.tree.max_children.saturating_sub(counted.len()));
         if let Some(l) = crate::ledger::open_line(st, caller) {
@@ -6490,6 +6600,9 @@ async fn start_from(st: &AppState, caller: &str, input: &Value, from: &str) -> O
 #[path = "cap_leads_tests.rs"]
 mod cap_leads_tests;
 #[cfg(test)]
+#[path = "suggest_close_tests.rs"]
+mod suggest_close_tests;
+#[cfg(test)]
 #[path = "cap_1224_tests.rs"]
 mod cap_1224_tests;
 
@@ -6563,6 +6676,10 @@ mod tells_1228_tests;
 #[cfg(test)]
 #[path = "ask_turn_tests.rs"]
 mod ask_turn_tests;
+
+#[cfg(test)]
+#[path = "idea_yes_tests.rs"]
+mod idea_yes_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

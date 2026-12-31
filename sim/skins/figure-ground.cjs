@@ -6,6 +6,7 @@
 const { chromium, devices } = require(process.env.PW || 'playwright');
 const fs = require('fs');
 const path = require('path');
+const { softGl, shown } = require('./soft-gl.cjs');
 const SLOT = Number(process.env.SLOT || 0);
 const P = (n) => n + 100 * SLOT;
 const APP = process.env.APP || `http://127.0.0.1:${P(8300)}`;
@@ -25,6 +26,7 @@ const send = async (u, method, body) => (await fetch(u, { method, body: JSON.str
   const b = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, args: ['--enable-unsafe-swiftshader'] });
   for (const phone of ['light', 'dark']) {
     const c = await b.newContext({ ...devices['Pixel 7'], serviceWorkers: 'block', colorScheme: phone });
+    await c.addInitScript(softGl);
     await c.addInitScript(() => { if (window === top) { localStorage.setItem('bifrost-door', 'v2'); localStorage.setItem('bifrost-first-turn', '1'); } });
     const p = await c.newPage();
     if (phone === 'light')
@@ -40,6 +42,7 @@ const send = async (u, method, body) => (await fetch(u, { method, body: JSON.str
     await p.waitForTimeout(600);
     const box = await p.locator('[data-testid="skin-main"]').boundingBox();
     const pic = await p.screenshot({ path: SHOTS ? path.join(SHOTS, `ground-${phone}-${new URL(APP).port}.png`) : undefined });
+    await shown(p); // an empty chat has no glow either
     // beside her face, inside the fade: nothing of hers is there, so it is the page's own colour
     const [side, page] = await p.evaluate(async ([d, x, y, w, h, vw]) => {
       const i = new Image(); i.src = `data:image/png;base64,${d}`; await i.decode();

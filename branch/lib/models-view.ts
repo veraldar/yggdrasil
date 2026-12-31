@@ -51,6 +51,37 @@ export function normalizeServers(raw: unknown): ModelServer[] {
     }));
 }
 
+/** How long the coordinator's model may think before it answers (root/src/think.rs): a setting of its own, whatever the
+ *  model is. `settable` false: that model's server takes no level. */
+export type Thinking = {
+  level: string;
+  settable: boolean;
+  levels: { id: string; tokens?: number | null }[];
+};
+
+/** null: this root's brain is older than the setting */
+export function normalizeThinking(raw: unknown): Thinking | null {
+  const t = (raw as { thinking?: Partial<Thinking> } | null)?.thinking;
+  if (!t || typeof t.level !== 'string' || !Array.isArray(t.levels)) return null;
+  const levels = t.levels.filter((l) => l && typeof l.id === 'string');
+  return { level: t.level, settable: t.settable === true, levels };
+}
+
+const THINK_WORD: Record<string, string> = { off: 'off', low: 'short', medium: 'medium', high: 'long', auto: 'auto' };
+export const thinkWord = (id: string) => THINK_WORD[id] ?? id;
+
+/** the order on the page: the shortest first, `auto` (a first look, then medium) last */
+export const thinkOrder = (levels: Thinking['levels']) => [...levels.filter((l) => l.id !== 'auto').reverse(), ...levels.filter((l) => l.id === 'auto')];
+
+/** what the chosen level does, in one line */
+export function thinkNote(t: Thinking): string {
+  if (!t.settable) return 'the server of its model takes no thinking level: it thinks as long as it wants';
+  if (t.level === 'off') return 'it answers at once: the fastest, and its answers are worse';
+  if (t.level === 'auto') return 'medium, after a quick first look at each message: answer it, hand it over, or, when it is not clear what you mean, ask and start nothing';
+  const n = t.levels.find((l) => l.id === t.level)?.tokens;
+  return n ? `it thinks for up to ${n.toLocaleString('en-US')} tokens, then it answers` : 'no limit: it can think for minutes before it answers';
+}
+
 /** 21474836480 → "20 GB", 1610612736 → "1.5 GB" */
 export function gb(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return '';

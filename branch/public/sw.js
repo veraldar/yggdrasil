@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-12-27.1';
+const SW_VERSION = '2026-12-31.1';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -28,6 +28,20 @@ const pinStates = new Map();
  * gone (pagehide), leaves the set */
 const pinnedIds = new Set();
 const pinWaiters = new Map();
+/* the pages that left (pagehide) with the channel, or waiting for it: a read such a page still has under
+ * way is answered to nobody, so it is not sent at all — it went to the trunk's TLS (12-31: `GET /api/roots`
+ * in the clear at the trunk, as the phone walked from /roots to the home screen). A write still goes. */
+const leftIds = new Set();
+/* when each refused page refused, and when a page last checked the box's key and found it right.
+ * A refused page stays refused for good, but only the NEWEST check speaks for the pages without one
+ * of their own (an opened artifact): 12-30, one Safari tab refused days before made every artifact
+ * the owner opened from a freshly checked tab a "pin-refused" page. */
+const refusedAt = new Map();
+let checkedAt = 0;
+const deviceRefused = () => {
+  for (const at of refusedAt.values()) if (at >= checkedAt) return true;
+  return false;
+};
 /* any page ever announced a pin: an unannounced page's requests wait for it (no leak at boot) */
 let pinMode = null;
 const MODE_KEY = '/__bifrost/pin-mode';
@@ -72,8 +86,13 @@ self.addEventListener('message', (e) => {
   if (e.data && e.data.bifrostPinGone && e.source) {
     for (const s of speeches.values()) if (s.page === e.source.id) s.ac.abort();
     // the page is going away (close, navigate): it cannot carry a tunnel any more
+    if (/^(pinned|connecting|reconnecting)$/.test(pinStates.get(e.source.id) || '')) {
+      leftIds.add(e.source.id);
+      if (leftIds.size > 50) leftIds.delete(leftIds.values().next().value);
+    }
     pinnedIds.delete(e.source.id);
     pinStates.delete(e.source.id);
+    refusedAt.delete(e.source.id);
     for (const w of pinWaiters.get(e.source.id) || []) w();
     pinWaiters.delete(e.source.id);
     return;
@@ -81,7 +100,14 @@ self.addEventListener('message', (e) => {
   const s = e.data && e.data.bifrostPin;
   if (!s || !e.source) return;
   silentPins.delete(e.source.id);
+  leftIds.delete(e.source.id); // it came back (the browser kept the page): it says its state again
   pinStates.set(e.source.id, s);
+  // `at`: when the page came to this state, not when it says so again to a new worker. A page from
+  // before it said when: a refusal of unknown age, never newer than a check that names its time
+  const at = Number(e.data.at) || 0;
+  if (s === 'refused') refusedAt.set(e.source.id, at);
+  else refusedAt.delete(e.source.id);
+  if (s === 'pinned') checkedAt = Math.max(checkedAt, at);
   if (s === 'pinned') pinnedIds.add(e.source.id);
   else pinnedIds.delete(e.source.id);
   saveMode(s !== 'off');
@@ -101,6 +127,13 @@ function waitState(id, ms) {
     pinWaiters.set(id, list);
     setTimeout(done, ms);
   });
+}
+
+/* the asking page is gone: it said so, or (no word of it reached this worker) no window has its id any more */
+async function left(id) {
+  if (!id) return false;
+  if (leftIds.has(id)) return true;
+  return /^(pinned|connecting|reconnecting)$/.test(pinStates.get(id) || '') && !(await self.clients.get(id));
 }
 
 async function pinnedClient(id) {
@@ -188,7 +221,7 @@ async function viaPinned(e) {
     }
   } else {
     // a page still opening its channel: its requests wait (bounded) — never the network first
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 2 && !leftIds.has(id); i++) {
       const s = pinStates.get(id);
       if (s === 'connecting' || s === 'reconnecting' || (s === undefined && id && i === 0))
         await waitState(id, 10000);
@@ -197,11 +230,12 @@ async function viaPinned(e) {
   }
   const own = pinStates.get(id);
   const u = new URL(e.request.url);
+  if (!channelless && e.request.method === 'GET' && (await left(e.clientId)) && !(await pinnedClient(id))) return reconnecting();
   if (own === 'refused') return refused('the box key did not match the pairing QR');
   if (!channelless && own === 'reconnecting' && !(await pinnedClient(id))) return reconnecting();
   const c = await pinnedClient(id);
   if (!c) {
-    if ([...pinStates.values()].includes('refused'))
+    if (deviceRefused())
       return refused('the box key did not match the pairing QR');
     // the set said pinned, but no live window holds a channel (a crash ate the
     // pagehide): the ids are stale — drop them, and hand a DOCUMENT back to the
@@ -279,6 +313,7 @@ async function viaPinned(e) {
     await note(`doc ${u.pathname}: the pinned channel did not answer (${a && a.state}, ${Date.now() - t0} ms) — the browser's own load`);
     return ownNavigation(u);
   }
+  if (!channelless && e.request.method === 'GET' && (await left(e.clientId))) return reconnecting(); // left while it was carried
   // the channel could not carry it: the trunk's TLS, as before — the same request id with it
   if (idem && e.request.mode !== 'navigate') {
     const h = new Headers(e.request.headers);
@@ -331,7 +366,7 @@ function speak(e) {
  * pinned channel: it is said when that one may just have died, and a word that waits there and gets
  * a 503 leaves the box making a reply nobody waits for */
 async function giveUp(e) {
-  if ([...pinStates.values()].includes('refused'))
+  if (deviceRefused())
     return refused('the box key did not match the pairing QR');
   return fetch(e.request);
 }
@@ -364,7 +399,7 @@ async function speechAnswer(e, id, gone) {
   if (pinStates.get(page) === 'refused') return refused('the box key did not match the pairing QR');
   const c = await pinnedClient(page);
   if (!c) {
-    if ([...pinStates.values()].includes('refused'))
+    if (deviceRefused())
       return refused('the box key did not match the pairing QR');
     return pinStates.get(page) === 'reconnecting' ? byEdge('the pinned channel is lost') : network();
   }
@@ -567,9 +602,9 @@ self.addEventListener('fetch', (e) => {
    * answered 401 and the tap died at a /pair dead end (the owner's 11-28 hang:
    * the bridge meter's `stream api.artifact missing … via edge` rows beside
    * happy `via tunnel` rows).
-   * A phone in the refused state stays refused: nothing goes to the network. */
+   * A phone whose newest key check refused stays refused: nothing goes to the network. */
   if (e.request.mode === 'navigate') {
-    if ([...pinStates.values()].includes('refused'))
+    if (deviceRefused())
       return e.respondWith(refused('the box key did not match the pairing QR'));
     if (!pinnedIds.size) return;
   }

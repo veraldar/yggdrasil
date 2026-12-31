@@ -1,13 +1,13 @@
 /** Roles and engines (roles rework 11-22): the brain's GET/PUT /agent/:name shape, shared
  *  by /agents (the roles page), /agents/[name] and the session settings' "what changes".
  *  The word on screen is ROLE (the brain keeps the field name `agent`). A role runs by default
- *  on an ENGINE — the root (lots to customize) or a harness: Claude Code, Antigravity, opencode,
- *  Codex, which brings its own tools — and any session can take another engine in its settings. */
+ *  on an ENGINE — the root (lots to customize) or a harness: Claude Code, Antigravity, Copilot,
+ *  opencode, Codex, which brings its own tools — and any session can take another engine in its settings. */
 
 export type Rule = { permission: string; pattern: string; action: string };
 
 export type FallbackStep = {
-  /** normalized engine key: root | claude | antigravity | opencode | codex */
+  /** normalized engine key: root | claude | antigravity | copilot | opencode | codex */
   engine: string;
   /** model id (may be provider/model on root, e.g. mac-studio/qwen3.8-27b, or bare like glm-5.3) */
   model: string | null;
@@ -22,9 +22,9 @@ export type AgentDetail = {
   /** the brain lets the owner remove it (12-02: built-ins too, but the coordinator and build); an
    *  older brain does not say — then only a role you made */
   removable?: boolean;
-  harness: string; // root | claude | opencode | codex | antigravity
+  harness: string; // root | claude | opencode | codex | antigravity | copilot
   model: string | null;
-  variant: string | null; // high | low | off | null (model default)
+  variant: string | null; // high | medium | low | off | auto (the coordinator's alone) | null (model default)
   prompt: string | null;
   prompt_lite?: string | null; // what lite models read instead (null = the prompt)
   steps: number | null;
@@ -54,13 +54,14 @@ export type AgentRow = {
   pinned?: boolean;
 };
 
-export const HARNESSES = ['root', 'claude', 'opencode', 'codex', 'antigravity'] as const;
+export const HARNESSES = ['root', 'claude', 'opencode', 'codex', 'antigravity', 'copilot'] as const;
 const LABEL: Record<string, string> = {
   root: 'root',
   claude: 'Claude Code',
   opencode: 'opencode',
   codex: 'Codex',
   antigravity: 'Antigravity', // Google's Antigravity CLI (agy) — it replaced Gemini CLI (11-14)
+  copilot: 'Copilot', // GitHub's Copilot CLI (12-30)
 };
 export const harnessLabel = (h?: string | null) => LABEL[h || 'root'] || String(h);
 
@@ -72,6 +73,7 @@ export const CUSTOMIZABLE: Record<string, string[]> = {
   opencode: ['description', 'model'],
   codex: ['description', 'model'],
   antigravity: ['description', 'model'],
+  copilot: ['description', 'model'],
 };
 
 export const TOOLS = ['read', 'glob', 'grep', 'bash', 'write', 'edit', 'webfetch', 'todowrite'];
@@ -82,12 +84,13 @@ export const MODEL_HINT: Record<string, string> = {
   opencode: 'provider/model — empty = its default',
   codex: 'empty = its default',
   antigravity: 'empty = its own pick',
+  copilot: 'empty = Auto, Copilot picks',
 };
 
 /** one row of GET /api/engines (the brain's GET /engine): what runs a session */
 export type EngineRow = {
-  name: string; // root | claude | antigravity | opencode | codex (in that order)
-  label?: string; // root · Claude Code · Antigravity · opencode · Codex
+  name: string; // root | claude | antigravity | copilot | opencode | codex (in that order)
+  label?: string; // root · Claude Code · Antigravity · Copilot · opencode · Codex
   word?: string | null; // the grey word on a list row (none for root)
   model: string | null; // its default model (null = the engine's own pick)
   models: string[]; // the choices (["default"] = free text accepted)
@@ -96,13 +99,14 @@ export type EngineRow = {
 };
 
 /** the engines, in the brain's order; opencode and Codex stay behind a "more engines" fold */
-export const ENGINES = ['root', 'claude', 'antigravity', 'opencode', 'codex'] as const;
+export const ENGINES = ['root', 'claude', 'antigravity', 'copilot', 'opencode', 'codex'] as const;
 export const MORE_ENGINES = new Set(['opencode', 'codex']);
-/** an engine's name on screen: root · Claude Code · Antigravity · opencode · Codex */
+/** an engine's name on screen: root · Claude Code · Antigravity · Copilot · opencode · Codex */
 export const engineLabel = harnessLabel;
 const WORD: Record<string, string> = {
   claude: 'claude',
   antigravity: 'agy',
+  copilot: 'copilot',
   opencode: 'opencode',
   codex: 'codex',
 };
@@ -113,13 +117,14 @@ export const ENGINE_NOTE: Record<string, string> = {
   root: "this root's own models · tools checked by the brain",
   claude: "Anthropic's CLI · its own tools · 5-hour quota",
   antigravity: "Google's CLI · its own tools and quota",
+  copilot: "GitHub's CLI · its own tools · monthly quota",
   opencode: 'its own tools and providers',
   codex: "OpenAI's CLI · its own tools",
 };
 
 export type EngineControlKind = 'free' | 'chips' | 'select';
 
-/** Partition engines into the main visible rows (root · Claude Code · Antigravity) and the ones
+/** Partition engines into the main visible rows (root · Claude Code · Antigravity · Copilot) and the ones
  *  tucked behind the "more engines" fold (opencode · Codex, or any row flagged `more: true`). */
 export function splitEngines(engines: EngineRow[]): { main: EngineRow[]; more: EngineRow[] } {
   const isMore = (e: EngineRow) => e.more ?? MORE_ENGINES.has(e.name);
@@ -288,10 +293,11 @@ export const byRole = (a: { name: string }, b: { name: string }) => {
 /** a role's badge (an old root's `claude` / `agy` read as build) */
 export const roleTag = (role: string) => agentTag(roleOf(role));
 
-/** the /cc terminal page's tags: that page is about engines (CLA · AGY · OPE · COD) */
+/** the /cc terminal page's tags: that page is about engines (CLA · AGY · COP · OPE · COD) */
 export const HARNESS_TAG: Record<string, string> = {
   claude: 'CLA',
   antigravity: 'AGY',
+  copilot: 'COP',
   opencode: 'OPE',
   codex: 'COD',
 };
@@ -310,6 +316,7 @@ export function normalizeEngineKey(raw?: string | null): string {
   if (s === 'claude' || s === 'claude-code' || s === 'claude code') return 'claude';
   if (s === 'opencode') return 'opencode';
   if (s === 'codex') return 'codex';
+  if (s === 'copilot' || s === 'github copilot') return 'copilot';
   return s;
 }
 

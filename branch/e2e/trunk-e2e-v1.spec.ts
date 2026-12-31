@@ -122,6 +122,7 @@ test('G3.3 trunk-e2e-v1: three roots, per-root peer tokens, chained delegation, 
         YGG_PEER_TOKEN: r.token,
         YGG_PEERS_FROM: `http://127.0.0.1:${p.wgHttp}/_wg/_roots`,
         YGG_PEERS_VIA: `http://127.0.0.1:${p.wgHttp}/_wg/{id}`,
+        ...(name === 'home' ? {} : { YGG_ROOT_MAIN: '1' }), // it joined home, as root.sh writes it (R1227-2)
       });
     }
 

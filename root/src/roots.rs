@@ -1979,6 +1979,7 @@ pub(crate) mod tests {
             .route("/root/{name}/artifacts", get(get_artifacts).post(crate::artifact_edit::post_root))
             .route("/artifacts", get(crate::artifact_owners::get_all).post(crate::artifact_edit::post))
             .route("/artifacts/copies", get(crate::artifact_owners::get_copies))
+            .route("/artifacts/maker", get(crate::artifact_edit::maker))
             .route("/root/{name}/sessions", get(get_sessions))
             .route("/tree/report", post(crate::tree_report))
             .route("/event/feed", post(crate::relay::feed))
@@ -3132,7 +3133,7 @@ pub(crate) mod tests {
         let (code, rows) = req("GET", &format!("{url}/harness"), &[], None).await;
         assert_eq!(code, 200, "{rows}");
         let names: Vec<&str> = rows.as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["root", "claude", "antigravity", "opencode", "codex"]);
+        assert_eq!(names, ["root", "claude", "antigravity", "copilot", "opencode", "codex"]);
         let by = |rows: &Value, n: &str| rows.as_array().unwrap().iter().find(|r| r["name"] == n).cloned().unwrap();
         let (root, claude, opencode) = (by(&rows, "root"), by(&rows, "claude"), by(&rows, "opencode"));
         assert_eq!((root["installed"].clone(), root["may_use"].clone(), root["default_model"].as_str()), (json!(true), json!(true), Some("glm-5.3")));
@@ -3218,10 +3219,10 @@ pub(crate) mod tests {
         // reads: the root's own answers, as they are
         let (code, rows) = req("GET", &format!("{hurl}/root/lab/harness"), &[], None).await;
         assert_eq!(code, 200, "{rows}");
-        assert_eq!(rows.as_array().unwrap().len(), 5);
+        assert_eq!(rows.as_array().unwrap().len(), crate::profiles::ENGINES.len());
         assert!(rows[1]["name"] == "claude" && rows[0]["name"] == "root", "{rows}");
         let (code, mine) = req("GET", &format!("{hurl}/root/home/harness"), &[], None).await;
-        assert_eq!((code, mine.as_array().map(Vec::len)), (200, Some(5)));
+        assert_eq!((code, mine.as_array().map(Vec::len)), (200, Some(crate::profiles::ENGINES.len())));
         let (code, detail) = req("GET", &format!("{hurl}/root/lab/agent/build"), &[], None).await;
         assert_eq!(code, 200, "{detail}");
         assert!(detail["prompt"].is_string() && detail["models_by_harness"].is_object() && detail["customizable"].is_array(), "{detail}");
@@ -3241,7 +3242,8 @@ pub(crate) mod tests {
         assert!(lab.config.profiles.read().unwrap().engine_off("codex"));
         assert!(!home.config.profiles.read().unwrap().engine_off("codex"));
         let (_, rows) = req("GET", &format!("{hurl}/root/lab/harness"), &[], None).await;
-        assert_eq!(rows[4]["may_use"], false);
+        let codex = rows.as_array().unwrap().iter().find(|r| r["name"] == "codex").unwrap_or_else(|| panic!("{rows}"));
+        assert_eq!(codex["may_use"], false);
         // the key: sent to lab, stored by lab, nothing of it at home
         const KEY: &str = "made-up-provider-key-0001";
         let add = json!({ "name": "openrouter", "type": "openai", "baseURL": "https://openrouter.ai/api/v1", "apiKey": KEY, "models": "auto" });
@@ -3293,7 +3295,7 @@ pub(crate) mod tests {
             let (code, v) = req("GET", &format!("{hurl}/root/{x}/settings"), &[], None).await;
             assert_eq!((code, v["root"].as_str(), v["label"].as_str()), (200, Some("lab"), Some("Laboratory")), "{x}: {v}");
             let (code, v) = req("GET", &format!("{hurl}/root/{x}/harness"), &[], None).await;
-            assert_eq!((code, v.as_array().map(Vec::len)), (200, Some(5)), "{x}: {v}");
+            assert_eq!((code, v.as_array().map(Vec::len)), (200, Some(crate::profiles::ENGINES.len())), "{x}: {v}");
         }
         assert_eq!(req("GET", &format!("{hurl}/root/Nobody/settings"), &[], None).await.0, 404);
         // a root the owner calls by a name that is another root's id: only the id reaches it

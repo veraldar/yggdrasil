@@ -8,6 +8,7 @@ const g = globalThis as unknown as {
   __ozListCache?: { at: number; data: unknown } | null;
   __ozListGen?: number;
   __ozListBuild?: Build | null;
+  __ozClosed?: { at: number; gen: number; run: Promise<unknown> } | null;
 };
 const CACHE_MS = 60_000;
 
@@ -53,4 +54,18 @@ export function sharedBuild<T>(build: (gen: number) => Promise<T>): Promise<T> {
   });
   g.__ozListBuild = mine;
   return mine.run as Promise<T>;
+}
+
+/** The closed sessions (12-30), read off the brain's list once per bust, or once a minute, and
+ *  shared by every call in between: the page asks beside each list, and the brain's whole list is
+ *  megabytes. A read that failed is not kept. */
+export function sharedClosed<T>(read: () => Promise<T>): Promise<T> {
+  const now = g.__ozClosed;
+  if (now && now.gen === cacheGen() && Date.now() - now.at < CACHE_MS) return now.run as Promise<T>;
+  const mine = { at: Date.now(), gen: cacheGen(), run: read() };
+  g.__ozClosed = mine;
+  mine.run.catch(() => {
+    if (g.__ozClosed === mine) g.__ozClosed = null;
+  });
+  return mine.run;
 }

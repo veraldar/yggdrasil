@@ -43,6 +43,7 @@ const mkRole = (n) => ({
 const HARNESS_META = {
   claude: { label: 'Claude Code', account: 'Claude account', hint: 'claude → /login', models: ['fable', 'opus', 'sonnet', 'haiku', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'opus-think-high', 'sonnet-think-high'] },
   antigravity: { label: 'Antigravity', account: 'Google account', hint: 'agy login', models: ['gemini-4-neon-medium', 'gemini-4-neon-high'] },
+  copilot: { label: 'Copilot', account: 'GitHub account', hint: 'copilot login', models: ['default', 'gpt-6-astra', 'claude-haiku-4.5'] },
   codex: { label: 'Codex', account: 'ChatGPT account', hint: 'codex login', models: ['gpt-6.3-astra'] },
   opencode: { label: 'opencode', account: 'its own keys', hint: null, models: ['default'] },
 };
@@ -96,6 +97,11 @@ const MAC = {
     { id: 'big-120b', loaded: false, size: 90 * G, type: 'llm', load_s: 46, fits: 'no' },
   ],
 };
+// how long the coordinator's model may think (root/src/think.rs); hub runs on a service that takes no level
+const thinkingOf = (name, root) => ({
+  level: root.roles.coordinator.variant || 'high', settable: name !== 'hub',
+  levels: [{ id: 'high', tokens: null }, { id: 'medium', tokens: 1024 }, { id: 'low', tokens: 300 }, { id: 'off', tokens: null }, ...(name !== 'hub' ? [{ id: 'auto', tokens: null }] : [])],
+});
 const HOSTED = { kind: 'hosted', host: 'api.z.ai', place: 'remote', names: ['z.ai'], error: null, models: [{ id: 'glm-5.3-flash', used: true, loaded: null, listed: false }] };
 const OFF = { kind: null, host: '10.0.0.9:11434', place: 'lan', names: ['old box'], error: 'is not answering', models: [{ id: 'qwen3.8:27b', used: true, loaded: null, listed: false }] };
 
@@ -107,6 +113,7 @@ export function makeState() {
       programs: {
         claude: { signed_in: true },
         antigravity: { signed_in: true },
+        copilot: { signed_in: true },
         codex: { signed_in: false },
         opencode: { signed_in: true },
       },
@@ -177,6 +184,7 @@ function detailOf(root, role) {
     root: ['description', 'model', 'variant', 'prompt', 'tools', 'steps', 'sessions'],
     claude: ['description', 'model', 'prompt'],
     antigravity: ['description', 'model'],
+    copilot: ['description', 'model'],
     codex: ['description', 'model'],
     opencode: ['description', 'model'],
   }[harness];
@@ -315,7 +323,7 @@ export function startBrain(port) {
     }
     if (rest === 'models' && method === 'GET') {
       if (root.old) return oldPeer();
-      return json(res, 200, { root: name, model: 'qwen4-35b-uncensored', servers: name === 'hub' ? [HOSTED] : [MAC, HOSTED, OFF] });
+      return json(res, 200, { root: name, model: 'qwen4-35b-uncensored', servers: name === 'hub' ? [HOSTED] : [MAC, HOSTED, OFF], thinking: thinkingOf(name, root) });
     }
     if (rest === 'harness' && method === 'GET') {
       if (root.old) return oldPeer();
