@@ -198,6 +198,9 @@ with tempfile.TemporaryDirectory() as t:
     check("the moment: a root is off", {"kind": "off", "title": "Two", "line": "its update waits · it is missing: The icon has no colours; Second"} in v["moments"], v["moments"])
 
     # ── the night ──
+    run("add", "feat/lost", "--title", "Lost and found", "--kind", "repair")
+    v, items = scan()
+    check("a repair goes when it is green: it is not counted for the night", (items["feat/lost"]["group"], v["night"]["line"]) == ("now", "nothing waits for tonight"), v["night"])
     run("add", "feat/lost", "--title", "Lost and found", "--kind", "batch")
     n = len(posts)
     v, items = scan()

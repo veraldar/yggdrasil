@@ -454,7 +454,8 @@ def due(rec, items, rows, to, at):
 
 def night_view(rec, items, to, at):
     n, open_ = rec.get("night") or {}, {i["id"]: i for i in items}
-    count = sum(i["group"] in ("tonight", "now") for i in items)
+    # what waits for the night; a repair goes when it is green, and only joins the batch if it is still open then
+    count, repairs = (sum(i["group"] == g for i in items) for g in ("tonight", "now"))
     left = [open_[x["id"]] for x in n.get("items", []) if x["id"] in open_]
     clock = lambda ms: time.strftime("%H:%M", time.localtime(ms / 1000))
     out = {"from": f"{NIGHT_FROM:02}:00", "to": f"{NIGHT_TO:02}:00", "count": count, "late": []}
@@ -466,7 +467,7 @@ def night_view(rec, items, to, at):
         out["line"] = f"{count} {'piece' if count == 1 else 'pieces'} · starts at {out['from']}" if count else "nothing waits for tonight"
         if not is_night(at):
             out["late"] = [f"{i['title']}: {i['waits']}" for i in left if i["group"] != "hold"]
-    if count and not to:
+    if (count or repairs) and not to:
         out["state"], out["line"] = "nobody", out["line"] + " · no integrator session is open to hand it to"
     return out
 
