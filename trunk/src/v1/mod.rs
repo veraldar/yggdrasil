@@ -33,6 +33,7 @@ pub mod obs;
 pub mod relay;
 #[cfg(feature = "trunk")]
 pub mod roles;
+#[cfg(feature = "trunk")]
 pub mod roots;
 #[cfg(feature = "trunk")]
 pub mod import;
