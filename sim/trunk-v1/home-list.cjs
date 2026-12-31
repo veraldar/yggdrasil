@@ -49,6 +49,7 @@ const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ser
     await b.goto(`${BASE}/api/home/door?next=%2Fsettings`);
     await b.waitForURL((u) => u.pathname === '/settings', { timeout: 20000 });
     say('a known phone whose pass ran out passes the door by itself', true);
+    await b.getByTestId('home-trust').waitFor({ timeout: 20000 }); // the app is up: its own fetch answers a refusal
     await other.clearCookies({ name: 'bifrost_home' });
     const back = await b.evaluate(async () => (await fetch('/api/home/list')).status);
     say('…and a call in the open app proves the key and goes through', back === 200, back);
@@ -58,6 +59,8 @@ const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ser
     await rm.waitFor({ timeout: 20000 });
     await a.getByTestId('home-trust').scrollIntoViewIfNeeded();
     await a.screenshot({ path: `${SHOTS}/home-list-settings.png` });
+    const at = await rm.boundingBox();
+    say('"remove" stands at the right edge', at && at.x + at.width > 340, JSON.stringify(at));
     await rm.click();
     await rm.click();
     await a.locator('[data-testid^=home-forget-]').waitFor({ state: 'detached', timeout: 10000 });

@@ -140,7 +140,7 @@ export function HomeTrustBlock() {
   }, []);
   if (!list) return null;
   const row = (e: HomeEntry) => (
-    <li key={e.id} className="prow">
+    <li key={e.id} className="prow flex items-center justify-between gap-3">
       <span className="min-w-0 flex-1 truncate" title={e.id}>
         {e.name || e.id}
         <span className="opacity-60">
