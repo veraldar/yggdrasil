@@ -104,12 +104,20 @@ pub fn run(path: &str) -> Result<(), String> {
         Some(st) => std::sync::Arc::new(crate::tokens::TokenStore::open_trunk(st.clone())),
         None => std::sync::Arc::new(crate::tokens::TokenStore::open(cfg.tokens_file.clone())),
     };
-    let resolve_ice = |list: &Option<Vec<String>>, url_host: &str| -> Vec<std::net::SocketAddr> {
+    // configured addresses as they are ([] = off); else the trunk's name, asked until it resolves
+    let resolve_ice = |list: &Option<Vec<String>>, url_host: &str| -> Option<bridge::IceTcp> {
         match list {
-            Some(list) => list.iter().filter_map(|a| a.parse().ok()).collect(),
+            Some(list) => {
+                let addrs: Vec<std::net::SocketAddr> = list.iter().filter_map(|a| a.parse().ok()).collect();
+                (!addrs.is_empty()).then(|| bridge::IceTcp::fixed(addrs))
+            }
             None => {
                 use std::net::ToSocketAddrs;
-                (url_host, 443).to_socket_addrs().map(|a| a.collect()).unwrap_or_default()
+                let host = url_host.to_string();
+                Some(bridge::IceTcp::resolving(
+                    move || (host.as_str(), 443).to_socket_addrs().map(|a| a.collect()).unwrap_or_default(),
+                    Duration::from_secs(2),
+                ))
             }
         }
     };
@@ -137,16 +145,10 @@ pub fn run(path: &str) -> Result<(), String> {
             };
             (ice, Some(std::sync::Arc::new(d)))
         }
-        (None, None) => (vec![], None),
+        (None, None) => (None, None),
         (Some(apc), _) => {
-            let ice: Vec<std::net::SocketAddr> = match &apc.ice_tcp {
-                Some(list) => list.iter().filter_map(|a| a.parse().ok()).collect(),
-                None => {
-                    use std::net::ToSocketAddrs;
-                    let host = apc.url.trim_start_matches("wss://").split(['/', ':']).next().unwrap_or("").to_string();
-                    (host.as_str(), 443).to_socket_addrs().map(|a| a.collect()).unwrap_or_default()
-                }
-            };
+            let host = apc.url.trim_start_matches("wss://").split(['/', ':']).next().unwrap_or("").to_string();
+            let ice = resolve_ice(&apc.ice_tcp, &host);
             let t = crate::ap::DialConfig {
                 url: apc.url.clone(),
                 pin: apc.pin.clone(),
@@ -269,7 +271,7 @@ pub fn run(path: &str) -> Result<(), String> {
         let ice_demux = handle.ice_listen.map(|bridge| {
             println!(
                 "  bridge: pinned channel ICE-TCP at {} (livekit-ice forward, by STUN username) → {bridge}",
-                ice_tcp.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")
+                ice_tcp.as_ref().map(|i| i.get()).unwrap_or_default().iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")
             );
             crate::ap::IceDemux { name: "livekit-ice".into(), bridge, ufrags: handle.ufrags.clone() }
         });
