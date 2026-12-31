@@ -61,13 +61,22 @@ test('M7/K1/P3/P4: the skin block (heading `skin`) — on /settings right after 
   const a = read('app/settings/page.tsx');
   const i = a.indexOf('<SkinPicker');
   assert.ok(a.indexOf('<h2>about</h2>') > 0 && a.indexOf('<h2>about</h2>') < i, 'about first');
-  for (const row of ['account-link', 'harnesses-link', 'agents-link', 'walk-again', 'voice-test-toggle']) {
+  for (const row of ['harnesses-link', 'agents-link', 'walk-again', 'voice-test-toggle']) {
     const k = a.indexOf(row);
     assert.ok(k < 0 || k > i, row);
     assert.ok(k < 0 || k < a.indexOf('<MainBlock'), row + ' before MAIN');
   }
   assert.match(read('components/skin/skin-picker.tsx'), /<h2>skin<\/h2>/);
   assert.doesNotMatch(read('components/skin/skin-picker.tsx'), /skin and theme<\/h2>/);
+});
+
+test('no "account & devices" row on any settings page (owner 12-31): the trunk page is the way to /account', () => {
+  for (const f of ['app/settings/page.tsx', 'app/roots/[root]/settings/page.tsx']) {
+    assert.doesNotMatch(read(f), /account-link|href="\/account|account (&amp;|&|and) devices/, f);
+  }
+  // the way that stays: the roots sheet's trunk key → /trunk, whose page links /account
+  assert.match(read('components/roots-sheet.tsx'), /trunkHref\(/);
+  assert.match(read('../frontend/trunk/devices.html'), /href="\/account"/);
 });
 
 test('rev 3.1 P2: every settings header is the title only — no a, no button, no roots key', () => {

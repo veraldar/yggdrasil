@@ -38,22 +38,18 @@ async function hold(page: Page, el: Locator) {
   await page.mouse.up();
 }
 
-test('/settings: "account & devices ›" → the trunk’s /account behind a trunk, absent on the tailnet door', async ({ page }) => {
+test('/settings has no "account & devices ›" row, in either door mode', async ({ page }) => {
   const build = settled(page);
   await page.goto('/settings');
   const b = await (await build).json();
   expect(b.auth === 'trunk').toBe(TRUNK);
-  await expect(page.getByTestId('agents-link')).toBeVisible();
-  if (TRUNK) {
-    const link = page.getByTestId('account-link');
-    await expect(link).toBeVisible();
-    await expect(link).toHaveAttribute('href', '/account');
-    await expect(page.locator('li', { has: link })).toContainText('account & devices');
-  } else {
-    await page.waitForTimeout(500);
-    await expect(page.getByTestId('account-link')).toHaveCount(0);
-    expect(b).not.toHaveProperty('auth');
-  }
+  if (!TRUNK) expect(b).not.toHaveProperty('auth');
+  const rows = page.getByTestId('settings-rows');
+  await expect(rows.getByTestId('agents-link')).toBeVisible();
+  await expect(rows.getByTestId('harnesses-link')).toBeVisible();
+  await page.waitForTimeout(1000); // the row used to appear once the door had said its mode
+  await expect(page.locator('a[href^="/account"]')).toHaveCount(0);
+  await expect(page.getByText(/account & devices/)).toHaveCount(0);
 });
 
 test('D16: the manifest carries real home-screen icons, and iOS gets an apple-touch-icon', async ({ page, request }) => {
