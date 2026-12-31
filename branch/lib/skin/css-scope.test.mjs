@@ -18,7 +18,8 @@ const MARKER = '/* § skins (ygg-skin/1 §5)';
 // sha256 of brand.css up to the marker (= the file at d816ce74, before skins, plus the six model-tag lines of tree-next dd45b1cc and the hands-free mute key's of 0680046d, minus the
 // "mic off" over a skin's dock, gone with hands-free B, 12-26)
 // 12-26: `.oz-film iframe` became `.oz-film > iframe` (the film's own frame only: it hid the figure on a root's tile, c355fd06)
-const BASE_SHA = 'd8b28d370defd64b5066d48dd880826cb8915485827ea4a184480f9159d2e741';
+// 12-30: the sessions page's swipe and sections (.oz-zone.keep, .oz-closed.all, .oz-sec, .oz-hint, .oz-by, 5d930335): the plain app's own rules
+const BASE_SHA = '4d5882c6896247d96bd4f0b345e7b7cbee9f8774252fbbaf8f506d09218c3335';
 
 /** a selector is scoped when it can only match under a skin / UI-set root or inside a tile's own body */
 const SCOPE = [

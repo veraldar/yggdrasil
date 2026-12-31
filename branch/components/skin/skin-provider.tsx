@@ -97,8 +97,9 @@ export const SKIN_CHANGED = 'ygg:skin-changed';
 export const skinChanged = () => window.dispatchEvent(new Event(SKIN_CHANGED));
 
 const POLL_MS = 15_000;
-/** pages that never wear a skin, and have nothing of one in them */
-const NO_SKIN = /^\/(pair|login|trunk)(\/|$)/;
+/** pages that never wear a skin, and have nothing of one in them (an artifact opened on its own is its
+ *  writer's page: it must not wait for a skin to load) */
+const NO_SKIN = /^\/(pair|login|trunk|artifacts\/comments)(\/|$)/;
 async function jsonOf(sha: string, p: string): Promise<unknown> {
   try {
     const r = await fetch(`/api/skin/${sha}/${p}`, { signal: AbortSignal.timeout(15_000) });

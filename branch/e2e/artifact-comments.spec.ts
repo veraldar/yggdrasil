@@ -369,6 +369,8 @@ test('any page: itself, the field and "send back" on the first screen, to the se
   await expect(send(page)).toHaveText('send back');
   await expect(send(page)).toBeDisabled();
   await expect(target(page)).toHaveText('to Page maker');
+  // no loading screen of a skin can stand over it (components/skin/skin-provider)
+  await expect(page.getByTestId('page-wait')).toHaveCount(0);
   // the place in the page its link named
   await expect(opened(page).locator('#two')).toBeInViewport();
   // a slide sized by the screen is one frame tall, and no script of the page ran
