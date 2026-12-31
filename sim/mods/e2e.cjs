@@ -1010,7 +1010,9 @@ async function groupR() {
     await tid(page, 'schedule-send').click();
     await until(async () => /sent to MAIN/.test(await text(tid(page, 'schedule-said'))));
     const [got, ...more] = await inMain();
-    check(g, `${root}: it is in home's MAIN once, as the owner's own message, and says where it came from`, got && !more.length && got.parts[0].text === `From the release schedule\n\n${words}` && got.info.meta?.person === 'owner', JSON.stringify(got || null).slice(0, 400));
+    // as the chat gets it: a message with no other sender is the owner's own
+    const rows = (await api(`/api/session/main/messages`)).body, shown = (Array.isArray(rows) ? rows : rows?.messages || []).filter((m) => m.role === 'user' && m.text.includes(words));
+    check(g, `${root}: it is in home's MAIN once, as the owner's own message, and says where it came from`, got && !more.length && got.parts[0].text === `From the release schedule\n\n${words}` && shown.length === 1 && !shown[0].from && !shown[0].auto, JSON.stringify([shown, got?.parts]).slice(0, 400));
     check(g, `${root}: MAIN has the plan with it`, /the-plan-is-only-told/.test(got?.info.meta?.linked || ''), got?.info.meta?.linked);
     check(g, `${root}: the field is empty, no new sheet, no new session`, (await field.inputValue()) === '' && (await ask.count()) === 0 && (await req(`${BRAIN}/session`)).body.length === sessions);
     await page.screenshot({ path: path.join(OUT, `releases-sent-${root === LAB ? 'joined' : 'home'}.png`) });
@@ -1062,7 +1064,7 @@ async function groupR() {
     await tid(page, 'schedule-open-main').click();
     await until(async () => (await tid(page, 'app-page').count()) === 0);
     const chat = await until(async () => /why is held work waiting/.test(await page.locator('main').innerText()) && (await page.locator('main').innerText()));
-    check(g, `${root}: "open MAIN" shows home's MAIN with the message, without the plan`, /\/session\/main(\?|$)/.test(page.url()) && chat && !/the-plan-is-only-told/.test(chat), `${page.url()} ${String(chat).slice(-300)}`);
+    check(g, `${root}: "open MAIN" shows home's MAIN with the message, without the plan`, /\/session\/main(\?|$)/.test(page.url()) && chat && shown[0] && !/the-plan-is-only-told/.test(JSON.stringify(shown)), `${page.url()} ${String(chat).slice(-300)}`);
     check(g, `${root}: no page errors`, page.errors.length === 0, page.errors.join(' | '));
     await ctx.close();
   }

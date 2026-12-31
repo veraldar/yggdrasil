@@ -1225,6 +1225,8 @@ async fn the_release_plan_is_homes_and_a_choice_needs_its_own_permission() {
     std::fs::remove_file(dir.join("choices.json")).unwrap();
     assert_eq!(call(&p.hurl, "releases", "lab", "releases.choose", json!({ "id": "fix/x", "choice": null }), None).await.0, 200);
     assert_eq!(kept(), json!({}));
+    // (an app gets 20 calls a second, and this test is quick)
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     // run everything now: what waits goes now, what is held, asks or is built stays; taking it back puts each piece back
     let piece = |id: &str, group: &str| json!({ "id": id, "title": id, "group": group, "goes": if group == "now" { "now" } else { "tonight" }, "checks": { "state": "none", "line": "" } });
     let mut many = view.clone();
