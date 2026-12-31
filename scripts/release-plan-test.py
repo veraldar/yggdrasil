@@ -275,6 +275,80 @@ with tempfile.TemporaryDirectory() as t:
     run("drop", "feat/lost", "an experiment")
     check("dropped is gone", "feat/lost" not in scan()[1])
 
+    # ── run everything now ──
+    clock[0] = DAYTIME + 86400
+    branch("fix/one", "root/one.rs", at=clock[0] - 60)
+    branch("feat/two", "root/two.rs")
+    run("add", "feat/two", "--title", "Two")
+    v, items = scan()
+    check("by day: a fresh repair settles first, a batch waits, and there is no run", v["run"] is None and items["feat/two"]["group"] == "tonight" and "fix/one" not in posts[-1][1], posts[-1])
+
+    def tap(at, off=False, **c):
+        choose(**c)
+        with open(f"{data}/release-plan/run.json", "w") as f:
+            json.dump({"at": at, "items": [{"id": "fix/one", "title": "One"}, {"id": "feat/two", "title": "Two"}], "was": {}, **({"off": at + 1} if off else {})}, f)
+
+    n, tapped = len(posts), int(clock[0] * 1000)
+    tap(tapped, fix_one="now", feat_two="now")
+    deaf.append(1)
+    v, _ = scan()
+    check("not handed over while the integrator does not answer", v["run"]["handed"] is False and v["run"]["state"] == "line", v["run"])
+    deaf.clear()
+    v, _ = scan()
+    text = posts[-1][1]
+    check("the tap hands all of it over at once, in one message, with the way to the front of the line", len(posts) == n + 1 and all(x in text for x in ("run everything now", "fix/one", "feat/two", "heavy.sh -f", "BEFORE the checks start", "A red check still ships nothing")) and v["run"]["handed"], posts[n:])
+    scan()
+    check("…once", len(posts) == n + 1, posts[n:])
+    merge("fix/one", "one")
+    both = merge("feat/two", "two")
+    late = f"{t}/not-there-yet"
+    run("train", both, late)
+    v, items = scan()
+    check("registered before it began: in line, not red", (v["run"]["state"], items["feat/two"]["checks"]["line"], items["feat/two"]["checks"]["state"]) == ("line", "its checks are in line", "none"), items["feat/two"])
+    check("…and it ships nothing", run("may-ship", both, ok=False).returncode == 1)
+
+    def late_gates(text):
+        with open(late, "w") as f:
+            f.write(text)
+        os.utime(late, (clock[0], clock[0]))
+
+    late_gates("head x 14:59:00\n")
+    check("begun, nothing green yet: still in line", scan()[0]["run"]["state"] == "line")
+    late_gates("head x 14:59:00\nok  cargo 1 15:00:00\nok  node 1 15:01:00\n")
+    v, _ = scan()
+    check("the checks run: how many are done", (v["run"]["state"], v["run"]["done"], [x["step"] for x in v["run"]["items"]]) == ("testing", 2, ["testing", "testing"]), v["run"])
+    late_gates("head x 14:59:00\nok  cargo 1 15:00:00\nRED node 1 rc=1 15:01:00\n")
+    check("a red check shows on the run", scan()[0]["run"]["state"] == "red")
+    late_gates("head x 23:10:00\nok  cargo 1 23:50:00\nok  node 1 23:55:00\nok  tree 1 00:20:00\nGATES DONE red=0 00:20:00\n")
+    v, _ = scan()
+    check("green, and how long the checks took is known from now on, over midnight too", (v["run"]["state"], v["took"]) == ("green", {"minutes": 70, "checks": 3}), (v["run"], v["took"]))
+    check("the plan as text says how far each piece is", "RUN EVERYTHING NOW" in v["brief"] and "Two: checks green, goes live next" in v["brief"], v["brief"])
+    deploy("hub-brain hub-app", clock[0])
+    v, _ = scan()
+    check("live: the page still says so for an hour", (v["run"]["state"], bool(v["run"]["ended"])) == ("live", True), v["run"])
+    clock[0] += 3700
+    check("…then it is over", scan()[0]["run"] is None)
+    # taken back
+    clock[0] += 60
+    branch("feat/three", "root/three.rs")
+    run("add", "feat/three")
+    tap(int(clock[0] * 1000), feat_three="now")
+    with open(f"{data}/release-plan/run.json") as f:
+        r = json.load(f)
+    r["items"] = [{"id": "feat/three", "title": "Three"}]
+    with open(f"{data}/release-plan/run.json", "w") as f:
+        json.dump(r, f)
+    n = len(posts)
+    scan()
+    r["off"] = r["at"] + 5
+    with open(f"{data}/release-plan/run.json", "w") as f:
+        json.dump(r, f)
+    choose()
+    v, items = scan()
+    scan()
+    check("taken back: the integrator hears it once, the piece waits for the night again", len(posts) == n + 2 and "took" in posts[-1][1] and v["run"] is None and items["feat/three"]["group"] == "tonight", posts[n:])
+    run("drop", "feat/three", "a test")
+
     # ── the same changes under another commit are live ──
     branch("fix/picked", "root/p.rs")
     git("cherry-pick", "fix/picked", at=clock[0])

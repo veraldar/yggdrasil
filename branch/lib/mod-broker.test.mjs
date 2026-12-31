@@ -13,7 +13,7 @@ function rig({ wants = ['sessions.read'], sites = [], answers = ['no'], brain, r
   const live = new Map(); // ticket -> perm
   // the brain: allows a call only with a grant or a live ticket of the permission it needs
   r.brain = brain || (async (b) => {
-    const perm = { 'sessions.list': 'sessions.read', 'roots.sessions': 'sessions.read.all', 'usage.get': 'usage.read', 'releases.get': 'releases.read', 'releases.choose': 'releases.choose', 'net.get': `net.read:${b.args.site}` }[b.call];
+    const perm = { 'sessions.list': 'sessions.read', 'roots.sessions': 'sessions.read.all', 'usage.get': 'usage.read', 'releases.get': 'releases.read', 'releases.choose': 'releases.choose', 'releases.run': 'releases.choose', 'net.get': `net.read:${b.args.site}` }[b.call];
     if (!perm) return { ok: true, data: null };
     if (granted.has(perm) || live.get(b.ticket) === perm) {
       r.reads = (r.reads || 0) + 1;
@@ -207,6 +207,8 @@ test('the release plan: reading it and choosing are two permissions, each with i
   assert.deepEqual([r.asked, r.last().ok], [['releases.read'], true]);
   await r.say(2, 'releases.choose', { id: 'fix/x', choice: 'hold' });
   assert.deepEqual([r.asked, r.last().error], [['releases.read', 'releases.choose'], 'denied']);
+  await r.say(3, 'releases.run', { on: true });
+  assert.deepEqual([r.asked.length, r.last().error], [2, 'denied'], 'running everything is the same permission as moving one');
   const only = rig({ wants: ['releases.read'], answers: ['always', 'always'] });
   await only.say(1, 'releases.choose', { id: 'fix/x', choice: 'now' });
   assert.deepEqual([only.asked, only.last().error], [[], 'denied'], 'a pack that does not name it is not asked about');

@@ -970,7 +970,7 @@ async function groupR() {
   const item = (id, title, group, state, line, note = '') => ({ id, title, group, goes: group === 'now' ? 'now' : 'tonight', kind: 'repair', head: 'abcdef12', waits: 'its checks are running', checks: { state, line }, note, ready_at: Date.now() });
   const view = {
     at: Date.now(), night: { from: '23:00', line: '1 piece · starts at 23:00', late: [] }, lagging: [],
-    brief: 'the-plan-is-only-told', machine: { free: 62, test: 30, running: true, waiting: 2, mem_gb: 12 },
+    brief: 'the-plan-is-only-told', machine: { free: 62, test: 30, running: true, since: '15:34', waiting: 2, mem_gb: 12 }, took: { minutes: 108, checks: 91 },
     moments: [{ kind: 'refused', title: 'The icon', line: 'tree-e2e 2 · being tried again' }, { kind: 'off', title: 'Lab', line: 'its update waits · it is missing: one row per skin' }],
     items: [item('fix/icon', 'The icon', 'now', 'repeating', 'tree-e2e 2 · being tried again'), item('feat/a', 'Night work', 'tonight', 'running', '12 green so far'), { ...item('fix/q', 'Held work', 'now', 'none', 'its checks have not started'), held: 'queue', waits: 'another check runs first' }],
     shipped: [{ id: 'r1', at: Date.now(), what: ['One row per skin'], where: 'home', note: 'release-r1.html' }],
@@ -1014,11 +1014,28 @@ async function groupR() {
     check(g, `${root}: MAIN has the plan with it`, /the-plan-is-only-told/.test(got?.info.meta?.linked || ''), got?.info.meta?.linked);
     check(g, `${root}: the field is empty, no new sheet, no new session`, (await field.inputValue()) === '' && (await ask.count()) === 0 && (await req(`${BRAIN}/session`)).body.length === sessions);
     await page.screenshot({ path: path.join(OUT, `releases-sent-${root === LAB ? 'joined' : 'home'}.png`) });
-    const hold = inner(page).locator('.card', { hasText: 'Night work' }).getByRole('button', { name: 'hold' });
-    await hold.click();
+    // one key for all that waits: what happens first, then how far each piece is
+    const all = inner(page).locator('.card.all');
+    check(g, `${root}: before the tap it says what happens`, /3 pieces[\s\S]*one test[\s\S]*about 1 h 50 min[\s\S]*live[\s\S]*since 15:34/.test(await all.innerText()), await text(all));
+    await page.screenshot({ path: path.join(OUT, `releases-all-${root === LAB ? 'joined' : 'home'}.png`) });
+    fs.rmSync(path.join(dir, 'run.json'), { force: true });
+    await all.getByRole('button', { name: 'run everything now' }).click();
     await ask.waitFor({ timeout: 20000 });
-    check(g, `${root}: a choice is asked for by itself, nothing is kept before the yes`, (await text(ask)).startsWith('releases wants to choose when work ships now, tonight or hold') && !kept_(dir, 'feat/a'), await text(ask));
-    await tid(page, 'ask-always').click();
+    check(g, `${root}: it is asked for, nothing starts before the yes`, (await text(ask)).startsWith('releases wants to choose when work ships') && !fs.existsSync(path.join(dir, 'run.json')), await text(ask));
+    await tid(page, 'ask-once').click();
+    await until(async () => /Running everything/.test(await all.innerText()));
+    const run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'));
+    check(g, `${root}: one tap moves all that waits to now, kept at home`, run.items.length === 3 && Object.values(kept()).every((c) => c.choice === 'now') && (await all.getByRole('img', { name: 'in line' }).count()) === 3, JSON.stringify([run, kept()]));
+    // the scan's next looks
+    const show = (state, step, more) => fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify({ ...view, at: Date.now(), run: { at: run.at, state, handed: true, nobody: false, ended: null, done: 23, of: 91, items: run.items.map((x) => ({ ...x, step })), ...more } }));
+    show('testing', 'testing');
+    check(g, `${root}: the open page follows by itself: testing`, await until(async () => /23 of about 91 tests done/.test(await all.innerText()), 40000), await text(all));
+    await page.screenshot({ path: path.join(OUT, `releases-running-${root === LAB ? 'joined' : 'home'}.png`) });
+    await all.getByRole('button', { name: 'back to the usual plan' }).click();
+    check(g, `${root}: one tap takes it back, each piece is where it was`, (await until(async () => /Everything now/.test(await all.innerText()))) && Object.keys(kept()).length === 0 && JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')).off > run.at, JSON.stringify(kept()));
+    fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify(view));
+    const hold = inner(page).locator('.card', { hasText: 'Night work' }).getByRole('button', { name: 'hold' });
+    await hold.click(); // allowed once above: the same opening is not asked again
     await until(async () => kept_(dir, 'feat/a') === 'hold');
     check(g, `${root}: hold is kept at home`, kept()['feat/a']?.choice === 'hold', JSON.stringify(kept()));
     await until(async () => (await body.innerText()).includes('moving to hold'));
