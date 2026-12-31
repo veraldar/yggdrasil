@@ -58,7 +58,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
     vec![
         f("sessions_find", "Find sessions by topic or project (ranked by relevance and recency) before starting a new one. Returns id, title, profile, status and the card headline. The owner's own terminal sessions on this box (Claude Code, Antigravity, opencode) are listed too, with ids term:…",
           json!({ "query": s("words describing the topic, project or task"), "limit": { "type": "integer", "description": "max results (default 8)" },
-                  "archived": { "type": "boolean", "description": "include closed sessions" } }), &["query"]),
+                  "archived": { "type": "boolean", "description": "false leaves closed sessions out (they are listed, marked CLOSED)" } }), &["query"]),
         f("session_start", "Start a new session under you with a self-contained brief. It works in the background and reports back to you; do not wait for it.",
           json!({ "title": s("short topic title, 2-6 words, unique"), "agent": s(&format!("the role, from the work — its settings pick the engine and model (the owner's), never you — {}", offer.join(" · "))),
                   "brief": s("self-contained instructions: goal, constraints, paths, what done means, needed facts"), "feel": feel.clone(),
@@ -2416,9 +2416,11 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
     let held = crate::holds::on(&st.data_dir, id).map(|h| format!(" {}", h.message())).unwrap_or_default();
     // R1227-16: a deploy writes no card; the deploy log says it beside the session's own words
     let live = crate::shipped::note(st, s).map(|l| format!(" — {l}")).unwrap_or_default();
+    // R1229-29: a job of it ended and nobody read the result
+    let job = crate::jobs::unread_note(st, id);
     let updated = s.info["time"]["updated"].as_u64().unwrap_or(0);
     format!(
-        "{}- \"{}\" [{}{on}, {}, {}] {}{live}{}{ran}{held} (id={id})",
+        "{}- \"{}\" [{}{on}, {}, {}] {}{live}{}{ran}{held}{job} (id={id})",
         "  ".repeat(indent),
         title_of(s),
         who,
@@ -2456,7 +2458,9 @@ pub(crate) fn ran_off_home(info: &Value) -> Option<String> {
 fn find(st: &AppState, caller: &str, input: &Value) -> Out {
     let query = input["query"].as_str().unwrap_or_default();
     let limit = input["limit"].as_u64().unwrap_or(8).clamp(1, 25) as usize;
-    let archived = input["archived"].as_bool().unwrap_or(false);
+    // R1229-22 (12-28 #10249): closed ones were left out without a word, and MAIN took "no session matches" for "never done"
+    let archived = input["archived"].as_bool().unwrap_or(true);
+    let mut left_out = 0;
     let view = crate::perms::View::now(st);
     let sessions = st.sessions.lock().unwrap();
     let pool: Vec<String> = if sees_whole_tree(st, &sessions, caller) {
@@ -2468,20 +2472,27 @@ fn find(st: &AppState, caller: &str, input: &Value) -> Out {
         .into_iter()
         .filter_map(|id| {
             let s = sessions.get(&id)?;
-            if (is_archived(s) && !archived) || is_test(s) || !view.session(&s.info) {
+            if is_test(s) || !view.session(&s.info) {
                 return None;
             }
             let sc = score(query, s);
+            if sc > 0.5 && is_archived(s) && !archived {
+                left_out += 1;
+                return None;
+            }
             (sc > 0.5).then_some((sc, id))
         })
         .collect();
+    let without = if left_out > 0 { format!("\n({left_out} closed session(s) match too: archived=true lists them)") } else { String::new() };
     hits.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let more = hits.len().saturating_sub(limit);
     hits.truncate(limit);
     if hits.is_empty() {
-        return ok(format!("no session matches {query:?} — start one with session_start"));
+        return ok(format!("no session matches {query:?} — start one with session_start{without}"));
     }
-    let lines: Vec<String> = hits.iter().filter_map(|(_, id)| sessions.get(id).map(|s| card_line(st, id, s, 0))).collect();
-    ok(lines.join("\n"))
+    let line = |id: &str, s: &Session| format!("{}{}", card_line(st, id, s, 0), if is_archived(s) { " — CLOSED (session_read still reads it)" } else { "" });
+    let lines: Vec<String> = hits.iter().filter_map(|(_, id)| sessions.get(id).map(|s| line(id, s))).collect();
+    ok(format!("{}{}{without}", lines.join("\n"), if more > 0 { format!("\n(+{more} more match: limit raises the count)") } else { String::new() }))
 }
 
 /// A title unique by slug (the phone resolves sessions by title slug) and never MAIN's.
@@ -2540,6 +2551,9 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     // RI (eval 12-05): no engine of the role runs now — said plainly, and no session is made
     if let Some(why) = crate::start_exhausted(st, &profile) {
         return err(why);
+    }
+    if let Some(no) = dead_engine_refusal(st, caller, &profile) {
+        return err(no);
     }
     let mut over_cap = false;
     let title = {
@@ -2908,10 +2922,12 @@ fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>,
         let mut fam = below(sessions, kids, id);
         fam.push(id.to_string());
         let open = crate::ledger::open_ids_for(st, caller, &fam);
-        if !open.is_empty() {
-            owes.push(format!("\"{}\" (id={id}) owes {}", title_of(s), open.join(", ")));
+        // R1229-28: one that has finished closes, and its items stay open
+        if open.is_empty() || finished(s) {
+            return true;
         }
-        open.is_empty()
+        owes.push(format!("\"{}\" (id={id}) owes {}", title_of(s), open.join(", ")));
+        false
     });
     // R1227-30: nor one that session_close refuses because its unreleased fix has no branch on record
     let mut unsaved: Vec<String> = Vec::new();
@@ -2947,7 +2963,7 @@ fn cap_refusal(st: &AppState, caller: &str, sessions: &HashMap<String, Session>,
         out.push_str(" All of yours are at work, leads or waiting on the owner: wait for one to finish (its report wakes you); never close a lead, a pinned session or one waiting on the owner.");
     } else {
         out.push_str(&format!(
-            " Close {need} finished or idle one(s) with session_close (closed sessions stay findable with sessions_find archived=true), then start again — never close a lead, a pinned session or one waiting on the owner. Finished first, then longest idle, stalled last:"
+            " Close {need} finished or idle one(s) with session_close (closed sessions stay findable with sessions_find), then start again — never close a lead, a pinned session or one waiting on the owner. Finished first, then longest idle, stalled last:"
         ));
         // R1224-19: every one that may be closed, never a pointer to the [tree] view (there, leads and
         // pinned sessions sit beside them and look closable: #8602 closed leads first)
@@ -3247,6 +3263,9 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     if let Some(no) = own_yes_refusal(st, caller, &target, message) {
         return err(no);
     }
+    if let Some(no) = dead_launch_refusal(st, &target) {
+        return err(no);
+    }
     let title = st.sessions.lock().unwrap().get(&target).map(title_of).unwrap_or_default();
     let parts = match with_files(st, caller, input, message) {
         Ok(p) => p,
@@ -3285,6 +3304,84 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
         }
         Err(e) => err(format!("send failed ({:?})", e.status())),
     }
+}
+
+/// How long a role is not started again on an engine that just died at a launch.
+const DEAD_ENGINE_MS: u64 = 15 * 60_000;
+
+/// R1229-32 (12-28 22:06, four times: "opencode exited exit status: 1 … Unrecognized flag: --dir", 0 s, nothing done):
+/// the session never did a thing — every reply it has is an engine's error, with no word and no tool call. Returns the
+/// error and when. A stop, a restart's cut and a pause for quota are no such death.
+fn died_at_launch(s: &Session) -> Option<(String, u64)> {
+    if s.info["remote"].is_object() || s.info["paused"].is_object() {
+        return None;
+    }
+    let mut last = None;
+    for m in s.messages.iter().filter(|m| m["info"]["role"] == "assistant") {
+        let e = &m["info"]["error"];
+        let at = m["info"]["time"]["completed"].as_u64()?;
+        if e["name"] != "UnknownError" || !e["data"]["by"].is_null() || !message_text(m).trim().is_empty() || !crate::cuts::tools_of(m).is_empty() {
+            return None;
+        }
+        last = Some((one_line(e["data"]["message"].as_str().unwrap_or("no error text"), 160), at));
+    }
+    last
+}
+
+/// Did a session on `engine` answer after `at`? Then it works again.
+fn engine_answered_since(sessions: &HashMap<String, Session>, engine: &str, at: u64) -> bool {
+    sessions.values().filter(|s| s.info["engine"] == engine && !s.info["remote"].is_object()).any(|s| s.messages.iter().rev().take(6).any(|m| crate::cuts::answers(m) && m["info"]["time"]["completed"].as_u64().is_some_and(|t| t > at)))
+}
+
+/// How to start the work of a session that died on `engine`: its role in a session of its own when the role runs
+/// elsewhere, else the roles that do.
+fn start_instead(st: &AppState, role: &str, engine: &str) -> String {
+    let runs_on = |r: &str| crate::role_engine(st, r);
+    if runs_on(role) != engine {
+        return format!("Start it fresh: session_start with agent \"{role}\" (runs on {}) and the whole brief, without `from`.", runs_on(role));
+    }
+    let mut others: Vec<String> = ["build", "fix", "lead", "research", "review"].iter().filter(|r| **r != role && runs_on(r) != engine).map(|r| format!("{r} ({})", runs_on(r))).collect();
+    if others.is_empty() {
+        return format!("Every role here runs on {engine}: tell the user that it does not start, with this error.");
+    }
+    others.truncate(3);
+    format!("The {role} role runs on {engine} here. If the work fits another role, start it there: {}; else tell the user that {engine} does not start, with this error.", others.join(", "))
+}
+
+/// The refusal for a message to a session that died at its launch, on the engine it would run on again.
+fn dead_launch_refusal(st: &AppState, target: &str) -> Option<String> {
+    let (title, role, engine, why, at) = {
+        let sessions = st.sessions.lock().unwrap();
+        let s = sessions.get(target)?;
+        let (why, at) = died_at_launch(s)?;
+        let engine = s.info["engine"].as_str().unwrap_or("root").to_string();
+        // switched to another engine since: that one has not failed
+        if s.info["card"]["engine"].as_str().is_some_and(|e| e != engine) || engine_answered_since(&sessions, &engine, at) {
+            return None;
+        }
+        (title_of(s), crate::profile_name_of(st, &s.info), engine, why, at)
+    };
+    Some(format!(
+        "not sent: \"{title}\" never ran. {engine} failed at its start at {}: {why}. It has done nothing, and another message starts it the same way. {} Then close this one, and do not tell the user that it is working.",
+        crate::usage::short_time(at),
+        start_instead(st, &role, &engine)
+    ))
+}
+
+/// The same for a new session of `role`, minutes after its engine failed at another one's start.
+fn dead_engine_refusal(st: &AppState, caller: &str, role: &str) -> Option<String> {
+    let engine = crate::role_engine(st, role);
+    let (title, why, at) = {
+        let sessions = st.sessions.lock().unwrap();
+        let now = now_ms();
+        let dead = |s: &&Session| s.info["parentID"] == caller && s.info["engine"] == engine.as_str() && !is_test(s);
+        let (title, why, at) = sessions.values().filter(dead).filter_map(|s| died_at_launch(s).map(|(w, at)| (title_of(s), w, at))).max_by_key(|x| x.2).filter(|x| now.saturating_sub(x.2) < DEAD_ENGINE_MS)?;
+        if engine_answered_since(&sessions, &engine, at) {
+            return None;
+        }
+        (title, why, at)
+    };
+    Some(format!("not started: {engine} failed at the start of \"{title}\" at {}: {why}. A new session of this role starts the same way. {}", crate::usage::short_time(at), start_instead(st, role, &engine)))
 }
 
 /// How a run that gave no answer ended, for `session_read`: "cut at 21:30:12, not answered: … — ran 40m, 10 tool calls".
@@ -3480,6 +3577,11 @@ fn close_refusal(st: &AppState, caller: &str, target: &str) -> Option<String> {
     ))
 }
 
+/// The session's work is over: its card says done, and no question of its own is left for the owner.
+fn finished(s: &Session) -> bool {
+    s.info["card"]["status"] == "done" && !holds_question(s)
+}
+
 fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     let target = match target_of(st, caller, input) {
         Ok(t) => t,
@@ -3496,7 +3598,9 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
         fam.push(target.clone());
         crate::ledger::open_ids_for(st, caller, &fam)
     };
-    if !owed.is_empty() {
+    // R1229-28 (12-28: thirty items were skipped with one pasted reason to free a review's slot, two security fixes among
+    // them): the items stand in the ledger, not in the session, so one that has finished closes and they stay open
+    if !owed.is_empty() && !st.sessions.lock().unwrap().get(&target).is_some_and(finished) {
         return err(format!(
             "\"{title}\" still has open ROUTE items: {} — dispatch each (one session_start per item with its id in the brief) or route_skip <id> <reason>, then close it",
             owed.join(", ")
@@ -3555,7 +3659,8 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
         } else {
             ""
         }
-    ) + &fixes.iter().map(|(id, b)| format!("\n{id} is not live yet and stays in work: {}", b.as_ref().map_or("no branch on record, another session has to make the fix".into(), |b| format!("branch {b} — the integrator has to have it"))) ).collect::<String>())
+    ) + &(if owed.is_empty() { String::new() } else { format!("\nits ROUTE items stay open on your list: {}", owed.join(", ")) })
+        + &fixes.iter().map(|(id, b)| format!("\n{id} is not live yet and stays in work: {}", b.as_ref().map_or("no branch on record, another session has to make the fix".into(), |b| format!("branch {b} — the integrator has to have it"))) ).collect::<String>())
 }
 
 // RE (eval 12-05): a close is final for what was queued before it. MAIN's own second
@@ -3842,7 +3947,7 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
         out.push('\n');
     }
     if closed > 0 {
-        out.push_str(&format!("({closed} closed session(s) hidden; sessions_find with archived=true)\n"));
+        out.push_str(&format!("({closed} closed session(s) hidden; sessions_find lists them too)\n"));
     }
     // eval 12-17: what a report's ROUTE or a trunk alert still owes stays in front of MAIN, every turn
     if door {
@@ -4819,10 +4924,54 @@ pub async fn report_line(st: &AppState, sid: &str, status: &str, line: &str) -> 
     true
 }
 
+/// R1228-27 (12-27 #10156: the integrator wrote "on your order" about an order of MAIN's, and MAIN told the owner it was
+/// done on theirs; the roll-up kept it as "the owner's order"): the phrases of a session's report that put an order,
+/// a wish or a decision on "you". What is still to come ("waiting for your go") is left as it is.
+const YOUR_ORDER: &[&str] = &[
+    "your order", "your orders", "your instruction", "your instructions", "your decision", "your request", "you ordered", "you asked", "you decided", "you approved", "you told me", "you instructed",
+];
+
+/// `text` with " [you = MAIN, not the user]" behind each such phrase.
+pub(crate) fn mark_whose_order(text: &str) -> String {
+    let low = text.to_ascii_lowercase();
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric());
+    let mut ends: Vec<usize> = Vec::new();
+    for p in YOUR_ORDER {
+        for (i, _) in low.match_indices(p) {
+            let end = i + p.len();
+            if !word(low[..i].chars().next_back()) && !word(low[end..].chars().next()) {
+                ends.push(end);
+            }
+        }
+    }
+    ends.sort_unstable();
+    let mut out = text.to_string();
+    for end in ends.into_iter().rev() {
+        out.insert_str(end, " [you = MAIN, not the user]");
+    }
+    out
+}
+
+/// A word of a report as the door reads it: whose order "your order" was, when MAIN gave it.
+fn as_read(e: &Value, text: &str) -> String {
+    if e["you"] == "main" { mark_whose_order(text) } else { text.to_string() }
+}
+
+/// Is the "you" of a report by `sid` MAIN? Yes, unless the last thing it was told came from the owner directly.
+fn told_by_main(st: &AppState, sid: &str) -> bool {
+    let sessions = st.sessions.lock().unwrap();
+    let Some(s) = sessions.get(sid) else { return false };
+    let told = s.messages.iter().rev().find(|m| m["info"]["role"] == "user" && !crate::is_compaction(m) && m["info"]["meta"]["auto"] != true && m["info"]["meta"]["from"]["session"] != sid);
+    !told.is_some_and(crate::asks::is_owner_turn)
+}
+
 /// Files an event in `parent`'s inbox and wakes it per its profile.
 pub fn deliver(st: &AppState, parent: &str, mut ev: Value) {
     let door = st.sessions.lock().unwrap().get(parent).map(|s| crate::profile_name_of(st, &s.info)).as_deref() == Some("coordinator");
     if door {
+        if ev["from"].as_str().is_some_and(|f| told_by_main(st, f)) {
+            ev["you"] = json!("main");
+        }
         // eval 12-17: a ROUTE block / a trunk alert opens ledger items that stay open until dispatched or
         // skipped. R1223-8: the route MAIN reads carries each line's id ("8. [R1223-8] Broken — …")
         let ids = crate::ledger::on_report(st, parent, &ev);
@@ -5820,7 +5969,8 @@ pub(crate) fn retry_failed_wake(st: &AppState, parent: &str, turn_id: &str, resu
 }
 
 /// How much of a report's body a door wake carries (C6); a longer one is marked cut (RX).
-const WAKE_REPORT_CHARS: usize = 1000;
+/// R1229-23: 1,000 + 500 until 12-31; the final numbers of a night's test sat between the two (12-29 #10403).
+const WAKE_REPORT_CHARS: usize = 2000;
 /// the END of a cut report rides too: the hand-off (deployed? `UNSHIPPED: branch@sha`) sits there
 const WAKE_REPORT_TAIL_CHARS: usize = 500;
 /// The most an event body grows to keep a ROUTE block whole (R1221-4).
@@ -5882,7 +6032,7 @@ pub(crate) fn digest_hint_of(events: &[Value]) -> String {
                 "\"{}\" ({}): {}",
                 e["title"].as_str().unwrap_or("?"),
                 e["status"].as_str().unwrap_or("?"),
-                clip(e["headline"].as_str().unwrap_or_default())
+                clip(&as_read(e, e["headline"].as_str().unwrap_or_default()))
             )
         })
         .collect::<Vec<_>>()
@@ -5938,7 +6088,14 @@ pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
 /// The wake that carries one question for the user and nothing else (`door_asks`): the report(s) that ask it, and
 /// `line`, the one line the user reads.
 pub(crate) fn ask_wake_text(events: &[Value], line: &str) -> String {
-    let ask = if events.iter().any(answered_untold) { crate::door_asks::ASK_STILL_THEIRS } else { crate::door_asks::ASK_ALONE };
+    let yours = |e: &Value| e["needs"].as_str().is_some_and(deploy_decision_question);
+    let ask = if events.iter().any(answered_untold) {
+        crate::door_asks::ASK_STILL_THEIRS
+    } else if !events.is_empty() && events.iter().all(yours) {
+        crate::door_asks::ASK_YOURS
+    } else {
+        crate::door_asks::ASK_ALONE
+    };
     format!("{}{ask}\n{line}", wake_lines(&events.iter().collect::<Vec<_>>()))
 }
 
@@ -5988,14 +6145,14 @@ fn wake_lines(events: &[&Value]) -> String {
             e["title"].as_str().unwrap_or("?"),
             status_shown(e),
             if e["told_before"] == true { ", told before" } else { "" },
-            e["headline"].as_str().unwrap_or_default(),
+            as_read(e, e["headline"].as_str().unwrap_or_default()),
             question.unwrap_or_default(),
             e["from"].as_str().unwrap_or("?"),
         ));
         if let Some(s) = e["summary"].as_str().filter(|s| !s.is_empty()) {
-            t.push_str(&format!("  state: {s}\n"));
+            t.push_str(&format!("  state: {}\n", as_read(e, s)));
         }
-        // C6: the outcome's body rides the wake (≤1000 chars), so MAIN can tell the user the
+        // C6: the outcome's body rides the wake (up to WAKE_REPORT_CHARS and the tail), so MAIN can tell the user the
         // result without a session_read round-trip. The wake text is frozen at creation, so the
         // cache law holds.
         // RX (eval 12-08): a cut report says so — the 12-07 evaluation's routing list sat past the
@@ -6005,7 +6162,11 @@ fn wake_lines(events: &[&Value]) -> String {
         if matches!(e["status"].as_str(), Some("done" | "failed" | "blocked" | "stalled" | "unknown")) || e["links"].as_array().is_some_and(|l| !l.is_empty()) || e["news"].is_string() {
             let full = one_line(e["body"].as_str().unwrap_or_default(), usize::MAX);
             // eval 12-18: a ROUTE block is shown whole whatever the usual cut is; only the prose after it is cut
-            let head = WAKE_REPORT_CHARS.max(crate::ledger::route_head_chars(e["body"].as_str().unwrap_or_default()));
+            let mut head = WAKE_REPORT_CHARS.max(crate::ledger::route_head_chars(e["body"].as_str().unwrap_or_default()));
+            // one that ends inside the tail's room is shown whole, not cut in two
+            if e["body_chars"].as_u64().unwrap_or(0).max(full.chars().count() as u64) as usize <= head + WAKE_REPORT_TAIL_CHARS {
+                head += WAKE_REPORT_TAIL_CHARS;
+            }
             let body = one_line(&full, head);
             if !body.is_empty() {
                 let total = e["body_chars"].as_u64().map(|n| n as usize).unwrap_or(0).max(full.chars().count());
@@ -6019,10 +6180,10 @@ fn wake_lines(events: &[&Value]) -> String {
                         None => full.chars().skip(tail_from).collect(),
                     };
                     let tail = tail.trim_start();
-                    let shown = if tail.is_empty() { body } else { format!("{body} […] {tail}") };
+                    let shown = as_read(e, &if tail.is_empty() { body } else { format!("{body} […] {tail}") });
                     t.push_str(&format!("  report (cut: first {head} + last {WAKE_REPORT_TAIL_CHARS} of {total} chars — session_read id={} for the rest): {shown}\n", e["from"].as_str().unwrap_or("?")));
                 } else {
-                    t.push_str(&format!("  report: {body}\n"));
+                    t.push_str(&format!("  report: {}\n", as_read(e, &body)));
                 }
             }
         }
@@ -6145,8 +6306,8 @@ pub(crate) fn inbox_line(e: &Value) -> String {
         e["title"].as_str().unwrap_or("?"),
         status_shown(e),
         e["relevance"].as_str().unwrap_or("?"),
-        headline,
-        news.map(|n| format!(" — result: {n}")).unwrap_or_default(),
+        as_read(e, headline),
+        news.map(|n| format!(" — result: {}", as_read(e, n))).unwrap_or_default(),
         match (e["withdrawn"]["needs"].as_str(), e["needs"].as_str().filter(|n| !n.is_empty() && e["ask_withdrawn"] != true)) {
             (_, Some(n)) if ask_with_user(e) => format!(" — asked, already put to the user: {n}"),
             (_, Some(n)) => format!(" — asks: {n}"),
@@ -6680,6 +6841,10 @@ mod ask_turn_tests;
 #[cfg(test)]
 #[path = "idea_yes_tests.rs"]
 mod idea_yes_tests;
+
+#[cfg(test)]
+#[path = "lost_twelve_tests.rs"]
+mod lost_twelve_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -7811,10 +7976,10 @@ pub(crate) mod tests {
     /// mark, and the routing list at its end never reached MAIN. A cut report says so.
     #[test]
     fn a_cut_report_says_it_was_cut() {
-        let long = format!("Evaluation done. {} What MAIN should pass on: 1. claim guard 2. RT 3. RR", "x ".repeat(1400));
+        let long = format!("Evaluation done. {} What MAIN should pass on: 1. claim guard 2. RT 3. RR", "x ".repeat(2000));
         let e = json!({"title": "Coordinator evaluation", "status": "done", "headline": "2.9", "from": "ses_eval", "body": clip(&long, 2500), "body_chars": long.chars().count()});
         let t = door_wake_text(&[e]);
-        assert!(t.contains(&format!("report (cut: first 1000 + last 500 of {} chars — session_read id=ses_eval for the rest): Evaluation done.", long.chars().count())), "{t}");
+        assert!(t.contains(&format!("report (cut: first 2000 + last 500 of {} chars — session_read id=ses_eval for the rest): Evaluation done.", long.chars().count())), "{t}");
         let short = json!({"title": "fix", "status": "done", "headline": "ok", "from": "ses_f", "body": "All green, 302 tests."});
         let t = door_wake_text(&[short]);
         assert!(t.contains("  report: All green, 302 tests.") && !t.contains("cut:"), "{t}");
