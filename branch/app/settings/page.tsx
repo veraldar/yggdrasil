@@ -1,7 +1,7 @@
 'use client';
 
 /** /settings — home's own settings, ONE page for the root (rev 3.1, owner 12-24 14:02), in this order: about · skin (the SkinPicker: one row
- *  per installed skin, its own themes as cards) · voice · account & devices › (behind a v1 trunk) · harnesses › · roles › (Settings v2: both live
+ *  per installed skin, its own themes as cards) · voice · harnesses › · roles › (Settings v2: both live
  *  under the home root, /roots/<home>/harnesses and /roots/<home>/roles) · walk-through · voice tests · MAIN (MAIN's own session settings,
  *  the same component as /session/main/settings, which now lands here at #main). The header is the title only: no key of any kind (the
  *  phone's back is the way out). Picking a world applies at once via next-themes — one data-theme attribute on <html>. */
@@ -17,7 +17,6 @@ import { PermsRow } from '@/components/perms/perms-row';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
 import { VoiceBlock } from '@/components/voice-block';
-import { useTrunkMode } from '@/lib/auth-mode';
 import { useLibrary } from '@/lib/mods-client';
 import { VERSION } from '@/lib/version';
 import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from '@/lib/voice-test';
@@ -25,8 +24,6 @@ import { chosenWorld } from '@/lib/worlds';
 
 export default function SettingsPage() {
   const router = useRouter();
-  // v1 (trunk mode): the account, its 2FA and the devices live on the trunk — one link there
-  const trunk = useTrunkMode();
   const { setTheme } = useTheme();
   // voice tests in their own room (lib/voice-test.ts) — device-local
   const [vt, setVt] = useState(false);
@@ -137,14 +134,6 @@ export default function SettingsPage() {
 
       <section className="oz-blk" data-testid="settings-rows">
         <ul className="plist">
-          {trunk && (
-            <li className="prow">
-              {/* the trunk's own page (same origin, not this app's): a full navigation */}
-              <a href="/account" data-testid="account-link" className="oz-k bar">
-                <span className="truncate">account &amp; devices ›</span>
-              </a>
-            </li>
-          )}
           <li className="prow">
             {homeBase ? (
               <Link
