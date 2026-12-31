@@ -682,18 +682,18 @@ async fn a_final_report_after_a_midrun_note_is_not_told_before() {
 
 #[test]
 fn the_route_is_shown_whole_in_a_cut_wake() {
-    let prose = "A long opening paragraph that says very little. ".repeat(30); // ≈1440 chars before the route
+    let prose = "A long opening paragraph that says very little. ".repeat(50); // ≈2400 chars before the route
     let body = format!("{prose}\n\n{ROUTE_7345}\n\n{}", "More prose after the route. ".repeat(80));
     let mut ev = report("ses_e", "Evaluation", "done", &body);
     ev["body_chars"] = json!(body.chars().count());
     let t = tree::door_wake_text(&[ev]);
     assert!(t.contains("cut: first"), "{t}");
     assert!(t.contains("store the owner rulings") && t.contains("Vanta)"), "the last route line is in the wake: {t}");
-    assert!(!t.contains("cut: first 1000 +"), "the cut moved past the route: {t}");
-    // a report whose route is early keeps the usual 1000
-    let mut early = report("ses_e", "Evaluation", "done", &format!("{ROUTE_7345}\n\n{}", "Prose. ".repeat(300)));
+    assert!(!t.contains("cut: first 2000 +"), "the cut moved past the route: {t}");
+    // a report whose route is early keeps the usual 2000
+    let mut early = report("ses_e", "Evaluation", "done", &format!("{ROUTE_7345}\n\n{}", "Prose. ".repeat(500)));
     early["body_chars"] = json!(early["body"].as_str().unwrap().chars().count());
-    assert!(tree::door_wake_text(&[early]).contains("cut: first 1000 +"));
+    assert!(tree::door_wake_text(&[early]).contains("cut: first 2000 +"));
 }
 
 #[test]

@@ -52,8 +52,8 @@ async fn the_owners_yes_stays_until_a_roll_up_holds_it() {
     let main = door(&m, &lines);
     let (ctx, dropped) = context_of(&m, &main);
     assert!(ctx.iter().any(|c| c.contains("OWNER: ") && c.contains("mute-wireframe.html good go")), "the yes is gone: {ctx:#?}");
-    assert_eq!(dropped, 11, "the sessions' lines behind the cut still go");
-    assert!(!ctx.iter().any(|c| c.contains("item 0 =>")) && ctx.iter().any(|c| c.contains("item 22 =>")));
+    assert_eq!(dropped, 0, "R1229-21: the sessions' lines behind the cut wait for the roll-up too");
+    assert!(ctx.iter().any(|c| c.contains("item 0 =>")) && ctx.iter().any(|c| c.contains("item 22 =>")));
     // 12 more: 24 behind the cut, so the reply's roll-up covers them, the yes too — then its line goes
     with_session(&m.st, &main, |s| {
         let more: Vec<Value> = (23..35).map(|n| folded(&main, &format!("[station turn] reports: item {n} => noted {n}"), n)).collect();

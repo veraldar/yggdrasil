@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { type Page, devices, expect, test } from '@playwright/test';
+import { opened, openedUrl } from './opened';
 
 /**
  * THE ARTIFACT DOCUMENT REPRO (owner 11-28): a PAIRED phone, pinned channel up, taps an
@@ -16,7 +17,8 @@ import { type Page, devices, expect, test } from '@playwright/test';
  *  · row tap: the list opens the document in the SAME tab (location.assign)
  *  · corner tap: the chat/preview pattern (a2346a88) opens a NEW tab (target=_blank)
  *
- * Runs on the devices-mode rig: scripts/v09-ladder.sh e2e/artifact-doc-open.spec.ts
+ * Runs on the devices-mode rig: V09_TLS=1 scripts/v09-ladder.sh e2e/artifact-doc-open.spec.ts
+ * (the pinned channel is an https-only feature)
  * (PW_LAN_URL = the phone's door on the rig's dummy LAN; PW_BASE_URL = the console's
  * loopback door; PW_V09_STATE = the rig's state dir — its artifacts-app/ is the served
  * ARTIFACTS_DIR; BIFROST_ADMIN_TOKEN mints the pairing code like pair-ladder does).
@@ -43,6 +45,10 @@ const ARTIFACT = 'artifact-doc-open.html';
 const ARTIFACT_BODY =
   '<!doctype html><html><head><meta charset="utf-8"><title>doc open repro</title></head>' +
   '<body><h1 id="proof">the artifact document opened</h1></body></html>';
+
+/** the words of the view and of the page inside it */
+const seen = async (page: Page) =>
+  `${await page.textContent('body')} ${await opened(page).locator('body').textContent()}`;
 
 async function waitPinned(page: Page) {
   await expect(page.getByTestId('pin-state')).toHaveAttribute('data-state', 'pinned', {
@@ -82,16 +88,16 @@ test('paired phone opens an html artifact document from the artifacts list', asy
   await expect(card).toBeVisible({ timeout: 30_000 });
 
   // ---- THE OWNER'S TAP: the row opens the document in this tab
-  const nav = phone.waitForURL(`**/api/artifact/${ARTIFACT}`, { timeout: 30_000 });
+  const nav = phone.waitForURL(openedUrl(ARTIFACT), { timeout: 30_000 });
   await card.click();
   await nav;
   // the document's own content painted — never a 401 JSON, never an error page
-  await expect(phone.locator('#proof')).toHaveText('the artifact document opened', {
+  await expect(opened(phone).locator('#proof')).toHaveText('the artifact document opened', {
     timeout: 20_000,
   });
-  const body = await phone.textContent('body');
+  const body = await seen(phone);
   expect(
-    body?.includes('device token required'),
+    body.includes('device token required'),
     'the phone got the auth gate instead of the artifact'
   ).toBe(false);
   await phone.screenshot({ path: join(scratch, 'row-tap-doc.png') });
@@ -103,12 +109,12 @@ test('paired phone opens an html artifact document from the artifacts list', asy
     phoneCtx.waitForEvent('page'),
     phone.evaluate((name) => window.open(`/api/artifact/${name}`, '_blank', 'noopener'), ARTIFACT),
   ]);
-  await doc.waitForURL(`**/api/artifact/${ARTIFACT}`, { timeout: 30_000 });
-  await expect(doc.locator('#proof')).toHaveText('the artifact document opened', {
+  await doc.waitForURL(openedUrl(ARTIFACT), { timeout: 30_000 });
+  await expect(opened(doc).locator('#proof')).toHaveText('the artifact document opened', {
     timeout: 20_000,
   });
-  const body2 = await doc.textContent('body');
-  expect(body2?.includes('device token required'), 'the new tab hit the auth gate').toBe(false);
+  const body2 = await seen(doc);
+  expect(body2.includes('device token required'), 'the new tab hit the auth gate').toBe(false);
   await doc.screenshot({ path: join(scratch, 'corner-tap-doc.png') });
 
   // ---- THE OWNER'S BROKEN CHAIN (11-28, the bridge meter's rows): the announcing window
@@ -149,13 +155,13 @@ test('paired phone opens an html artifact document from the artifacts list', asy
   ]);
   // a tap opens in seconds; the old SW's 2×10 s wait (then a fallback that may
   // lose the credential on real phones) is the bug — 10 s is already a hang
-  await doc2.waitForURL(`**/api/artifact/${ARTIFACT}`, { timeout: 10_000 });
-  await expect(doc2.locator('#proof')).toHaveText('the artifact document opened', {
+  await doc2.waitForURL(openedUrl(ARTIFACT), { timeout: 10_000 });
+  await expect(opened(doc2).locator('#proof')).toHaveText('the artifact document opened', {
     timeout: 10_000,
   });
-  const body3 = await doc2.textContent('body');
+  const body3 = await seen(doc2);
   expect(
-    body3?.includes('device token required'),
+    body3.includes('device token required'),
     'open with no pinned window lost the credential (the 11-28 bug)'
   ).toBe(false);
   await doc2.screenshot({ path: join(scratch, 'no-window-doc.png') });

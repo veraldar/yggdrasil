@@ -446,7 +446,9 @@ fn trunk_two_roots_relay_wireguard_directory_revoke() {
     assert_eq!(&got, b"LIVEKIT:");
     drop(s);
 
-    // 5. revoke root B: link cut, key refused, directory pushed, A's tunnel to B gone ≤ 1.5 s
+    // 5. revoke root B: link cut, key refused, directory pushed, A's tunnel to B gone ≤ 1.5 s, with a disk
+    //    that takes 2 s to sync A's state file (12-31: the tunnel stayed up until the sync was done)
+    crate::v1::proto::slow_sync::set(a.state_path.parent().unwrap(), Duration::from_secs(2));
     let t0 = Instant::now();
     t.reg.roots.lock().unwrap().iter_mut().find(|r| r.id == "rt_b").unwrap().revoked = true;
     t.hub.root_revoked("rt_b");

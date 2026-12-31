@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { devices, expect, test } from '@playwright/test';
 import { gotoHomeOnDevice } from './home';
+import { FRAME } from './opened';
 
 /**
  * G5.1 · Acceptance twin as a v1 root behind loopback v1 trunk (spec §9 G5.1, 8-step drive).
@@ -106,11 +107,11 @@ test('G5.1 twin as a v1 root (8-step drive)', async ({ page, request }) => {
     throw e;
   }
 
-  // 5. artifact opens with sandbox CSP
+  // 5. the artifact in the view's frame has the sandbox CSP
   try {
     const ck = (await page.context().cookies()).find((c) => c.name === 'bifrost_device')?.value || '';
-    const art = await request.get(`${BASE}/api/artifact/g51-check.html`, {
-      headers: { cookie: `bifrost_device=${ck}`, 'sec-fetch-dest': 'document', accept: 'text/html' },
+    const art = await request.get(`${BASE}/api/artifact/g51-check.html?plain=1`, {
+      headers: { cookie: `bifrost_device=${ck}`, ...FRAME },
     });
     expect(art.status()).toBe(200);
     const csp = art.headers()['content-security-policy'] || '';

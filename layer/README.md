@@ -15,13 +15,13 @@ and notifies, and never posts to a session or changes a root. The full descripti
 
 ## Install
 
-    layer/install.sh [install] --door https://<the app address> --brand <folder with the brand mark>
+    layer/install.sh [install] --brand <folder with the brand mark>
     layer/install.sh rollback      # back to the release before
     layer/install.sh uninstall     # the desktop as it was
 
 | Option | Meaning |
 |---|---|
-| `--door` | the address of the app; every link is built from it. Default: `http://127.0.0.1:8101` |
+| `--door` | the address of the app; every link is built from it. Default: your trunk's address, which the app knows; the app itself when there is no trunk |
 | `--page` | the address of the browser page, for example `<door>/layer`. Default: the service itself |
 | `--brand` | the folder with `fork-16-mono.svg`; without it the bar says `ygg` |
 | `--no-panel` | no bar widget |
@@ -87,7 +87,7 @@ for this computer's roots, then the `root` of an account.
 
 ## What it reads and writes
 
-Reads, GET only: `<app>/api/roots`, `<brain>/tree` (the home root's sessions), `<brain>/root/<id>/sessions`,
+Reads, GET only: `<app>/api/roots`, `<app>/api/build` (the trunk's address, when no `door` is set), `<brain>/tree` (the home root's sessions), `<brain>/root/<id>/sessions`,
 `<brain>/usage`, `<brain>/root` and the event stream `<brain>/event`.
 
 Writes, under `~/.local/state/yggdrasil/layer/`: `v1.json` (the snapshot, also `GET /v1.json`), `tokens.json`,
@@ -95,7 +95,7 @@ Writes, under `~/.local/state/yggdrasil/layer/`: `v1.json` (the snapshot, also `
 
 The page is `/layer`, `/layer/network`, `/layer/tokens` and `/layer/trunk` on `127.0.0.1:4330`. The app passes
 it through behind its sign-in. On a public door the relay could read it, so it carries **no question text and no
-session title**: per root only how many wait, since when, and the link to the root. Texts stay in the snapshot, which
+session title**: per root only how many wait, since when, and the link to the root's MAIN. Texts stay in the snapshot, which
 never leaves this computer, and in the panel, menu and notifications. The page refreshes by fetching itself; when the
 sign-in has ended it reloads, at most once a minute.
 

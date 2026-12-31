@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { LineIcon } from '@/components/line-icon';
 import { type Msg, SessionMessage } from '@/components/session-message';
+import type { RouteTarget } from '@/lib/route-tags';
 import { useSwipeX } from '@/lib/use-swipe-x';
 
 const STEP_PX = 64;
@@ -15,10 +16,13 @@ const STEP_PX = 64;
 export function MessageHistory({
   msgs,
   index,
+  sessions,
   onIndex,
   onClose,
 }: {
   msgs: Msg[];
+  /** the sessions of this computer: an id of one links to it, as in the chat */
+  sessions?: RouteTarget[];
   index: number;
   onIndex: (i: number) => void;
   onClose: () => void;
@@ -81,7 +85,7 @@ export function MessageHistory({
         }}
         className="oz-box min-h-0 flex-1 overflow-y-auto overscroll-contain p-3"
       >
-        <SessionMessage m={m} mi={i} />
+        <SessionMessage m={m} mi={i} sessions={sessions} />
       </div>
       <div className="py-2 text-center text-[10px] text-[var(--oz-dim)]">
         swipe → older · ← newer · past the last message closes

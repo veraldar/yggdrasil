@@ -97,6 +97,7 @@ mod gate;
 mod go_guard;
 mod harness;
 mod holds;
+mod jobs;
 mod killguard;
 #[cfg(test)]
 #[path = "peer_authority_1227_tests.rs"]
@@ -193,6 +194,7 @@ mod profiles;
 #[allow(dead_code)]
 mod provider;
 mod relay;
+mod restarts;
 mod rollup;
 mod rollup_gate;
 mod roots;
@@ -1784,6 +1786,12 @@ fn start_pick(st: &AppState, pname: &str, prof: Option<&profiles::Profile>, engi
     (kind, model_id)
 }
 
+/// The engine a new session of `role` starts on ("root", "claude", …).
+pub(crate) fn role_engine(st: &AppState, role: &str) -> String {
+    let Some(prof) = agent(st, role) else { return "root".into() };
+    engine_word(start_pick(st, &prof.name, Some(&prof), None, None, false, false).0).to_string()
+}
+
 /// RI (eval 12-05): a session of `role`, started by another session, would begin on an engine that
 /// is out with nothing in its fallback chain that runs — the start is refused and no session is
 /// made (`integrator` had no engine in this root's agents file, started on Antigravity — out until
@@ -2504,6 +2512,7 @@ async fn admin_drain(
     use std::sync::atomic::Ordering::Relaxed;
     if body["cancel"] == true {
         st.draining.store(0, Relaxed);
+        restarts::stopping(&st.data_dir, None);
         eprintln!("DRAIN: cancelled, new turns are taken again");
         return Json(json!({ "draining": false })).into_response();
     }
@@ -2511,6 +2520,7 @@ async fn admin_drain(
     let hold_s = body["hold_s"].as_u64().unwrap_or(60).min(600);
     let started = std::time::Instant::now();
     st.draining.store(now_ms() + (max_s + hold_s) * 1000, Relaxed);
+    restarts::stopping(&st.data_dir, Some(now_ms() + (max_s + hold_s) * 1000));
     let deadline = started + Duration::from_secs(max_s);
     // a proxy's turn runs on its own root: a restart here does not cut it (relay.rs)
     let local = |st: &AppState| -> Vec<String> {
@@ -2529,6 +2539,7 @@ async fn admin_drain(
             // still refused for hold_s (the restart is on its way), unless cancelled meanwhile
             if st.draining.load(Relaxed) != 0 {
                 st.draining.store(now_ms() + hold_s * 1000, Relaxed);
+                restarts::stopping(&st.data_dir, Some(now_ms() + hold_s * 1000));
             }
             return Json(json!({ "drained": still.is_empty(), "still_running": still, "hold_s": hold_s })).into_response();
         }
@@ -8372,6 +8383,48 @@ fn digests_dropped_since_rollup(messages: &[Value], threshold: usize) -> bool {
 /// R1226-22: the most OWNER lines behind the cut that stay until a roll-up covers them. A roll-up comes after 24
 /// dropped lines, so this holds two missed ones; past it (roll-ups that keep failing) the oldest go.
 const OWNER_LINES_KEEP: usize = 48;
+/// R1229-21: the same for the sessions' lines.
+const SESSION_LINES_KEEP: usize = 48;
+
+/// The reports a `[station turn]` line names, as (title, status, headline). The second value is false when the line was
+/// cut inside one of them or says nothing of this kind.
+fn line_reports(line: &str) -> (Vec<(&str, &str, &str)>, bool) {
+    let Some(said) = line.strip_prefix("[station turn] ").and_then(|l| l.split_once("reports: \"")).map(|(_, r)| r.split(" => ").next().unwrap_or(r)) else {
+        return (Vec::new(), false);
+    };
+    let (mut out, mut whole) = (Vec::new(), true);
+    for part in said.split("; \"") {
+        match part.split_once("\" (").and_then(|(title, rest)| rest.split_once("): ").map(|(status, head)| (title, status.split(',').next().unwrap_or(status), head))) {
+            Some(r) => out.push(r),
+            None => whole = false,
+        }
+    }
+    (out, whole)
+}
+
+/// R1229-24 (12-29 07:00 #10403: the morning summary asked for a yes with the numbers of the version that had failed;
+/// the line with them, "stalled", stood beside the newer ones of the same session): which of `lines` hold only results
+/// their sessions have reported again since. A state on the way (working, stalled) is replaced by any later report of
+/// that session; an outcome only by one about the same thing — a lead that shipped A and then B shipped both. A line
+/// that records a hand-off of MAIN's stays.
+fn replaced_results(lines: &[&str]) -> Vec<usize> {
+    const SMALL: &[&str] = &["result", "with", "that", "this", "from", "have", "been", "were", "your", "only", "what", "which", "then", "when", "into", "still", "after", "live"];
+    let words = |h: &str| -> HashSet<String> {
+        let plain = h.split_whitespace().filter(|w| !w.contains('/')).collect::<Vec<_>>().join(" ").to_lowercase();
+        plain.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4 && !SMALL.contains(w)).map(String::from).collect()
+    };
+    let read: Vec<(Vec<(&str, &str, &str)>, bool)> = lines.iter().map(|l| line_reports(l)).collect();
+    let replaces = |old: &(&str, &str, &str), new: &(&str, &str, &str)| {
+        old.0 == new.0 && (matches!(old.1, "working" | "stalled" | "unknown") || words(old.2).intersection(&words(new.2)).count() >= 3)
+    };
+    (0..lines.len())
+        .filter(|&i| {
+            let (mine, whole) = &read[i];
+            let handed_off = lines[i].contains("[sent → ") || lines[i].contains("[started → ");
+            *whole && !mine.is_empty() && !handed_off && mine.iter().all(|old| read[i + 1..].iter().any(|(later, _)| later.iter().any(|new| replaces(old, new))))
+        })
+        .collect()
+}
 
 /// The door's context keeps between 12 and 23 one-line digests of older exchanges; the cut
 /// moves every 12 turns, so the cached prefix changes once per 12 turns, not every turn.
@@ -8380,7 +8433,11 @@ const OWNER_LINES_KEEP: usize = 48;
 /// R1226-22 (12-26 00:03): the cut drops 12 lines at 24, a roll-up waits for 24 dropped ones. The owner's
 /// "good go" to the mute key (12-25 18:04) went out with the first twelve and stood in no roll-up until 07:03;
 /// MAIN asked for that yes three times in between. The owner's own lines behind the cut now stay until a roll-up
-/// covers them (its cut is the same one, and the history starts at the roll-up): only the sessions' lines go.
+/// covers them (its cut is the same one, and the history starts at the roll-up).
+///
+/// R1229-21 (12-28 #10249): "live since 00:27" was a session's line, went out at the cut and stood in no roll-up yet, so
+/// MAIN answered "not yet". The sessions' lines stay the same way now. What goes at once is a result its session has
+/// replaced (R1229-24, `replaced_results`); it is looked for once per 12 lines, so the cached prefix holds in between.
 fn cap_digest_lines(convo: &mut Vec<Value>) -> usize {
     let idx: Vec<usize> = convo
         .iter()
@@ -8388,14 +8445,17 @@ fn cap_digest_lines(convo: &mut Vec<Value>) -> usize {
         .filter(|(_, m)| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with("[earlier turn]") || c.starts_with("[station turn]")))
         .map(|(i, _)| i)
         .collect();
-    let dropped = digest_drop_count(idx.len());
-    if dropped == 0 {
+    let behind = &idx[..digest_drop_count(idx.len())];
+    let (his, theirs): (Vec<usize>, Vec<usize>) = behind.iter().copied().partition(|&i| convo[i]["content"].as_str().is_some_and(|c| c.starts_with("[earlier turn] OWNER: ")));
+    let mut drop: HashSet<usize> = HashSet::new();
+    drop.extend(&his[..his.len().saturating_sub(OWNER_LINES_KEEP)]);
+    drop.extend(&theirs[..theirs.len().saturating_sub(SESSION_LINES_KEEP)]);
+    let whole = &idx[..idx.len() - idx.len() % DIGEST_KEEP];
+    let lines: Vec<&str> = whole.iter().map(|&i| convo[i]["content"].as_str().unwrap_or_default()).collect();
+    drop.extend(replaced_results(&lines).into_iter().map(|k| whole[k]));
+    if drop.is_empty() {
         return 0;
     }
-    let behind = &idx[..dropped];
-    let his: Vec<usize> = behind.iter().copied().filter(|&i| convo[i]["content"].as_str().is_some_and(|c| c.starts_with("[earlier turn] OWNER: "))).collect();
-    let keep: HashSet<usize> = his[his.len().saturating_sub(OWNER_LINES_KEEP)..].iter().copied().collect();
-    let drop: HashSet<usize> = behind.iter().copied().filter(|i| !keep.contains(i)).collect();
     let mut i = 0;
     convo.retain(|_| {
         let k = !drop.contains(&i);
@@ -8677,8 +8737,9 @@ async fn reroll_session(st: &AppState, id: &str) {
     eprintln!("REROLL {id}: {}", if after > before { "rolled up again" } else { "no new roll-up yet; the next reply's roll-up covers it" });
 }
 
-/// Max chars of one session's report a roll-up reads under a station digest.
-const ROLLUP_REPORT_CHARS: usize = 1500;
+/// Max chars of one session's report a roll-up reads under a station digest: all of what the wake carried
+/// (`tree::WAKE_REPORT_CHARS` and its tail, R1229-23) — the end holds the final numbers.
+const ROLLUP_REPORT_CHARS: usize = 2600;
 
 /// R1223-18 (evaluation 12-23, #8532): a station turn reaches the roll-up as its one-line digest, where
 /// a done report keeps ~90 chars — its first sentence. The 12-22 hub fixer's "I didn't put the backup
@@ -9149,6 +9210,11 @@ async fn side_call_on(st: &AppState, up: &Up, convo: &[Value], max_tokens: Optio
     let mut body = json!({ "model": up.model, "messages": convo, "stream": false });
     if max_tokens.is_some() {
         body["max_tokens"] = json!(cap);
+    }
+    // R1229-25: thinking off was sent on the Anthropic wire only, so on the Mac every roll-up and digest thought at
+    // full length first
+    if think::takes(&st.http, &up.base_url, up.key.as_deref(), &up.model).await {
+        think::put(&mut body, "off");
     }
     let mut req = st.http.post(&url).json(&body);
     if let Some(key) = &up.key {
@@ -10073,8 +10139,11 @@ async fn main() {
     std::fs::create_dir_all(data_dir.join("session")).expect("create YGG_DATA_DIR");
     let mut sessions = load_sessions(&data_dir);
     eprintln!("loaded {} session(s) from {}", sessions.len(), data_dir.display());
-    let interrupted = close_interrupted(&mut sessions, &data_dir, prev_boot(&data_dir).as_deref());
+    let prev = prev_boot(&data_dir);
+    let died = restarts::death(&data_dir, prev.as_deref());
+    let interrupted = close_interrupted(&mut sessions, &data_dir, prev.as_deref());
     mark_boot(&data_dir);
+    restarts::on_term(&data_dir);
     // roles rework (11-22): the old engine-agents' sessions take their role, every session its engine
     {
         let ps = config.profiles.read().unwrap();
@@ -10193,6 +10262,28 @@ async fn main() {
     // prompt promises exactly this): real messages sent again, wakes rebuilt from the inbox; a
     // second cut is only reported to the parent (tree::recover, below)
     let resumed = resume_interrupted(&state, &interrupted);
+    // R1227-38: a restart nobody planned is told to MAIN, with its cause and what it cut
+    if let Some((at, down)) = died {
+        let title = |sid: &String| state.sessions.lock().unwrap().get(sid).and_then(|s| s.info["title"].as_str().map(String::from)).unwrap_or_else(|| sid.clone());
+        let cut: Vec<(String, bool)> = interrupted.iter().filter(|(_, c)| !c.is_empty()).map(|(sid, _)| (title(sid), resumed.contains(sid))).collect();
+        let st = state.clone();
+        tokio::task::spawn_blocking(move || restarts::tell(&st, at, down, &cut));
+    }
+    // its sign of life, and R1229-29: the background jobs that ended with nobody told
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let one = st.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    restarts::alive(&one.data_dir);
+                    jobs::sweep(&one);
+                })
+                .await;
+                tokio::time::sleep(Duration::from_millis(jobs::every_ms())).await;
+            }
+        });
+    }
     // a pause ends when its engine is back by the newest numbers, not only at the reset it named;
     // at the reset its turns run again (RJ: also after a restart — the pause is on disk)
     {

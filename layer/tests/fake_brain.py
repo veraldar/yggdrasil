@@ -33,6 +33,7 @@ class Fake:
         self.usage = {"claude": {"pct": 38, "resets_at": 1798286400000, "windows": [{"label": "week", "pct": 38, "resets_at": 1798286400000}]}}
         self.delay = {}  # path -> seconds
         self.fail = set()  # paths answered 500
+        self.build = {"id": "b1"}  # the app's own build, with its trunk's address when it has one
         self.home_null = False  # the app is up but cannot ask its brain
         self.hits = []
         self.streams = []
@@ -44,6 +45,8 @@ class Fake:
             if self.home_null:
                 return {"home": None, "roots": [dict(r, reachable=False, running=0) for r in self.roots]}
             return {"home": self.home, "roots": self.roots, "joins": []}
+        if path == "/api/build":
+            return self.build
         if path == "/root":
             return {"name": self.home["name"], "build": {"id": "b2", "describe": "v1.2.2-1"}}
         if path == "/tree":

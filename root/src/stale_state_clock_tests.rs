@@ -104,7 +104,8 @@ fn the_drop_count_is_what_cap_digest_lines_drops() {
     for n in 0..120usize {
         let mut convo: Vec<Value> = (0..n).map(|i| json!({ "role": "user", "content": format!("[earlier turn] {i}") })).collect();
         let dropped = cap_digest_lines(&mut convo);
-        assert_eq!((dropped, convo.len()), (digest_drop_count(n), n - dropped), "n={n}");
+        // R1229-21: of the lines behind the cut the newest SESSION_LINES_KEEP wait for a roll-up, the rest go
+        assert_eq!((dropped, convo.len()), (digest_drop_count(n).saturating_sub(SESSION_LINES_KEEP), n - dropped), "n={n}");
     }
     assert_eq!(digest_drop_count(1510), 1510 - 22, "the 12-16 replay: 22 kept");
 }

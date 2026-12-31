@@ -8,7 +8,7 @@
  * A new sw.js takes over AT ONCE — skipWaiting + clients.claim below, registered with
  * updateViaCache 'none' (the browser fetches sw.js past its HTTP cache on every page load and
  * every update() the app's FreshReload asks for). */
-const SW_VERSION = '2026-12-31.1';
+const SW_VERSION = '2026-12-31.2';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
@@ -42,6 +42,40 @@ const deviceRefused = () => {
   for (const at of refusedAt.values()) if (at >= checkedAt) return true;
   return false;
 };
+/* THE CHANNEL THAT NEVER OPENED (12-31: a bridge without its TCP address, a browser that could reach no
+ * other). Behind a v1 trunk such a page tries again for good, connecting ↔ reconnecting, and every
+ * request waited for the next change of state, up to 16 s: past the app's own 8–12 s limits, so the
+ * root list took seconds and a tapped root never got to its MAIN. The requests went to the network in
+ * the end. Now they go there at once, from the first failed try until the channel opens:
+ *   missed      the pages whose try failed and that never had the channel (their word: `opened: false`)
+ *   neverPinned this browser never had one on any page, and a try failed: its next page does not wait
+ *               out a first try either, only until the box's answer shows the right key (`keyOk`).
+ *               Kept in the cache; the first 'pinned' ends it for good.
+ * A page that HAD the channel and lost it waits, as before; `refused` sends nothing, as before. */
+const missed = new Set();
+const keyRight = new Set();
+let neverPinned = false;
+const NEVER_KEY = '/__bifrost/pin-never'; // '1' a try failed, never pinned · '0' was pinned once
+let neverWord = null;
+let neverRead = null;
+const loadNever = () =>
+  (neverRead ??= (async () => {
+    try {
+      const r = await (await caches.open('bifrost-pin')).match(NEVER_KEY);
+      if (r) neverWord = await r.text();
+    } catch {}
+    neverPinned = neverWord === '1';
+  })());
+async function saveNever(word) {
+  await loadNever();
+  if (neverWord === '0' || neverWord === word) return;
+  neverWord = word;
+  neverPinned = word === '1';
+  caches.open('bifrost-pin').then((c) => c.put(NEVER_KEY, new Response(word))).catch(() => {});
+}
+/** does this page's request go past the wait for the channel? */
+const noChannelYet = (id) => missed.has(id) || (neverPinned && keyRight.has(id));
+
 /* any page ever announced a pin: an unannounced page's requests wait for it (no leak at boot) */
 let pinMode = null;
 const MODE_KEY = '/__bifrost/pin-mode';
@@ -93,6 +127,8 @@ self.addEventListener('message', (e) => {
     pinnedIds.delete(e.source.id);
     pinStates.delete(e.source.id);
     refusedAt.delete(e.source.id);
+    missed.delete(e.source.id);
+    keyRight.delete(e.source.id);
     for (const w of pinWaiters.get(e.source.id) || []) w();
     pinWaiters.delete(e.source.id);
     return;
@@ -101,6 +137,7 @@ self.addEventListener('message', (e) => {
   if (!s || !e.source) return;
   silentPins.delete(e.source.id);
   leftIds.delete(e.source.id); // it came back (the browser kept the page): it says its state again
+  const before = pinStates.get(e.source.id);
   pinStates.set(e.source.id, s);
   // `at`: when the page came to this state, not when it says so again to a new worker. A page from
   // before it said when: a refusal of unknown age, never newer than a check that names its time
@@ -108,9 +145,22 @@ self.addEventListener('message', (e) => {
   if (s === 'refused') refusedAt.set(e.source.id, at);
   else refusedAt.delete(e.source.id);
   if (s === 'pinned') checkedAt = Math.max(checkedAt, at);
+  if (s === 'pinned' || s === 'refused' || e.data.opened) {
+    missed.delete(e.source.id);
+    keyRight.delete(e.source.id);
+    if (s !== 'refused') void saveNever('0');
+  } else if (e.data.opened === false) {
+    if (e.data.keyOk) keyRight.add(e.source.id);
+    if (s === 'reconnecting') {
+      missed.add(e.source.id);
+      void saveNever('1');
+    }
+  }
   if (s === 'pinned') pinnedIds.add(e.source.id);
   else pinnedIds.delete(e.source.id);
   saveMode(s !== 'off');
+  // still connecting, said again (it dials now; the box's key is right): what waits for the channel goes on waiting
+  if (s === 'connecting' && before === s && !noChannelYet(e.source.id)) return;
   for (const w of pinWaiters.get(e.source.id) || []) w();
   pinWaiters.delete(e.source.id);
   if (s === 'pinned') for (const w of pinWaiters.get('*') || []) w();
@@ -118,7 +168,9 @@ self.addEventListener('message', (e) => {
 });
 
 const tunnelled = (p) =>
-  (p.startsWith('/api/') && !p.startsWith('/api/pair')) || p === '/rtc' || p.startsWith('/rtc/');
+  (p.startsWith('/api/') && !p.startsWith('/api/pair') && p !== '/api/home/prove' && p !== '/api/home/door') ||
+  p === '/rtc' ||
+  p.startsWith('/rtc/');
 
 function waitState(id, ms) {
   return new Promise((done) => {
@@ -220,8 +272,9 @@ async function viaPinned(e) {
       return fetch(e.request);
     }
   } else {
+    await loadNever();
     // a page still opening its channel: its requests wait (bounded) — never the network first
-    for (let i = 0; i < 2 && !leftIds.has(id); i++) {
+    for (let i = 0; i < 2 && !noChannelYet(id) && !leftIds.has(id); i++) {
       const s = pinStates.get(id);
       if (s === 'connecting' || s === 'reconnecting' || (s === undefined && id && i === 0))
         await waitState(id, 10000);
@@ -232,7 +285,7 @@ async function viaPinned(e) {
   const u = new URL(e.request.url);
   if (!channelless && e.request.method === 'GET' && (await left(e.clientId)) && !(await pinnedClient(id))) return reconnecting();
   if (own === 'refused') return refused('the box key did not match the pairing QR');
-  if (!channelless && own === 'reconnecting' && !(await pinnedClient(id))) return reconnecting();
+  if (!channelless && own === 'reconnecting' && !noChannelYet(id) && !(await pinnedClient(id))) return reconnecting();
   const c = await pinnedClient(id);
   if (!c) {
     if (deviceRefused())
@@ -389,9 +442,10 @@ async function speechAnswer(e, id, gone) {
     return network({ 'x-bifrost-try': '2' });
   };
   if (!(await loadMode())) return network();
+  await loadNever();
   // a page still opening its first channel waits for it, as every request does (viaPinned)
   if (!(await isChannelless(e)))
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 2 && !noChannelYet(page); i++) {
       const s = pinStates.get(page);
       if (s === 'connecting' || (s === undefined && page && i === 0)) await waitState(page, 10000);
       else break;

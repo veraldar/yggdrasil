@@ -55,6 +55,7 @@ import { addDeviceRoot, allowlistedRoots, listDevices } from '@/lib/devices';
 import { OC, doorHeaders } from '@/lib/oc';
 import { clientKey } from '@/lib/region';
 import { resolveRoot } from '@/lib/root-names';
+import { readStateText } from '@/lib/trunk-state-file';
 import {
   type RootCaps,
   type SkinChoice,
@@ -457,7 +458,7 @@ export function handOverRoots(from: string, to: string): Promise<string[]> {
 export function trunkDirectory(): Map<string, string> | null {
   const file = process.env.BIFROST_TRUNK_STATE || join(dirname(ROOTS_FILE), 'trunk-state.json');
   try {
-    const d = JSON.parse(readFileSync(file, 'utf8'));
+    const d = JSON.parse(readStateText(file));
     const roots = d?.version === 1 ? d?.directory?.roots : null;
     if (!Array.isArray(roots) || roots.length === 0) return null;
     const m = new Map<string, string>();

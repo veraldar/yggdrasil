@@ -11,6 +11,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MainBlock } from '@/components/app/main-block';
 import { AppsBlock } from '@/components/apps/apps-block';
+import { HomeTrustBlock } from '@/components/home-trust';
 import { IncognitoMark } from '@/components/perms/incognito';
 import { PermsRow } from '@/components/perms/perms-row';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
@@ -132,6 +133,8 @@ export default function SettingsPage() {
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle
           their own room */}
+      {trunk && <HomeTrustBlock />}
+
       <section className="oz-blk" data-testid="settings-rows">
         <ul className="plist">
           {trunk && (

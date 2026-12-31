@@ -412,6 +412,31 @@ test('nobody known to have made it: MAIN; a link in the page leaves the view', a
   await expect(page).toHaveURL(openedUrl('ac-made.md'));
 });
 
+test.describe('a slow line', () => {
+  test.use({ serviceWorkers: 'block' }); // a worker's own fetch passes the route below
+  test('words typed before the page is there stay in the field, and the field stays the one typed in', async ({
+    page,
+  }) => {
+    let go = () => {};
+    const held = new Promise<void>((r) => {
+      go = r;
+    });
+    await page.route(/\/api\/artifact\/ac-nobody-[^?]*\?plain=1$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(`/artifacts/comments?name=ac-nobody-${RUN}.html`);
+    await field(page).fill(`early ${RUN}`);
+    await expect(page.getByTestId('comment-whole')).toHaveCount(0); // still the view before
+    go();
+    await expect(page.getByTestId('comment-whole')).toBeVisible();
+    await expect(field(page)).toHaveValue(`early ${RUN}`);
+    await expect(field(page)).toBeFocused();
+    await send(page).tap();
+    await arrives(page, `early ${RUN}`, 1);
+  });
+});
+
 test('a sealed live page still runs, sealed, with the field under it', async ({ page }) => {
   await page.goto('/artifacts');
   await page.goto('/api/artifact/ac-made.live.html?mode=x');

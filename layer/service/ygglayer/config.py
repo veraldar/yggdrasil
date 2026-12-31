@@ -71,7 +71,7 @@ def write_json(path, value, mode=0o600):
 DEFAULTS = {
     "brain": "http://127.0.0.1:4101",  # the home brain, loopback
     "app": "http://127.0.0.1:8101",  # the home app, loopback
-    "door": "http://127.0.0.1:8101",  # links are built from this
+    "door": "",  # links are built from this; empty: the trunk's address, as the app says it (service.find_door)
     "page": "",  # the address of /layer (empty: the service itself)
     "trunk": "",  # empty: <door>/trunk
     "relay": "",
@@ -113,7 +113,7 @@ def load_config(paths):
     for key in ("brain", "app", "door", "trunk", "relay", "page"):
         cfg[key] = cfg[key].rstrip("/")
     if not cfg["door"].startswith(("http://", "https://")):
-        cfg["door"] = DEFAULTS["door"]
+        cfg["door"] = ""
     return cfg
 
 

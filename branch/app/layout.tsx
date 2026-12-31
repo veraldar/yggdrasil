@@ -1,10 +1,11 @@
 import type { Metadata, Viewport } from 'next';
 import { ThemeProvider } from 'next-themes';
 import localFont from 'next/font/local';
+import { ColdSeedBoot } from '@/components/cold-seed';
 import { DeviceAuth } from '@/components/device-auth';
 import { DiagBoot } from '@/components/diag-boot';
-import { ColdSeedBoot } from '@/components/cold-seed';
 import { FreshReload } from '@/components/fresh-reload';
+import { HomeAsks } from '@/components/home-trust';
 import { PinStateLine } from '@/components/pin-state';
 import { SkinProvider } from '@/components/skin/skin-provider';
 import { ThemeColor } from '@/components/theme-color';
@@ -90,6 +91,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <DeviceAuth />
           {/* after pairing through a trunk: the app's traffic on the QR-pinned channel (lib/pinned.ts) */}
           <PinStateLine />
+          {/* home's own list: a new device or root waits for the owner's yes here (no list: nothing) */}
+          <HomeAsks />
           <FreshReload />
           <ColdSeedBoot />
           {/* skins: the skin this root wears (theme, words, voice, stages) — nothing when none is chosen */}
