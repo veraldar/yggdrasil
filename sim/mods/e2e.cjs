@@ -150,7 +150,9 @@ const editHeader = async (page) => {
 /** put an app's key in row 2 through the + tray, unless it is in the header already */
 const addKey = async (page, id) => {
   await openBar(page);
-  if (await tid(page, `app-key-${id}`).count()) return;
+  // turned on = in the bar by itself, once the root's list is there: a look before that takes it for one that is not
+  // there, and then waits for ever for a tray row of a key that has come in meanwhile
+  if (await until(async () => (await tid(page, `app-key-${id}`).count()) > 0, 8000)) return;
   await editHeader(page);
   await tid(page, 'hplus-2').click();
   await tid(page, `htray-mod:${id}`).click();
