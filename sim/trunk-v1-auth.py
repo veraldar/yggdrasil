@@ -16,6 +16,11 @@ from its own client address (X-Forwarded-For). Nothing live is touched.
             locked after a restart; per /24 20 failures → 429 (another /24 unaffected)
   replays   TOTP step reuse; recovery code reuse; refresh theft (replay past the 30 s grace →
             device revoked, its newest tokens dead); a replay inside the grace is not theft
+  lost      (fix) a refresh response lost on the way is not theft: the retired token comes back past the grace
+            with its successor never used → rotated + audited auth.refresh_lost_response; the abandoned
+            successor (fork loser) coming back is theft; a token older than the window (fast 10 s) too
+  login-next (fix, Chromium 390x844) signed-out /account → /login?next=/account → sign in (password +
+            recovery code) → lands on /account; screenshots in $LOGIN_NEXT_SHOTS
   tokens    access expiry → refresh; region change → refresh (policy "refresh"); kill epoch n/a
   step-up   fresh 600 s (fast 10 s) gates 2FA changes; step-up by TOTP; password change
   console   account list / reset-password / reset-2fa (→ enrol at next sign-in) / unlock,
@@ -454,6 +459,70 @@ def t_refresh(t):
     check("replay: the newest refresh token of that device is dead", r.status == 401, r)
     ok, out = t.ctl("audit", "tail", "5")
     check("replay: audit says theft", ok and any(json.loads(l).get("target_id") == me and "theft" in json.dumps(json.loads(l)["detail"]) for l in out.splitlines()), out[-400:])
+
+
+def t_refresh_lost(t):
+    """A lost refresh response is not theft (fix/refresh-lost-response): the client never got the successor."""
+    def fresh_client(x):
+        c, m = login(t, x, second={"recovery": S.recovery_code()})
+        did = c.get("/t/me").j("device")["id"]
+        return c, did, c.jar["bifrost_refresh"][0]
+
+    # A: r0 → r1 whose response is lost (r1 never presented); B: the same, but the owner comes back too late
+    ca, did_a, a0 = fresh_client(ip(72))
+    r = ca.post("/t/auth/refresh")
+    a1 = ca.jar["bifrost_refresh"][0]
+    check("lost: r0 → r1 rotates", r.status == 200 and a1 != a0, r)
+    cb, did_b, b0 = fresh_client(ip(73))
+    t_b = time.time()
+    r = cb.post("/t/auth/refresh")
+    check("lost: (B) r0 → r1 rotates", r.status == 200 and cb.jar["bifrost_refresh"][0] != b0, r)
+    time.sleep(3.3)  # past the fast grace (3 s), inside the lost-response window (10 s)
+    owner = t.client(xff=ip(72))
+    owner.jar["bifrost_refresh"] = (a0, "/t/auth")  # the phone still holds r0: r1 never arrived
+    r = owner.post("/t/auth/refresh")
+    a2 = owner.jar.get("bifrost_refresh", ("", ""))[0]
+    check("lost (i): r0 past the grace, r1 never used → 200 and a new refresh cookie", r.status == 200 and a2 not in ("", a0, a1), r)
+    r = owner.get("/t/me")
+    check("lost (i): the device is still alive", r.status == 200 and r.j("device")["id"] == did_a, r)
+    ok, out = t.ctl("audit", "tail", "20")
+    rows = [json.loads(l) for l in out.splitlines() if l.strip().startswith("{")] if ok else []
+    hit = [x for x in rows if x.get("action") == "auth.refresh_lost_response" and did_a in json.dumps(x)]
+    check("lost (i): audit has auth.refresh_lost_response for that device (age_ms, ip)", len(hit) == 1 and "age_ms" in json.dumps(hit[0].get("detail")), out[-500:])
+    # (ii) the new token is used normally; the abandoned r1 is the loser of the fork
+    r = owner.post("/t/auth/refresh")
+    a3 = owner.jar.get("bifrost_refresh", ("", ""))[0]
+    check("lost (ii): the new refresh token works normally (200, rotates)", r.status == 200 and a3 not in ("", a2), r)
+    time.sleep(3.3)
+    loser = t.client(xff=ip(74))
+    loser.jar["bifrost_refresh"] = (a1, "/t/auth")
+    r = loser.post("/t/auth/refresh")
+    check("lost (ii): the abandoned r1 past the grace (fork loser) → 401 revoked", r.status == 401 and r.j("why") == "revoked" and r.j("reauth") == "login", r)
+    r = owner.get("/t/me")
+    check("lost (ii): the device is revoked (the owner's token is dead too)", r.status == 401 and r.j("why") == "revoked", r)
+    r = owner.post("/t/auth/refresh")
+    check("lost (ii): the owner's newest refresh token is dead", r.status == 401, r)
+    # (iv) too late: retired longer ago than the window (fast 10 s) → theft
+    time.sleep(max(0.0, t_b + 10.8 - time.time()))
+    late = t.client(xff=ip(73))
+    late.jar["bifrost_refresh"] = (b0, "/t/auth")
+    r = late.post("/t/auth/refresh")
+    check("lost (iv): a retired token older than the lost-response window → 401 revoked (theft)", r.status == 401 and r.j("why") == "revoked", r)
+    r = cb.get("/t/me")
+    check("lost (iv): that device is revoked", r.status == 401 and r.j("why") == "revoked", r)
+    ok, out = t.ctl("audit", "verify")
+    check("lost: the audit chain still verifies", ok, out)
+
+
+def t_login_next(t):
+    """The owner's return path in Chromium: signed-out /account → login → back on /account (sim/trunk-v1/login-next.cjs)."""
+    shots = os.environ.get("LOGIN_NEXT_SHOTS") or SHOTS
+    os.makedirs(shots, exist_ok=True)
+    anon = t.client(xff=ip(75))
+    r = anon.get("/account", headers={"accept": "text/html"})
+    check("login-next: a bare navigation to /account without a cookie → 302 /login?next=/account", r.status == 302 and r.headers.get("Location") == "/login?next=/account", r)
+    params = {"email": EMAIL, "password": PASSWORD, "recovery": S.recovery_code(), "last_step": S.last_step}
+    S.last_step = node_checks("login-next", "login-next.cjs", [t.public_url, shots, json.dumps(params)], S.last_step)
 
 
 def t_expiry_region(t):
@@ -1713,6 +1782,9 @@ def main():
         t_mfa(t)
         t_net(t)
         t_refresh(t)
+        t_refresh_lost(t)
+        if not a.skip_browser:
+            t_login_next(t)
         t_expiry_region(t)
         c = t_step_up(t)
         t_logout(t, c)
