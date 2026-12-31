@@ -1,5 +1,6 @@
 """Read, decide, write. The home root every 5 s and after an event; the others every 15 s."""
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -33,6 +34,8 @@ def clock():
 class Layer:
     def __init__(self, paths, cfg):
         self.paths, self.cfg = paths, cfg
+        self.door_known = bool(cfg["door"])
+        cfg["door"] = cfg["door"] or cfg["app"]
         self.overview, self.at, self.tree, self.tree_read = None, 0, None, 0
         self.answered = {}  # id -> the overview's last word about a root that answered
         self.silent = {}  # id -> (unreachable since, last heard so)
@@ -65,11 +68,21 @@ class Layer:
         if isinstance(tree, list):  # one failed read keeps the list, as for the other roots
             self.tree, self.tree_read = tree, clock()
         if clock() >= self.slow_due:
+            self.find_door()
             me, usage = reader.get_json(f"{brain}/root", TIMEOUT_S), reader.get_json(f"{brain}/usage", TIMEOUT_S)
             self.home_self = me if isinstance(me, dict) else None
             self.usage = usage if isinstance(usage, dict) else None
             self.slow_due = clock() + SLOW_S
         return True
+
+    def find_door(self):
+        """No `door` in the config: links go through the user's trunk, whose address the app knows. Without a
+        trunk they go to the app itself. An app that does not answer changes nothing."""
+        build = None if self.door_known else reader.get_json(f"{self.cfg['app']}/api/build", TIMEOUT_S)
+        if isinstance(build, dict):
+            trunk = build.get("trunkUrl")
+            good = isinstance(trunk, str) and re.fullmatch(r"https?://[^\s/?#@]+", trunk.rstrip("/"))
+            self.cfg["door"] = trunk.rstrip("/") if good else self.cfg["app"]
 
     def steady(self, root):
         """Truth rule 5: a root on a bad line stays as it was until it has been silent for OFF_S.

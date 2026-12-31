@@ -14,6 +14,7 @@ import { msgLink, ownSessionPath } from '@/lib/msg-link';
 import { splitMarkers } from '@/lib/paste-marker';
 import { plainMarks } from '@/lib/plain-marks';
 import { type RouteTarget, linkRouteTags } from '@/lib/route-tags';
+import { isIdLink, linkSessionIds } from '@/lib/session-ids';
 import { slugify } from '@/lib/slug';
 import { inSideScroller } from '@/lib/swipe-guard';
 import { useQueuedMount } from '@/lib/use-queued-mount';
@@ -55,13 +56,24 @@ export function senderName(f: Sender): string {
  *  are. A new tab is a browsing context the phone may hand to a browser that
  *  holds none of the app's cookies — the owner's 12-02 18:17 tap opened
  *  `{"error":"device token required"}` there (e2e/artifact-tap.spec.ts).
+ *  With a mouse a session's id opens in a new tab (owner 12-31): that is the
+ *  desktop's own browser, which holds the cookies; a finger opens it in place.
  *  Any other link keeps Streamdown's own look and opens outside. */
 function MdLink({ href, children, className, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
   delete rest.node;
   const session = ownSessionPath(href, typeof window === 'undefined' ? '' : window.location.origin);
   if (session) {
+    const byId = isIdLink(session, rest.title);
+    const tab = byId && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
     return (
-      <Link href={session} data-streamdown="link" data-route="" className="oz-route">
+      <Link
+        href={session}
+        target={tab ? '_blank' : undefined}
+        data-streamdown="link"
+        data-route={byId ? undefined : ''}
+        data-session-id={byId ? rest.title : undefined}
+        className="oz-route"
+      >
         {children}
       </Link>
     );
@@ -345,6 +357,7 @@ export function SessionMessage({
   hit,
   q = '',
   routes,
+  sessions,
   onOpenHistory,
   raw,
   onCopyLocator,
@@ -362,6 +375,8 @@ export function SessionMessage({
   q?: string;
   /** sessions a `→ <title>` route tag in an assistant reply links to */
   routes?: RouteTarget[];
+  /** the sessions of this computer: an id of one of them in an assistant reply links to it */
+  sessions?: RouteTarget[];
   /** the full-log view: the reply exactly as written, [mood] tags visible */
   raw?: boolean;
   /** horizontal swipe on the message: 'older' = dragged right (into the
@@ -561,7 +576,8 @@ export function SessionMessage({
             // speech deck reads it) and in the full-log view (raw)
             const words = raw ? m.text : chatText(m.text, { streaming: m.done === false });
             const shown = plainMarks(words, by);
-            return routes ? linkRouteTags(shown, routes) : shown;
+            const tagged = routes ? linkRouteTags(shown, routes) : shown;
+            return sessions ? linkSessionIds(tagged, sessions) : tagged;
           })()}
         </Streamdown>
       )}

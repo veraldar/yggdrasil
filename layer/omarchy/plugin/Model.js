@@ -69,6 +69,11 @@ function root(r) {
   }
 }
 
+// Where "open" leads: the root's own MAIN; its page while the home root knows no MAIN of it.
+function rootUrl(r) {
+  return r.mainUrl || r.url
+}
+
 function clean(raw) {
   var counts = obj(raw.counts)
   var tokens = raw.tokens ? obj(raw.tokens) : null

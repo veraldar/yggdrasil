@@ -124,7 +124,7 @@ def test_the_whole_chain(fake, monkeypatch):
         assert any("tokens today" in t and "1" in t for t in shown(d)), shown(d)
         shot(d, "panel")
         d.key("Return")
-        assert d.opened_urls() == [f"1|{DOOR}/roots/oak"]
+        assert d.opened_urls() == [f"1|{DOOR}/session/main"]
         d.ipc("yggdrasil.roots", "close")
         status, page = d.page()  # through the door it says how many wait, never what
         assert status == 200 and "1, oldest " in page and "Which room?" not in page and "Printer setup" not in page

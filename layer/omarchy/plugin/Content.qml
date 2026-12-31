@@ -67,7 +67,7 @@ PanelKeyCatcher {
 
   function openRoot(id) {
     for (var i = 0; i < doc.roots.length; i++)
-      if (doc.roots[i].id === id) return host.openUrl(doc.roots[i].url)
+      if (doc.roots[i].id === id) return host.openUrl(Model.rootUrl(doc.roots[i]))
   }
 
   onIdsChanged: if (ids.indexOf(cursorId) < 0) cursorId = ids.length > 0 ? ids[0] : ""
@@ -379,7 +379,7 @@ PanelKeyCatcher {
                     }
 
                     Link {
-                      url: row.modelData.url
+                      url: Model.rootUrl(row.modelData)
                       text: Model.fill(root.tr.t("detail.open"), row.modelData.name) + " ↗"
                       width: Math.min(implicitWidth, parent.width)
                     }
