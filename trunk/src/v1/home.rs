@@ -178,8 +178,8 @@ impl List {
     fn ask_roots(&mut self, dir: &[DirRoot], me: &str, now: u64) -> Vec<String> {
         let mut new = vec![];
         self.asks.retain(|a| a.root.as_ref().is_none_or(|r| dir.iter().any(|d| r.is(d)))); // gone from the directory
-        for d in dir.iter().filter(|d| d.id != me && !self.allows(d)) {
-            if self.asks.iter().any(|a| a.root.as_ref().is_some_and(|r| r.is(d))) {
+        for d in dir {
+            if d.id == me || self.allows(d) || self.asks.iter().any(|a| a.root.as_ref().is_some_and(|r| r.is(d))) {
                 continue;
             }
             let root = Root { id: d.id.clone(), name: clean(&d.name), wg_pub: d.wg_pub.clone(), peer_token_sha256: d.peer_token_sha256.clone(), ..Root::default() };
