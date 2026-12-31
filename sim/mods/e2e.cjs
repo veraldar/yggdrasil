@@ -1006,8 +1006,12 @@ async function groupR() {
     await hold.click();
     check(g, `${root}: the same key lets it go`, await until(async () => !kept_(dir, 'feat/a')));
     await inner(page).getByRole('button', { name: 'release note' }).first().click();
-    await page.waitForURL(/\/api\/artifact\/release-r1\.html$/, { timeout: 15000 }).catch(() => {});
-    check(g, `${root}: the note opens`, page.url().endsWith('/api/artifact/release-r1.html') && (await page.locator('h1').innerText()) === 'Release r1', page.url());
+    // every artifact opens in the comment view (e2e/opened.ts), which frames the note
+    await page.waitForURL(/\/artifacts\/comments\?name=release-r1\.html(&|$)/, { timeout: 15000 }).catch(() => {});
+    const note = page.frameLocator('iframe[data-testid=comments-page]').locator('h1');
+    await note.waitFor({ timeout: 15000 }).catch(() => {});
+    const title = await note.innerText({ timeout: 1000 }).catch(() => 'no note in the frame');
+    check(g, `${root}: the note opens`, new URL(page.url()).searchParams.get('name') === 'release-r1.html' && title === 'Release r1', `${page.url()} · ${title}`);
     await page.goBack({ waitUntil: 'domcontentloaded' });
     await page.locator('main').first().waitFor({ timeout: 30000 });
     check(g, `${root}: back is the chat again`, /\/session\/main/.test(page.url()), page.url());
