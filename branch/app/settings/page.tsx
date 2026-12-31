@@ -17,6 +17,7 @@ import { PermsRow } from '@/components/perms/perms-row';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
 import { VoiceBlock } from '@/components/voice-block';
+import { useTrunkMode } from '@/lib/auth-mode';
 import { useLibrary } from '@/lib/mods-client';
 import { VERSION } from '@/lib/version';
 import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from '@/lib/voice-test';
@@ -24,6 +25,8 @@ import { chosenWorld } from '@/lib/worlds';
 
 export default function SettingsPage() {
   const router = useRouter();
+  // behind a v1 trunk: home's own list of trusted devices has its block here
+  const trunk = useTrunkMode();
   const { setTheme } = useTheme();
   // voice tests in their own room (lib/voice-test.ts) — device-local
   const [vt, setVt] = useState(false);

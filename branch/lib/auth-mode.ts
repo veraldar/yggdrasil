@@ -1,8 +1,8 @@
 /**
  * The door's auth mode, as GET /api/build reports it: trunk mode (v1, BIFROST_AUTH=trunk) adds
  * `auth: "trunk"`; tailnet and devices answer exactly as before (no field). The trunk-only pieces of the
- * UI — the roots sheet's pending roots (GET /t/roots/pending) and its remove (DELETE /t/roots/:id) —
- * switch on it.
+ * UI — home's own list in settings (components/home-trust), the roots sheet's pending roots
+ * (GET /t/roots/pending) and its remove (DELETE /t/roots/:id) — switch on it.
  *
  * No request of its own: FreshReload (mounted once in the layout) already asks /api/build on every
  * page load and publishes the answer here.
