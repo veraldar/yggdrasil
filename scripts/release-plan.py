@@ -307,15 +307,41 @@ def words_of(card):
 
 
 def session_of(name, head, sessions):
-    """The session that built a branch: the newest working one whose card names the branch or its last commit."""
-    named = re.compile(rf"(?<![\w/-]){re.escape(name)}(?![\w/-])")
+    """The session that built a branch: the newest working one whose card names the branch or its last commit. A lead's
+    card repeats what its sub-session said (12-31: a fix stood under its lead's title and an old pause of that lead), so
+    where both match it is the sub-session."""
+    hits, named = [], re.compile(rf"(?<![\w/-]){re.escape(name)}(?![\w/-])")
     for s in sessions:
         if s.get("agent") in ("coordinator", "review", "research", "integrator") or "integrator" in str(s.get("title", "")).lower() or s.get("remote") or s.get("test"):
             continue
         text = words_of(s.get("card"))
         if named.search(text) or head[:8] in text:
-            return s
-    return None
+            hits.append(s)
+    over = {p for s in hits for p in above(s, sessions)}
+    return next((s for s in hits if s["id"] not in over), None)
+
+
+def above(s, sessions):
+    """The sessions a session belongs to: its lead, that one's lead, and so on."""
+    by, out = {x["id"]: x for x in sessions}, []
+    while s and s.get("parentID") and s["parentID"] not in out:
+        out.append(s["parentID"])
+        s = by.get(s["parentID"])
+    return out
+
+
+def begun(name, newest):
+    """When the work on a branch began: its first own commit, as it was first written."""
+    first = git("log", "--no-merges", "--reverse", "--format=%at", f"{newest}..refs/heads/{name}").split()
+    return min(map(int, first)) if first else 0
+
+
+def stopped(name, s, holds_, sessions, newest):
+    """(the hold on this work, a hold it only stands beside). A hold is on a session, for what that session had then: work
+    begun after it is not what was stopped, and must not carry those words as its reason."""
+    on = [h for i in ([s["id"], *above(s, sessions)] if s else []) for h in holds_ if h.get("id") == i]
+    since = begun(name, newest) * 1000 if on else 0
+    return next((h for h in on if since <= h.get("at", since)), None), next((h for h in on if since > h.get("at", since)), None)
 
 
 def does(name, newest):
@@ -337,7 +363,7 @@ def title_of(name, session, newest):
 
 
 def work(rec, choices, newest, sessions, busy, at, m=None):
-    out, held = [], {h.get("id"): h.get("reason") or "on hold" for h in read(os.path.join(DATA, "holds.json"), {}).get("holds", [])}
+    out, all_holds = [], read(os.path.join(DATA, "holds.json"), {}).get("holds", [])
     for name, head, made in branches(rec, at):
         r = rec["items"].get(name, {})
         if r.get("dropped"):
@@ -363,8 +389,11 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
         train = next((t for t in sorted(rec["trains"], key=lambda t: -rec["trains"][t]["at"]) if holds(t, head)), None)
         checks = checks_of(rec, train, at) if train else checks_of(rec, head, at)
         item = {"id": name, "title": rec.get("titles", {}).get(name) or r.get("title") or title_of(name, s, newest), "kind": kind, "head": head[:8], "ready_at": made * 1000, "session": (s or {}).get("id"), "choice": choice, "goes": goes, "checks": {k: checks[k] for k in ("state", "line")}, "done": checks["green"], "note": r.get("note") or ""}
-        if held.get(item["session"]):
-            item["group"], item["waits"] = "hold", f"stopped: {held[item['session']]}"[:400]
+        stop, beside = stopped(name, s, all_holds, sessions, newest)
+        if beside:
+            item["beside"] = f"its session was put on hold on {time.strftime('%m-%d', time.localtime(beside['at'] / 1000))}, before this work began: {beside.get('reason') or 'no reason given'}"[:300]
+        if stop:
+            item["group"], item["waits"] = "hold", f"stopped: {stop.get('reason') or 'on hold'}"[:400]
         elif goes == "hold":
             item["group"], item["waits"] = "hold", "stays back until you let it go"
         elif ask:
@@ -526,7 +555,7 @@ def wake(to, text):
 
 
 def line(i):
-    return f"- {i['title']}: {i['id']} at {i['head']} ({i['kind']}; checks: {i['checks']['line']})"
+    return f"- {i['title']}: {i['id']} at {i['head']} ({i['kind']}; checks: {i['checks']['line']})" + (f"\n  ({i['beside']}. Does that cover it? Then `drop` it.)" if i.get("beside") else "")
 
 
 HOW = "Register the merged commit's gate summary with `scripts/release-plan.py train SHA SUMMARY`; the deploy refuses a red, unfinished or missing one. A branch that is not for release: `release-plan.py drop BRANCH WHY`. The owner reads each title in the app: where one does not say in plain words what the work does, `release-plan.py title BRANCH TEXT`."
