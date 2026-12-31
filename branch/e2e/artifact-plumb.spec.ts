@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import { readFile, unlink, utimes, writeFile } from 'fs/promises';
 import path from 'path';
@@ -24,7 +24,7 @@ const IS_WORKTREE = path.resolve(MAIN_DIR) !== path.resolve(LOCAL_DIR);
 const BUILTIN_DIR = path.join(process.cwd(), 'artifacts-builtin');
 
 const made: string[] = [];
-afterAll(async () => {
+test.afterAll(async () => {
   for (const f of made) await unlink(f).catch(() => {});
 });
 

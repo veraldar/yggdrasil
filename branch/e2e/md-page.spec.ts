@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 
@@ -15,7 +15,7 @@ const made: string[] = [];
 test.beforeAll(async () => {
   await mkdir(DIR, { recursive: true });
 });
-afterAll(async () => {
+test.afterAll(async () => {
   for (const f of made) await unlink(path.join(DIR, f)).catch(() => {});
 });
 

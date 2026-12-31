@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { gotoHome } from './home';
@@ -7,7 +7,7 @@ import { gotoHome } from './home';
 const DIR = process.env.E2E_ARTIFACTS_DIR || path.join(process.cwd(), '..', 'artifacts');
 
 const made: string[] = [];
-afterAll(async () => {
+test.afterAll(async () => {
   for (const f of made) await unlink(path.join(DIR, f)).catch(() => {});
 });
 
