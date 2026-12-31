@@ -437,6 +437,7 @@
     background: color-mix(in srgb, var(--oz-danger) 85%, transparent); color: var(--oz-bg);
     font-size: 11px; letter-spacing: .08em;
   }
+  .oz-zone.keep { inset: 0 auto 0 0; background: color-mix(in srgb, var(--oz-success) 85%, transparent); }
   .oz-row {
     position: relative; display: block; width: 100%; text-align: left; padding: 8px 12px;
     border: 1px solid var(--oz-border); background: var(--oz-surface);
@@ -471,6 +472,12 @@
   .oz-asks { color: var(--oz-active); }
   .oz-closed { font-size: 10px; line-height: 16px; padding: 0 7px; border: 1px dashed var(--oz-border); color: var(--oz-dim); }
   .oz-closed.open { color: var(--oz-text); }
+  .oz-closed.all { display: flex; justify-content: space-between; width: 100%; margin-top: 10px; padding: 9px 12px; font-size: 12px; }
+  /* the sessions page's sections (12-30): suggested to close · open · closed */
+  .oz-sec { margin: 6px 2px 0; font-size: 12px; color: var(--oz-dim); }
+  .oz-sec.ask { color: var(--oz-active); }
+  .oz-hint { margin: 2px; font-size: 11px; color: var(--oz-dim); }
+  .oz-by { padding: 0 4px; border: 1px solid; font-size: 10px; color: var(--oz-active); }
   /* a managed session's card, under the session header: one line each, tap opens the whole */
   .oz-card { display: block; width: 100%; min-width: 0; text-align: left; padding: 6px 0 2px; font-size: 11px; line-height: 1.5; color: var(--oz-dim); }
   .oz-card > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

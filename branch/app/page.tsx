@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { usePathname, useRouter } from 'next/navigation';
-import { ModelTag } from '@/components/model-tag';
 import { ContinueTerminal } from '@/components/app/continue-claude';
 import { HomeBand, HomeHead, ListHead, listSub } from '@/components/app/home-parts';
+import { type Swipe, SwipeRow } from '@/components/app/swipe-row';
+import { ColdSeed } from '@/components/cold-seed';
 import { LineIcon } from '@/components/line-icon';
 import { MainBar } from '@/components/main-bar';
 import { Marked } from '@/components/marked';
+import { ModelTag } from '@/components/model-tag';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { RoleTag } from '@/components/skin/role-tag';
 import { useUiSet } from '@/components/skin/skin-provider';
@@ -21,10 +23,10 @@ import { ROOTS_PATH, homePathOf } from '@/lib/home-path';
 import { countAsks } from '@/lib/needs-count';
 import { askedSessions, clearAsked, notifyReply } from '@/lib/notify';
 import { lastRead, markRead } from '@/lib/read';
+import { CLOSED_PAGE, type Suggested } from '@/lib/session-close';
 import { topicAt } from '@/lib/session-list-pick';
 import { useNewHeader } from '@/lib/skin/header';
 import { slugify } from '@/lib/slug';
-import { ColdSeed } from '@/components/cold-seed';
 import { DOOR_KEY, MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import { VOICE_TEST_SLUG, voiceTestOn } from '@/lib/voice-test';
 import { cacheTreeThemes, cachedRootTheme, chosenWorld } from '@/lib/worlds';
@@ -63,6 +65,10 @@ type Sess = {
   archived?: boolean; // closed by its parent — hidden behind "N closed"
   /** what effectively runs it, as the brain says (12-01): held while a quota reset holds it */
   runs?: Runs | null;
+  /** MAIN suggests closing it: who, when, why */
+  suggested?: Suggested | null;
+  /** a closed row: how many sub-sessions closed with it */
+  closedBelow?: number;
 };
 
 type GHit = {
@@ -73,115 +79,6 @@ type GHit = {
   snippets: { role: string; time: number; text: string }[];
 };
 
-/** Mobile-style swipe row: drag left to reveal a red delete zone; release
- *  past the threshold to delete, else it snaps back. A tap still opens.
- *  `locked` (THE MAIN session) has no delete zone and never drags — the
- *  proxy refuses MAIN's delete too (403), this is the UI half. */
-function SwipeRow({
-  onOpen,
-  onDelete,
-  compact,
-  unread,
-  locked,
-  rs,
-  children,
-}: {
-  onOpen: () => void;
-  onDelete: () => void;
-  compact?: boolean;
-  unread?: boolean;
-  locked?: boolean;
-  /** the row's state for the UI sets (edge draws it as a 3 px edge): working · asks · failed · quiet */
-  rs?: string;
-  children: React.ReactNode;
-}) {
-  const [dx, setDx] = useState(0);
-  const [dragging, setDragging] = useState(false);
-  const x0 = useRef(0);
-  const moved = useRef(false);
-  const captured = useRef(false);
-
-  if (locked) {
-    return (
-      <div className="oz-sw" data-locked="">
-        <button
-          onClick={onOpen}
-          className={`oz-row ${compact ? 'compact' : ''} ${unread ? 'unread' : ''}`}
-          data-rs={rs}
-        >
-          {children}
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="oz-sw">
-      <div className="oz-zone" aria-hidden="true">
-        delete
-      </div>
-      <button
-        onClick={() => {
-          if (!moved.current) onOpen();
-        }}
-        onPointerDown={(e) => {
-          if (!e.isPrimary) return;
-          x0.current = e.clientX;
-          moved.current = false;
-          captured.current = false;
-          setDragging(true);
-        }}
-        onPointerMove={(e) => {
-          if (!dragging) return;
-          const d = Math.min(0, e.clientX - x0.current);
-          if (d < -6) {
-            // capture only once horizontal drag intent is clear — a capture
-            // on pointerdown would retarget taps to the row and break inner
-            // click targets (the subs pill); once captured, the drag survives
-            // crossing the row/screen edge instead of dying in pointerleave
-            if (!captured.current) {
-              try {
-                e.currentTarget.setPointerCapture(e.pointerId);
-              } catch {
-                /* pointer may be gone — drag continues best-effort */
-              }
-              captured.current = true;
-            }
-            moved.current = true;
-          }
-          setDx(Math.max(-96, d));
-        }}
-        onPointerUp={() => {
-          setDragging(false);
-          captured.current = false;
-          if (dx < -64) onDelete();
-          else setDx(0);
-        }}
-        onPointerCancel={() => {
-          setDragging(false);
-          captured.current = false;
-          setDx(0);
-        }}
-        onPointerLeave={() => {
-          if (dragging && !captured.current) {
-            setDragging(false);
-            setDx(0);
-          }
-        }}
-        style={{
-          transform: `translateX(${dx}px)`,
-          transition: dragging ? 'none' : 'transform 150ms ease-out',
-          touchAction: 'pan-y',
-        }}
-        className={`oz-row ${compact ? 'compact' : ''} ${unread ? 'unread' : ''}`}
-        data-rs={rs}
-      >
-        {children}
-      </button>
-    </div>
-  );
-}
-
 /** Compact row stamp: clock time for today, short date for older — Discord style. */
 function fmtListTime(t?: number): string {
   if (!t) return '';
@@ -191,6 +88,9 @@ function fmtListTime(t?: number): string {
     : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+/** MAIN would close it: its own section on top, a swipe decides */
+const isSuggested = (s: Sess) => !!s.suggested && !s.archived;
+
 /** the list's order (owner 11-17): when the owner last wrote in it — never a reply's time */
 const byOwner = (s: { userAt?: number; updated?: number }) => s.userAt || s.updated || 0;
 
@@ -199,6 +99,19 @@ const byOwner = (s: { userAt?: number; updated?: number }) => s.userAt || s.upda
  *  truth for the rows' green dot, the band chip's count and the working filter, so
  *  the chip's number is exactly what the rows show */
 const isWorking = (s: Sess) => rowState(s).working; // (a quota-held turn is not working, 12-01)
+
+type Act = 'close' | 'reopen' | 'keep';
+/** the line at the bottom after a swipe: what was done and its undo, or a question first */
+type Toast = { text: string; key: number; label?: string; act?: () => void; stay?: boolean };
+const TOAST_MS = 6000;
+/** suggested rows shown before "N more" */
+const SUGGESTED_SHOWN = 4;
+
+/** a row as it reads once `act` is done, before the brain has answered */
+function acted(s: Sess, act: Act): Sess {
+  if (act === 'keep') return { ...s, suggested: null };
+  return { ...s, archived: act === 'close', suggested: act === 'close' ? s.suggested : null };
+}
 
 export default function SessionsPage() {
   const router = useRouter();
@@ -268,22 +181,18 @@ export default function SessionsPage() {
   const [rootNames, setRootNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const loadInFlightRef = useRef(false);
-  // undo window: row (and its sub-tree) vanishes instantly, but the DELETE
-  // only fires when the toast expires (or on unmount — entering a session
-  // commits it). opencode cascades deletes server-side, so the family is
-  // stashed here to hide + restore atomically. Mercy scales with content:
-  // a session holding ≥10 msgs gets 10s to be saved, not 3
-  const UNDO_MS = 3000;
-  const UNDO_MS_HEAVY = 10_000;
-  const [toast, setToast] = useState<{
-    s: Sess;
-    famCount: number;
-    win: number;
-    key: number;
-  } | null>(null);
-  const pendingRef = useRef<{ s: Sess; fam: Sess[]; timer: ReturnType<typeof setTimeout> } | null>(
-    null
-  );
+  const loadAgainRef = useRef(false); // asked for while one was on its way: one more after it
+  // a swipe acts at once and the toast takes it back: closing keeps the session (12-30; it erased
+  // it before), so there is nothing to hold back. `acts` = how a swiped row reads until a list asked for
+  // after the brain's answer is here: an older one on its way must not bring the row back
+  const [toast, setToast] = useState<Toast | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const acts = useRef(new Map<string, { as: (s: Sess) => Sess; done: number }>());
+  // the closed sessions: how many, and the newest of them (the list carries only open ones)
+  const [closed, setClosed] = useState<{ total: number; rows: Sess[] }>({ total: 0, rows: [] });
+  const closedLimit = useRef(0);
+  const [closedOpen, setClosedOpen] = useState(false); // folded on every visit
+  const [allSuggested, setAllSuggested] = useState(false);
 
   // sub-sessions group under their parent at render time, to any depth; the
   // parent list's sort order is untouched. Children whose parent is gone
@@ -291,7 +200,7 @@ export default function SessionsPage() {
   const kidsById = useMemo(() => {
     const m = new Map<string, Sess[]>();
     for (const s of sessions) {
-      if (!s.parentId) continue;
+      if (!s.parentId || isSuggested(s)) continue; // listed apart, never twice
       const arr = m.get(s.parentId);
       if (arr) arr.push(s);
       else m.set(s.parentId, [s]);
@@ -335,7 +244,10 @@ export default function SessionsPage() {
   const tops = useMemo(() => {
     const held = new Set(sessions.filter(inRoots).map((s) => s.id));
     return sessions.filter(
-      (s) => !held.has(s.id) && (!s.parentId || !byId.has(s.parentId) || held.has(s.parentId))
+      (s) =>
+        !held.has(s.id) &&
+        !isSuggested(s) &&
+        (!s.parentId || !byId.has(s.parentId) || held.has(s.parentId))
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions, byId, rootsSlug]);
@@ -352,9 +264,9 @@ export default function SessionsPage() {
     }
   });
   const isOpen = (id: string) => subsOpen[id] ?? below.hot.has(id);
-  function toggleSubs(id: string, dflt = below.hot.has(id)) {
+  function setSubOpen(id: string, open: boolean) {
     setSubsOpen((o) => {
-      const next = { ...o, [id]: !(o[id] ?? dflt) };
+      const next = { ...o, [id]: open };
       try {
         localStorage.setItem(TREE_OPEN_KEY, JSON.stringify(next));
       } catch {
@@ -362,6 +274,9 @@ export default function SessionsPage() {
       }
       return next;
     });
+  }
+  function toggleSubs(id: string, dflt = below.hot.has(id)) {
+    setSubOpen(id, !(subsOpen[id] ?? dflt));
   }
 
   // global transcript search — lives on home because "where did I talk about
@@ -405,31 +320,48 @@ export default function SessionsPage() {
     return () => clearTimeout(t);
   }, [gq, gOpen]);
 
+  const loadClosed = useCallback(async (limit = closedLimit.current) => {
+    closedLimit.current = limit;
+    try {
+      const r = await fetch(`/api/session/closed?limit=${limit}`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      });
+      const d = await r.json();
+      if (r.ok && Array.isArray(d?.rows)) setClosed({ total: Number(d.total) || 0, rows: d.rows });
+    } catch {
+      /* transient — keep showing what is there */
+    }
+  }, []);
+
+  const loadRef = useRef<() => Promise<void>>(async () => {});
   const load = useCallback(async () => {
     // backgrounded mobile tabs freeze in-flight polls for minutes and then
     // fail on resume — bound each request, never overlap, never throw
-    if (loadInFlightRef.current) return;
+    if (loadInFlightRef.current) {
+      loadAgainRef.current = true;
+      return;
+    }
     loadInFlightRef.current = true;
+    const asked = Date.now();
     setLoading(true);
     // artifact count rides along in parallel — its failure never touches
     // the session list
     const artsP = fetch('/api/artifact', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
       .then((r) => r.json() as Promise<ArtifactEntry[]>)
       .catch(() => null);
+    if (!document.hidden) void loadClosed(); // nobody reads the count in the background
     try {
       const r = await fetch('/api/session', {
         cache: 'no-store',
         signal: AbortSignal.timeout(10_000),
       });
       const list: Sess[] = await r.json();
-      // hide rows sitting in an undo window — the server still has the
-      // whole family until the toast expires
-      const p = pendingRef.current;
-      const hideIds = p ? new Set([p.s.id, ...p.fam.map((x) => x.id)]) : null;
+      for (const [id, a] of acts.current) if (a.done && a.done <= asked) acts.current.delete(id);
       // another computer's MAIN lives in the roots sheet, not on the list
-      const visible = list.filter(
-        (x) => (!hideIds || !hideIds.has(x.id)) && x.card?.kind !== 'root-main'
-      );
+      const visible = list
+        .filter((x) => x.card?.kind !== 'root-main')
+        .map((x) => acts.current.get(x.id)?.as(x) ?? x);
       setSessions(visible);
       try {
         sessionStorage.setItem('oz-sessions', JSON.stringify(visible));
@@ -459,6 +391,10 @@ export default function SessionsPage() {
     } finally {
       loadInFlightRef.current = false;
       setLoading(false);
+      if (loadAgainRef.current) {
+        loadAgainRef.current = false;
+        void loadRef.current();
+      }
     }
     // first run after this feature ships: everything already on disk counts
     // as seen — a bell opening at "167" helps nobody
@@ -467,7 +403,10 @@ export default function SessionsPage() {
       seenInit(arts);
       setUnseenArts(countUnseen(arts));
     }
-  }, []);
+  }, [loadClosed]);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   const onTree = useCallback(
     (t: Tree) => {
@@ -541,69 +480,100 @@ export default function SessionsPage() {
     setName('');
   }
 
-  // the whole family, leaves first: yggdrasil drops one record per DELETE
-  // (no cascade like opencode's) — a kept child would surface at the top.
-  // `fam` lists every child after its parent, so reversed = leaves first
-  function fireDelete(p: { s: Sess; fam: Sess[] }) {
-    const ids = [...p.fam.map((x) => x.id).reverse(), p.s.id];
-    void (async () => {
-      for (const id of ids) {
-        await fetch(`/api/session/${id}`, { method: 'DELETE' }).catch(() => void load());
-      }
-    })();
+  function say(next: Omit<Toast, 'key'> | null) {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = null;
+    setToast(next && { ...next, key: Date.now() });
+    if (next && !next.stay) toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
   }
-
-  function commitPending() {
-    const p = pendingRef.current;
-    if (!p) return;
-    clearTimeout(p.timer);
-    pendingRef.current = null;
-    setToast(null);
-    fireDelete(p);
-  }
-
-  function remove(s: Sess) {
-    commitPending(); // a new delete supersedes an older undo window
-    // collect the whole sub-tree (closed sessions too): it hides and comes
-    // back as one, and fireDelete removes every member
-    const fam: Sess[] = [];
-    const frontier = [s.id];
-    while (frontier.length) {
-      const id = frontier.pop() as string;
-      for (const k of kidsById.get(id) || []) {
-        fam.push(k);
-        frontier.push(k.id);
-      }
-    }
-    const famIds = new Set(fam.map((x) => x.id));
-    setSessions((list) => list.filter((x) => x.id !== s.id && !famIds.has(x.id))); // optimistic
-    const win =
-      (s.msgs || 0) + fam.reduce((n, x) => n + (x.msgs || 0), 0) >= 10 ? UNDO_MS_HEAVY : UNDO_MS;
-    pendingRef.current = { s, fam, timer: setTimeout(commitPending, win) };
-    setToast({ s, famCount: fam.length, win, key: Date.now() });
-  }
-
-  function undo() {
-    const p = pendingRef.current;
-    if (!p) return;
-    clearTimeout(p.timer);
-    pendingRef.current = null;
-    setToast(null);
-    setSessions((list) => [...list, p.s, ...p.fam]); // sort re-places them
-  }
-
-  // navigating away (opening a session) mid-window still counts as deleted
   useEffect(
     () => () => {
-      const p = pendingRef.current;
-      if (p) {
-        clearTimeout(p.timer);
-        fireDelete(p);
-      }
+      if (toastTimer.current) clearTimeout(toastTimer.current);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
+
+  /** one act on the brain; false = it did not happen (the toast says why) */
+  async function post(s: Sess, act: Act, undo = false): Promise<boolean> {
+    const as = undo
+      ? (x: Sess) => ({ ...x, archived: s.archived, suggested: s.suggested })
+      : (x: Sess) => acted(x, act);
+    const entry = { as, done: 0 };
+    acts.current.set(s.id, entry);
+    let why = '';
+    try {
+      const r = await fetch(`/api/session/${s.id}/close`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ do: act, undo }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!r.ok) why = String((await r.json().catch(() => ({})))?.error || `error ${r.status}`);
+    } catch {
+      why = 'no answer';
+    }
+    entry.done = Date.now();
+    if (why && acts.current.get(s.id) === entry) acts.current.delete(s.id);
+    if (why) say({ text: `not done: “${s.title}”: ${why}` });
+    await load();
+    return !why;
+  }
+
+  const patch = (id: string, f: (s: Sess) => Sess) =>
+    setSessions((list) => list.map((x) => (x.id === id ? f(x) : x)));
+
+  /** a swipe: the row moves at once, the brain is told, the toast can take it back */
+  function swipe(s: Sess, act: Act) {
+    const name = s.title || s.id;
+    const known = sessions.some((x) => x.id === s.id);
+    // closing the last open sub folds the parent's sub-tree so the closed child hides behind its
+    // "N closed" pill instead of staying unfolded (!liveKids shows closed rows when opened)
+    const foldedParent =
+      act === 'close' &&
+      !!s.parentId &&
+      !(kidsById.get(s.parentId) || []).some((k) => k.id !== s.id && !k.archived);
+    if (foldedParent && s.parentId) setSubOpen(s.parentId, false);
+    if (known) patch(s.id, (x) => acted(x, act));
+    else if (act === 'reopen') setSessions((l) => [...l, acted(s, act)]);
+    if (act === 'reopen' && !s.parentId)
+      setClosed((c) => ({
+        total: Math.max(0, c.total - 1),
+        rows: c.rows.filter((x) => x.id !== s.id),
+      }));
+    if (act === 'close' && !s.parentId) setClosed((c) => ({ ...c, total: c.total + 1 }));
+    const done = post(s, act);
+    if (foldedParent && s.parentId) {
+      const pid = s.parentId;
+      void done.then((ok) => {
+        if (!ok) setSubOpen(pid, true);
+      });
+    }
+    say({
+      text: `${act === 'close' ? 'closed' : act === 'keep' ? 'kept' : 'reopened'} “${name}”`,
+      label: 'undo',
+      act: () => {
+        say(null);
+        // never before the act itself has landed
+        void done.then((ok) => {
+          if (!ok) return;
+          if (foldedParent && s.parentId) setSubOpen(s.parentId, true);
+          patch(s.id, () => s);
+          return post(s, act === 'close' ? 'reopen' : act === 'keep' ? 'keep' : 'close', true);
+        });
+      },
+    });
+  }
+
+  /** closing stops what runs in it: a working one asks first */
+  function close(s: Sess) {
+    if (!isWorking(s) && !below.work.has(s.id)) return swipe(s, 'close');
+    say({
+      text: `“${s.title || s.id}” is working. Stop it and close?`,
+      label: 'close',
+      act: () => swipe(s, 'close'),
+      stay: true,
+    });
+  }
 
   const isUnread = (s: Sess) =>
     s.lastRole === 'assistant' && (s.lastAt || 0) > lastRead(slugify(s.title || s.id));
@@ -640,7 +610,17 @@ export default function SessionsPage() {
   // anywhere in it (lib/session-list-pick topicAt)
   // (the top row shows that time, so the order reads on the screen)
   const topicTime = useMemo(
-    () => new Map(tops.map((s) => [s.id, topicAt(s, (id) => kidsById.get(id), (x) => Math.max(byOwner(x), x.topicAt || 0))])),
+    () =>
+      new Map(
+        tops.map((s) => [
+          s.id,
+          topicAt(
+            s,
+            (id) => kidsById.get(id),
+            (x) => Math.max(byOwner(x), x.topicAt || 0)
+          ),
+        ])
+      ),
     [tops, kidsById]
   );
   const sortTop = (list: Sess[]) =>
@@ -651,7 +631,8 @@ export default function SessionsPage() {
    *  are <li>s; nested ones sit in their parent's .oz-kids */
   function group(list: Sess[], key: string, depth = 0, showClosed = false) {
     const open = list.filter((s) => !s.archived);
-    const closed = list.filter((s) => s.archived);
+    // the top's closed ones are in the closed section at the end of the list
+    const closed = depth ? list.filter((s) => s.archived) : [];
     const shown = showClosed || !!subsOpen[key];
     const Item = depth ? 'div' : 'li';
     return (
@@ -671,6 +652,82 @@ export default function SessionsPage() {
           </Item>
         )}
         {shown && closed.map((s) => <Item key={s.id}>{branch(s, depth)}</Item>)}
+      </>
+    );
+  }
+
+  /** what MAIN would close, on top: a swipe closes or keeps each */
+  function suggestedSection() {
+    const list = sortTop(sessions.filter((s) => isSuggested(s) && (!onlyWorking || isWorking(s))));
+    if (!list.length) return null;
+    const shown = allSuggested ? list : list.slice(0, SUGGESTED_SHOWN);
+    return (
+      <>
+        <li className="oz-sec ask" data-testid="suggested-head">
+          suggested to close · {list.length}
+        </li>
+        {shown.map((s) => (
+          <li key={s.id} data-testid="suggested-row">
+            {branch(s, 0)}
+          </li>
+        ))}
+        {list.length > shown.length && (
+          <li>
+            <button onClick={() => setAllSuggested(true)} className="oz-closed">
+              {list.length - shown.length} more
+            </button>
+          </li>
+        )}
+        <li className="oz-hint">← swipe left to close · swipe right to keep →</li>
+        <li className="oz-sec">open</li>
+      </>
+    );
+  }
+
+  /** the closed sessions, folded on every visit: a swipe right opens one again */
+  function closedSection() {
+    // the ones this page knows of itself (just closed, or a list that still carries them) first
+    const mine = shownTops.filter((s) => s.archived);
+    const ids = new Set(sessions.map((s) => s.id));
+    const rows = [...mine, ...closed.rows.filter((s) => !ids.has(s.id) && !onlyWorking)];
+    const total = onlyWorking ? rows.length : Math.max(closed.total, rows.length);
+    if (!total) return null;
+    return (
+      <>
+        <li>
+          <button
+            aria-expanded={closedOpen}
+            onClick={() => {
+              if (!closedOpen && !closedLimit.current) void loadClosed(CLOSED_PAGE);
+              setClosedOpen((o) => !o);
+            }}
+            className={`oz-closed all ${closedOpen ? 'open' : ''}`}
+            data-testid="closed-key"
+          >
+            <span>closed · {total}</span>
+            <span>{closedOpen ? 'hide' : 'show'}</span>
+          </button>
+        </li>
+        {closedOpen && (
+          <>
+            <li className="oz-hint">swipe right to reopen →</li>
+            {rows.map((s) => (
+              <li key={s.id} data-testid="closed-row">
+                {branch(s, 0)}
+              </li>
+            ))}
+            {total > rows.length && (
+              <li>
+                <button
+                  onClick={() => void loadClosed(closedLimit.current + CLOSED_PAGE)}
+                  className="oz-closed"
+                >
+                  {total - rows.length} more
+                </button>
+              </li>
+            )}
+          </>
+        )}
       </>
     );
   }
@@ -695,7 +752,11 @@ export default function SessionsPage() {
     const st = CARD_ST[rowState(s).key];
     const working = isWorking(s);
     const needs = (s.card?.needs || '').trim();
-    const sub = needs ? (
+    const sub = isSuggested(s) ? (
+      <>
+        <span className="oz-by">{s.suggested!.by}</span> {s.suggested!.why || s.card?.headline}
+      </>
+    ) : needs ? (
       <>
         <span className="oz-asks">asks:</span> {needs}
       </>
@@ -706,6 +767,17 @@ export default function SessionsPage() {
         : s.preview)
     );
     const dot = depth ? 'text-[10px]' : '';
+    // left closes, right keeps a suggested one and opens a closed one again; MAIN does neither
+    const fixed = isMainSlug(slugify(s.title || ''));
+    const left: Swipe | undefined =
+      fixed || s.archived ? undefined : { word: 'close', act: () => close(s) };
+    const right: Swipe | undefined = fixed
+      ? undefined
+      : s.archived
+        ? { word: 'reopen', act: () => swipe(s, 'reopen') }
+        : isSuggested(s)
+          ? { word: 'keep', act: () => swipe(s, 'keep') }
+          : undefined;
     const onRoot = s.card?.root && s.card.root !== homeRoot ? s.card.root : null;
     const rootWorld = !onRoot
       ? null
@@ -717,12 +789,12 @@ export default function SessionsPage() {
         <SwipeRow
           compact={depth > 0}
           unread={unread}
-          locked={isMainSlug(slugify(s.title || ''))}
           rs={
             needs ? 'asks' : working ? 'working' : s.card?.status === 'failed' ? 'failed' : 'quiet'
           }
           onOpen={() => router.push(`/session/${slugify(s.title || s.id)}?id=${s.id}`)}
-          onDelete={() => remove(s)}
+          left={left}
+          right={right}
         >
           {/* state law: working is green and breathes, unread is weight + a
               text-colored dot, the open question rings ○; a card that is
@@ -816,7 +888,12 @@ export default function SessionsPage() {
           </div>
           {(sub || !depth || modelTag(s)) && (
             <div className="oz-r2w">
-              <div className="oz-r2">{sub || '\u00a0'}</div>
+              <div className="oz-r2">
+                {sub || '\u00a0'}
+                {!!s.closedBelow &&
+                  !kids.length &&
+                  ` · with ${s.closedBelow} sub-session${s.closedBelow === 1 ? '' : 's'}`}
+              </div>
               <ModelTag row={s} />
             </div>
           )}
@@ -1016,7 +1093,9 @@ export default function SessionsPage() {
                 longer sits above the rest (MAIN itself is the roots); each nests to any depth.
                 The band chip's filter ("N working") narrows it to the working and their
                 ancestors — the closed key still gates its rows behind their parent */}
+            {suggestedSection()}
             {group(sortTop(shownTops), 'closed:top')}
+            {closedSection()}
           </ul>
         )}
       </main>
@@ -1030,7 +1109,7 @@ export default function SessionsPage() {
         onWorking={setRootsWorking}
       />
 
-      {/* undo toast — the bar is the mercy window; tap undo to restore the row */}
+      {/* what a swipe did, with its undo — or the question a working session asks first */}
       {toast && (
         <div
           key={toast.key}
@@ -1038,17 +1117,22 @@ export default function SessionsPage() {
           className="oz-toast fixed inset-x-3 z-50 mx-auto max-w-md"
           style={{ bottom: 'calc(var(--oz-roots-h) + 8px + env(safe-area-inset-bottom))' }}
         >
-          {/* what you just removed — msg count makes a heavy delete visible
-              while the (longer) mercy window is still open */}
-          <div className="msg">
-            deleted “{toast.s.title || toast.s.id}”
-            {(toast.s.msgs || 0) > 0 && ` · ${toast.s.msgs} msgs`}
-            {toast.famCount > 0 && ` + ${toast.famCount} sub${toast.famCount === 1 ? '' : 's'}`}
-          </div>
-          <button onClick={undo} className="oz-k sm ok">
-            undo
-          </button>
-          <span className="oz-toast-bar" style={{ animationDuration: `${toast.win}ms` }} />
+          <div className="msg">{toast.text}</div>
+          {toast.label && (
+            <button
+              onClick={toast.act}
+              className={`oz-k sm ${toast.label === 'undo' ? 'ok' : 'red'}`}
+            >
+              {toast.label}
+            </button>
+          )}
+          {toast.stay ? (
+            <button onClick={() => say(null)} className="oz-k sm">
+              no
+            </button>
+          ) : (
+            <span className="oz-toast-bar" style={{ animationDuration: `${TOAST_MS}ms` }} />
+          )}
         </div>
       )}
     </>

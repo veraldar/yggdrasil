@@ -1286,6 +1286,20 @@ function checkStuck() {
 let booted = false;
 let hooksWired = false;
 
+/** going away (close, navigate): the worker must stop counting this page as a pinned client at once —
+ *  a document open it can no longer carry must fall through to the browser's own navigation (which
+ *  carries the cookie; the owner's 11-28 artifact hang), and a read it still has under way is nobody's
+ *  (12-31: a page behind a trunk never said it, and its last read went to the trunk's TLS). */
+function sayWhenLeft() {
+  window.addEventListener?.('pagehide', () => {
+    try {
+      navigator.serviceWorker?.controller?.postMessage({ bifrostPinGone: true });
+    } catch {
+      /* the worker is gone too */
+    }
+  });
+}
+
 function wireChannelHooks() {
   if (hooksWired) return;
   hooksWired = true;
@@ -1430,6 +1444,7 @@ export function bootPinned(): void {
     // of the box's data to the trunk's TLS at boot); no key known at all → off, and they go as before.
     if (trunkPage() && pinnable()) {
       wireChannelHooks();
+      sayWhenLeft();
       setState('connecting', "asking the trunk for this computer's key");
       void bootTrunkPinned().catch(() => {
         if (state === 'connecting') setState('off');
@@ -1445,17 +1460,7 @@ export function bootPinned(): void {
     return;
   }
   wireChannelHooks();
-  // going away (close, navigate): the worker must stop counting this page as a
-  // pinned client at once — a document open it can no longer carry must fall
-  // through to the browser's own navigation (which carries the cookie; the
-  // owner's 11-28 artifact hang)
-  window.addEventListener('pagehide', () => {
-    try {
-      navigator.serviceWorker?.controller?.postMessage({ bifrostPinGone: true });
-    } catch {
-      /* the worker is gone too */
-    }
-  });
+  sayWhenLeft();
   visibleAt = Date.now();
   // a page this one's self-reload made (checkStuck) HAD the channel: it never falls back to the
   // trunk's TLS (the box down for minutes must not turn "nothing sent" into "sent via the VPS")

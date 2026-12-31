@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { gotoHome } from './home';
+import { expectHomeTitle, gotoHome } from './home';
 
 /** App-state coverage + visual evidence: key states are screenshotted into
  *  artifacts/ so the phone can render them via /api/artifact/... Search
@@ -9,7 +9,7 @@ let sessionId = '';
 
 test('home: sessions list screenshot', async ({ page }) => {
   await gotoHome(page);
-  await expect(page.getByRole('heading', { name: 'Bifrost' })).toBeVisible();
+  await expectHomeTitle(page);
   await expect(page.locator('ul button').first()).toBeVisible();
   await page.screenshot({ path: '../artifacts/e2e-home.png' });
 });

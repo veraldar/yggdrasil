@@ -162,6 +162,7 @@ else
     -E NODE_ENV=production -E PORT=8250 -E HOST=127.0.0.1 -E BIFROST_AUTH=trunk -E BIFROST_TRUST_PROXY=1 \
     -E BIFROST_TRUNK_STATE="$T/trunk/trunk-state.json" -E BIFROST_TRUNK_URL="http://127.0.0.1:$FRONT" \
     -E BIFROST_OBS_DIR="$T/obs" \
+    ${TWIN_RATE_BURST:+-E BIFROST_RATE_BURST=$TWIN_RATE_BURST} \
     -E OPENCODE_URL="$BR" -E YGG_DOOR_TOKEN_FILE="$T/door-token" -E ARTIFACTS_DIR="$ART" -E BIFROST_MAIN_TITLE='[MAIN]' \
     "${LK_ENV[@]}" \
     -p StandardOutput=append:"$T/app.log" -p StandardError=append:"$T/app.log" \

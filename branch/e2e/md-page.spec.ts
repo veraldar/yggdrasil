@@ -1,6 +1,7 @@
-import { afterAll, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { mkdir, unlink, writeFile } from 'fs/promises';
 import path from 'path';
+import { opened } from './opened';
 
 /** MD-PAGE (11-23): an owner-facing deliverable is HTML by construction —
  *  any .md dropped into artifacts/ renders as a phone-readable page on
@@ -15,7 +16,7 @@ const made: string[] = [];
 test.beforeAll(async () => {
   await mkdir(DIR, { recursive: true });
 });
-afterAll(async () => {
+test.afterAll(async () => {
   for (const f of made) await unlink(path.join(DIR, f)).catch(() => {});
 });
 
@@ -46,17 +47,18 @@ test('an .md artifact renders as a phone page: no sideways scroll, real markdown
   await writeFile(path.join(DIR, name), DOC);
   const res = await page.goto(`/api/artifact/${name}`);
   expect(res?.headers()['content-type']).toContain('text/html');
+  const md = opened(page);
   // it rendered (not the escaped source): heading and table cells as such
-  await expect(page.getByRole('heading', { name: 'Phone deliverable' })).toBeVisible();
-  await expect(page.getByRole('columnheader', { name: 'column one' })).toBeVisible();
+  await expect(md.getByRole('heading', { name: 'Phone deliverable' })).toBeVisible();
+  await expect(md.getByRole('columnheader', { name: 'column one' })).toBeVisible();
   // 360px shape: nothing pushes the page wider than the screen
-  const overflow = await page.evaluate(
+  const overflow = await md.locator('html').evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth
   );
   expect(overflow).toBeLessThanOrEqual(1);
   // the whole page scrolls vertically (content is there, body not clipped)
   expect(
-    await page.evaluate(
+    await md.locator('html').evaluate(
       () => document.documentElement.scrollHeight >= document.documentElement.clientHeight
     )
   ).toBeTruthy();

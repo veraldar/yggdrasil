@@ -1,7 +1,8 @@
-import { afterAll, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import { readFile, unlink, utimes, writeFile } from 'fs/promises';
 import path from 'path';
+import { opened, openedUrl } from './opened';
 
 // ARTIFACT-PLUMB (10-26): delegations drop files into the MAIN checkout's
 // artifacts/ (~/Work/bifrost/artifacts), but a worktree-served gallery (the
@@ -24,7 +25,7 @@ const IS_WORKTREE = path.resolve(MAIN_DIR) !== path.resolve(LOCAL_DIR);
 const BUILTIN_DIR = path.join(process.cwd(), 'artifacts-builtin');
 
 const made: string[] = [];
-afterAll(async () => {
+test.afterAll(async () => {
   for (const f of made) await unlink(f).catch(() => {});
 });
 
@@ -57,8 +58,8 @@ test('a file dropped in the main tree shows in the open gallery — no copy, no 
   await expect(card.getByLabel('unseen')).toBeVisible();
   if (IS_WORKTREE) await expect(card.getByTestId('artifact-source')).toHaveText('main');
   await card.click();
-  await expect(page).toHaveURL(new RegExp(`/api/artifact/${name}$`));
-  await expect(page.getByText('plumb payload')).toBeVisible();
+  await expect(page).toHaveURL(openedUrl(name));
+  await expect(opened(page).getByText('plumb payload')).toBeVisible();
 });
 
 test('one row per name: the newest write wins, a stale copy never shadows it', async ({ request }) => {

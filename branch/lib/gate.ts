@@ -4,6 +4,7 @@
  *  `NextResponse.next()` = pass. */
 import { type NextRequest, NextResponse } from 'next/server';
 import { adminOk } from '@/lib/admin';
+import { branchGate, layerShut } from '@/lib/branch-limits';
 import { type Deny, checkAccess } from '@/lib/devices';
 import { event as obsEvent } from '@/lib/obs';
 import { rateTake } from '@/lib/ratelimit';
@@ -95,8 +96,10 @@ async function trunkDeviceGate(req: NextRequest): Promise<NextResponse> {
       { status: 401, headers: { 'Cache-Control': 'no-store' } }
     );
   }
-  const rl = rateTake(`dev:${v.claims.did}`);
-  return rl.ok ? NextResponse.next() : tooMany(rl.retryAfter);
+  const rl = rateTake(`${artifactFileRead(req) ? 'art' : 'dev'}:${v.claims.did}`); // as in devices mode below
+  if (!rl.ok) return tooMany(rl.retryAfter);
+  // what an admin allowed this branch on each root (the trunk's permissions page)
+  return (await branchGate(req, v.claims)) ?? NextResponse.next();
 }
 
 /**
@@ -123,6 +126,12 @@ async function trunkPageGate(req: NextRequest): Promise<NextResponse> {
   const v = checkTrunkAccess(presented(req), regionOfReq(req));
   const refresh = !v.ok && TRUNK_REAUTH[v.why] === 'refresh';
   const path = req.nextUrl.pathname;
+  if (v.ok && DATA_PAGE.test(path) && layerShut(v.claims)) {
+    return new NextResponse('This page shows every root: this branch does not see them all.\n', {
+      status: 403,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+    });
+  }
   if (v.ok || (refresh && !DATA_PAGE.test(path))) return trunkPage();
   // Next's middleware adapter takes an absolute URL only, and relativizes one on the request's own host
   // (server.mjs keeps that host `localhost`): the browser gets `Location: /login`

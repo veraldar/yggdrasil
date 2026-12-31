@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { type Page, expect, test } from '@playwright/test';
 import { OC } from './brain';
+import { settled } from './home';
 
 /** Where the harness controls live (360×780 Android touch). Engines first moved from /agents into
  *  /settings; settings v2 moved them again — /settings is a short list with a `harnesses ›` row that
@@ -30,10 +31,10 @@ async function noOverflow(page: Page, where: string) {
 async function openHarnesses(page: Page) {
   await page.goto('/settings');
   await expect(page.getByTestId('engines-block')).toHaveCount(0); // no inline block any more
-  const link = page.getByTestId('harnesses-link');
+  const link = page.locator('a[data-testid="harnesses-link"]');
   await expect(link).toBeVisible();
   await expect(link).toBeEnabled();
-  await link.tap();
+  await (await settled(link)).tap();
   await page.waitForURL(/\/roots\/[^/]+\/harnesses$/);
   await expect(page.getByTestId('harnesses-page')).toBeVisible();
   return page.url();
@@ -97,7 +98,7 @@ test('roles page (/roots/<home>/roles) and role editor (…/roles/lead) carry no
 }) => {
   await page.goto('/settings');
   await expect(page.getByTestId('agents-link')).toBeEnabled();
-  await page.getByTestId('agents-link').tap();
+  await (await settled(page.locator('a[data-testid="agents-link"]'))).tap();
   await page.waitForURL(/\/roots\/[^/]+\/roles$/);
 
   await expect(page.getByTestId('role-row').first()).toBeVisible();
@@ -150,11 +151,11 @@ test('a refused default-model save shows inline; a root that lacks the harness r
   );
   await page.goto('/settings');
   await expect(page.getByRole('heading', { name: 'about', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'theme', exact: true })).toBeVisible(); // the 12-02 glossary sweep: world → theme
+  await expect(page.getByRole('heading', { name: 'skin', exact: true })).toBeVisible(); // the skin block (12-24) holds the themes too
   await expect(page.getByTestId('agents-link')).toBeVisible();
   await expect(page.getByTestId('harnesses-link')).toBeVisible();
   await expect(page.getByTestId('engines-block')).toHaveCount(0);
-  await page.getByTestId('harnesses-link').tap();
+  await (await settled(page.locator('a[data-testid="harnesses-link"]'))).tap();
   await page.waitForURL(/\/harnesses$/);
   await expect(page.getByTestId('needs-update').first()).toContainText('needs an update');
   await expect(page.getByTestId('harness-row').first()).toBeVisible();

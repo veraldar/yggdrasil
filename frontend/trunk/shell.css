@@ -221,3 +221,32 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 .root-row .role.st { margin-left: 0; font-size: 12px; }
 .root-row .oz-k.sm { flex: none; min-height: 0; }
 .root-row .head { flex-wrap: wrap; }
+
+/* /trunk/permissions: what a role may do on each root */
+[data-page="permissions"] main { padding-bottom: 112px; }
+.oz p.m-hint { margin: 10px 0 0; font-size: 11px; color: var(--oz-dim); }
+.oz p.m-hint.warn { color: var(--oz-active); }
+.oz table.byroot thead th:first-child, .oz table.byroot tbody th { width: 92px; font-size: 12px; text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
+.byroot thead th small { display: block; }
+.byroot tr.all th, .byroot tr.all td { padding-bottom: 9px; border-bottom: 1px solid var(--oz-border); }
+.byroot tr.all + tr th, .byroot tr.all + tr td { padding-top: 9px; }
+.byroot .oz-cell { padding: 0; background: none; font-family: var(--mono); cursor: pointer; }
+.byroot .oz-cell[data-v='yes'] { background: color-mix(in srgb, var(--oz-success) 12%, var(--oz-surface)); }
+.byroot .oz-cell.inh { opacity: .8; }
+.byroot .oz-cell[aria-disabled='true'] { cursor: default; }
+.byroot .oz-cell:disabled { opacity: .8; cursor: default; }
+.oz #m-read { margin: 0 0 12px; }
+[data-page="permissions"] .oz-chips button:not([aria-pressed='true']) { background: none; }
+.byroot .na { display: block; text-align: center; color: var(--oz-dim); }
+a.oz-perm-row { flex: 1 1 100%; background: var(--oz-bg); text-decoration: none; }
+#m-branches .oz-perm-row { min-height: 44px; background: var(--oz-bg); font-family: var(--mono); cursor: pointer; }
+#m-branches .oz-perm-row:disabled { cursor: default; }
+#m-branches .oz-perm-row .t small { color: var(--oz-dim); font-size: 11px; }
+#m-branches .oz-chips { margin: 4px 0 10px; }
+.m-bar { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 30; max-width: 456px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+         padding: 9px 11px; border: 1px solid var(--oz-border-strong); border-bottom: 2px solid var(--oz-success); background: var(--oz-surface); }
+.m-bar[hidden] { display: none; }
+.m-bar .m-say { flex: 1 1 60px; margin: 0; font-size: 12px; }
+.m-bar .m-say.err { flex-basis: 100%; color: var(--oz-danger); }
+.m-bar input.oz-field { flex: 0 0 84px; width: 84px; height: 36px; padding: 0 6px; text-align: center; font-size: 16px; }
+.m-bar .oz-k { flex: none; height: 36px; padding: 0 13px; }

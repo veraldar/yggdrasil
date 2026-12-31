@@ -161,7 +161,7 @@ fn mini_trunk() -> Trunk {
                         }
                         Ok(c) => {
                             let pref = doors.lock().unwrap().get(&c.did).cloned();
-                            match hub.live_door(pref.as_deref()).await {
+                            match hub.live_door(pref.as_deref(), &|_| true).await {
                                 Some(door) => {
                                     let _ = hub.relay_http(&door, tcp, peer.ip(), &head, rest, Some("max-age=31536000"), &c.did).await;
                                 }

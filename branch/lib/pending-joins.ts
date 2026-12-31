@@ -75,6 +75,9 @@ export function secondsLeft(j: Pick<PendingJoin, 'expires_at'>, now: number): nu
 /** May this device add or refuse a computer on the trunk? Its own role in GET /t/me: a phone paired by QR is a
  *  member even though the account is an admin (trunk/src/v1/roots/mod.rs admin()). null = the answer does not say. */
 export function mayApprove(me: unknown): boolean | null {
-  const role = (me as { device?: { role?: unknown } } | null)?.device?.role;
+  const d = me as { device?: { role?: unknown }; may_join?: unknown } | null;
+  // the trunk's permissions page can allow it to a user branch too (trunk/src/v1/roles.rs)
+  if (typeof d?.may_join === 'boolean') return d.may_join;
+  const role = d?.device?.role;
   return typeof role === 'string' ? role === 'admin' : null;
 }

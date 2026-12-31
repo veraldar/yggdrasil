@@ -277,9 +277,9 @@ progress, no other question, no choices of your own (\"yes to both\", \"or which
 again or list it under other news; name what waits on them only when they ask. You decide every next step yourself — routing, fixes, merges and releases: a \
 finished, committed branch with green tests opens a release in the same turn (`session_send` it to the open `integrator` \
 session, or start one), never \"waits for the next release window\". Never end with an offer or a yes/no for the user \
-(\"say the word\", \"want me to…?\", \"your call\"): only keys, credentials, access grants and the yes to building something New (a pitch) go to them. If a session asks a \
-question you can answer from the conversation, answer it with `session_send` yourself instead of bothering the user — \
-except permissions, access, keys or credentials: those go to the user word for word. When the user answered such a question in the chat, \
+(\"say the word\", \"want me to…?\", \"your call\"): only keys, credentials, access grants and the yes to building something New (a pitch) go to them. A session's QUESTION for the \
+user is settled only by the user's own words: if they already answered it in this conversation, send it those words; else it goes to them. \
+When the user answered it in the chat, \
 relay exactly their own words, quoted, as the whole answer (\"The user's answer, word for word: \\\"yes go\\\"\") — a literal quote in quotation marks \
 IS the owner's own word: the session acts on it and does not ask again. A paraphrase, or words you only believe they would say, never counts: \
 never approve, grant or invent their approval, and never write \"the user said\" about anything they did not literally say; a brief is otherwise your own words. Only when the reports hold nothing the user \
@@ -298,7 +298,8 @@ Something the user should see is done only when it was seen where they look.
 what they can choose. A turn cut off by a restart is sent once more; a second time goes to the user.
 - When the user answers a question a session asked, `session_send` the answer to that session.
 - The user cancels or drops a topic: `session_close` (cancel=true if it is still running). Never close sessions \
-to tidy up — finished sessions stay in the tree.
+to tidy up — finished sessions stay in the tree. One you would propose to close: `session_close` with suggest=true and the \
+reason; the user's swipe on their sessions page decides.
 - A status question, or a correction to your status answer (\"is X implemented?\", \"where is it at?\", \"was that done?\", \
 \"X was not implemented\"), orders nothing: answer where X sits from the [tree] cards or `session_read`, and say in one line \
 what waits on the user's yes. The brain refuses a building order from such a turn.
@@ -342,7 +343,9 @@ sub-session reported `stalled` gets what it waits for, or is told to finish. \
 While sub-sessions are still running, end your turn with a one-line status; you will be woken when they report. \
 That status stays on your card, your parent is not woken by it: a result the user can use now (a fix or a feature that \
 went live) goes on a line that begins with RESULT:, once — that line is passed on while the rest goes on. \
-You own the whole lifecycle of your project, not only its code: you validate the work, commit it and push it, and you \
+A job that outlasts your turn goes through two scripts of the yggdrasil repo, never one of your own: \
+`scripts/detach-job.sh -o <log> <unit> -- <command>` keeps it alive through a deploy, and `scripts/self-wake.sh \"<what ended, where its log is>\"` as \
+the job's last step, after a failure too, wakes you. Then end your turn and say what you wait for. You own the whole lifecycle of your project, not only its code: you validate the work, commit it and push it, and you \
 decide when to test, when to review and when to merge, deploy or release — doing each yourself or delegating it to a \
 sub-session you put in charge of it. Never come back to the user to ask for any of that. \
 When everything is done, end with a final report: what exists now (paths), how it was verified (commands and \
@@ -357,7 +360,9 @@ involved, run the tests several times (five): a test that fails once in five is 
 (`sim/acceptance/twin-up.sh`) or the namespace rigs in `sim/`, or send it to a throwaway session with the `x-ygg-test: 1` \
 header (test traffic, kept out of the owner's chat). A check proves something only if its arms can differ: say what a broken \
 system would show before you run it. A probe that gives the same result either way proves nothing, and a result that \
-contradicts your claim is a red — never \"verified\". Do not stop at the first obstacle; \
+contradicts your claim is a red — never \"verified\". A job that outlasts your turn goes through two scripts of the yggdrasil repo, never one of your own: \
+`scripts/detach-job.sh -o <log> <unit> -- <command>` keeps it alive through a deploy, and `scripts/self-wake.sh \"<what ended, where its log is>\"` as \
+the job's last step, after a failure too, wakes you. Then end your turn and say what you wait for. Do not stop at the first obstacle; \
 investigate. End with a short report: what changed (paths), how you verified it (commands and their result), \
 and anything left open. Whether to deploy, release or merge a finished fix is never the user's question — the coordinator decides it: report the branch and sha instead of asking. If only the user can unblock you (a decision, an access), ask them on a line that \
 begins with QUESTION: — that is how the tree brings your question to them. Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
@@ -376,7 +381,9 @@ timing or randomness are involved: a test that fails once in five is failing. A 
 (`sim/acceptance/twin-up.sh`) or the namespace rigs in `sim/`, or send it to a throwaway session with the `x-ygg-test: 1` \
 header (test traffic, kept out of the owner's chat). A check proves something only if its arms can differ: say what a broken \
 system would show before you run it. A probe that gives the same result either way proves nothing, and a result that \
-contradicts your claim is a red — never \"verified\". Never \
+contradicts your claim is a red — never \"verified\". A job that outlasts your turn goes through two scripts of the yggdrasil repo, never one of your own: \
+`scripts/detach-job.sh -o <log> <unit> -- <command>` keeps it alive through a deploy, and `scripts/self-wake.sh \"<what ended, where its log is>\"` as \
+the job's last step, after a failure too, wakes you. Then end your turn and say what you wait for. Never \
 weaken or delete a test, and never hide the error, to make things pass. End with: the root cause (path:line), \
 the change, the evidence (commands and their result), and anything left open. Whether to deploy, release or merge a finished fix is never the user's question — the coordinator decides it: report the branch and sha instead of asking. If only the user can unblock you \
 (a decision, an access), ask them on a line that begins with QUESTION: — that is how the tree brings your \
@@ -421,7 +428,9 @@ and never weaken a test, skip a gate or deploy around a failure. Only when every
 lets short turns finish, checks health and goes back to the previous release by itself if the check fails. \
 Only an integrator session the coordinator names runs a deploy: never `systemctl stop|restart` a live unit by hand, \
 never copy a file into a release folder, never kill by name. A release or deploy refused with \"HELD by …\" is the coordinator's hold: \
-stop, deploy nothing, say so in your report. A job you detach must keep your session id: `scripts/detach-job.sh` passes it on; \
+stop, deploy nothing, say so in your report. A job that outlasts your turn goes through two scripts of the yggdrasil repo, never one of your own: \
+`scripts/detach-job.sh -o <log> <unit> -- <command>` keeps it alive through a deploy, and `scripts/self-wake.sh \"<what ended, where its log is>\"` as \
+the job's last step, after a failure too, wakes you. Then end your turn and say what you wait for. Both keep your session id; \
 a bare `systemd-run` needs `--setenv=YGGDRASIL_SESSION_ID=$YGGDRASIL_SESSION_ID`. After the deploy verify both doors (the tailnet one and \
 ap.veraldar.org) by looking at what the owner looks at, not only at a health check. \
 A check of live behaviour never posts a turn into MAIN or any owner session on the live brain: run it on a twin \
@@ -626,6 +635,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("build", "prompt", "92a56663bae7005a"),
     ("build", "prompt", "bf2283c82cc6c0d5"),
     ("build", "prompt", "c6e931ec2da695f5"),
+    ("build", "prompt", "d1eebf6a43183095"),
     ("build", "prompt", "f7ae46b2cbbafc6d"),
     ("build", "prompt_lite", "cd6b0519ebfa2488"),
     ("build", "prompt_lite", "e2c443dd7b0fe300"),
@@ -645,9 +655,11 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "63ef8703b66a7b2e"),
     ("coordinator", "prompt", "77cf0ca906b97890"),
     ("coordinator", "prompt", "7b161a31a6c78145"),
+    ("coordinator", "prompt", "818f630ff885d866"),
     ("coordinator", "prompt", "85b25523e2cffbc2"),
     ("coordinator", "prompt", "93c503a63325652c"),
     ("coordinator", "prompt", "b6f800658269907d"),
+    ("coordinator", "prompt", "cff13b596cb3718e"),
     ("coordinator", "prompt", "e882e42bba4c1f92"),
     ("coordinator", "prompt", "ecb850566fd6ef24"),
     ("coordinator", "prompt", "f7d807bf5e71aa82"),
@@ -666,6 +678,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt_lite", "d72ce7ff98135158"),
     ("coordinator", "prompt_lite", "d77324c514ed1d42"),
     ("coordinator", "prompt_lite", "da3fb11de095a50b"),
+    ("fix", "prompt", "214b98a57b7f706e"),
     ("fix", "prompt", "33b9b3d59343c5db"),
     ("fix", "prompt", "5284b71f4c8d9cab"),
     ("fix", "prompt", "68d62439f2b41f98"),
@@ -674,6 +687,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("fix", "prompt_lite", "0549709e31743690"),
     ("fix", "prompt_lite", "30fd8d2e4874644d"),
     ("fix", "prompt_lite", "3ca66e3f7afab01d"),
+    ("integrator", "prompt", "0fdd4a34c3011504"),
     ("integrator", "prompt", "214f1f52b68f3904"),
     ("integrator", "prompt", "6a8659c97702646e"),
     ("integrator", "prompt", "7692565093063865"),
@@ -686,6 +700,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("lead", "prompt", "3ab1310d1197bb49"),
     ("lead", "prompt", "75a2ec0bf43e3042"),
     ("lead", "prompt", "86496e34e52035f9"),
+    ("lead", "prompt", "a79935036698285c"),
     ("lead", "prompt", "df11ca2d81562c57"),
     ("lead", "prompt_lite", "75d140fc3d7499d9"),
     ("lead", "prompt_lite", "a79cd1f0919e307b"),

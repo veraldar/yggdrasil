@@ -157,6 +157,12 @@ export function AppHost({
         if (box.current) post({ ygg: 'mod/1', kind: 'hello', app: app.id, root, ...look(box.current) });
       },
       open: (r, id, title) => void openSession(r, id, title),
+      openNote: (name) => {
+        // a page of its own, as from the artifacts list; back = the chat this app was opened over
+        const url = `/api/artifact/${encodeURIComponent(name)}`;
+        if (consumeOverlayMarker()) window.location.replace(url);
+        else window.location.assign(url);
+      },
       send: post,
     });
     broker.current = b;

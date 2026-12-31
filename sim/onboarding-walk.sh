@@ -33,7 +33,8 @@
 # breaks) and exits 0 only when every gating check is green. A red listed in sim/onboarding-walk/known-gaps.txt is
 # "known-gap" (only the owner adds a line). Self-timeout: 15 minutes (the voice step installs ~450 MB).
 set -uo pipefail
-[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
+# --inner = the frozen copy this script starts below, inside the outer run's lock and limit, on an environment without YGG_*
+[ "${1:-}" = --inner ] || [ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$ROOT/sim/onboarding-walk
 BASE=${WALK_HOME:-$HOME/.cache/onboarding-walk}
@@ -949,7 +950,7 @@ if want 9; then
     check 9 9.remove-device red "" "Remove device on /trunk detaches immediately, stays gone after reload, and kills the phone (401 revoked)" \
       "no paired phone id from 9.pair" log/9-pair-mint.log
   fi
-  # #2: Kill every device on /trunk -> redirected to /login with killed banner, paired phone is 401, sign back in -> /trunk shows ONLY self (count=1)
+  # #2: Kill every branch on /trunk -> redirected to /login with killed banner, paired phone is 401, sign back in -> /trunk shows ONLY self (count=1)
   phone 9-pair-mint2 pair-mint laptop; rc_pm2=$?
   PQR2_PNG=$(pj qr_png); PQR2_URL=''
   [ -n "$PQR2_PNG" ] && [ -f "$STATE/phone/$PQR2_PNG" ] && PQR2_URL=$(zbarimg --raw -q "$STATE/phone/$PQR2_PNG" 2>/dev/null | tr -d '\r\n')
@@ -965,7 +966,7 @@ if want 9; then
   OS_CNT=$(pj count_text); OS_DEVS=$(pj devices); OS_SHOTS=$(pj shots | tr -d '[],"')
   st=red; [ "$rc_k" = 0 ] && [ "$KD_ST" = 401 ] && [ "$rc_rs" = 0 ] && [ "$rc_os" = 0 ] && st=green
   check 9 9.kill "$st" "" \
-    "Kill every device signs everyone out (/login killed banner, phone 401) and after signing back in /trunk lists only the 1 new admin device" \
+    "Kill every branch signs everyone out (/login killed banner, phone 401) and after signing back in /trunk lists only the 1 new admin device" \
     "before=$K_BEFORE · landed=$K_LAND · banner=\"$K_BANNER\" · phone /t/me=${KD_ST} (${KD_WHY}) · resignin=$rc_rs · after_kill_count=$OS_CNT devices=$OS_DEVS" \
     log/9-kill.log log/9-killed-dead.log log/9-resignin.log log/9-only-self.log $K_SHOTS $OS_SHOTS
   phone 9-devices devices laptop

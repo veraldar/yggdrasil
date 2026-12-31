@@ -115,6 +115,7 @@ import { hasSlot } from '@/lib/skin/pack';
 import { FreeLine } from '@/components/skin/free-line';
 import { setMicLevel } from '@/lib/skin/levels';
 import { feedRunLine, resetRunSignals } from '@/lib/skin/run-lines';
+import { useDressHold } from '@/lib/skin/dress';
 import { useWord } from '@/lib/skin/worn';
 import { markRead } from '@/lib/read';
 import { lastHeard, markHeard } from '@/lib/heard';
@@ -1335,6 +1336,13 @@ export default function SessionView({
       ? rootLabelText || sessionRoot
       : '';
   const headName = rootName || slug;
+  // a MAIN page's name comes with the trees' answers: until then its header shows the address (`main-sigyn`), so the page is not complete
+  useDressHold(
+    isMainSlug(routeSlug)
+      ? !homeRoot
+      : routeSlug.startsWith('main-') &&
+          !(slug && treeSlug === slug && (!sessionRoot || rootRows.length > 0))
+  );
   // rev 3.1 (owner 12-24 14:02): on a MAIN page the name opens the ROOT's settings page at its MAIN block (home: /settings#main; another root:
   // /roots/<root>/settings#main); any other session's name opens its own settings, as it always did
   const nameHref = mainPage

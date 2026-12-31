@@ -283,6 +283,8 @@ release() {
   (cd "$TREE" && git ls-files -z branch/voice | tar --null -cf - -T -) | tar -xf - -C "$r" && mv "$r/branch/voice" "$r/voice" && rmdir "$r/branch"
   # the trunk meter's reader (morning page, alerts, release check): run from the release
   install -D -m755 "$TREE/scripts/trunk-report.py" "$r/scripts/trunk-report.py"
+  # the release plan (hub-release-plan.timer) and what it is made of
+  install -D -m755 -t "$r/scripts" "$TREE/scripts/release-plan.py" "$TREE/scripts/release-note.py" "$TREE/scripts/routes-live.py"
   # heavy jobs of any repo on this machine (board routing) run through the release's copy
   install -D -m755 "$TREE/scripts/heavy.sh" "$r/scripts/heavy.sh"
   # a symlink copied from the build tree that resolves outside the release dangles there: a worktree
@@ -541,7 +543,40 @@ $when
 WantedBy=timers.target
 EOF
   done
+  # the release plan: one look a minute. It writes <data>/release-plan/view.json (the `releases` app) and wakes the
+  # integrator when a repair is ready or the night begins
+  cat >"$UNITS/$P-release-plan.service" <<EOF
+[Unit]
+Description=yggdrasil home root: the release plan's look (scripts/release-plan.py scan)
+ConditionPathExists=$HUB/current/scripts/release-plan.py
+
+[Service]
+Type=oneshot
+Environment=HUB_HOME=$HUB RELEASE_PLAN_DATA=$PV/data RELEASE_PLAN_ART=$ART YGG_BRAIN_URL=$BRAIN RELEASE_PLAN_APP=http://127.0.0.1:$TAILNET_PORT
+ExecStart=/usr/bin/python3 -B $HUB/current/scripts/release-plan.py scan
+TimeoutStartSec=120
+Nice=10
+StandardOutput=append:$LOGS/release-plan.log
+StandardError=append:$LOGS/release-plan.log
+EOF
+  cat >"$UNITS/$P-release-plan.timer" <<EOF
+[Unit]
+Description=yggdrasil home root: the release plan's look, every minute
+
+[Timer]
+OnCalendar=*:0/1
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+EOF
   systemctl --user daemon-reload
+  # only the live hub keeps a plan: a rehearsal has no owner and no integrator to wake
+  if [ "$P" = hub ] && [ -f "$HUB/current/scripts/release-plan.py" ]; then
+    systemctl --user enable -q --now $P-release-plan.timer || true
+  else
+    systemctl --user disable -q --now $P-release-plan.timer 2>/dev/null || true
+  fi
   if [ -f "$HUB/current/scripts/trunk-report.py" ]; then
     systemctl --user enable -q --now $P-trunk-report.timer $P-trunk-watch.timer || true
   else
@@ -758,6 +793,17 @@ door_token_file() {
   echo "-- the door's secret: $f"
 }
 
+# plan_check ID — the owner's rule: nothing ships with a red, unfinished or missing check, and nothing that is on hold in
+# the `releases` app. scripts/release-plan.py says so; without a plan on this root (a rehearsal) there is nothing to ask
+plan_check() {
+  local sha out
+  [ -d "$PV/data/release-plan" ] && [ -f "$TREE/scripts/release-plan.py" ] || return 0
+  sha=$(rel_commit "$1")
+  [ -n "$sha" ] || die "release $1 names no commit — nothing was deployed"
+  out=$(HUB_HOME="$HUB" RELEASE_PLAN_DATA="$PV/data" RELEASE_PLAN_TREE="${HUB_PLAN_TREE:-$TREE}" python3 -B "$TREE/scripts/release-plan.py" may-ship "$sha" 2>&1) ||
+    die "${out:-the release plan did not answer} — nothing was deployed"
+}
+
 deploy() {
   local id=${1:?release id} prev u brain=0 bad=0 only
   hold_check "$id"
@@ -766,6 +812,7 @@ deploy() {
   [ -d "$HUB/releases/$id" ] || die "no release $id"
   [ -x "$HUB/releases/$id/bin/yggdrasil" ] || die "release $id has no brain"
   for u in "$@"; do case " $ALL $P-wg " in *" $u "*) ;; *) die "unknown unit $u (one of: $ALL $P-wg)" ;; esac; done
+  plan_check "$id"
   # only named units (e.g. `deploy <id> hub-voice-agent`): the brain keeps running, no turn is cut
   case "$only" in "  " | *" $P-brain "*) detach deploy "$id" "$@" ;; *) echo "== $(date -Is) hub-units deploy $id $*" ;; esac
   prev=$(readlink "$HUB/current" || true)

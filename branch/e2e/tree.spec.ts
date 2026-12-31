@@ -117,7 +117,7 @@ test('home: the tree nests 3 deep under MAIN, cards speak, closed sessions wait'
   await expect(row(page, 'Old layout draft').locator('.oz-st')).toHaveCount(0);
   expect(await depthOf(row(page, 'Old layout draft'))).toBe(1);
   const mainClosed = page.locator('ul > li > button.oz-closed').first();
-  await expect(mainClosed).toHaveText('1 closed');
+  await expect(mainClosed).toHaveText(/^closed · \d+/); // every closed one, at the end (12-30)
   await mainClosed.tap();
   await expect(row(page, 'Notes API stdlib')).toBeVisible();
 
@@ -137,7 +137,7 @@ test('home: the tree nests 3 deep under MAIN, cards speak, closed sessions wait'
   await expect(photos).toBeVisible();
 });
 
-test('home: API-made nesting (no cards) renders, swipe deletes the whole family', async ({
+test('home: API-made nesting (no cards) renders, swipe closes the whole family', async ({
   page,
   request,
 }) => {
@@ -166,7 +166,7 @@ test('home: API-made nesting (no cards) renders, swipe deletes the whole family'
   await expect(row(page, `${TAG}-l3`)).toBeVisible();
   expect(await depthOf(row(page, `${TAG}-l3`))).toBe(2);
 
-  // swipe l1 left past the threshold: the family goes (yggdrasil has no cascade)
+  // swipe l1 left past the threshold: the family closes, nothing is erased
   await r1.evaluate((el) => el.scrollIntoView({ block: 'center' })); // clear of the roots bar
   const box = (await r1.boundingBox())!;
   const y = box.y + box.height / 2;
@@ -174,19 +174,20 @@ test('home: API-made nesting (no cards) renders, swipe deletes the whole family'
   await page.mouse.down();
   await page.mouse.move(box.x - 90, y, { steps: 6 });
   await page.mouse.up();
-  await expect(page.getByText(`deleted “${TAG}-l1” + 2 subs`)).toBeVisible();
+  await expect(page.getByText(`closed “${TAG}-l1”`)).toBeVisible();
   await expect(row(page, `${TAG}-l3`)).toHaveCount(0);
   await expect
     .poll(
       async () => {
-        const ids = ((await (await request.get(`${OC}/session`)).json()) as { id: string }[]).map(
-          (s) => s.id
-        );
-        return [l1, l2, l3].filter((id) => ids.includes(id)).length;
+        const all = (await (await request.get(`${OC}/session`)).json()) as {
+          id: string;
+          archived?: boolean;
+        }[];
+        return [l1, l2, l3].filter((id) => all.find((s) => s.id === id)?.archived).length;
       },
       { timeout: 15_000 }
     )
-    .toBe(0);
+    .toBe(3);
 });
 
 test('MAIN: a route tag links to its session; the child shows its card line', async ({ page }) => {

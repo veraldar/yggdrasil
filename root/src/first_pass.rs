@@ -29,16 +29,18 @@ pub(crate) struct First {
     pub missing: bool,
     pub delegate: bool,
     pub long: bool,
+    /// The brain's word rule said it (an order or a question by its form), not the model's guess.
+    pub sure: bool,
 }
 
 impl First {
     fn json(self) -> Value {
-        json!({ "context": if self.missing { "missing" } else { "clear" }, "next": if self.delegate { "delegate" } else { "answer" }, "think": if self.long { "long" } else { "short" } })
+        json!({ "context": if self.missing { "missing" } else { "clear" }, "next": if self.delegate { "delegate" } else { "answer" }, "think": if self.long { "long" } else { "short" }, "sure": self.sure })
     }
 
     fn of(m: &Value) -> Option<First> {
         let f = &m["info"]["meta"]["first"];
-        f.is_object().then(|| First { missing: f["context"] == "missing", delegate: f["next"] == "delegate", long: f["think"] == "long" })
+        f.is_object().then(|| First { missing: f["context"] == "missing", delegate: f["next"] == "delegate", long: f["think"] == "long", sure: f["sure"] == true })
     }
 }
 
@@ -55,7 +57,7 @@ fn parse(t: &str) -> Option<First> {
         "answer" => false,
         _ => return None,
     };
-    Some(First { missing, delegate, long: v["think"] == "long" })
+    Some(First { missing, delegate, long: v["think"] == "long", sure: false })
 }
 
 /// The last four messages before `at`, as the model is shown them.
@@ -100,6 +102,7 @@ pub(crate) async fn run(st: &AppState, id: &str, messages: &mut [Value], turn: &
         ask_turn::Kind::Question => { f.delegate = false; "rule" }
         ask_turn::Kind::Statement => "model",
     };
+    f.sure = by == "rule";
     eprintln!("FIRST session={id} {} by={by} ms={}", f.json(), started.elapsed().as_millis());
     messages[at]["info"]["meta"]["first"] = f.json();
     let mut sessions = st.sessions.lock().unwrap();
@@ -139,7 +142,9 @@ async fn ask(st: &AppState, id: &str, before: &str, text: &str) -> Result<String
 pub(crate) fn note(m: &Value) -> Option<&'static str> {
     Some(match First::of(m)? {
         First { missing: true, .. } => "[First pass: what this message points at is not in view. Look for it once in the sessions and their cards. If that does not settle it, ask one short question that names the likeliest meanings. Start no work, and pass nothing on as the owner's word.]",
-        First { delegate: true, .. } => "[First pass: the owner orders work. Hand it to a session in this turn.]",
+        First { delegate: true, sure: true, .. } => "[First pass: the owner orders work. Hand it to a session in this turn.]",
+        // 12-30 replay: said as a fact, a wrong guess here started a session on a plain question, twice of twice.
+        First { delegate: true, .. } => "[First pass: this may ask for work or report something broken. If it does, hand it to a session in this turn. If it is a question, a remark or a correction, answer it and start nothing.]",
         _ => "[First pass: the owner wants to know something and orders no work. Answer from what you see. A fact you do not have: send a session to look, or ask the session that knows. Start no work and send no session an order.]",
     })
 }

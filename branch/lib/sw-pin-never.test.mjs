@@ -60,6 +60,11 @@ function worker(kept = new Map()) {
     network, carried, kept,
     say: (id, bifrostPin, more = {}) =>
       on.message({ data: { bifrostPin, at: Date.now(), ...more }, source: page(id), ports: [], waitUntil() {} }),
+    gone: (id) => {
+      const source = page(id);
+      pages.delete(id);
+      on.message({ data: { bifrostPinGone: true }, source, ports: [] });
+    },
     ask: (id, path) => {
       page(id);
       let answer;
@@ -137,6 +142,19 @@ test('a wrong key sends nothing, also in a browser that never had a channel', as
   w.say('p', 'refused', NEVER);
   assert.equal(await via(w.ask('p', '/api/b')), '503 refused');
   assert.deepEqual(w.network, ['/api/a']);
+});
+
+test('a page left before its channel ever opened: its last reads go nowhere, and kept by the browser it reads again', async () => {
+  const w = worker();
+  w.say('p', 'connecting', NEVER);
+  const held = w.ask('p', '/api/a');
+  w.gone('p');
+  assert.equal(await via(held), '503 reconnecting', 'left while it waited for the first try');
+  w.say('p', 'reconnecting', KEY);
+  assert.equal(await via(w.ask('p', '/api/b')), '200 edge', 'back again');
+  w.gone('p');
+  assert.equal(await via(w.ask('p', '/api/c')), '503 reconnecting', 'left between two tries');
+  assert.deepEqual(w.network, ['/api/b']);
 });
 
 test('a page from before this rule (it does not say `opened`) is held as it was', async () => {

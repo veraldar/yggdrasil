@@ -10,6 +10,7 @@
 //   x  the seal from inside (G7), with its red arm: the same attempts in the sealed page without the envelope
 //   y  pages that do not answer (D9)
 //   q  a site app and a live skin: no other script frame runs (G13), with its red arm
+//   r  the release plan, on home and on the joined root: two permissions, a choice kept at home, a note opened
 //   d  one screenshot per drawing, in the plain, soft and edge sets (<outdir>/<set>/<D>.png)
 // Groups share the rig's state and run in the order given; each makes the state it needs.
 const { chromium } = require(process.env.PW || require('path').join(__dirname, '../../branch/node_modules/playwright'));
@@ -149,7 +150,9 @@ const editHeader = async (page) => {
 /** put an app's key in row 2 through the + tray, unless it is in the header already */
 const addKey = async (page, id) => {
   await openBar(page);
-  if (await tid(page, `app-key-${id}`).count()) return;
+  // turned on = in the bar by itself, once the root's list is there: a look before that takes it for one that is not
+  // there, and then waits for ever for a tray row of a key that has come in meanwhile
+  if (await until(async () => (await tid(page, `app-key-${id}`).count()) > 0, 8000)) return;
   await editHeader(page);
   await tid(page, 'hplus-2').click();
   await tid(page, `htray-mod:${id}`).click();
@@ -956,7 +959,94 @@ async function groupD() {
   await wear('plain', LAB);
 }
 
-const GROUPS = { a: groupA, c: groupC, h: groupH, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, d: groupD };
+// ── r: the release plan (root/src/releases.rs, scripts/release-plan.py) ──
+async function groupR() {
+  const g = 'r';
+  await offEverything();
+  const dir = path.join(RIG, 'data/release-plan');
+  const kept = () => JSON.parse(fs.readFileSync(path.join(dir, 'choices.json'), 'utf8'));
+  // a real look, when the caller made one (RELEASE_VIEW=<view.json>), else a small one
+  const real = process.env.RELEASE_VIEW && JSON.parse(fs.readFileSync(process.env.RELEASE_VIEW, 'utf8'));
+  const item = (id, title, group, state, line, note = '') => ({ id, title, group, goes: group === 'now' ? 'now' : 'tonight', kind: 'repair', head: 'abcdef12', waits: 'its checks are running', checks: { state, line }, note, ready_at: Date.now() });
+  const view = {
+    at: Date.now(), night: { line: '1 piece · starts at 23:00', late: [] }, lagging: [],
+    moments: [{ kind: 'refused', title: 'The icon', line: 'tree-e2e 2 · being tried again' }, { kind: 'off', title: 'Lab', line: 'its update waits · it is missing: one row per skin' }],
+    items: [item('fix/icon', 'The icon', 'now', 'repeating', 'tree-e2e 2 · being tried again'), item('feat/a', 'Night work', 'tonight', 'running', '12 green so far')],
+    shipped: [{ id: 'r1', at: Date.now(), what: ['One row per skin'], where: 'home', note: 'release-r1.html' }],
+    roots: [{ id: HOME, name: HOME, home: true, state: 'same', version: '7dfc426f', missing: [] }, { id: LAB, name: 'Lab', state: 'off', version: 'a51c722a', missing: ['One row per skin'] }],
+  };
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify(view));
+  fs.writeFileSync(path.join(RIG, 'artifacts/release-r1.html'), '<!doctype html><title>note</title><h1>Release r1</h1>');
+  for (const root of [HOME, LAB]) {
+    await on(root, 'releases');
+    const { ctx, page } = await phone();
+    await (root === LAB ? goLab(page) : go(page, MAIN()));
+    // an app that is on has its key in the bar by itself, once the header has read what is on
+    await openBar(page);
+    check(g, `${root}: its key is in the bar`, await tid(page, 'app-key-releases').waitFor({ timeout: 20000 }).then(() => true, () => false));
+    await openApp(page, 'releases');
+    const ask = tid(page, 'app-ask'), body = inner(page).locator('body');
+    await ask.waitFor({ timeout: 20000 });
+    check(g, `${root}: it asks to read the plan`, (await text(ask)).startsWith('releases wants to read the release plan what ships and when'), await text(ask));
+    await tid(page, 'ask-always').click();
+    await until(async () => (await body.innerText()).includes('The icon'));
+    const t = await body.innerText();
+    check(g, `${root}: the page shows home's plan`, /Refused/.test(t) && /A root is off/.test(t) && /1 piece · starts at 23:00/.test(t) && /12 green so far/.test(t) && /One row per skin/.test(t), t.slice(0, 300));
+    check(g, `${root}: Motoko is drawn`, (await painted(page, inner(page).locator('.mo').first())) > 300);
+    const hold = inner(page).locator('.card', { hasText: 'Night work' }).getByRole('button', { name: 'hold' });
+    await hold.click();
+    await ask.waitFor({ timeout: 20000 });
+    check(g, `${root}: a choice is asked for by itself, nothing is kept before the yes`, (await text(ask)).startsWith('releases wants to choose when work ships now, tonight or hold') && !kept_(dir, 'feat/a'), await text(ask));
+    await tid(page, 'ask-always').click();
+    await until(async () => kept_(dir, 'feat/a') === 'hold');
+    check(g, `${root}: hold is kept at home`, kept()['feat/a']?.choice === 'hold', JSON.stringify(kept()));
+    await until(async () => (await body.innerText()).includes('moving to hold'));
+    check(g, `${root}: the page says it moves`, (await body.innerText()).includes('moving to hold'));
+    await page.screenshot({ path: path.join(OUT, `releases-${root === LAB ? 'joined' : 'home'}.png`) });
+    await hold.click();
+    check(g, `${root}: the same key lets it go`, await until(async () => !kept_(dir, 'feat/a')));
+    await inner(page).getByRole('button', { name: 'release note' }).first().click();
+    // every artifact opens in the comment view (e2e/opened.ts), which frames the note
+    await page.waitForURL(/\/artifacts\/comments\?name=release-r1\.html(&|$)/, { timeout: 15000 }).catch(() => {});
+    const note = page.frameLocator('iframe[data-testid=comments-page]').locator('h1');
+    await note.waitFor({ timeout: 15000 }).catch(() => {});
+    const title = await note.innerText({ timeout: 1000 }).catch(() => 'no note in the frame');
+    check(g, `${root}: the note opens`, new URL(page.url()).searchParams.get('name') === 'release-r1.html' && title === 'Release r1', `${page.url()} · ${title}`);
+    await page.goBack({ waitUntil: 'domcontentloaded' });
+    await page.locator('main').first().waitFor({ timeout: 30000 });
+    check(g, `${root}: back is the chat again`, /\/session\/main/.test(page.url()), page.url());
+    check(g, `${root}: no page errors`, page.errors.length === 0, page.errors.join(' | '));
+    await ctx.close();
+  }
+  if (real) {
+    fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify({ ...real, at: Date.now() }));
+    for (const root of [HOME, LAB]) {
+      const { ctx, page } = await phone({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+      await (root === LAB ? goLab(page) : go(page, MAIN()));
+      await openBar(page);
+      await tid(page, 'app-key-releases').waitFor({ timeout: 20000 });
+      await openApp(page, 'releases');
+      const body = inner(page).locator('body');
+      await until(async () => /Roots/i.test(await body.innerText()));
+      const t = await body.innerText();
+      check(g, `${root}: the real plan is drawn`, real.items.every((i) => t.includes(i.title)) && real.roots.every((r) => t.includes(r.name)), t.slice(0, 400));
+      fs.writeFileSync(path.join(OUT, `real-${root === LAB ? 'joined' : 'home'}.txt`), t);
+      await page.screenshot({ path: path.join(OUT, `real-${root === LAB ? 'joined' : 'home'}.png`) });
+      await ctx.close();
+    }
+  }
+}
+const kept_ = (dir, id) => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, 'choices.json'), 'utf8'))[id]?.choice;
+  } catch {
+    return undefined;
+  }
+};
+
+const GROUPS = { a: groupA, c: groupC, h: groupH, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, r: groupR, d: groupD };
 (async () => {
   browser = await chromium.launch();
   const list = WHAT === 'all' ? Object.keys(GROUPS) : [...WHAT];

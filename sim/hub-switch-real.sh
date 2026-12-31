@@ -227,7 +227,7 @@ STATE_V0_SHA=$(cd "$HUB/state" && find . -maxdepth 1 -type f | LC_ALL=C sort | x
 say "3. v0.9 baseline: 8 $P-* units on R0 (the live release) with the copied config"
 run_hu "$HU" render || { echo "render failed (log $LOG)"; exit 2; }
 for u in brain librarian cclive voice-agent app app-tailnet bridge wg; do systemctl --user enable -q --now "$P-$u.service" >>"$LOG" 2>&1; done
-systemctl --user disable -q --now "$P-trunk-report.timer" "$P-trunk-watch.timer" 2>/dev/null
+systemctl --user disable -q --now "$P-trunk-report.timer" "$P-trunk-watch.timer" "$P-release-plan.timer" 2>/dev/null
 # the live hub's [MAIN] lives in its data; the copy starts on scratch data, so it gets one the way the app makes it
 for _ in $(seq 1 30); do curl -sf -m 2 -o /dev/null http://127.0.0.1:19171/root && break; sleep 1; done
 curl -sf -m 10 -o /dev/null -H 'content-type: application/json' -d '{"title":"[MAIN]"}' http://127.0.0.1:19171/session || echo "  (could not seed [MAIN])"

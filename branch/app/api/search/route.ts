@@ -9,6 +9,7 @@
  * queries within 15s are served from a result memo. Queries < 2 chars are
  * rejected — a single letter scans everything for noise.
  */
+import { seenSessions } from '@/lib/branch-limits';
 import { NextResponse } from 'next/server';
 import { ocFetch } from '@/lib/oc';
 import { getSearchResult, loadTranscript, setSearchResult } from '@/lib/oc-transcript';
@@ -46,7 +47,14 @@ export async function GET(req: Request) {
     const q = (new URL(req.url).searchParams.get('q') || '').trim().toLowerCase();
     if (q.length < 2) return NextResponse.json({ sessions: [] });
     const memo = getSearchResult(q);
-    if (memo) return NextResponse.json(memo, { headers: { 'Cache-Control': 'no-store' } });
+    // found for everyone (and kept a while); each branch gets the hits it sees
+    type Found = { sessions: Array<{ id: string }> };
+    const answer = async (all: Found) =>
+      NextResponse.json(
+        { ...all, sessions: await seenSessions(req, all.sessions, (s) => [s.id]) },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    if (memo) return await answer(memo as Found);
     const sessions = (await ocFetch('/session')) as Array<{
       id: string;
       title?: string;
@@ -96,7 +104,7 @@ export async function GET(req: Request) {
       });
     const payload = { sessions: out };
     setSearchResult(q, payload);
-    return NextResponse.json(payload, { headers: { 'Cache-Control': 'no-store' } });
+    return await answer(payload);
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }

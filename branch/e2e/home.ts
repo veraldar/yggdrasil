@@ -1,4 +1,10 @@
-import { expect, type APIRequestContext, type Page, type Response } from '@playwright/test';
+import {
+  type APIRequestContext,
+  type Locator,
+  type Page,
+  type Response,
+  expect,
+} from '@playwright/test';
 import { homePathOf } from '../lib/home-path-of';
 
 /** The home screen's address on the rig under test: `/<home root's name>` (`/` is the door's
@@ -33,7 +39,9 @@ export async function gotoHomeOnDevice(page: Page, base = ''): Promise<void> {
   await expect
     .poll(
       async () =>
-        (name = (await page.evaluate(() => localStorage.getItem('oz-home-root')).catch(() => null)) || ''),
+        (name =
+          (await page.evaluate(() => localStorage.getItem('oz-home-root')).catch(() => null)) ||
+          ''),
       { timeout: 30_000 }
     )
     .not.toBe('');
@@ -46,3 +54,39 @@ export const rootsLanding =
   (base: string) =>
   (u: URL): boolean =>
     u.href.replace(/\/$/, '') === `${base}/roots`;
+
+/** The home screen is up: its header names the home root (it said BIFROST until the header became
+ *  trunk · name · artifacts …, 12-24). The name is the one in the address, so a rig may call it anything. */
+export async function expectHomeTitle(page: Page, options?: { timeout?: number }): Promise<void> {
+  const path = new URL(page.url()).pathname.replace(/\/$/, '');
+  const title = page.getByTestId('home-title');
+  await expect(title).toBeVisible(options);
+  await expect
+    .poll(async () => homePathOf(((await title.textContent()) || '').trim()), {
+      timeout: options?.timeout ?? 20_000,
+    })
+    .toBe(path);
+}
+
+/** A row that stands still: on /settings the skin and voice blocks load above the rows and push them
+ *  down, so a tap aimed at the first place lands on something else. (Name the link as `a[…]`: until the home root's
+ *  name is known the row is a <span> with the same id, and a tap on it does nothing.) Waits until it has not moved for 1 s. */
+export async function settled(row: Locator): Promise<Locator> {
+  let last = '';
+  let since = Date.now();
+  await expect
+    .poll(
+      async () => {
+        const b = await row.boundingBox();
+        const now = b ? `${b.x},${b.y},${b.width},${b.height}` : '';
+        if (!now || now !== last) {
+          last = now;
+          since = Date.now();
+        }
+        return Date.now() - since;
+      },
+      { timeout: 20_000, intervals: [100] }
+    )
+    .toBeGreaterThan(1000);
+  return row;
+}

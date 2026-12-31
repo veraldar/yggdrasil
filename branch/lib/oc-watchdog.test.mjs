@@ -18,6 +18,7 @@ const LIB = new URL('./', import.meta.url).href;
 
 registerHooks({
   resolve(spec, ctx, next) {
+    if (spec === 'next/server') return next('next/server.js', ctx);
     if (spec.startsWith('@/lib/')) return next(`${LIB}${spec.slice(6)}.ts`, ctx);
     // the app's own extensionless imports (next's bundler resolves them)
     if (/^\.\.?\//.test(spec) && !/\.\w+$/.test(spec) && ctx.parentURL?.startsWith(LIB)) {

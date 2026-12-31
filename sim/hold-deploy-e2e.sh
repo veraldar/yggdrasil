@@ -136,5 +136,22 @@ kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; PID=""
 out=$(hub YGGDRASIL_SESSION_ID=ses_held "$SCRIPT" hold-check 2>&1); rc=$?
 if [ $rc = 0 ] && grep -q "did not answer the hold check" <<<"$out"; then ok "a brain that is down: warns and goes on"; else bad "down brain: rc=$rc $out"; fi
 
+# ── 12-30: the release plan in front of a deploy (scripts/release-plan.py may-ship): red, unfinished, missing or held = no ──
+G() { env -i PATH="$PATH" HOME="$T/home" git -C "$T/repo" -c user.name=t -c user.email=t@t "$@"; }
+mkdir -p "$T/repo" "$T/hub/logs"; G init -qb tree-next; G commit -q --allow-empty -m a; G checkout -qb fix/x; G commit -q --allow-empty -m b; G checkout -q tree-next; G merge -q --no-ff -m "Merge fix/x" fix/x
+SHA=$(G rev-parse HEAD); D=$T/home/.cache/root-sim/preview/data/release-plan
+mkdir -p "$T/hub/releases/rel-plan/bin"; printf 'id=rel-plan\ncommit=%s\n' "$SHA" >"$T/hub/releases/rel-plan/BUILD"
+printf '#!/bin/sh\n' >"$T/hub/releases/rel-plan/bin/yggdrasil"; chmod +x "$T/hub/releases/rel-plan/bin/yggdrasil"
+: >"$T/hub/logs/deploys.jsonl"; mkdir -p "$D"; echo '{}' >"$D/view.json"
+try() { out=$(hub HUB_PLAN_TREE="$T/repo" "$SCRIPT" deploy rel-plan holdtest-voice-agent 2>&1); rc=$?; }
+plan() { hub HUB_PLAN_TREE="$T/repo" RELEASE_PLAN_DATA="${D%/release-plan}" RELEASE_PLAN_TREE="$T/repo" python3 -B "$HERE/../scripts/release-plan.py" "$@"; }
+try; if [ $rc != 0 ] && grep -q "checks have not started" <<<"$out" && grep -q "nothing was deployed" <<<"$out" && [ ! -e "$T/hub/current" ]; then ok "a release with no checks on record is not deployed"; else bad "no checks: rc=$rc $out"; fi
+printf 'ok  cargo 1\nRED tree-e2e 1 rc=1 x\nGATES DONE\n' >"$T/summary"; plan train "$SHA" "$T/summary"
+try; if [ $rc != 0 ] && grep -q "tree-e2e 1" <<<"$out" && [ ! -e "$T/hub/current" ]; then ok "a red check stops the deploy, by name"; else bad "red: rc=$rc $out"; fi
+printf 'ok  cargo 1\nok  tree-e2e 1\nGATES DONE\n' >"$T/summary"; echo '{"fix/x":{"choice":"hold"}}' >"$D/choices.json"
+try; if [ $rc != 0 ] && grep -q "fix/x is on hold by the owner's choice" <<<"$out" && [ ! -e "$T/hub/current" ]; then ok "work on hold stops the release that has it, all green or not"; else bad "hold: rc=$rc $out"; fi
+rm "$D/choices.json"; out=$(hub HUB_PLAN_TREE="$T/repo" RELEASE_PLAN_DATA="${D%/release-plan}" RELEASE_PLAN_TREE="$T/repo" python3 -B "$HERE/../scripts/release-plan.py" may-ship "$SHA" 2>&1); rc=$?
+[ $rc = 0 ] && ok "all green and nothing held: the same release may go" || bad "green refused: rc=$rc $out"
+
 [ $fail = 0 ] && echo "hold-deploy-e2e: all pass" || echo "hold-deploy-e2e: FAILED"
 exit $fail

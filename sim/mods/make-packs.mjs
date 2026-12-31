@@ -1,5 +1,5 @@
 // make-packs.mjs <apps dir> <out dir> — the packs sim/mods/e2e.cjs offers to the rig's brain (never in the repo):
-// the four apps copied as built (<apps dir>/ygg-mod-<id>/{pack,PACK.sha256}), and test apps written here:
+// the apps copied as built (<apps dir>/ygg-mod-<id>/{pack,PACK.sha256}), and test apps written here:
 //   probe   a page that only waits; the test drives it from inside (G7)
 //   mute    never says it is ready (D9)
 //   throws  breaks at its first line (D9)
@@ -28,7 +28,7 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 const index = {};
 
-for (const id of ['weather', 'leads', 'usage', 'kanban']) {
+for (const id of ['weather', 'leads', 'usage', 'kanban', 'releases']) {
   const from = join(apps, `ygg-mod-${id}`);
   if (!existsSync(join(from, 'pack'))) continue;
   const dir = join(out, id);

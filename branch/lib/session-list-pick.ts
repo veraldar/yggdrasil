@@ -14,6 +14,7 @@
  *  the least recently active first within a tier:
  *
  *    0  a lead (not closed)                        — the project itself; the LAST thing dropped
+ *       (12-30: and one MAIN suggests closing — the owner decides on it)
  *    1  a session holding a question for the owner — `needs` on its card, or blocked on him
  *    2  a session running right now                — a working card or a run in flight
  *    3  every other open session                   — build / fix / review / done / idle, newest first
@@ -40,6 +41,7 @@ export type Pickable = {
   runs?: unknown;
   card?: unknown;
   archived?: unknown;
+  close_suggested?: unknown;
   time?: { created?: number; updated?: number; user?: number };
 };
 
@@ -67,6 +69,8 @@ export function alwaysCarried(s: Pickable): boolean {
 export function retentionTier(s: Pickable, live = false): number {
   if (s.archived === true) return TIER.closed;
   if (roleOf(s) === 'lead') return TIER.lead;
+  // MAIN suggests closing it (12-30): the owner's swipe decides, so the limit never hides it
+  if (s.close_suggested && typeof s.close_suggested === 'object') return TIER.lead;
   const c = cardOf(s);
   const needs = typeof c.needs === 'string' ? c.needs.trim() : '';
   if (needs || c.status === 'blocked') return TIER.asks;

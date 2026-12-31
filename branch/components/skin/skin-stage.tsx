@@ -65,6 +65,7 @@ import {
 } from '@/lib/skin/stage-cost';
 import { type StageGate, type StageState, stageGate } from '@/lib/skin/stage-gate';
 import { getCaption, mouthLevel, mouthShape, subscribeCaption } from '@/lib/speech';
+import { useDressHold } from '@/lib/skin/dress';
 import { type Worn, useUiSet, useWornSkin } from './skin-provider';
 
 /** the stage must draw within 3 s of its bytes being in (the frame's load event); the bytes themselves get
@@ -576,6 +577,7 @@ function SkinStageFrame({
     };
   }, [src]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useDressHold(st === 'loading'); // the page is not complete without its figure (a stage that fails, or is slow past the cap, lets go)
   useEffect(() => {
     setSlotReady(slot, st === 'ready');
     setSlotOff(slot, st === 'failed');

@@ -42,6 +42,13 @@ impl Relay {
         }
     }
 
+    /// The same for the roles: a branch came in by QR (`&State` callers).
+    pub fn push_roles_if_live(&self) {
+        if let Some(h) = self.hub.get() {
+            h.push_roles();
+        }
+    }
+
     /// Is a root that runs the app online right now (a door for a device with no choice yet)?
     pub fn door_online(&self) -> bool {
         self.hub.get().is_some_and(|h| h.door_for(None).is_some())
@@ -173,7 +180,7 @@ async fn device_route(st: &Arc<State>, inc: &mut Incoming, who: &Claims, method:
         ("GET", ["t", "me", "roots"]) => roots::me_roots(st, who),
         ("PUT", ["t", "me", "door"]) => roots::me_door(st, inc, who).await,
         ("GET", ["t", "roots"]) => roots::roots_list(st, who),
-        ("GET", ["t", "roots", "pending"]) => roots::roots_pending(st, inc),
+        ("GET", ["t", "roots", "pending"]) => roots::roots_pending(st, inc, who),
         ("POST", ["t", "roots", "enroll", "by-code"]) => roots::enroll_by_code(st, inc, who).await,
         ("GET", ["t", "roots", "enroll", id]) => roots::enroll_card(st, inc, who, id),
         ("POST", ["t", "roots", "enroll", id, "approve"]) => roots::enroll_approve(st, inc, who, id).await,

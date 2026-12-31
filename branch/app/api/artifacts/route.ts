@@ -3,6 +3,7 @@
  *  to. Home's rows are its own gallery's (GET /api/artifact), the others' come from the brain (`GET /artifacts`).
  *  `incognito` marks a root that is closed to the others: the page leaves its files out of the mix, behind
  *  one line. The phone sees them all the same. */
+import { seen } from '@/lib/branch-limits';
 import { NextResponse } from 'next/server';
 import { maybeGzip } from '@/lib/artifact-gzip';
 import { ownRows } from '@/lib/artifact-owners';
@@ -43,7 +44,7 @@ export async function GET(req: Request) {
     ...(tree?.home?.incognito ? [all.root] : []),
     ...(tree?.roots.filter((r) => r.incognito).map((r) => r.name) ?? []),
   ]);
-  const roots = all.roots.map((r) => {
+  const roots = seen(req, all.roots, (r) => r.root).map((r) => {
     const home = r.root === all.root;
     const artifacts = home ? ownRows(list, { ...r, copies: all.copies }) : r.artifacts;
     return { ...r, home, artifacts, incognito: r.incognito === true || closed.has(r.root) };

@@ -163,7 +163,7 @@ def heads(tree, history, done, runs, last):
     return out
 
 
-def merged(tree, old, new):
+def merged(tree, old, new, most=90):
     """What `new` took in since `old`, in the words of its merges (its own commits when it has none)."""
     def subjects(*args):
         return [s for s in git(tree, "log", "--first-parent", "--format=%s", *args, new, f"^{old}").split("\n") if s]
@@ -179,7 +179,7 @@ def merged(tree, old, new):
                 if s in ("", "HEAD"):
                     continue
             s = re.sub(r"\s+", " ", s).strip()
-            out.append(s if len(s) <= 90 else s[:89].rstrip() + "…")
+            out.append(s if len(s) <= most else s[: most - 1].rstrip() + "…")
         return out
 
     return names(subjects("--merges")) or names(subjects("--no-merges"))

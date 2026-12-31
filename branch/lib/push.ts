@@ -4,6 +4,7 @@
 import { readFile, writeFile } from 'fs/promises';
 import path from 'path';
 import webpush from 'web-push';
+import { deviceSees } from './branch-limits';
 import { noticeFor } from './notice';
 import { notifyOn } from './notify-sessions';
 
@@ -22,7 +23,9 @@ function ensureConfigured(): boolean {
   return true;
 }
 
-type Sub = webpush.PushSubscription;
+/** `did`: the branch it wakes (behind a trunk) — a notification quotes a session, so the trunk's
+ *  permissions hold for it too; one saved before that says nothing until its page is opened again */
+type Sub = webpush.PushSubscription & { did?: string };
 
 async function loadSubs(): Promise<Sub[]> {
   try {
@@ -40,10 +43,11 @@ export function publicKey(): string {
   return PUB;
 }
 
-export async function addSub(sub: Sub): Promise<void> {
+export async function addSub(sub: Sub, did?: string): Promise<void> {
   if (!sub?.endpoint) return;
-  const subs = await loadSubs();
-  if (!subs.some((s) => s.endpoint === sub.endpoint)) subs.push(sub);
+  const subs = (await loadSubs()).filter((s) => s.endpoint !== sub.endpoint);
+  const { did: _said, ...rest } = sub; // never the client's own word
+  subs.push(did ? { ...rest, did } : rest);
   await saveSubs(subs);
 }
 
@@ -58,11 +62,17 @@ export async function pushRunDone(slug: string, sid?: string): Promise<void> {
   if (!(await notifyOn(slug))) return; // this session's switch (off by default; MAIN on)
   const subs = await loadSubs();
   if (!subs.length) return;
+  const wanted = await Promise.all(subs.map((s) => deviceSees(s.did ?? '', sid || slug)));
+  if (!wanted.some(Boolean)) return;
   const { title, body } = await noticeFor(slug, sid);
   const payload = JSON.stringify({ slug, title, body, tag: `oz-${slug}` });
   const alive: Sub[] = [];
   await Promise.all(
-    subs.map(async (s) => {
+    subs.map(async (s, i) => {
+      if (!wanted[i]) {
+        alive.push(s);
+        return;
+      }
       try {
         await webpush.sendNotification(s, payload, { TTL: 3600 });
         alive.push(s);

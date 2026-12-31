@@ -2,6 +2,7 @@ import { mkdir, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { type Page, expect, test } from '@playwright/test';
 import { OC } from './brain';
+import { opened, openedUrl } from './opened';
 
 /** Copy-link keys at 360px (proposal artifact-copy-proposal.html, KISS):
  *  - artifacts grid: a copy key in each card's corner, tap = the full /api/artifact/<name> URL
@@ -100,7 +101,8 @@ test.describe('clipboard allowed', () => {
     // tapping the card itself is unchanged: an html card opens the artifact page
     await expect(page).toHaveURL(/\/artifacts$/);
     await card.getByLabel(name, { exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/api/artifact/${name}$`));
+    await expect(page).toHaveURL(openedUrl(name));
+    await expect(opened(page).getByRole('heading', { name: 'grid' })).toBeVisible();
   });
 
   test('list view: no copy key', async ({ page }) => {
@@ -108,7 +110,7 @@ test.describe('clipboard allowed', () => {
     madeFiles.push(name);
     await writeFile(path.join(DIR, name), 'list');
     await page.goto('/artifacts');
-    await page.getByRole('button', { name: 'all' }).click();
+    await page.getByRole('button', { name: /^all( \d+)?$/ }).click();
     await expect(page.getByTestId('artifact-list')).toBeVisible();
     await expect(page.getByTestId('artifact-copy-key')).toHaveCount(0);
   });

@@ -2,6 +2,7 @@ import { mkdir, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { expect, test } from '@playwright/test';
 import { OC } from './brain';
+import { openedUrl } from './opened';
 
 /** Back after opening an artifact from a session: the phone's back button must walk
  *  sessions list ← session ← (artifact), never land on the artifact again. */
@@ -43,7 +44,7 @@ test('list → main → artifacts → artifact; back ×3 walks artifact → gall
   await page.getByRole('link', { name: /artifacts/ }).first().click();
   await page.waitForURL(/\/artifacts/);
   await page.getByRole('button', { name: NAME, exact: true }).click();
-  await page.waitForURL(/\/api\/artifact\//);
+  await page.waitForURL(openedUrl(NAME));
 
   // the gallery has no arrow: each back is one entry, never the artifact again
   expect(await back(page)).toBe('/artifacts');

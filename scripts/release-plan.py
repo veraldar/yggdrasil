@@ -1,0 +1,623 @@
+#!/usr/bin/env python3
+"""release-plan.py — the home root's release plan: every finished piece of work and what it waits for, the checks in one
+line, what each root is missing, and the night's batch, handed over on time. The app `releases` shows it.
+
+    release-plan.py scan                         one look (hub-release-plan.timer, every minute): writes view.json, makes a
+                                                 page of each release note, wakes the integrator when something is due
+    release-plan.py add BRANCH [--title T] [--kind repair|security|batch] [--ask TEXT | --no-ask] [--note FILE] [--session ID]
+                                                 say more about a branch than the scan sees by itself, or put it in the plan
+    release-plan.py drop BRANCH [WHY]            not for release (`add` brings it back)
+    release-plan.py train SHA SUMMARY            the checks of the merged commit SHA are written to the file SUMMARY by a gate
+                                                 script: `ok  NAME …` / `RED NAME rc=N …` a line, `GATES DONE` at the end
+    release-plan.py check SHA NAME green|red|repeating [LINE]   one check by hand, or what became of a red one
+    release-plan.py integrator SESSION           who is woken (without it: the newest open integrator session)
+    release-plan.py may-ship SHA                 exit 0 = SHA may go live. hub-units.sh deploy asks this first
+    release-plan.py show                         the plan as text
+
+The rule: repairs and security fixes go out as soon as they are green, day or night; everything else goes in one batch at
+night, and the joined roots follow the same night. The owner moves a line in the app (now, tonight, hold): the brain keeps
+that in choices.json (root/src/releases.rs). Nothing ships with a red check, whatever was chosen, and what still waits for
+the owner's yes is never handed over.
+
+Files, in <data>/release-plan/: records.json (the commands here), choices.json (the brain), view.json (the scan).
+"""
+import argparse, fcntl, importlib.util, json, os, re, subprocess, sys, time, urllib.request
+from contextlib import contextmanager
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+HOME = os.path.expanduser("~")
+HUB = os.environ.get("HUB_HOME") or f"{HOME}/.local/share/yggdrasil/hub"
+DATA = os.environ.get("RELEASE_PLAN_DATA") or f"{HOME}/.cache/root-sim/preview/data"
+TREE = os.environ.get("RELEASE_PLAN_TREE") or f"{HOME}/Work/tree-next"
+ART = os.environ.get("RELEASE_PLAN_ART") or f"{HOME}/Work/root-coord-pwa/artifacts"
+BRAIN = os.environ.get("YGG_BRAIN_URL") or "http://127.0.0.1:4101"
+APP = os.environ.get("RELEASE_PLAN_APP") or "http://127.0.0.1:8101"  # its list of the roots is the one the owner sees
+TRUNK = os.environ.get("RELEASE_PLAN_BRANCH") or "tree-next"
+DIR = os.path.join(DATA, "release-plan")
+
+DAY = 86400
+FOUND_DAYS = 3  # how fresh a branch must be to be noticed; once noticed it stays until it is live or dropped
+KEEP_DAYS = 14  # how long the checks of a merged commit are kept
+SHIPPED_DAYS = 3
+SETTLED_S = 600  # a repair is handed over when its branch has been still this long
+NIGHT_FROM, NIGHT_TO = 23, 7
+OFF_S = 180  # a root that does not answer for this long is off; shorter is a hiccup of its link
+SILENT_S = 3 * 3600  # checks that wrote nothing for this long are not running any more
+ROOT_UNITS = {"brain", "bridge", "wg"}  # what a joined root runs too; the pages are served by home
+KINDS = ("repair", "security", "batch")
+
+
+def load_module(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(HERE, name + ".py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+live = load_module("routes-live")
+notes = load_module("release-note")
+
+
+def now():
+    return float(os.environ.get("RELEASE_PLAN_NOW") or time.time())
+
+
+def git(*args):
+    return live.git(TREE, *args)
+
+
+def read(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(value, f, indent=1)
+    os.replace(tmp, path)
+
+
+@contextmanager
+def records():
+    """The records, saved when the block ends without an error. One writer at a time."""
+    os.makedirs(DIR, exist_ok=True)
+    with open(os.path.join(DIR, ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = os.path.join(DIR, "records.json")
+        r = read(path, {})
+        for k in ("items", "seen", "trains", "checks", "told"):
+            r.setdefault(k, {})
+        yield r
+        write(path, r)
+
+
+def ask(url, body=None, wait=15):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, headers={"content-type": "application/json"})
+    with urllib.request.urlopen(req, timeout=wait) as r:
+        return json.loads(r.read() or b"null")
+
+
+def holds(outer, inner):
+    """Does commit `outer` have `inner` in its history?"""
+    return subprocess.run(["git", "-C", TREE, "merge-base", "--is-ancestor", inner, outer], capture_output=True).returncode == 0
+
+
+# ── the checks of a merged commit ────────────────────────────────────────────
+
+
+def checks_of(rec, sha, at):
+    """{state: none|running|repeating|red|green, line, green, red: [names]} of the merged commit `sha`."""
+    train = rec["trains"].get(sha)
+    said = rec["checks"].get(sha, {})
+    ok, red, done, moved = 0, {}, False, 0
+    if train:
+        try:
+            moved = os.path.getmtime(train["summary"])
+            with open(train["summary"], errors="replace") as f:
+                lines = f.read().split("\n")
+        except OSError:
+            lines = []
+        for line in lines:
+            line = re.sub(r"\s+\d\d:\d\d:\d\d$", "", line).rstrip()
+            if line.startswith("ok "):
+                ok += 1
+                name = line[3:].strip()
+                for r in [r for r in red if name == r or name.startswith(r + " ")]:
+                    del red[r]  # the same check again, green this time
+            elif line.startswith("RED"):
+                name = re.split(r" rc=\d+", line[3:].lstrip(": "))[0].strip()
+                red[name] = ""
+            elif line.startswith("GATES DONE"):
+                done = True
+    repeating = False
+    for name, c in said.items():
+        if c["state"] == "green":
+            red.pop(name, None)
+            ok += 1
+        else:
+            red[name] = c.get("line", "")
+            repeating |= c["state"] == "repeating"
+    if not train and not said:
+        return {"state": "none", "line": "its checks have not started", "green": 0, "red": []}
+    names = list(red)
+    running = bool(train) and not done and at - moved < SILENT_S
+    if names:
+        first = names[0] + (f": {red[names[0]]}" if red[names[0]] else "")
+        more = f" and {len(names) - 1} more" if len(names) > 1 else ""
+        state = "repeating" if repeating else "red"
+        line = f"{first}{more} · " + ("being tried again" if repeating else "the other checks still run" if running else "not being tried again yet")
+    elif train and not done:
+        state = "running" if running else "red"
+        line = f"{ok} green so far" if running else "the checks stopped before the end"
+        names = [] if running else ["unfinished"]
+    else:
+        state, line = "green", f"all {ok} green"
+    return {"state": state, "line": line, "green": ok, "red": names}
+
+
+# ── the work ─────────────────────────────────────────────────────────────────
+
+
+def branches(rec, at):
+    """The branches that are news, in the plan, or were noticed before: [(name, head, committed)], newest first."""
+    out = []
+    for line in git("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%09%(objectname)%09%(committerdate:unix)", "refs/heads").splitlines():
+        name, head, made = line.split("\t")
+        if name in (TRUNK, "main", "master") or name.startswith(("release-", "wip/", "backup/")):
+            continue
+        if at - int(made) < FOUND_DAYS * DAY or name in rec["items"] or name in rec["seen"]:
+            out.append((name, head, int(made)))
+    return out
+
+
+def went_out(head, newest):
+    """Is a branch in what was deployed last: its last commit, or the same changes under other commits?"""
+    return holds(newest, head) or not any(x.startswith("+") for x in git("cherry", newest, head).split("\n"))
+
+
+def lagging(runs, newest):
+    """The home services that still run something older than what was deployed: a deploy may restart only some."""
+    paths = {}
+    for pre, units in live.UNITS:
+        for u in units:
+            paths.setdefault(u, []).append(pre)
+    out = []
+    for u, sha in sorted(runs.items()):
+        # a folder inside another one belongs to its own unit
+        inner = [f":(exclude){p}" for p, us in live.UNITS if u not in us and any(p.startswith(q) for q in paths.get(u, []))]
+        if paths.get(u) and git("diff", "--name-only", sha, newest, "--", *paths[u], *inner).strip():
+            out.append(u)
+    return out
+
+
+def words_of(card):
+    return json.dumps(card or {}, ensure_ascii=False)
+
+
+def session_of(name, head, sessions):
+    """The session that built a branch: the newest working one whose card names the branch or its last commit."""
+    named = re.compile(rf"(?<![\w/-]){re.escape(name)}(?![\w/-])")
+    for s in sessions:
+        if s.get("agent") in ("coordinator", "review", "research", "integrator") or "integrator" in str(s.get("title", "")).lower() or s.get("remote") or s.get("test"):
+            continue
+        text = words_of(s.get("card"))
+        if named.search(text) or head[:8] in text:
+            return s
+    return None
+
+
+def title_of(name, session):
+    t = re.sub(r"^fix:\s*|\s+lead$", "", str((session or {}).get("title") or ""), flags=re.I).strip()
+    t = t or name.split("/", 1)[-1].replace("-", " ")
+    return t[:1].upper() + t[1:]
+
+
+def work(rec, choices, newest, sessions, busy, at):
+    out, held = [], {h.get("id"): h.get("reason") or "on hold" for h in read(os.path.join(DATA, "holds.json"), {}).get("holds", [])}
+    for name, head, made in branches(rec, at):
+        r = rec["items"].get(name, {})
+        if r.get("dropped"):
+            continue
+        if went_out(head, newest):
+            rec["seen"].pop(name, None)
+            continue
+        s = session_of(name, head, sessions) if not r.get("session") else next((x for x in sessions if x.get("id") == r["session"]), None)
+        card = (s or {}).get("card") or {}
+        working = bool(s) and (s["id"] in busy or card.get("status") == "working")
+        if working and name not in rec["items"]:
+            continue  # not finished yet
+        rec["seen"].setdefault(name, int(at))
+        ask = r.get("ask")
+        if ask is None:
+            asks = card.get("ask") or []
+            ask = (asks[0] if isinstance(asks, list) and asks else asks if isinstance(asks, str) else "") if (s or {}).get("archived") is not True else ""
+        kind = r.get("kind") or ("repair" if name.startswith("fix/") or (s or {}).get("agent") == "fix" else "batch")
+        known = bool(r) or kind != "batch"
+        choice = (choices.get(name) or {}).get("choice")
+        goes = choice or ("now" if kind in ("repair", "security") else "tonight")
+        train = next((t for t in sorted(rec["trains"], key=lambda t: -rec["trains"][t]["at"]) if holds(t, head)), None)
+        checks = checks_of(rec, train, at) if train else checks_of(rec, head, at)
+        item = {"id": name, "title": r.get("title") or title_of(name, s), "kind": kind, "head": head[:8], "ready_at": made * 1000, "session": (s or {}).get("id"), "choice": choice, "goes": goes, "checks": {k: checks[k] for k in ("state", "line")}, "note": r.get("note") or ""}
+        if held.get(item["session"]):
+            item["group"], item["waits"] = "hold", f"stopped: {held[item['session']]}"[:400]
+        elif goes == "hold":
+            item["group"], item["waits"] = "hold", "stays back until you let it go"
+        elif ask:
+            item["group"], item["waits"] = "yes", str(ask)[:400]
+        elif working:
+            item["group"], item["waits"] = "building", "its session is still at work on it"
+        elif not known and not choice and not train:
+            item["group"], item["waits"] = "found", "finished, and nobody has passed it on"
+        else:
+            item["group"] = goes
+            item["waits"] = {
+                "none": "waits for the integrator to start its checks" if goes == "now" else "goes with tonight’s batch, then its checks start",
+                "running": "its checks are running",
+                "repeating": "a red check is being tried again",
+                "red": "nothing ships while a check is red",
+                "green": "checks done · waits for a quiet moment" if goes == "now" or is_night(at) else "checks done · goes out tonight",
+            }[checks["state"]]
+        item["full"] = head
+        out.append(item)
+    return out
+
+
+# ── what shipped, and the roots ──────────────────────────────────────────────
+
+
+def note_for(rid):
+    return next((f"release-{rid}{e}" for e in (".html", ".md") if os.path.exists(os.path.join(ART, f"release-{rid}{e}"))), "")
+
+
+CODES = re.compile(r"\s*\((?:[^()]*\bR\d{4}-\d[^()]*|test only)\)?")
+
+
+def headlines(note):
+    """What a release changes in the words of its note: the bold openings of its first chapter."""
+    try:
+        with open(os.path.join(ART, re.sub(r"\.html$", ".md", note)), errors="replace") as f:
+            chapters = re.split(r"^## .*$", f.read(), flags=re.M)
+    except OSError:
+        return []
+    bold = re.findall(r"^(?:[-*] )?\*\*(.+?)\*\*", chapters[1], flags=re.M) if len(chapters) > 1 else []
+    return [CODES.sub("", b).strip().rstrip(".") for b in bold if not b.endswith(":")]
+
+
+def spoken(names):
+    """The merges of a release in words: what stands after the branch's name, or the name itself."""
+    out = []
+    for n in names:
+        n = re.sub(r"\s+into \S+$", "", n)
+        head, _, tail = n.partition(": ")
+        t = tail or head.split("/", 1)[-1].replace("-", " ").replace("'", "")
+        t = CODES.sub("", t).strip()
+        t = t[:1].upper() + t[1:]
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def shipped(done, at):
+    out, seen = [], {}
+    for before, d in zip([None, *done], done):
+        if at - d["at"] / 1000 > SHIPPED_DAYS * DAY:
+            continue
+        names = live.merged(TREE, before["sha"], d["sha"], 200) if before else []
+        r = seen.get(d["id"])
+        if not r:
+            r = seen[d["id"]] = {"id": d["id"], "at": d["at"], "sha": d["sha"], "units": [], "what": [], "note": note_for(d["id"])}
+            out.append(r)
+        r["units"] += [u for u in d["units"] if u not in r["units"]]
+        r["what"] += [w for w in spoken(names) if w not in r["what"]]
+    for r in out:
+        r["what"] = headlines(r["note"]) or r["what"] if r["note"] else r["what"]
+    # a skin or a site has no deploy here: its note is all there is
+    for f in sorted(os.listdir(ART)) if os.path.isdir(ART) else []:
+        m = re.fullmatch(r"release-(?!\d{8}-)(.+)\.md", f)
+        when = os.path.getmtime(os.path.join(ART, f)) if m else 0
+        if m and at - when < SHIPPED_DAYS * DAY:
+            with open(os.path.join(ART, f), errors="replace") as fh:
+                t = fh.readline().lstrip("# ").strip()
+            out.append({"id": m[1], "at": int(when * 1000), "sha": "", "units": [], "what": [t or m[1]], "note": note_for(m[1])})
+    return sorted(out, key=lambda r: -r["at"])
+
+
+def app_builds():
+    """{root: its build} as the phone's list has it: the brain's own list keeps back what an incognito root runs."""
+    try:
+        return {r["id"]: r.get("build") or {} for r in ask(APP + "/api/roots")["roots"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def roots(me, ships, last, at):
+    """Each root's version and what it is missing. Home first."""
+    builds = app_builds() if any(not r.get("build") for r in me.get("roots", [])) else {}
+    home_sha = me["build"]["commit"]
+    mine = [s for s in ships if s["sha"] and ROOT_UNITS & set(s["units"])]
+    when = {s["sha"]: s["at"] for s in reversed(ships) if s["sha"]}
+    old = {r["id"]: r for r in last}
+    out = [{"id": me["name"], "name": me.get("label") or me["name"], "home": True, "online": True, "version": home_sha[:8], "version_at": when.get(home_sha), "missing": [], "state": "same"}]
+    for r in me.get("roots", []):
+        sha = (r.get("build") or builds.get(r["name"]) or {}).get("commit") or ""
+        was = old.get(r["name"], {})
+        row = {"id": r["name"], "name": r.get("label") or r["name"], "home": False, "online": bool(r.get("reachable")), "version": sha[:8] or was.get("version", ""), "version_at": when.get(sha) or was.get("version_at")}
+        full = sha or was.get("full", "")
+        row["full"] = full
+        row["off_since"] = None if row["online"] else was.get("off_since") or int(at * 1000)
+        known = bool(full) and subprocess.run(["git", "-C", TREE, "cat-file", "-e", full + "^{commit}"], capture_output=True).returncode == 0
+        row["missing"] = [w for s in reversed(mine) if known and not holds(full, s["sha"]) for w in s["what"]]
+        behind = bool(row["missing"]) or r.get("behind") is True
+        row["state"] = "off" if not row["online"] and at * 1000 - row["off_since"] >= OFF_S * 1000 else "unknown" if not known and r.get("behind") is not False else "behind" if behind else "same"
+        out.append(row)
+    return out
+
+
+def reach(ships, rows):
+    """How far each release got."""
+    others = [r for r in rows if not r["home"]]
+    for s in ships:
+        if not s["sha"]:
+            s["where"] = ""
+        elif not ROOT_UNITS & set(s["units"]):
+            s["where"] = "home, for every root"
+        else:
+            have = [r for r in others if r.get("full") and holds(r["full"], s["sha"])]
+            s["where"] = f"home and all {len(others)} joined roots" if others and len(have) == len(others) else f"home and {len(have)} of {len(others)} joined roots" if others else "home"
+
+
+# ── the night, and who is woken ──────────────────────────────────────────────
+
+
+def is_night(at):
+    h = time.localtime(at).tm_hour
+    return h >= NIGHT_FROM or h < NIGHT_TO
+
+
+def night_of(at):
+    """The date a night began."""
+    return time.strftime("%Y-%m-%d", time.localtime(at - NIGHT_TO * 3600 if time.localtime(at).tm_hour < NIGHT_TO else at))
+
+
+def integrator(rec, sessions):
+    known = rec.get("integrator")
+    if any(s.get("id") == known and not s.get("archived") for s in sessions):
+        return known
+    mine = [s for s in sessions if not s.get("archived") and not s.get("remote") and not s.get("test") and (s.get("agent") == "integrator" or (s.get("agent") == "lead" and "integrator" in str(s.get("title", "")).lower()))]
+    return mine[0]["id"] if mine else None
+
+
+def wake(to, text):
+    body = {"parts": [{"type": "text", "text": text}], "meta": {"from": {"session": to, "title": "release plan"}}}
+    try:
+        ask(f"{BRAIN}/session/{to}/message?async=1&origin=none", body)
+        return True
+    except OSError as e:
+        print(f"release-plan: {to} was not woken, again in a minute: {e}", file=sys.stderr)
+        return False
+
+
+def line(i):
+    return f"- {i['title']}: {i['id']} at {i['head']} ({i['kind']}; checks: {i['checks']['line']})"
+
+
+HOW = "Register the merged commit's gate summary with `scripts/release-plan.py train SHA SUMMARY`; the deploy refuses a red, unfinished or missing one. A branch that is not for release: `release-plan.py drop BRANCH WHY`."
+
+
+def due(rec, items, rows, to, at):
+    """Hands over what is due: a repair when it is finished, a line the owner moved, the batch when the night begins."""
+    told = rec["told"]
+    for name in [n for n in told if n not in {i["id"] for i in items}]:
+        del told[name]
+    fresh = []
+    for i in items:
+        key = f"{i['full']} {i['goes']}"
+        if told.get(i["id"]) == key:
+            continue
+        if i["group"] == "now" and at - i["ready_at"] / 1000 >= SETTLED_S:
+            fresh.append((i, key))
+        elif i["group"] == "hold" and i["id"] in told:
+            fresh.append((i, key))
+    if fresh and to:
+        go, back = [i for i, _ in fresh if i["group"] == "now"], [i for i, _ in fresh if i["group"] == "hold"]
+        text = "[release plan]"
+        if go:
+            text += " Ready now, by the owner's standing rule (repairs and security fixes ship as soon as they are green) or moved to “now” in the app. Already in your queue? Then nothing changes.\n" + "\n".join(map(line, go))
+        if back:
+            text += "\nPut on hold by the owner in the app: take it out of the train, the deploy refuses a commit that holds it.\n" + "\n".join(map(line, back))
+        if wake(to, f"{text}\n{HOW}"):
+            told.update({i["id"]: k for i, k in fresh})
+    night, today = rec.setdefault("night", {}), night_of(at)
+    if is_night(at) and night.get("date") != today:
+        batch = [i for i in items if i["group"] in ("tonight", "now")]
+        found = [i for i in items if i["group"] == "found"]
+        late = [r for r in rows if r["state"] in ("behind", "off")]
+        if not batch and not found and not late:
+            rec["night"] = {"date": today, "at": int(at * 1000), "to": None, "items": []}
+        elif to:
+            text = "[release plan] The night begins: one train, one gate run, one deploy, then the joined roots the same night."
+            text += "\nTonight's batch:\n" + "\n".join(map(line, batch)) if batch else "\nNothing is in the batch."
+            if found:
+                text += "\nFinished, and in nobody's queue. Do not ship these without the owner's yes for new work; find out what each is, then `add` or `drop` it:\n" + "\n".join(map(line, found))
+            if late:
+                text += "\nJoined roots that miss something: " + ", ".join(f"{r['name']} ({'off' if r['state'] == 'off' else str(len(r['missing'])) + ' missing'})" for r in late)
+            if wake(to, f"{text}\n{HOW}"):
+                rec["night"] = {"date": today, "at": int(at * 1000), "to": to, "items": [{"id": i["id"], "title": i["title"], "full": i["full"]} for i in batch]}
+                told.update({i["id"]: f"{i['full']} {i['goes']}" for i in batch})
+
+
+def night_view(rec, items, to, at):
+    n, open_ = rec.get("night") or {}, {i["id"]: i for i in items}
+    # what waits for the night; a repair goes when it is green, and only joins the batch if it is still open then
+    count, repairs = (sum(i["group"] == g for i in items) for g in ("tonight", "now"))
+    left = [open_[x["id"]] for x in n.get("items", []) if x["id"] in open_]
+    clock = lambda ms: time.strftime("%H:%M", time.localtime(ms / 1000))
+    out = {"from": f"{NIGHT_FROM:02}:00", "to": f"{NIGHT_TO:02}:00", "count": count, "late": []}
+    if is_night(at) and n.get("date") == night_of(at):
+        out["state"] = "handed" if n.get("to") else "empty"
+        out["line"] = f"handed over at {clock(n['at'])} · {len(n['items']) - len(left)} of {len(n['items'])} live" if n.get("items") else "nothing waits for tonight"
+    else:
+        out["state"] = "planned" if count else "empty"
+        out["line"] = f"{count} {'piece' if count == 1 else 'pieces'} · starts at {out['from']}" if count else "nothing waits for tonight"
+        if not is_night(at):
+            out["late"] = [f"{i['title']}: {i['waits']}" for i in left if i["group"] != "hold"]
+    if (count or repairs) and not to:
+        out["state"], out["line"] = "nobody", out["line"] + " · no integrator session is open to hand it to"
+    return out
+
+
+def moments(items, ships, rows, at):
+    """The three moments: a red check, a root that is off, and what just went out with every check green."""
+    out = []
+    red = {}
+    for i in items:
+        if i["group"] not in ("hold", "yes") and i["checks"]["state"] in ("red", "repeating"):
+            red.setdefault(i["checks"]["line"], []).append(i["title"])
+    for why, who in red.items():
+        out.append({"kind": "refused", "title": ", ".join(who[:3]) + (f" and {len(who) - 3} more" if len(who) > 3 else ""), "line": why})
+    green = [i for i in items if i["group"] in ("now", "tonight") and i["checks"]["state"] == "green"]
+    if green:
+        out.append({"kind": "allowed", "title": ", ".join(i["title"] for i in green[:3]), "line": "every check is green, so it ships"})
+    elif ships and ships[0]["sha"] and at - ships[0]["at"] / 1000 < DAY / 2 and not red:
+        out.append({"kind": "allowed", "title": (ships[0]["what"] or [ships[0]["id"]])[0], "line": "every check was green, so it shipped"})
+    for r in rows:
+        if r["state"] == "off":
+            miss = f"it is missing: {'; '.join(r['missing'][:3])}" + (f" and {len(r['missing']) - 3} more" if len(r["missing"]) > 3 else "") if r["missing"] else "it is missing nothing yet"
+            out.append({"kind": "off", "title": r["name"], "line": f"its update waits · {miss}" if r["missing"] else miss})
+    return out
+
+
+def scan():
+    at = now()
+    for f in notes.render_all(ART):
+        print(f"release-plan: page made: {f}")
+    done = live.deploys(HUB, TREE)
+    if not done:
+        sys.exit("release-plan: no good deploy on record")
+    runs = {u: d["sha"] for d in done for u in d["units"]}
+    me = ask(BRAIN + "/root")
+    sessions = sorted(ask(BRAIN + "/session"), key=lambda s: -(s.get("time") or {}).get("updated", 0))
+    busy = {k for k, v in ask(BRAIN + "/session/status").items() if (v or {}).get("type") == "busy"}
+    view_path = os.path.join(DIR, "view.json")
+    with records() as rec:
+        newest = done[-1]["sha"]
+        rec["trains"] = {k: t for k, t in rec["trains"].items() if at - t["at"] < KEEP_DAYS * DAY}
+        rec["checks"] = {k: c for k, c in rec["checks"].items() if at - max(x["at"] for x in c.values()) < KEEP_DAYS * DAY}
+        choices = read(os.path.join(DIR, "choices.json"), {})
+        items = work(rec, choices, newest, sessions, busy, at)
+        ships = shipped(done, at)
+        rows = roots(me, ships, read(view_path, {}).get("roots", []), at)
+        reach(ships, rows)
+        to = integrator(rec, sessions)
+        due(rec, items, rows, to, at)
+        night = night_view(rec, items, to, at)
+    said = moments(items, ships, rows, at)
+    write(view_path, {"at": int(at * 1000), "night": night, "moments": said, "items": items, "shipped": ships, "roots": rows, "lagging": lagging(runs, newest)})
+
+
+# ── the gate in front of a deploy ────────────────────────────────────────────
+
+
+def may_ship(sha):
+    """None, or why SHA may not go live."""
+    if not os.path.exists(os.path.join(DIR, "view.json")):
+        return None  # no plan is kept here (a rehearsal, or the deploy that brings the plan)
+    at, sha = now(), git("rev-parse", "--verify", "-q", sha + "^{commit}").strip()
+    rec = read(os.path.join(DIR, "records.json"), {})
+    rec = {**rec, "trains": rec.get("trains", {}), "checks": rec.get("checks", {})}
+    done = live.deploys(HUB, TREE)
+    for name, c in read(os.path.join(DIR, "choices.json"), {}).items():
+        if c.get("choice") != "hold":
+            continue
+        head = subprocess.run(["git", "-C", TREE, "rev-parse", "--verify", "-q", f"refs/heads/{name}"], capture_output=True, text=True).stdout.strip()
+        if head and holds(sha, head) and not (done and holds(done[-1]["sha"], head)):
+            return f"{name} is on hold by the owner's choice, and {sha[:8]} holds it"
+    if any(d["sha"] == sha for d in done):
+        return None  # it ran here before: the way back is always open
+    c = checks_of(rec, sha, at)
+    if c["state"] == "green":
+        return None
+    how = " Register its gate summary: scripts/release-plan.py train SHA SUMMARY" if c["state"] == "none" else ""
+    return f"the checks of {sha[:8]}: {c['line']}.{how}"
+
+
+def show():
+    v = read(os.path.join(DIR, "view.json"), None)
+    if not v:
+        sys.exit("release-plan: no scan yet")
+    print(f"night: {v['night']['line']}")
+    for m in v["moments"]:
+        print(f"{m['kind']}: {m['title']} — {m['line']}")
+    for i in v["items"]:
+        print(f"[{i['group']}] {i['title']} ({i['id']} {i['head']}) — {i['waits']} · checks: {i['checks']['line']}")
+    for s in v["shipped"]:
+        print(f"shipped {s['id']}: {'; '.join(s['what'][:3])} — {s['where']} {s['note']}")
+    for r in v["roots"]:
+        print(f"root {r['name']}: {r['state']} {r['version']} {'missing: ' + '; '.join(r['missing']) if r['missing'] else ''}")
+
+
+def main():
+    p = argparse.ArgumentParser(description="the home root's release plan")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for c in ("scan", "show"):
+        sub.add_parser(c)
+    a = sub.add_parser("add")
+    a.add_argument("branch")
+    for o in ("--title", "--note", "--session"):
+        a.add_argument(o)
+    a.add_argument("--kind", choices=KINDS)
+    g = a.add_mutually_exclusive_group()
+    g.add_argument("--ask")
+    g.add_argument("--no-ask", action="store_true")
+    d = sub.add_parser("drop")
+    d.add_argument("branch")
+    d.add_argument("why", nargs="?", default="")
+    t = sub.add_parser("train")
+    t.add_argument("sha")
+    t.add_argument("summary")
+    c = sub.add_parser("check")
+    c.add_argument("sha")
+    c.add_argument("name")
+    c.add_argument("state", choices=("green", "red", "repeating"))
+    c.add_argument("line", nargs="?", default="")
+    sub.add_parser("integrator").add_argument("session")
+    sub.add_parser("may-ship").add_argument("sha")
+    x = p.parse_args()
+    if x.cmd == "scan":
+        return scan()
+    if x.cmd == "show":
+        return show()
+    if x.cmd == "may-ship":
+        no = may_ship(x.sha)
+        if no:
+            sys.exit(f"release-plan: refused: {no}")
+        return
+    ms = lambda: now()
+    if x.cmd in ("train", "check"):
+        x.sha = git("rev-parse", "--verify", x.sha + "^{commit}").strip()
+    if x.cmd == "add":
+        git("rev-parse", "--verify", f"refs/heads/{x.branch}")
+    with records() as rec:
+        if x.cmd == "integrator":
+            rec["integrator"] = x.session
+        elif x.cmd == "drop":
+            rec["items"].setdefault(x.branch, {})["dropped"] = x.why or "not for release"
+        elif x.cmd == "train":
+            rec["trains"][x.sha] = {"summary": os.path.abspath(x.summary), "at": ms()}
+        elif x.cmd == "check":
+            rec["checks"].setdefault(x.sha, {})[x.name] = {"state": x.state, "line": x.line, "at": ms()}
+        else:
+            r = rec["items"].setdefault(x.branch, {})
+            r.pop("dropped", None)
+            r["added"] = r.get("added") or ms()
+            r.update({k: v for k, v in (("title", x.title), ("kind", x.kind), ("note", x.note), ("session", x.session), ("ask", "" if x.no_ask else x.ask)) if v is not None})
+
+
+if __name__ == "__main__":
+    main()

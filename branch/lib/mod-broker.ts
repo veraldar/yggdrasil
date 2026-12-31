@@ -22,6 +22,8 @@ export type BrokerDeps = {
   onReady: () => void;
   /** open a session the app was given */
   open: (root: string, id: string, title: string) => void;
+  /** open a release note the app was given */
+  openNote: (name: string) => void;
   send: (msg: Record<string, unknown>) => void;
   now?: () => number;
 };
@@ -30,10 +32,14 @@ export const CALLS_PER_SECOND = 20;
 export const MAX_ANSWER = 1 << 20;
 
 const SITE = 'net.read:';
+/** a file of the artifacts folder, never a path */
+const NOTE = /^[A-Za-z0-9][\w.-]*\.(html|md)$/;
 const PERM_OF: Record<string, (a: Record<string, unknown>) => string | null> = {
   'sessions.list': () => 'sessions.read',
   'roots.sessions': () => 'sessions.read.all',
   'usage.get': () => 'usage.read',
+  'releases.get': () => 'releases.read',
+  'releases.choose': () => 'releases.choose',
   'net.get': (a) => (typeof a.site === 'string' ? SITE + a.site : null),
 };
 
@@ -49,6 +55,8 @@ export function createBroker(d: BrokerDeps) {
   const yes = (perm: string) => allowed.set(perm, (allowed.get(perm) ?? 0) + 1);
   /** the sessions this opening was given: `root\u0000id` → title */
   const known = new Map<string, string>();
+  /** the release notes this opening was given, by file name */
+  const notes = new Set<string>();
   let recent: number[] = [];
   let gone = false;
 
@@ -66,6 +74,12 @@ export function createBroker(d: BrokerDeps) {
       for (const s of rows as Array<{ id?: unknown; title?: unknown }>)
         if (s && typeof s.id === 'string') known.set(`${root}\u0000${s.id}`, typeof s.title === 'string' ? s.title : '');
     };
+    if (call === 'releases.get') {
+      const plan = data as { items?: unknown; shipped?: unknown } | null;
+      for (const rows of [plan?.items, plan?.shipped])
+        if (Array.isArray(rows))
+          for (const x of rows as Array<{ note?: unknown }>) if (typeof x?.note === 'string' && NOTE.test(x.note)) notes.add(x.note);
+    }
     if (call === 'sessions.list') add(d.root, data);
     if (call === 'roots.sessions' && Array.isArray(data))
       for (const r of data as Array<{ root?: unknown; sessions?: unknown }>)
@@ -152,6 +166,12 @@ export function createBroker(d: BrokerDeps) {
         if (title === undefined) return reply(id, { ok: false, error: 'bad_args' });
         reply(id, { ok: true });
         return d.open(String(args.root), String(args.id), title);
+      }
+      if (call === 'ui.note') {
+        const name = String(args.name);
+        if (!notes.has(name)) return reply(id, { ok: false, error: named.has('releases.read') ? 'bad_args' : 'denied' });
+        reply(id, { ok: true });
+        return d.openNote(name);
       }
       void answer(id, call, args);
     },

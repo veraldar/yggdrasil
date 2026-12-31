@@ -1,0 +1,38 @@
+<header class="oz-head"><a class="oz-brand" href="/trunk" aria-label="back to the trunk">‹ TRUNK</a><span class="head-r"><span class="pill info">permissions</span></span></header>
+
+<p class="msg err" id="m-msg" hidden></p>
+<p class="m-hint" id="m-read" hidden>Only an admin can change this page.</p>
+
+<section class="oz-blk" id="m-role-blk" hidden>
+  <h2>role</h2>
+  <div><div class="oz-chips oz-perm-chips" id="m-role"></div></div>
+</section>
+
+<section class="oz-blk" id="m-roots-blk" hidden>
+  <h2 id="m-roots-h"></h2>
+  <div>
+    <table class="oz-mx byroot" id="m-roots"></table>
+    <p class="m-hint">● = this root differs from “every root”. See off = the root is hidden.</p>
+    <p class="m-hint warn" id="m-old" hidden></p>
+  </div>
+</section>
+
+<section class="oz-blk" id="m-trunk-blk" hidden>
+  <h2>the trunk itself</h2>
+  <div>
+    <table class="oz-mx byroot" id="m-trunk"></table>
+    <p class="m-hint">Joining a root or removing anything always asks a 2FA code. A branch can always sign itself out.</p>
+  </div>
+</section>
+
+<section class="oz-blk" id="m-branches-blk" hidden>
+  <h2>branches, one by one<span class="r" id="m-count"></span></h2>
+  <div id="m-branches"></div>
+</section>
+
+<form class="m-bar" id="m-bar" autocomplete="off" hidden>
+  <p class="m-say" id="m-say" role="status"></p>
+  <input class="oz-field" id="m-code" inputmode="numeric" autocomplete="one-time-code" maxlength="19" placeholder="2FA" aria-label="2FA code or a recovery code">
+  <button class="oz-k ok" id="m-save" type="submit">save</button>
+  <button class="oz-k" id="m-undo" type="button">undo</button>
+</form>

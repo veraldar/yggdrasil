@@ -41,7 +41,7 @@ async fn auto(replies: &'static [&'static str], levels: Option<Value>) -> (AppSt
 
 #[tokio::test]
 async fn the_decision_sets_the_note_and_the_level_is_medium() {
-    for (said, text, note) in [(CLEAR, "the invoice page", "orders no work"), (LONG, "the invoice page", "orders work"), (MISSING, "the other one", "not in view")] {
+    for (said, text, note) in [(CLEAR, "the invoice page", "orders no work"), (LONG, "the invoice page", "may ask for work"), (MISSING, "the other one", "not in view")] {
         let replies: &'static [&'static str] = Box::leak(vec![said, "done"].into_boxed_slice());
         let (st, main, seen, dir) = auto(replies, omlx_levels()).await;
         owner(&st, &main, text).await;
@@ -61,7 +61,8 @@ async fn the_rule_wins_where_it_is_sure() {
         let replies: &'static [&'static str] = Box::leak(vec![said, "done"].into_boxed_slice());
         let (st, main, seen, dir) = auto(replies, omlx_levels()).await;
         owner(&st, &main, text).await;
-        assert!(newest(&split(&seen).0[0]).contains(note), "{text}");
+        let told = newest(&split(&seen).0[0]);
+        assert!(told.contains(note) && !told.contains("may ask for work"), "{text}: {told}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

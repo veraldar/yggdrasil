@@ -339,6 +339,10 @@ pub fn redeem(st: &State, token: &str, name: Option<&str>, existing: Option<&Who
             .target("pair_token", &id)
             .detail(json!({ "minted_by": minted_by, "role": role, "name": dev_name })),
     );
+    if role != "admin" {
+        let _ = st.db.with(|c| crate::v1::roles::changed(c));
+        st.relay.push_roles_if_live();
+    }
     match session::issue(st, &did, ip) {
         Ok(i) => session::set_cookies(
             st,
