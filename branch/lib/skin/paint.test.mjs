@@ -14,7 +14,7 @@ registerHooks({
     return next(spec, ctx);
   },
 });
-const { skinPaintScript, HDR_WAIT } = await import('./paint.ts');
+const { skinPaintScript, HDR_WAIT, SKIN_WAIT } = await import('./paint.ts');
 const { storeKey } = await import('./header-layout.ts');
 
 const run = (pathname, store, search = '', win = {}) => {
@@ -127,9 +127,27 @@ test('the mark takes itself off after 8 s (a page whose app never starts keeps i
   const timers = [];
   const r = run('/session/main', { ...worn, ...own('mochi', 'session') }, '', { setTimeout: (f, ms) => timers.push([f, ms]) });
   assert.ok(HDR_WAIT in r.attrs);
-  assert.deepEqual(timers.map((t) => t[1]), [8000]);
-  timers[0][0]();
+  const own8 = timers.filter((t) => t[1] === 8000); // the skin's own mark has a timer too
+  assert.equal(own8.length, 1);
+  own8[0][0]();
   assert.ok(!(HDR_WAIT in r.attrs));
   // the mark is not part of what the skin painted (clearPainted leaves it alone)
   assert.ok(!r.win.__ozSkinPainted.includes(HDR_WAIT));
+});
+
+// R1230-2: the colours are not the page (name, words and figure come later): a scope that wore a skin opens on the loading screen
+test('a page whose scope wore a skin is marked from the first frame; a scope without one is not', () => {
+  const waits = (path, st, search) => SKIN_WAIT in run(path, st, search).attrs;
+  for (const p of ['/session/main', '/omarchy', '/roots/thor', '/session/on-thor']) assert.ok(waits(p, worn), p);
+  assert.ok(!waits('/session/main', store), 'an entry without a skin');
+  assert.ok(!waits('/roots/nobody', worn), 'no entry');
+  assert.ok(!waits('/pair', worn), 'a page of no root');
+  assert.ok(!waits('/session/main', worn, '?skin=off'), 'skins off');
+});
+test("the skin's mark takes itself off when the app never starts", () => {
+  const timers = [];
+  const r = run('/session/main', worn, '', { setTimeout: (f, ms) => timers.push([f, ms]) });
+  assert.deepEqual(timers.map((t) => t[1]), [10000]);
+  timers[0][0]();
+  assert.ok(!(SKIN_WAIT in r.attrs));
 });

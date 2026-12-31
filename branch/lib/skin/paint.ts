@@ -18,6 +18,11 @@ export const SKIN_PAINT_KEY = 'oz-skin-paint';
 /** on <html> while the server's default header keys wait for this device's own layout (slice H; CSS keeps them invisible, in place) */
 export const HDR_WAIT = 'data-hdr-wait';
 
+/** on <html> while a page that wears a skin is still being dressed (R1230-2, lib/skin/dress.ts): the loading screen stands over it */
+export const SKIN_WAIT = 'data-skin-wait';
+/** the script's own way out, for a page whose app never starts; the app's cap (DRESS_MAX_MS) is shorter */
+const WAIT_MS = 10_000;
+
 export type PaintEntry = {
   vars: Record<string, string>;
   scheme: 'dark' | 'light' | null;
@@ -28,12 +33,15 @@ export type PaintEntry = {
 };
 
 /* ES5, as it runs in the page. `a` = { k: this key, ks: slug → computer cache, hk: the home root's name, ok: the device's skin
- * key (a device turned off paints nothing: lib/skin/flag.ts), w: the wait mark }.
+ * key (a device turned off paints nothing: lib/skin/flag.ts), w: the header's wait mark, sw / sm: the skin's and its timer }.
  *
  * The wait mark (slice H): the server's HTML holds the header keys in the DEFAULT order, and the app reads this device's own layout
  * only once it has mounted. So, on a page whose header can be edited (a session, a root's list, the home list) and only when this
  * device has a stored layout for the skin worn there, <html> is marked and the keys are not drawn until HeadRows has applied it
- * (unmarkHeader). The 8 s timer is for a page whose app never starts: its keys come back. */
+ * (unmarkHeader). The 8 s timer is for a page whose app never starts: its keys come back.
+ *
+ * The skin's wait mark (`sw`, R1230-2): colours alone are not the page. The name, the words and the figure come later, so a page whose
+ * scope wore a skin last time opens on the loading screen; the provider takes the mark off when the page is dressed (lib/skin/dress.ts). */
 const PAINT = `function(a){try{
 var L=function(k){try{var v=JSON.parse(localStorage.getItem(k)||'{}');return v&&typeof v==='object'?v:{}}catch(e){return{}}};
 var q=null;try{q=new URLSearchParams(location.search).get('skin')}catch(e){}
@@ -63,12 +71,13 @@ for(var n in e.vars){if(n.indexOf('--oz-')===0&&typeof e.vars[n]==='string'){d.s
 if(e.scheme==='dark'||e.scheme==='light'){d.style.setProperty('color-scheme',e.scheme);names.push('color-scheme')}
 if(e.ui==='soft'||e.ui==='edge'){d.setAttribute('data-ui',e.ui);names.push('data-ui')}
 window.__ozSkinPainted=names;
+if(e.skin){d.setAttribute(a.sw,'1');if(window.setTimeout)window.setTimeout(function(){d.removeAttribute(a.sw)},a.sm)}
 var t=document.querySelector('meta[name="theme-color"]'),b=e.vars['--oz-bg'];if(t&&b)t.setAttribute('content',b)
 }catch(e){}}`;
 
 /** the inline script of the root layout */
 export function skinPaintScript(homeKey: string, sessionRootsKey: string): string {
-  const arg = JSON.stringify({ k: SKIN_PAINT_KEY, ks: sessionRootsKey, hk: homeKey, ok: SKIN_KEY, w: HDR_WAIT })
+  const arg = JSON.stringify({ k: SKIN_PAINT_KEY, ks: sessionRootsKey, hk: homeKey, ok: SKIN_KEY, w: HDR_WAIT, sw: SKIN_WAIT, sm: WAIT_MS })
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
@@ -97,6 +106,17 @@ export function paintedSkin(): string | null {
     return typeof s === 'string' && s ? s : null;
   } catch {
     return null;
+  }
+}
+
+/** the colours this page's scope wore last: the loading screen of a page opened from inside the app (no script ran for it) */
+export function paintedVars(): Record<string, string> {
+  try {
+    const k = paintScope();
+    const v = k ? readAll()[k]?.vars : null;
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
   }
 }
 

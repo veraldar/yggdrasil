@@ -1728,14 +1728,15 @@ async function groupM(b) {
     check('m', 'and on the audio clock, not all at once: each next feeling comes ≥ 1.5 s after the last (the voice is saying a sentence)', gaps.length === 2 && gaps.every((g) => g >= 1500), JSON.stringify(gaps.map(Math.round)));
     const ENUM = ['calm', 'curious', 'focused', 'determined', 'frustrated', 'proud', 'happy'];
     const clean = got.every(({ e }) => {
-      const keys = Object.keys(e).every((k) => ['ygg', 'kind', 'emo', 'stance', 'weights'].includes(k));
+      const keys = Object.keys(e).every((k) => ['ygg', 'kind', 'emo', 'stance', 'weights', 'face'].includes(k)); // face: contract 1.1, the feeling as one plain word
       const emo = e.emo === null || ENUM.includes(e.emo);
       const stance = e.stance === null || e.stance === undefined || typeof e.stance === 'string' && /^[a-z-]{1,20}$/.test(e.stance);
       const w = e.weights === undefined || e.weights === null || (typeof e.weights === 'object' && Object.values(e.weights).every((v) => typeof v === 'number' && Number.isFinite(v)));
-      return keys && emo && stance && w;
+      const face = e.face === null || e.face === undefined || (typeof e.face === 'string' && /^[a-z][a-z-]{0,23}$/.test(e.face));
+      return keys && emo && stance && w && face;
     });
     const leaked = got.some(({ e }) => /voice path|shipped|skin on the phone/i.test(JSON.stringify(e)));
-    check('m', 'nothing but enums and numbers crossed (keys ygg/kind/emo/stance/weights; emo in the enum, weights numbers, none of the reply\'s words)', got.length >= 3 && clean && !leaked, JSON.stringify({ n: got.length, first: got[0]?.e }));
+    check('m', 'nothing but enums, numbers and one plain feeling word crossed (keys ygg/kind/emo/stance/weights/face; emo in the enum, weights numbers, none of the reply\'s words)', got.length >= 3 && clean && !leaked, JSON.stringify({ n: got.length, first: got[0]?.e }));
     await page.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
     await ctx.close();
   } finally {
@@ -2068,7 +2069,7 @@ async function iArm(b, label, wear) {
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').some((e) => /tap-to-send/.test(e.msg)), null, { timeout: 30000, polling: 250 }).catch(() => {}); // the send looks 4 s for the agent, re-arms it and looks 10 s more before it logs
   const n = await sends();
-  const said = n ? '' : await page.evaluate((t) => JSON.stringify({ tapped: t, strip: { ...document.querySelector('[data-testid="free-strip"]')?.dataset }, log: JSON.parse(localStorage.getItem('oz-diag') || '[]').slice(-14) }), tapAt);
+  const said = n ? '' : await page.evaluate((t) => JSON.stringify({ tapped: t, strip: { ...document.querySelector('[data-testid="free-strip"]')?.dataset }, log: JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => e.kind !== 'net').slice(-14) }), tapAt);
   chk('once the reply is over, one tap on the bars is a send (the app goes looking for the voice agent: tap-to-send)', ended && n >= 1, `ended ${ended}, sends ${n}, ${Date.now() - tapAt} ms ${said}`);
   await ctx.close();
   await setSkin(null);
