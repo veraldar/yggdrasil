@@ -100,7 +100,7 @@
    "world": "control",
    "models": 2,
    "url": "https://home.example/roots/ash",
-   "main_url": null
+   "main_url": "https://home.example/session/main-ash?id=ses_ash"
   },
   {
    "id": "elm",

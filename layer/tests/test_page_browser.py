@@ -115,10 +115,10 @@ def test_click_through(layer, browser, start, width, scripts, fake):
     shot(page, f"roots-open-{name}")
 
     elm = page.locator("details[data-k=elm]")
-    assert elm.locator("a.ob").get_attribute("href") == "/roots/elm"
+    assert elm.locator("a.ob").get_attribute("href") == "/session/main-elm?id=ses_proxy_elm"
     assert "7, oldest 30 h" in elm.inner_text() and elm.locator("a").count() == 1  # only the root's link
     assert LONG[:30] not in page.content() and "Folder access" not in page.content()
-    assert page.locator("details[data-k='rt_Qw3rTy-AbCd_9'] a.ob").get_attribute("href") == "/roots/ivy"
+    assert page.locator("details[data-k='rt_Qw3rTy-AbCd_9'] a.ob").get_attribute("href") == "/session/main-ivy?id=ses_proxy_rt_Qw3rTy-AbCd_9"
     assert "off" in page.locator("details[data-k=ash] .ls").inner_text()
 
     for view in ("Network", "Tokens", "Trunk"):

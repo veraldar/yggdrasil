@@ -37,7 +37,7 @@ Panel {
   function openHomeMain() {
     var doc = snapshot.parsed.doc
     var home = doc ? doc.roots.filter(function(r) { return r.home })[0] : null
-    if (home) openUrl(home.mainUrl || home.url)
+    if (home) openUrl(Model.rootUrl(home))
   }
 
   function refresh() { snapshot.reread() }

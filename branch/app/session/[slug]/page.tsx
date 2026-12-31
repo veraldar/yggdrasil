@@ -1432,10 +1432,8 @@ export default function SessionView({
     : keyRoot
       ? `/roots/${encodeURIComponent(keyRoot)}/artifacts?from=${encodeURIComponent(slug)}`
       : `/artifacts?from=${encodeURIComponent(slug)}`;
-  const routes = useMemo(
-    () => (isMainSlug(slug) ? tree.map((r) => ({ id: r.id, title: r.title || '' })) : undefined),
-    [slug, tree]
-  );
+  const sessions = useMemo(() => tree.map((r) => ({ id: r.id, title: r.title || '' })), [tree]);
+  const routes = isMainSlug(slug) ? sessions : undefined;
 
   // deep link from global search: /session/<slug>?q=… opens the search
   // overlay pre-filled; once transcripts load the jump effect lands on the
@@ -5701,7 +5699,7 @@ export default function SessionView({
           </div>
         )}
         {logOn &&
-          logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} raw />)}
+          logMsgs?.map((m, i) => <SessionMessage key={`log${i}`} m={m} routes={routes} sessions={sessions} raw />)}
         {!(logOn && logMsgs) && withOffers(msgs.map((m, i) => (whoOn !== 'all' && writers.keys[i] !== whoOn) || (hideActivity && isSessionActivity(m)) ? null : (
           <SessionMessage
             key={msgKey(m, i)}
@@ -5710,6 +5708,7 @@ export default function SessionView({
             hit={searchOpen && !!query.trim() && hitSet.has(i)}
             q={searchOpen ? query : ''}
             routes={routes}
+            sessions={sessions}
             // still the newest message while the run is going = sitting in
             // the agent's queue — badge it until a reply lands after it
             queued={busy && !!m.queued}
@@ -5821,6 +5820,7 @@ export default function SessionView({
       {/* swipe-history browser — fixed overlay, one message at a time */}
       {histIdx !== null && shownMsgs.length > 0 && (
         <MessageHistory
+          sessions={sessions}
           msgs={shownMsgs}
           index={histIdx}
           onIndex={setHistIdx}
@@ -5830,6 +5830,7 @@ export default function SessionView({
 
       {linked && (
         <MessageHistory
+          sessions={sessions}
           msgs={linked.msgs}
           index={linked.at}
           onIndex={(at) => setLinked((l) => l && { ...l, at })}
