@@ -140,12 +140,20 @@ export type HomeList = {
   nonce: string;
 };
 
-/** null = this app is not behind a home list (tailnet, v0.9, switched off) */
+const isHomeList = (l: unknown): l is HomeList => {
+  const x = l as Partial<HomeList> | null;
+  return !!x && [x.asks, x.devices, x.roots].every(Array.isArray);
+};
+
+/** null = this app is not behind a home list (tailnet, v0.9, switched off). Anything that is not a list is
+ *  no answer: HomeAsks stands on every page, and a page must not fall over it. */
 export async function homeList(): Promise<HomeList | null> {
   const r = await fetch('/api/home/list', { cache: 'no-store' });
   if (r.status === 404 || r.status === 403) return null;
   if (!r.ok) throw new Error(`home did not answer (${r.status})`);
-  return (await r.json()) as HomeList;
+  const l: unknown = await r.json().catch(() => null);
+  if (!isHomeList(l)) throw new Error('home did not answer with its list');
+  return l;
 }
 
 /** The owner's answer, signed with this device's key. */
@@ -164,7 +172,7 @@ export async function sayHome(what: 'yes' | 'no' | 'forget', id: string): Promis
       body: JSON.stringify({ what, id, nonce: l.nonce, sig }),
     });
     const d = await r.json().catch(() => ({}));
-    if (r.ok) return d as HomeList;
+    if (r.ok && isHomeList(d)) return d;
     if (r.status !== 409 || last) throw new Error(d.error || `home did not answer (${r.status})`);
   }
 }
