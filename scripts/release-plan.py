@@ -367,8 +367,10 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
     for name, head, made in branches(rec, at):
         r = rec["items"].get(name, {})
         if r.get("dropped"):
+            rec.get("told", {}).pop(name, None)
             continue
         if went_out(head, newest):
+            rec.get("told", {}).pop(name, None)
             rec["seen"].pop(name, None)
             rec.get("titles", {}).pop(name, None)
             continue
@@ -414,7 +416,7 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
                 "red": "nothing ships while a check is red",
                 "green": "checks done · waits for a quiet moment" if goes == "now" or is_night(at) else "checks done · goes out tonight",
             }[checks["state"]]
-        item["full"] = head
+        item["full"], item["train"] = head, (train or "")[:8] or None
         out.append(item)
     return out
 
@@ -617,12 +619,14 @@ def due_run(rec, items, to):
 
 def due(rec, items, rows, to, at):
     """Hands over what is due: a repair when it is finished, a line the owner moved, the batch when the night begins."""
-    told = rec["told"]
-    for name in [n for n in told if n not in {i["id"] for i in items}]:
-        del told[name]
-    fresh = []
+    # what was told is kept while a line is away: its session at work again hides it for a while (12-31: the same commit
+    # was told twice). work() forgets it once the branch is live or dropped
+    told, fresh = rec["told"], []
     for i in items:
-        key = f"{i['full']} {i['goes']}"
+        key = f"{i['full']} {'hold' if i['group'] == 'hold' else i['goes']}"
+        # in a train the integrator registered: no news, unless the owner moved it or let it go
+        if i["train"] and i["group"] in ("now", "tonight") and not i["choice"] and not told.get(i["id"], "").endswith(" hold"):
+            told[i["id"]] = key
         if told.get(i["id"]) == key:
             continue
         if i["group"] == "now" and at - i["ready_at"] / 1000 >= SETTLED_S:

@@ -303,6 +303,52 @@ with tempfile.TemporaryDirectory() as t:
     run("drop", "feat/lost", "an experiment")
     check("dropped is gone", "feat/lost" not in scan()[1])
 
+    # ── the integrator hears of a commit once ──
+    again = branch("fix/again", "root/again.rs")
+    usual = brain["/session"]
+
+    def news():
+        """What the integrator hears from one more scan."""
+        n = len(posts)
+        scan()
+        return [words for _, words in posts[n:]]
+
+    fixer = S("ses_f", "Fix: again", "fix", {"headline": "done on fix/again", "status": "done"})
+    brain["/session"] = [*usual, fixer]
+    heard = news()
+    check("a new repair is told", len(heard) == 1 and "fix/again" in heard[0], heard)
+    fixer["card"]["status"] = "working"
+    check("its session is at work again: the line is away", "fix/again" not in scan()[1])
+    fixer["card"]["status"] = "done"
+    heard = news()
+    check("…and back with the same commit it is not told again", not heard, heard)
+    with open(f"{data}/holds.json", "w") as f:
+        json.dump({"holds": [{"id": "ses_f", "at": int(clock[0] * 1000), "reason": "pause this"}]}, f)
+    heard = news()
+    check("its session is put on hold after that: told", len(heard) == 1 and "take it out" in heard[0] and "fix/again" in heard[0], heard)
+    os.remove(f"{data}/holds.json")
+    heard = news()
+    check("…and that it may go again", len(heard) == 1 and "Ready now" in heard[0], heard)
+    git("checkout", "-q", "fix/again")
+    more = commit("root/again.rs", "a second commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    run("train", more, f"{t}/not-begun")
+    heard = news()
+    check("a commit in a train that is registered is no news", not heard, heard)
+    choose(fix_again="hold")
+    heard = news()
+    check("…a hold on it is", len(heard) == 1 and "take it out" in heard[0], heard)
+    choose()
+    heard = news()
+    check("…and letting it go", len(heard) == 1 and "Ready now" in heard[0], heard)
+    git("checkout", "-q", "fix/again")
+    commit("root/again.rs", "a third commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    heard = news()
+    check("a commit the train does not have is told", len(heard) == 1, heard)
+    run("drop", "fix/again", "a test")
+    brain["/session"] = usual
+
     # ── run everything now ──
     clock[0] = DAYTIME + 86400
     branch("fix/one", "root/one.rs", at=clock[0] - 60)
