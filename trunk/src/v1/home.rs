@@ -7,7 +7,10 @@
 //! carry a yes, never make one. At the computer itself `trunk home-list yes CODE` does the same.
 //!
 //! One file, `home-list.json` beside the trunk state, 0600: the bridge and the command write it,
-//! under a lock; the wg node reads it. `[trunk] home_list` off: none of this is asked.
+//! under a lock; the wg node reads it. `trunk home-list on` makes it (the bridge fills it at its next
+//! start) and `off` stops the asking at once; no file, or off: the trunk's word is enough. The switch
+//! is this file and not a line in the config, because a bridge from before it refuses to start on a
+//! line it does not know, and a release that rolls back would stay down.
 //!
 //! A device's key is a P-256 key its browser made and cannot export. It proves it (`POST
 //! /api/home/prove`) and gets a short pass, the `bifrost_home` cookie, for the requests that come
@@ -91,8 +94,9 @@ pub struct Ask {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct List {
+    /// 0 = switched on, and no bridge has filled it yet
     pub version: u64,
-    /// false = the bridge runs without `home_list`: the wg node does not ask either
+    /// the switch; it holds for the bridge and the wg node alike
     pub on: bool,
     pub since: u64,
     /// signs passes and nonces; never leaves this computer
@@ -117,6 +121,11 @@ impl List {
             Err(e) => Err(format!("{}: {e}", p.display())),
             Ok(t) => serde_json::from_str(&t).map(Some).map_err(|e| format!("{}: {e}", p.display())),
         }
+    }
+
+    /// Is it asked at all?
+    pub fn holds(&self) -> bool {
+        self.on && self.version > 0
     }
 
     pub fn allows(&self, r: &DirRoot) -> bool {
@@ -203,11 +212,10 @@ pub fn beside(state_file: &Path) -> PathBuf {
     state_file.with_file_name("home-list.json")
 }
 
-/// The bridge's start: the list when the config asks for one.
+/// The bridge's start: the list, when there is one (switched off or not: the switch works while it runs).
 pub fn from_config(t: &crate::config::TrunkDialSection, st: &super::state::TrunkState) -> Result<Option<Arc<Home>>, String> {
     let file = Path::new(&t.state_file);
-    if !t.home_list {
-        Home::off(file);
+    if !beside(file).exists() {
         return Ok(None);
     }
     let dir = proto::public_from_b64u(&t.trunk_key).and_then(|k| st.with(|s| s.directory_roots(&k))).map(|(_, r)| r).unwrap_or_default();
@@ -283,7 +291,7 @@ impl Home {
         let path = &beside(state_file);
         edit(path, |l| {
             if l.version == 0 {
-                *l = List { version: 1, on: true, since: now, secret: proto::b64u(&proto::random_bytes::<32>()), ..List::default() };
+                *l = List { version: 1, on: l.on, since: now, secret: proto::b64u(&proto::random_bytes::<32>()), ..List::default() };
                 l.devices = seen().into_iter().map(|did| Device { did, added: now, by: "start".into(), ..Device::default() }).collect();
                 l.roots = dir
                     .iter()
@@ -292,7 +300,6 @@ impl Home {
                     .collect();
                 println!("  home: the list begins with {} devices and {} roots — {}", l.devices.len(), l.roots.len(), path.display());
             }
-            l.on = true;
             (true, ())
         })?;
         let h = Home { path: path.into(), root_id: root_id.into(), held: Mutex::new((None, Arc::default())) };
@@ -300,12 +307,8 @@ impl Home {
         Ok(Arc::new(h))
     }
 
-    /// The bridge runs without a list now: the wg node must not go on asking.
-    pub fn off(state_file: &Path) {
-        let path = beside(state_file);
-        if path.exists() {
-            let _ = edit(&path, |l| (std::mem::replace(&mut l.on, false), ()));
-        }
+    pub fn holds(&self) -> bool {
+        self.list().holds()
     }
 
     /// The list as it stands (re-read when the file changed; unreadable = the last good one).
@@ -329,7 +332,7 @@ impl Home {
     /// Still on the list (the sweep over live channels and voice rooms).
     pub fn known(&self, did: &str) -> bool {
         let (l, now) = (self.list(), now_ms());
-        l.devices.iter().any(|d| d.did == did && (d.key.is_some() || now < l.since + KEYLESS_MS))
+        !l.holds() || l.devices.iter().any(|d| d.did == did && (d.key.is_some() || now < l.since + KEYLESS_MS))
     }
 
     pub fn verdict(&self, did: &str, pass: Option<&str>) -> Verdict {
@@ -550,7 +553,7 @@ pub fn seen_devices(obs: &Path) -> Vec<String> {
 
 /* ------------------------------------------------------------------ at the computer itself */
 
-/// `trunk home-list [--file F] [yes CODE | no CODE | forget ID]`
+/// `trunk home-list [--file F] [on | off | yes CODE | no CODE | forget ID]`
 pub fn cmd(args: &[String]) -> i32 {
     let mut file = std::env::var("HOME").map(|h| PathBuf::from(h).join(".local/share/yggdrasil/hub/state/home-list.json")).unwrap_or_default();
     let mut rest = vec![];
@@ -567,6 +570,7 @@ pub fn cmd(args: &[String]) -> i32 {
     let now = now_ms();
     let r: Result<(), String> = match rest[..] {
         [] => List::read(&file).and_then(|l| l.ok_or(format!("{}: no list here", file.display()))).map(|l| {
+            println!("{}", if l.holds() { "on" } else if l.on { "on from the bridge's next start" } else { "off: the trunk's word is enough" });
             for a in l.asks.iter().filter(|a| a.no.is_none() && (a.root.is_some() || now < a.at + ASK_MS)) {
                 let (kind, name) = a.device.as_ref().map(|d| ("device", &d.name)).or(a.root.as_ref().map(|r| ("root", &r.name))).unwrap_or(("", &a.code));
                 println!("waits    {}  {kind} '{name}'", a.code);
@@ -574,6 +578,14 @@ pub fn cmd(args: &[String]) -> i32 {
             l.devices.iter().for_each(|d| println!("device   {}  {}  {}{}", d.did, d.name, proto::rfc3339(d.added), if d.key.is_some() { "" } else { "  (no key yet)" }));
             l.roots.iter().for_each(|r| println!("root     {}  {}  {}", r.id, r.name, proto::rfc3339(r.added)));
         }),
+        [what @ ("on" | "off")] => match file.parent().is_some_and(|d| d.is_dir()) {
+            true => edit(&file, |l| {
+                l.on = what == "on";
+                (true, l.holds() || !l.on)
+            })
+            .map(|now| println!("{what}{}", if now { "" } else { ": from the bridge's next start" })),
+            false => Err(format!("{}: no such folder", file.display())),
+        },
         [what @ ("yes" | "no" | "forget"), id] if file.exists() => edit(&file, |l| {
             let r = match what {
                 "forget" => l.forget(id).then(|| id.to_string()).ok_or("not on the list".to_string()),
@@ -584,7 +596,7 @@ pub fn cmd(args: &[String]) -> i32 {
         .and_then(|r| r)
         .map(|n| println!("{what}: {n}")),
         [_, _] => Err(format!("{}: no list here", file.display())),
-        _ => Err("usage: home-list [--file F] [yes CODE | no CODE | forget ID]".into()),
+        _ => Err("usage: home-list [--file F] [on | off | yes CODE | no CODE | forget ID]".into()),
     };
     match r {
         Ok(()) => 0,
@@ -627,7 +639,9 @@ mod tests {
         let d = std::env::temp_dir().join(format!("ygg-home-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d.join("trunk-state.json")
+        let f = d.join("trunk-state.json");
+        assert_eq!(cmd(&["--file".into(), beside(&f).display().to_string(), "on".into()]), 0);
+        f
     }
 
     fn root(id: &str, wg: &str) -> DirRoot {
@@ -734,6 +748,22 @@ mod tests {
         // a list that cannot be read never means "trust everyone"
         std::fs::write(beside(&f), "{").unwrap();
         assert!(Home::open(&f, "rt_me", || vec!["dev_x".into()], &[evil]).is_err());
+    }
+
+    #[test]
+    fn the_switch_works_while_the_bridge_runs() {
+        let f = dir("switch");
+        let sw = |w: &str| assert_eq!(cmd(&["--file".into(), beside(&f).display().to_string(), w.into()]), 0);
+        assert!(!List::read(&beside(&f)).unwrap().unwrap().holds(), "not before a bridge filled it");
+        let h = Home::open(&f, "rt_me", || vec!["dev_a".into()], &[]).unwrap();
+        assert!(h.holds() && !h.known("dev_b"));
+        sw("off");
+        assert!(!h.holds() && h.known("dev_b"));
+        drop(h);
+        let h = Home::open(&f, "rt_me", Vec::new, &[]).unwrap();
+        assert!(!h.holds(), "a start does not switch it on");
+        sw("on");
+        assert!(h.holds() && h.known("dev_a") && !h.known("dev_b"));
     }
 
     #[test]

@@ -45,10 +45,6 @@ pub struct TrunkDialSection {
     pub root_id: String,
     /// trunk-state.json: keys, kill epoch, deny-list, directory (this bridge is its only writer)
     pub state_file: String,
-    /// home keeps its own list of trusted devices and roots, `home-list.json` beside `state_file`
-    /// (v1/home.rs): a new one waits for the owner's yes. Off = the trunk's word is enough
-    #[serde(default)]
-    pub home_list: bool,
     /// phase 2 only: the trunk's own TLS identity (SPKI sha-256, as `bifrost-net ap-pin` prints);
     /// absent = the web PKI (phase 1: behind Caddy)
     #[serde(default)]

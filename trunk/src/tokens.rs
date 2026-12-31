@@ -132,7 +132,7 @@ pub struct TokenStore {
     /// trunk mode (v1): PASETO access tokens checked offline against the trunk's keys, kill epoch
     /// and deny-list (trunk-state.json, kept live by the bridge's link) — never devices.json
     trunk: Option<std::sync::Arc<crate::v1::state::TrunkState>>,
-    /// trunk mode: home's own list, when the config names one
+    /// trunk mode: home's own list, when there is one
     home: Option<std::sync::Arc<crate::v1::home::Home>>,
 }
 

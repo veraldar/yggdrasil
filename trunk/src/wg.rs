@@ -465,7 +465,7 @@ impl TrunkSource {
         let me_b64 = B64.encode(me);
         // home's own list: a root that is not on it reaches nothing, whatever the trunk signed
         let roots = match crate::v1::home::List::read(&list) {
-            Ok(Some(l)) if l.on => roots.into_iter().filter(|r| r.wg_pub == me_b64 || l.allows(r)).collect(),
+            Ok(Some(l)) if l.holds() => roots.into_iter().filter(|r| r.wg_pub == me_b64 || l.allows(r)).collect(),
             Ok(_) => roots,
             Err(e) => {
                 warn(format!("{e} — keeping the last good peers"));
@@ -2226,6 +2226,8 @@ mod tests {
         let ids = |s: &mut TrunkSource| s.read(&me, &mut |_| ()).1.iter().map(|p| (p.id.clone(), p.home)).collect::<Vec<_>>();
         let mut src = new();
         assert_eq!(ids(&mut src), [("evil".to_string(), true), ("thor".to_string(), false)], "no list: the trunk's word");
+        home::edit(&home::beside(&path), |l| (true, l.on = true)).unwrap();
+        assert_eq!(ids(&mut src).len(), 2, "switched on, not filled yet: nobody is cut off");
         let h = home::Home::open(&path, "mine", Vec::new, &[thor.clone()]).unwrap();
         h.saw_roots(&[evil.clone(), mine, thor]);
         assert_eq!(ids(&mut src), [("thor".to_string(), false)]);

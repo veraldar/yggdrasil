@@ -1828,7 +1828,7 @@ async fn serve_stream_via(
     // home's own list (v1/home.rs): the trunk's signature alone opens nothing of the owner's
     let mut home_answer = None;
     let mut home_watch = None; // a stream lives only as long as its device is on the list
-    if let Some(home) = cfg.tokens.home().filter(|_| rootlink.is_none()) {
+    if let Some(home) = cfg.tokens.home().filter(|h| rootlink.is_none() && h.holds()) {
         match home_gate(home, &cfg.tokens, &req, &np, ip, via) {
             HomeGate::Pass(did) => home_watch = did.map(|d| (home.clone(), d)),
             HomeGate::Refuse(v, did) => {

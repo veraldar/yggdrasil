@@ -42,7 +42,7 @@ A home root from before these rules does not mark the owner's calls, so to a joi
 
 ### Who says yes to a new device or root
 
-A v1 trunk signs the devices' access tokens and the list of roots, on a rented server. So that a server somebody took over cannot add a device or a root of its own, home keeps its own list (`home_list = true` under `[trunk]` in the bridge's config; the file is `home-list.json` beside `state_file`; `trunk/src/v1/home.rs`).
+A v1 trunk signs the devices' access tokens and the list of roots, on a rented server. So that a server somebody took over cannot add a device or a root of its own, home keeps its own list (`trunk home-list on`, then a restart of the bridge; the file is `home-list.json` beside its `state_file`; `trunk/src/v1/home.rs`).
 
 - **A device** has a P-256 key its browser made and cannot export. Home's bridge, the one way in from outside, lets a device through to `/api`, `/layer`, voice and the pinned channel's `/offer` only when it is on the list and has proved that key in the last 15 minutes. The trunk's own checks stay as they are, in front of this one.
 - **A root** that is not on the list, or that comes back with another WireGuard key, is no peer of home's node, whatever the directory says.

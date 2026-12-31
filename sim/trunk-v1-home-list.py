@@ -2,7 +2,7 @@
 """trunk-v1-home-list.py: a trunk that was taken over can add no device and no root to home (R1227-37).
 
 A real trunk (TRUNK_TEST_FAST=1, loopback port in 18800-18899) with a real door root behind it, its
-bridge running with `[trunk] home_list = true`. "Taken over" is played with what the server itself
+bridge running with `trunk home-list on`. "Taken over" is played with what the server itself
 can do without the owner: its console mints a sign-in for a device, and enrolls a root. Nothing live
 is touched.
 
@@ -10,7 +10,7 @@ is touched.
             pinned channel's offer) and home's app never hears of it; a yes the server makes up
             (another key, a stolen pass) is refused; the owner's signed yes lets it in; taken off =
             its open stream ends and it is out; a new root waits, the command at the computer says yes;
-            switched off in the config = as before
+            switched off = as before, at once
   browser   (--app DIR: a built branch/) the real app: a new phone shows its number, the owner's
             phone asks with the same number, yes, the new phone goes on; the list in settings; remove
 
@@ -136,21 +136,20 @@ def main():
         else:
             app_port, live, srv = v1auth.sse_app()
 
-        def bridge(on):
+        def bridge():
             cfg = os.path.join(rd, "bridge.toml")
             with open(cfg, "w") as f:
                 f.write('[node]\nname = "door"\nprivate_key = "%s"\n\n' % bn("keygen")["private_key"]
                         + '[bridge]\nhttp = "127.0.0.1:%d"\nmedia = "127.0.0.1:%d"\ntokens_file = "%s/devices.json"\nopencode_url = "http://127.0.0.1:9"\n\n'
                         % (free_port(18870, 18889), v1auth.udp_free(18870, 18889), rd)
                         + '[trunk]\nurl = "%s"\ntrunk_key = "%s"\nroot_key_file = "%s/root.key"\nroot_id = "%s"\nstate_file = "%s"\n'
-                          'upstream = "127.0.0.1:%d"\nlivekit = "127.0.0.1:9"\nice_tcp = []\nhome_list = %s\n'
-                        % (t.url, res.j("trunk")["trunk_key"], rd, res.j("root_id"), state, app_port, "true" if on else "false"))
+                          'upstream = "127.0.0.1:%d"\nlivekit = "127.0.0.1:9"\nice_tcp = []\n'
+                        % (t.url, res.j("trunk")["trunk_key"], rd, res.j("root_id"), state, app_port))
             b = subprocess.Popen([a.bin, "bridge", "-c", cfg], stdout=open(os.path.join(rd, "bridge.log"), "ab"), stderr=subprocess.STDOUT)
             procs.append(b)
             linked = v1auth.wait_until(lambda: owner.get("/api/ping").status not in (302, 502, 503), 20)
             if not linked:
                 raise SystemExit("the door root did not link: " + open(os.path.join(rd, "bridge.log")).read()[-600:])
-            return b
 
         def newcomer(xff):
             """What the server can do alone: its console mints a sign-in, and a device takes it."""
@@ -160,7 +159,12 @@ def main():
             assert ok and r.status == 200, r
             return c
 
-        b = bridge(not a.without)
+        def switch(what):
+            subprocess.run([a.bin, "home-list", "--file", listf, what], check=True, capture_output=True)
+
+        if not a.without:
+            switch("on")
+        bridge()
         if a.app:
             ok, q = t.ctl("pair-qr")
             shots = a.shots or d
@@ -173,7 +177,7 @@ def main():
                 check("browser: " + row["name"], row["ok"], row.get("detail", ""))
             check("browser: the walk went to its end", r.returncode == 0 and len(rows) > 0, r.stderr[-1500:])
         else:
-            http(a, t, owner, newcomer, enroll, bridge, b, live, listf, rd, d)
+            http(a, t, owner, newcomer, enroll, switch, live, listf, d)
     finally:
         for p in procs:
             if p.poll() is None:
@@ -197,7 +201,7 @@ def main():
     sys.exit(1 if FAILS else 0)
 
 
-def http(a, t, owner, newcomer, enroll, bridge, b, live, listf, rd, d):
+def http(a, t, owner, newcomer, enroll, switch, live, listf, d):
     HTML = {"accept": "text/html", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate"}
     mine, evil_key = Key(), Key()
     r = owner.get("/api/x")
@@ -253,14 +257,10 @@ def http(a, t, owner, newcomer, enroll, bridge, b, live, listf, rd, d):
     l = owner.get("/api/home/list")
     check("…and says yes: the bridge takes it at once", r.returncode == 0 and [x["name"] for x in l.j("roots", [])] == ["newroot"] and l.j("asks") == [], (r, l))
 
-    b.terminate()  # our own child, by PID
-    b.wait(10)
-    b = bridge(False)
-    check("switched off in the config: the trunk's word is enough again", evil.get("/api/x").status == 200, "")
-    b.terminate()
-    b.wait(10)
-    b = bridge(True)
-    check("switched on again: the same list as before", mine.prove(owner).j("state") == "ok" and evil.get("/api/x").status == 401, "")
+    switch("off")
+    check("switched off: the trunk's word is enough again, at once", evil.get("/api/x").status == 200, "")
+    switch("on")
+    check("switched on again: the same list as before", owner.get("/api/x").status == 200 and evil.get("/api/x").status == 401, "")
 
 
 if __name__ == "__main__":
