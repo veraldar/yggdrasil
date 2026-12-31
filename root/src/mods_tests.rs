@@ -218,7 +218,7 @@ async fn offer_library_turn_on_and_each_answers_its_shape() {
     let r = put_mods(&url, "", json!({ "op": "on", "id": "kanban", "sha256": sha })).await;
     assert_eq!(r, (200, json!({ "root": "home", "rev": 1, "mods": { "kanban": { "sha256": sha, "version": "0.1.0", "name": "kanban", "grants": {} } } })));
     let row = req("GET", &format!("{url}/mods"), &[], None).await.1["mods"][0].clone();
-    assert_eq!((row["state"].as_str(), row["roots"].clone()), (Some("installed"), json!({ "home": { "sha256": sha } })));
+    assert_eq!((row["state"].as_str(), row["roots"].clone()), (Some("installed"), json!({ "home": { "sha256": sha, "version": "0.1.0", "wants": ["sessions.read"], "sites": [] } })));
     assert_eq!(req("GET", &format!("{url}/mods/offers?root=home"), &[], None).await.1["offers"][0]["state"], "on");
     // the same choice again changes nothing
     turn_on(&url, "home", "kanban", &sha).await;
@@ -387,7 +387,14 @@ async fn a_joined_root_keeps_its_own_choice_and_answers_the_broker() {
     assert_eq!(lines(&p.lab, &p.lab_main), [""; 0], "that root's MAIN is told nothing either (R1228-7)");
     let s = req("GET", &format!("{}/root/lab/mods", p.hurl), &[], None).await;
     assert_eq!((s.0, s.1["root"].as_str(), s.1["mods"]["kanban"]["sha256"].as_str()), (200, Some("lab"), Some(sha.as_str())), "{:?}", s.1);
-    assert_eq!(req("GET", &format!("{}/mods", p.hurl), &[], None).await.1["mods"][0]["roots"], json!({ "lab": { "sha256": sha } }));
+    assert_eq!(req("GET", &format!("{}/mods", p.hurl), &[], None).await.1["mods"][0]["roots"], json!({ "lab": { "sha256": sha, "version": "0.1.0", "wants": ["sessions.read"], "sites": [] } }));
+    // home takes a newer one alone: the library row still says what lab is on
+    let next = offered(&p.hurl, &card("kanban", "0.2.0", &["sessions.read", "usage.read"], &[])).await;
+    turn_on(&p.hurl, "home", "kanban", &next).await;
+    let row = req("GET", &format!("{}/mods", p.hurl), &[], None).await.1["mods"][0].clone();
+    assert_eq!((row["version"].as_str(), row["update"].clone(), row["roots"]["lab"]["version"].as_str(), row["roots"]["home"]["sha256"].as_str()), (Some("0.2.0"), Value::Null, Some("0.1.0"), Some(next.as_str())));
+    let off = put_mods(&p.hurl, "", json!({ "op": "off", "id": "kanban" })).await;
+    assert_eq!(off.0, 200, "{:?}", off.1);
 
     put_mods(&p.hurl, "lab", json!({ "op": "grant", "id": "kanban", "perm": "sessions.read" })).await;
     let r = call(&p.hurl, "kanban", "lab", "sessions.list", json!({}), None).await;

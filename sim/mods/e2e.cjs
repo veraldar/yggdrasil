@@ -588,6 +588,28 @@ async function groupS() {
   await until(async () => /up to date/.test(await text(k)));
   check(g, 'the row says up to date', /up to date/.test(await text(k)), await text(k));
 
+  // one root took the new version, the other is behind: the library says for whom, and the open app has the key itself
+  await op(LAB, { op: 'off', id: 'kanban' });
+  await op(HOME, { op: 'on', id: 'kanban', sha256: packs.kanban.sha });
+  await op(LAB, { op: 'on', id: 'kanban', sha256: packs.kanban2.sha });
+  await go(page, `${APP}/settings/apps`);
+  await k.waitFor();
+  check(g, 'a root left behind is not "up to date"', (await text(k)) === `kanban 0.1.0 0.2.0 ready for ${HOME} · built by ${HOME} update`, await text(k));
+  await go(page, `${APP}/roots/${HOME}/apps/kanban`);
+  const key = tid(page, 'app-update-key');
+  await key.waitFor();
+  check(g, 'its page in the settings has the key', (await text(key)) === 'update to 0.2.0', await text(key));
+  await go(page, MAIN());
+  await openApp(page, 'kanban');
+  await key.waitFor();
+  check(g, 'the open app has the key in its bar', /update to 0\.2\.0[\s\S]*0\.1\.0/.test(await text(tid(page, 'app-bar'))), await text(tid(page, 'app-bar')));
+  await page.screenshot({ path: path.join(OUT, 'update-in-the-bar.png') });
+  await key.click();
+  await up.waitFor();
+  check(g, 'it names what the new version also reads, for this root', new RegExp(`on ${HOME}\\?[\\s\\S]*New: it wants to read harness usage`).test(await text(up)), await text(up));
+  await tid(page, 'update-yes').click();
+  check(g, 'one tap: the open app is the new version, the key is gone', await until(async () => / 0\.2\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())) && (await rootMods(HOME)).kanban.version === '0.2.0', await text(tid(page, 'app-bar')).catch((e) => e.message));
+
   // "ask": only the draft of MAIN, a draft already there is kept, nothing is sent
   const count = async () => (await req(`${BRAIN}/session/${SID}/message`)).body.length;
   const before = await count();
