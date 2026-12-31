@@ -74,17 +74,20 @@ holder() {
   done
   echo "a job that left no name"
 }
-exec 9>>"$LOCK" 8>>"$LOCK.first"
-# a job that goes first holds .first (shared) from here until it has its turn; any other one that gets the lock meanwhile
-# gives it back and stands behind again, all of them in turn, so their own order stays
+exec 9>>"$LOCK" 8>>"$LOCK.first" 7>>"$LOCK.next"
+# a job that goes first holds .first (shared) from here until it has its turn. The others stand in a line of their own
+# (.next): only its head asks for the lock, gives it back while one goes first, and asks again. It keeps its place in the
+# line meanwhile, so nobody can swap with it (12-31: they all gave it back and slept, and two swapped on a busy machine)
 [ -z "$FIRST" ] || flock -s 8
 turn() { # [-n]: the lock, unless one goes first
+  [ -n "$FIRST" ] || flock "$@" 7 || return 1
   while flock "$@" 9; do
-    if [ -n "$FIRST" ] || flock -n 8; then flock -u 8; return 0; fi
+    if [ -n "$FIRST" ] || flock -n 8; then flock -u 8; flock -u 7; return 0; fi
     flock -u 9
-    [ $# = 0 ] || return 1
+    [ $# = 0 ] || { flock -u 7; return 1; }
     sleep 0.2
   done
+  flock -u 7
   return 1
 }
 if ! turn -n; then
@@ -92,7 +95,7 @@ if ! turn -n; then
   say "$NAME waits: one heavy job at a time. Running now: $(holder)"
   # (the ticker's sleep outlives it: it must not hold the caller's pipe open)
   # one blocking wait keeps this job's place in the line (a wait with a timeout goes to the back at each round)
-  (while sleep 60 </dev/null >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do say "$NAME still waits ($(((SECONDS - t0) / 60)) min) for: $(holder)"; done) 9>&- 8>&- &
+  (while sleep 60 </dev/null >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do say "$NAME still waits ($(((SECONDS - t0) / 60)) min) for: $(holder)"; done) 9>&- 8>&- 7>&- &
   tick=$!
   turn || { say "the lock $LOCK cannot be taken"; exit 1; }
   kill $tick 2>/dev/null; wait $tick 2>/dev/null
@@ -108,7 +111,7 @@ systemctl --user set-property --runtime $SLICE MemoryMax="$MEM" MemorySwapMax="$
 # 9>&- : the lock stays with this wrapper, a child that outlives the job cannot hold it. OOMPolicy=stop: over the limit
 # the whole job ends, not one process of it with the rest hanging.
 systemd-run --user --scope -q --unit=$SCOPE --slice=$SLICE -p MemoryMax="$MEM" -p MemorySwapMax="$SWAP" -p OOMPolicy=stop \
-  env YGG_HEAVY=1 "$@" <&0 9>&- 8>&- &
+  env YGG_HEAVY=1 "$@" <&0 9>&- 8>&- 7>&- &
 job=$!
 trap 'kill -TERM $job 2>/dev/null' TERM INT HUP
 wait $job; rc=$?

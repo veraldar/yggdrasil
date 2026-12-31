@@ -11,11 +11,13 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MainBlock } from '@/components/app/main-block';
 import { AppsBlock } from '@/components/apps/apps-block';
+import { HomeTrustBlock } from '@/components/home-trust';
 import { IncognitoMark } from '@/components/perms/incognito';
 import { PermsRow } from '@/components/perms/perms-row';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
 import { VoiceBlock } from '@/components/voice-block';
+import { useTrunkMode } from '@/lib/auth-mode';
 import { useLibrary } from '@/lib/mods-client';
 import { VERSION } from '@/lib/version';
 import { VOICE_TEST_SLUG, ensureVoiceTestRoom, setVoiceTest, voiceTestOn } from '@/lib/voice-test';
@@ -23,6 +25,8 @@ import { chosenWorld } from '@/lib/worlds';
 
 export default function SettingsPage() {
   const router = useRouter();
+  // v1 (trunk mode): the home-trust block shows only behind a trunk
+  const trunk = useTrunkMode();
   const { setTheme } = useTheme();
   // voice tests in their own room (lib/voice-test.ts) — device-local
   const [vt, setVt] = useState(false);
@@ -129,6 +133,8 @@ export default function SettingsPage() {
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle
           their own room */}
+      {trunk && <HomeTrustBlock />}
+
       <section className="oz-blk" data-testid="settings-rows">
         <ul className="plist">
           <li className="prow">

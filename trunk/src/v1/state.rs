@@ -5,6 +5,12 @@
 //! readers: the app (`BIFROST_TRUNK_STATE`), `bifrost-net wg` (the signed directory → its peers),
 //! the brain through the wg node's `/_wg/_roots` (per-root peer token hashes), `hub-units.sh`.
 //!
+//! **A removal does not wait for the disk** (12-31: a sync stalled 1.5 s; a removed phone kept its voice and a
+//! removed root its tunnel that long). Each change goes first to `trunk-state.json.now`, replaced without a
+//! sync, then to `trunk-state.json`, synced as ever. A reader takes the `.now` copy when it is whole, of the
+//! same root and trunk, and not older (`link.written`); without `trunk-state.json` itself it counts for
+//! nothing. So a crash that cuts the `.now` copy costs nothing: the synced file is whole.
+//!
 //! The access-token check every verifier runs (C3), in this order and with these words:
 //! signature with a non-retired `kid` → `invalid`; `exp` passed → `expired`; `rgn` ≠ the region of
 //! the request's real client address → `region`; `kep` < `kill_epoch` → `revoked`; `did` in
@@ -96,6 +102,20 @@ pub struct StateFile {
     pub roles: Value,
 }
 
+/// The copy written before the sync: `trunk-state.json.now`.
+pub fn early_path(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".now");
+    p.into()
+}
+
+type Stamp = Option<(SystemTime, u64)>;
+/// What changes when either file does (mtime and size of both): a reader looks at this, then reads.
+pub fn stamp(path: &Path) -> (Stamp, Stamp) {
+    let one = |p: &Path| std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    (one(path), one(&early_path(path)))
+}
+
 impl StateFile {
     pub fn new(url: &str, trunk_key: &str, root_id: &str) -> StateFile {
         StateFile {
@@ -113,8 +133,14 @@ impl StateFile {
         }
     }
 
+    /// The newest state on disk: the synced file, or its `.now` copy when that is ahead of it.
     pub fn read(path: &Path) -> Option<StateFile> {
-        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+        let one = |p: &Path| serde_json::from_str::<StateFile>(&std::fs::read_to_string(p).ok()?).ok();
+        let kept = one(path)?;
+        let now = one(&early_path(path)).filter(|n| {
+            n.version == kept.version && n.root.id == kept.root.id && n.trunk.trunk_key == kept.trunk.trunk_key && n.link.written >= kept.link.written
+        });
+        Some(now.unwrap_or(kept))
     }
 
     /// The public key of a non-retired `kid` (C3).
@@ -248,6 +274,8 @@ pub struct TrunkState {
     /// when each device was denied / when the kill epoch last moved (the meter's revoke → cut)
     pub revoked_at: Mutex<std::collections::HashMap<String, u64>>,
     pub killed_at: Mutex<Option<u64>>,
+    /// one synced write at a time: they share a temporary file
+    writing: Mutex<()>,
 }
 
 impl TrunkState {
@@ -270,6 +298,7 @@ impl TrunkState {
             changed: Condvar::new(),
             revoked_at: Mutex::default(),
             killed_at: Mutex::default(),
+            writing: Mutex::default(),
         })
     }
 
@@ -298,30 +327,45 @@ impl TrunkState {
         });
     }
 
-    /// Write the file now (atomic, 0600). Expired deny entries are dropped first.
+    /// The state as text, stamped now. Expired deny entries are dropped first.
+    fn text(&self) -> Result<String, String> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_ms();
+        g.0.deny.retain(|d| d.until > now);
+        g.0.link.written = now;
+        Ok(serde_json::to_string_pretty(&g.0).map_err(|e| e.to_string())? + "\n")
+    }
+
+    /// Write the file now (atomic, synced, 0600).
     pub fn write_now(&self) -> Result<(), String> {
-        let Some(path) = self.path.clone() else { return Ok(()) };
-        let text = {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let now = now_ms();
-            g.0.deny.retain(|d| d.until > now);
-            g.0.link.written = now;
-            serde_json::to_string_pretty(&g.0).map_err(|e| e.to_string())?
-        };
+        let Some(path) = &self.path else { return Ok(()) };
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             let _ = std::fs::create_dir_all(dir);
         }
-        proto::write_private(&path, &format!("{text}\n"))
+        proto::write_private(path, &self.text()?)
     }
 
-    /// The writer: on every change, and at least every REWRITE_EVERY.
+    /// Write the `.now` copy (atomic, 0600, no sync). Only its own writer thread calls this.
+    fn write_early(&self) -> Result<(), String> {
+        let Some(path) = &self.path else { return Ok(()) };
+        proto::write_private_unsynced(&early_path(path), &self.text()?)
+    }
+
+    /// The writers: on every change, and at least every REWRITE_EVERY. Two threads, so that a change made
+    /// while a sync is under way does not wait for it either.
     pub fn spawn_writer(self: &Arc<Self>) {
         if self.path.is_none() {
             return;
         }
+        self.on_change("trunk-state", Self::write_now);
+        self.on_change("trunk-state-now", Self::write_early);
+    }
+
+    fn on_change(self: &Arc<Self>, name: &str, write: fn(&Self) -> Result<(), String>) {
         let me = self.clone();
         std::thread::Builder::new()
-            .name("trunk-state".into())
+            .name(name.into())
             .spawn(move || {
                 let mut seen = 0u64;
                 loop {
@@ -333,7 +377,7 @@ impl TrunkState {
                             .unwrap_or_else(|e| e.into_inner());
                         seen = g.1;
                     }
-                    if let Err(e) = me.write_now() {
+                    if let Err(e) = write(&me) {
                         eprintln!("  trunk: cannot write the state file: {e}");
                         std::thread::sleep(Duration::from_secs(1));
                     }
@@ -461,6 +505,72 @@ mod tests {
         assert_eq!(again.snapshot().link.state, "down");
         let other = TrunkState::open(Some(path.clone()), "https://t", "other-key", "rt_a");
         assert_eq!(other.snapshot().kill_epoch, 0, "another trunk's state is not taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-31: the sync of the state file stalled for 1.5 s, and a removed phone kept its voice, a removed root
+    /// its tunnel, until it was over. A removal is there for the readers long before the sync is.
+    #[test]
+    fn a_removal_does_not_wait_for_the_disk() {
+        let dir = std::env::temp_dir().join(format!("trunk-state-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trunk-state.json");
+        let kept = || serde_json::from_str::<StateFile>(&std::fs::read_to_string(&path).unwrap()).expect("the synced file is whole at every moment");
+        let st = TrunkState::open(Some(path.clone()), "https://t", "tk", "rt_a");
+        st.write_now().unwrap();
+        crate::v1::proto::slow_sync::set(&dir, Duration::from_secs(2));
+        st.spawn_writer();
+        std::thread::sleep(Duration::from_millis(300)); // the first write is in its sync now
+        let before = stamp(&path);
+        let t0 = std::time::Instant::now();
+        st.update(|s| s.deny.push(DenyEntry { did: "dev_gone".into(), until: now_ms() + 60_000 }));
+        while !StateFile::read(&path).unwrap().denied("dev_gone", now_ms()) {
+            assert!(t0.elapsed() < Duration::from_millis(1000), "a removal waits for the disk");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(stamp(&path), before, "who looks at the stamp sees it");
+        assert!(kept().deny.is_empty(), "the sync is still under way (else this proves nothing)");
+        // ... and the synced file follows, whole all the time
+        while !kept().denied("dev_gone", now_ms()) {
+            assert!(t0.elapsed() < Duration::from_secs(8), "the synced file never followed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The `.now` copy may be anything after a crash; it counts only when whole, newer and of the same root.
+    #[test]
+    fn the_early_copy_never_beats_a_better_file() {
+        let dir = std::env::temp_dir().join(format!("trunk-state-early-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("trunk-state.json");
+        let put = |p: &Path, s: &StateFile| std::fs::write(p, serde_json::to_string(s).unwrap()).unwrap();
+        let mut a = StateFile::new("https://t", "tk", "rt_a");
+        a.link.written = 1000;
+        a.kill_epoch = 1;
+        let mut b = a.clone();
+        b.link.written = 1001;
+        b.kill_epoch = 2;
+        let epoch = || StateFile::read(&path).map(|s| s.kill_epoch);
+        put(&early_path(&path), &b);
+        assert_eq!(epoch(), None, "no synced file: nothing is known");
+        put(&path, &a);
+        assert_eq!(epoch(), Some(2), "newer");
+        let whole = std::fs::read(early_path(&path)).unwrap();
+        for cut in [0, 1, whole.len() / 2, whole.len() - 1] {
+            std::fs::write(early_path(&path), &whole[..cut]).unwrap();
+            assert_eq!(epoch(), Some(1), "cut at {cut}");
+        }
+        for (why, other) in [
+            ("older", StateFile { link: LinkInfo { written: 999, ..b.link.clone() }, ..b.clone() }),
+            ("another root", StateFile { root: RootInfo { id: "rt_b".into(), ..Default::default() }, ..b.clone() }),
+            ("another trunk", StateFile { trunk: TrunkInfo { trunk_key: "tk2".into(), ..b.trunk.clone() }, ..b.clone() }),
+        ] {
+            put(&early_path(&path), &other);
+            assert_eq!(epoch(), Some(1), "{why}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

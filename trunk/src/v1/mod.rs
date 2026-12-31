@@ -12,6 +12,7 @@ pub mod proto;
 pub mod state;
 pub mod wsio;
 pub mod link;
+pub mod home;
 
 #[cfg(feature = "trunk")]
 pub mod config;

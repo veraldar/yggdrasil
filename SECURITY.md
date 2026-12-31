@@ -7,7 +7,8 @@ yggdrasil is built around **per-device credentials and pinned cryptographic keys
 | Component | Holds | Network exposure |
 |---|---|---|
 | **Home hub** (`yggdrasil`, `bifrost`, `trunk`) | LLM API keys, sessions, files, `devices.json`, `roots.json`, `hub-wg.key`, `bridge-dtls.json` | Dials out to VPS (`wss://<trunk>/ap`); `yggdrasil` binds `127.0.0.1:4100` (unauthenticated); in trunk mode `bifrost-app` binds `127.0.0.1` |
-| **Rented VPS** (`trunk ap`) | Own TLS key (`key.pem`), TLS cert, `bridge_token_sha256` | Public TCP 443 (and port 80 for Let's Encrypt ACME); forwards bytes, holds no user/model secrets |
+| **Rented VPS** (`trunk trunk`, v1) | Own TLS key and cert; the key that signs access tokens and the list of roots; accounts (password hashes, second factors), devices, roles | Public TCP 443 (and port 80 for Let's Encrypt ACME); forwards bytes, holds no model keys, sessions or files. What it signs is not enough at a home that keeps its own list (below) |
+| **Rented VPS** (`trunk ap`, v0.9) | Own TLS key (`key.pem`), TLS cert, `bridge_token_sha256` | The same ports; forwards bytes, holds no user/model secrets |
 | **Joined root** (`yggdrasil`, `trunk wg`) | Own `wg.key`, `root_secret`, 6 h link tokens, upstream LLM key | Dials out to `wss://<trunk>/rootlink`; brain binds loopback only |
 | **Phone / browser** (`branch/`) | `bifrost_device` + `bifrost_refresh` cookies, `localStorage` bridge pin (`fp`) | Talks to `https://<trunk>` and WebRTC ICE-TCP `<vps>:443` |
 
@@ -38,6 +39,17 @@ The brain takes a program on its own computer for an agent. The app does not: th
 #### Recovering the phone when home is rolled back
 
 A home root from before these rules does not mark the owner's calls, so to a joined root that is **incognito** the phone looks like home's agents and is shut out. On that root's computer, set `"incognito": false` in `<data>/permissions.json` (`<data>` is `YGG_DATA_DIR` in its `brain.env`); the brain reads the file at every call, so no restart. Bringing home forward again also restores the phone, with incognito still on.
+
+### Who says yes to a new device or root
+
+A v1 trunk signs the devices' access tokens and the list of roots, on a rented server. So that a server somebody took over cannot add a device or a root of its own, home keeps its own list (`trunk home-list on`, then a restart of the bridge; the file is `home-list.json` beside its `state_file`; `trunk/src/v1/home.rs`).
+
+- **A device** has a P-256 key its browser made and cannot export. Home's bridge, the one way in from outside, lets a device through to `/api`, `/layer`, voice and the pinned channel's `/offer` only when it is on the list and has proved that key in the last 15 minutes. The trunk's own checks stay as they are, in front of this one.
+- **A root** that is not on the list, or that comes back with another WireGuard key, is no peer of home's node, whatever the directory says.
+- **A yes** (and a removal) is signed with the key of an admin device already on the list. The trunk can carry it, not make it. At the computer itself: `trunk home-list`, then `trunk home-list yes <code>`; this is also the way back in when every phone is lost.
+- **At the start** the list takes over the roots of the directory it holds and the devices that passed its gate in the last 14 days (as long as its meter keeps its lines); each of these brings its key at its next visit, within 14 days. A list with no device takes the first one that comes. So a server that was already taken over on that day is not found out by this.
+
+What it does not stop: the trunk still delivers the app's pages and carries the 15-minute pass, so a server that was taken over can act beside you while you use the app through it. Joined roots that are opened directly keep no list yet and still take the trunk's word.
 
 ### What the VPS can see
 - **The web app shell:** HTML, JS, CSS, and the service worker are served through the VPS's TLS endpoint.

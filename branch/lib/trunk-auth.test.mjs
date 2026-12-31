@@ -4,10 +4,18 @@
 // Run: node --test lib/trunk-auth.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+// the app's alias
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec.startsWith('@/lib/')) return next(new URL(`./${spec.slice(6)}.ts`, import.meta.url).href, ctx);
+    return next(spec, ctx);
+  },
+});
 const t = await import('./trunk-auth.ts');
 
 // ── the official PASETO v4 vectors (github.com/paseto-standard/test-vectors, v4.json) ──────────────
@@ -266,6 +274,44 @@ test('parseState: C5 as written by the bridge; foreign or broken files are not a
   assert.deepEqual(listed.issuers, ['https://ljoolq.veraldar.org', 'https://ap.veraldar.org']);
   const old = t.parseState(JSON.stringify(C5({ trunk: { trunk_id: 'trk_1', trunk_key: 'x' } })));
   assert.deepEqual(old.issuers, [], 'no url, no list: none');
+});
+
+test('trunkState: a removal counts before the disk sync is done, and a copy cut by a crash counts for nothing', () => {
+  const dir = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'trunk-state-now-'));
+  const file = path.join(dir, 'trunk-state.json');
+  const link = (written) => ({ state: 'up', since: 1, written });
+  const gone = { deny: [{ did: 'dev_phone1', until: null }] };
+  const put = (f, v) => {
+    writeFileSync(`${f}.tmp`, typeof v === 'string' ? v : JSON.stringify(v));
+    renameSync(`${f}.tmp`, f);
+  };
+  let now = 1_000_000;
+  const stands = () => t.deviceStanding('dev_phone1', 3, t.trunkState(file, (now += 1000)));
+  try {
+    put(`${file}.now`, C5({ ...gone, link: link(2000) }));
+    assert.equal(t.trunkState(file, (now += 1000)), null, 'no synced file: no state');
+    put(file, C5({ link: link(1000) }));
+    assert.equal(stands(), false, 'the copy is ahead: the phone is removed');
+    rmSync(`${file}.now`);
+    assert.equal(stands(), true, 'the control: the synced file does not know yet');
+    const whole = JSON.stringify(C5({ ...gone, link: link(2000) }));
+    for (const cut of [0, 1, whole.length >> 1, whole.length - 1]) {
+      put(`${file}.now`, whole.slice(0, cut));
+      assert.equal(stands(), true, `cut at ${cut}`);
+    }
+    for (const [why, over] of [
+      ['older', { link: link(999) }],
+      ['another root', { link: link(2000), root: { id: 'rt_2', name: 'x' } }],
+      ['another trunk', { link: link(2000), trunk: { url: 'https://ljoolq.veraldar.org', trunk_id: 'trk_2', trunk_key: 'y' } }],
+    ]) {
+      put(`${file}.now`, C5({ ...gone, ...over }));
+      assert.equal(stands(), true, why);
+    }
+    put(`${file}.now`, C5({ ...gone, link: link(1000) }));
+    assert.equal(stands(), false, 'written in the same millisecond: the copy');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('trunkState: re-read on a new stamp only; missing → fail closed; a torn file keeps the last good', () => {
