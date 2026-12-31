@@ -58,7 +58,7 @@ export function ArtifactCommentWhole({
       ) : (
         <Shown key={tries} name={name} at={at} ask={ask} onFail={() => setFailed(true)} />
       )}
-      <div className="border-t border-[var(--oz-border)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <div className="border-t border-[var(--oz-border)] px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
         <ArtifactCommentBar name={name} at={at} to={to} onLoaded={onLoaded} typed={typed} />
       </div>
     </main>

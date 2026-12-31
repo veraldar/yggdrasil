@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Typed } from '@/components/app/artifact-comment-bar';
 import { ArtifactCommentWhole } from '@/components/app/artifact-comment-whole';
+import { CommentFoot } from '@/components/app/comment-foot';
 import {
   type Batch,
   COMMENT_MAX,
@@ -376,37 +377,27 @@ export function ArtifactCommentsScreen() {
       {/* the same bar as under any other artifact, always on the screen: its field is for the page as a
           whole, its key sends that and every box */}
       <div
-        className="sticky bottom-0 mt-auto border-t border-[var(--oz-border)] bg-[var(--oz-bg)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] text-[var(--oz-text)]"
+        className="sticky bottom-0 mt-auto border-t border-[var(--oz-border)] bg-[var(--oz-bg)] px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] text-[var(--oz-text)]"
         data-testid="comment-bar"
       >
-        <div className="flex items-end gap-2">
+        <CommentFoot
+          id="comments"
+          to={targets.join(', ')}
+          n={n}
+          ready={!sending && n > 0}
+          sending={sending}
+          onSend={() => void send()}
+          said={said}
+        >
           <textarea
             ref={wholeBox}
             rows={1}
             maxLength={COMMENT_MAX}
-            placeholder="your comment"
+            placeholder={`comment to ${targets.join(', ')}`}
             aria-label={`comment on ${name}`}
             data-testid="comment-field"
-            className="block max-h-40 min-h-12 min-w-0 flex-1 resize-none border border-[var(--oz-border)] bg-transparent px-3 py-2.5 text-[16px]"
           />
-          <button
-            type="button"
-            onClick={() => void send()}
-            disabled={sending || n === 0}
-            data-testid="comments-send"
-            className="min-h-12 shrink-0 border border-current px-3 text-[15px] font-bold disabled:opacity-50"
-          >
-            {sending ? 'sending…' : n > 1 ? `send back ${n}` : 'send back'}
-          </button>
-        </div>
-        <p
-          className="mt-1 truncate text-[12px] opacity-70 data-[tone]:whitespace-normal data-[tone]:opacity-100"
-          data-testid="comments-said"
-          data-tone={said?.tone}
-          role="status"
-        >
-          {said?.text ?? `to ${targets.join(', ')}`}
-        </p>
+        </CommentFoot>
       </div>
     </main>
   );

@@ -4,6 +4,7 @@
  *  knows which one did). It stands under every artifact the app shows on its own: the page view
  *  (components/app/artifact-comment-whole) and the artifacts page's viewer. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CommentFoot } from '@/components/app/comment-foot';
 import {
   COMMENT_MAX,
   DEFAULT_TARGET,
@@ -167,7 +168,14 @@ export function ArtifactCommentBar({
 
   return (
     <div data-testid="comment-bar">
-      <div className="flex items-end gap-2">
+      <CommentFoot
+        id="comments"
+        to={label}
+        ready={ready}
+        sending={sending}
+        onSend={() => void send()}
+        said={said}
+      >
         <textarea
           ref={field}
           value={text}
@@ -177,29 +185,11 @@ export function ArtifactCommentBar({
           }}
           rows={1}
           maxLength={COMMENT_MAX}
-          placeholder="your comment"
+          placeholder={maker === undefined ? 'comment' : `comment to ${label}`}
           aria-label={`comment on ${name}`}
           data-testid="comment-field"
-          className="block min-h-12 min-w-0 flex-1 resize-none border border-[var(--oz-border)] bg-transparent px-3 py-2.5 text-[16px]"
         />
-        <button
-          type="button"
-          onClick={() => void send()}
-          disabled={!ready}
-          data-testid="comments-send"
-          className="min-h-12 shrink-0 border border-current px-3 text-[15px] font-bold disabled:opacity-50"
-        >
-          {sending ? 'sending…' : 'send back'}
-        </button>
-      </div>
-      <p
-        className="mt-1 truncate text-[12px] opacity-70 data-[tone]:whitespace-normal data-[tone]:opacity-100"
-        data-testid="comments-said"
-        data-tone={said?.tone}
-        role="status"
-      >
-        {said?.text ?? (maker === undefined ? '…' : `to ${label}`)}
-      </p>
+      </CommentFoot>
     </div>
   );
 }

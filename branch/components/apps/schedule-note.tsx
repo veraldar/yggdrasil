@@ -3,6 +3,7 @@
 /** The field under the open release schedule: what the owner writes goes to home's MAIN, and one tap opens MAIN. It is
  *  bifrost's own, outside the app's sealed page: an app never sends a message in the owner's name. */
 import { useEffect, useRef, useState } from 'react';
+import { CommentFoot } from '@/components/app/comment-foot';
 import { COMMENT_MAX, DEFAULT_TARGET } from '@/lib/artifact-comments';
 import { type Said, clock, dropKey, post, sendKey } from '@/lib/artifact-comments-send';
 import { scheduleMessage } from '@/lib/schedule-note';
@@ -58,7 +59,21 @@ export function ScheduleNote({ onOpenMain }: { onOpenMain: () => void }) {
 
   return (
     <div className="oz-app-note" data-testid="schedule-note">
-      <div className="f">
+      <CommentFoot
+        id="schedule"
+        to="MAIN"
+        ready={!!words && !sending}
+        sending={sending}
+        onSend={() => void send()}
+        said={said}
+        after={
+          said?.tone === 'ok' && (
+            <button type="button" onClick={onOpenMain} data-testid="schedule-open-main">
+              open MAIN
+            </button>
+          )
+        }
+      >
         <textarea
           ref={field}
           rows={1}
@@ -68,28 +83,11 @@ export function ScheduleNote({ onOpenMain }: { onOpenMain: () => void }) {
             setSaid(null);
           }}
           maxLength={COMMENT_MAX}
-          placeholder="your question"
+          placeholder="question to MAIN"
           aria-label="ask MAIN about the schedule"
           data-testid="schedule-field"
         />
-        <button
-          type="button"
-          className="oz-k ok"
-          onClick={() => void send()}
-          disabled={!words || sending}
-          data-testid="schedule-send"
-        >
-          {sending ? 'sending…' : 'send back'}
-        </button>
-      </div>
-      <p data-testid="schedule-said" data-tone={said?.tone} role="status">
-        {said?.text ?? 'to MAIN'}
-        {said?.tone === 'ok' && (
-          <button type="button" onClick={onOpenMain} data-testid="schedule-open-main">
-            open MAIN
-          </button>
-        )}
-      </p>
+      </CommentFoot>
     </div>
   );
 }
