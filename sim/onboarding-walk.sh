@@ -33,7 +33,8 @@
 # breaks) and exits 0 only when every gating check is green. A red listed in sim/onboarding-walk/known-gaps.txt is
 # "known-gap" (only the owner adds a line). Self-timeout: 15 minutes (the voice step installs ~450 MB).
 set -uo pipefail
-[ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
+# --inner = the frozen copy this script starts below, inside the outer run's lock and limit, on an environment without YGG_*
+[ "${1:-}" = --inner ] || [ -n "${YGG_HEAVY:-}" ] || exec "$(dirname "$(readlink -f "$0")")/../scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@" # alone, in a memory limit
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$ROOT/sim/onboarding-walk
 BASE=${WALK_HOME:-$HOME/.cache/onboarding-walk}
