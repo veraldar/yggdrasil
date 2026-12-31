@@ -62,6 +62,22 @@ test('2 · a tap on another root opens its MAIN, not its list', async ({ page })
   expect(new URL(page.url()).searchParams.get('id')).toBe('ses_hubproxy');
 });
 
+test('the label says which road the requests take: the trunk\'s TLS once the worker sends them there', async ({ page, browser }) => {
+  const label = (p: Page) => p.getByTestId('pin-state');
+  await walked(page);
+  await noChannel(page);
+  await expect(label(page)).toHaveText("no channel yet — via the trunk's TLS");
+  const ping = (p: Page) => p.evaluate(async () => (await fetch('/api/roots')).status);
+  expect(await ping(page)).toBe(200);
+  // no worker: the page answers its own requests with 503 between two tries, and keeps the old words
+  const ctx = await browser.newContext({ serviceWorkers: 'block' });
+  const bare = await ctx.newPage();
+  await walked(bare);
+  await bare.goto(`${door.url}/roots`);
+  await expect(label(bare)).toHaveText('reconnecting — nothing sent meanwhile', { timeout: 25_000 });
+  await ctx.close();
+});
+
 test('3 · a browser that never walked the door opens /roots/hub and stays there', async ({ page }) => {
   await page.goto(`${door.url}/roots/hub`);
   await page.waitForTimeout(3_000);

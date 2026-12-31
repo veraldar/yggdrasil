@@ -319,8 +319,10 @@ const listeners = new Set<(s: PinState, why: string) => void>();
 const waiters: Array<() => void> = [];
 let origFetch: typeof fetch | null = null;
 
-type PinSnap = { state: PinState; why: string };
-const OFF: PinSnap = { state: 'off', why: '' };
+/** `missed`: a try failed and this page never had the channel: its requests take the trunk's TLS until
+ *  it opens (public/sw.js) */
+type PinSnap = { state: PinState; why: string; missed: boolean };
+const OFF: PinSnap = { state: 'off', why: '', missed: false };
 /** the current state as one object, replaced on every change (a stable snapshot for React) */
 let snap: PinSnap = OFF;
 
@@ -401,7 +403,7 @@ function setState(s: PinState, w = '') {
   if (s !== state) stateAt = Date.now();
   state = s;
   why = w;
-  snap = { state, why };
+  snap = { state, why, missed: !wasPinned && (s === 'reconnecting' || (s === 'connecting' && snap.missed)) };
   for (const l of listeners) l(s, w);
   if (s !== 'connecting' && s !== 'reconnecting') waiters.splice(0).forEach((f) => f());
   tellWorker();
