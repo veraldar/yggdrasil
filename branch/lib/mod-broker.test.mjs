@@ -8,12 +8,12 @@ const { createBroker } = await import('./mod-broker.ts');
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 function rig({ wants = ['sessions.read'], sites = [], answers = ['no'], brain, removed = () => false, granted = new Set() } = {}) {
-  const r = { calls: [], sent: [], asked: [], tickets: [], grants: [], ended: [], opened: [], removedSaid: [], ready: 0, t: 1000, q: [...answers] };
+  const r = { calls: [], sent: [], asked: [], tickets: [], grants: [], ended: [], opened: [], notes: [], removedSaid: [], ready: 0, t: 1000, q: [...answers] };
   let n = 0;
   const live = new Map(); // ticket -> perm
   // the brain: allows a call only with a grant or a live ticket of the permission it needs
   r.brain = brain || (async (b) => {
-    const perm = { 'sessions.list': 'sessions.read', 'roots.sessions': 'sessions.read.all', 'usage.get': 'usage.read', 'net.get': `net.read:${b.args.site}` }[b.call];
+    const perm = { 'sessions.list': 'sessions.read', 'roots.sessions': 'sessions.read.all', 'usage.get': 'usage.read', 'releases.get': 'releases.read', 'releases.choose': 'releases.choose', 'net.get': `net.read:${b.args.site}` }[b.call];
     if (!perm) return { ok: true, data: null };
     if (granted.has(perm) || live.get(b.ticket) === perm) {
       r.reads = (r.reads || 0) + 1;
@@ -33,6 +33,7 @@ function rig({ wants = ['sessions.read'], sites = [], answers = ['no'], brain, r
     onRemoved: (p) => r.removedSaid.push(p),
     onReady: () => r.ready++,
     open: (root, id, title) => r.opened.push([root, id, title]),
+    openNote: (name) => r.notes.push(name),
     send: (m) => r.sent.push(m),
     now: () => r.t,
   });
@@ -198,4 +199,34 @@ test('D8B "allow again": the same sheet opens, even after a "no"; a permission t
   assert.deepEqual(r.asked, ['sessions.read', 'sessions.read']);
   await r.say(2, 'sessions.list');
   assert.equal(r.last().ok, true);
+});
+
+test('the release plan: reading it and choosing are two permissions, each with its own sheet', async () => {
+  const r = rig({ wants: ['releases.read', 'releases.choose'], answers: ['always', 'no'] });
+  await r.say(1, 'releases.get');
+  assert.deepEqual([r.asked, r.last().ok], [['releases.read'], true]);
+  await r.say(2, 'releases.choose', { id: 'fix/x', choice: 'hold' });
+  assert.deepEqual([r.asked, r.last().error], [['releases.read', 'releases.choose'], 'denied']);
+  const only = rig({ wants: ['releases.read'], answers: ['always', 'always'] });
+  await only.say(1, 'releases.choose', { id: 'fix/x', choice: 'now' });
+  assert.deepEqual([only.asked, only.last().error], [[], 'denied'], 'a pack that does not name it is not asked about');
+});
+
+test('ui.note opens only a note this opening was given, by its file name', async () => {
+  const plan = { items: [{ note: 'think.html' }, { note: '' }], shipped: [{ note: 'release-1.html' }, { note: '../secret.html' }, { note: 'https://evil.test/a.html' }] };
+  const r = rig({ wants: ['releases.read'], brain: async (b) => ({ ok: true, data: b.call === 'releases.get' ? plan : null }) });
+  await r.say(1, 'ui.note', { name: 'release-1.html' });
+  assert.equal(r.last().error, 'bad_args', 'nothing given yet');
+  await r.say(2, 'releases.get');
+  for (const name of ['../secret.html', 'https://evil.test/a.html', 'other.html']) {
+    await r.say(3, 'ui.note', { name });
+    assert.equal(r.last().ok, false, name);
+  }
+  await r.say(4, 'ui.note', { name: 'release-1.html' });
+  await r.say(5, 'ui.note', { name: 'think.html' });
+  assert.deepEqual([r.last().ok, r.notes], [true, ['release-1.html', 'think.html']]);
+  assert.equal(r.calls.filter((c) => c.call === 'ui.note').length, 0, 'bifrost answers it itself');
+  const w = rig({ wants: ['sessions.read'] });
+  await w.say(1, 'ui.note', { name: 'release-1.html' });
+  assert.equal(w.last().error, 'denied');
 });

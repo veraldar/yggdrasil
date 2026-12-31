@@ -209,6 +209,7 @@ mod secrets;
 mod linked;
 mod sender;
 mod settings_v2;
+mod releases;
 mod shipped;
 #[cfg(test)]
 #[path = "shipped_1227_tests.rs"]
