@@ -5,6 +5,7 @@
 //   throws  breaks at its first line (D9)
 //   busy    says ready, then never yields again (D9: "goes quiet")
 //   kanban2 kanban 0.2.0 that also wants usage (D1: an update that reads more)
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,6 +25,9 @@ function seal(dir) {
   return sha(sums);
 }
 
+// e2e.cjs reads this app's words, so each tree tests the version it was written for, whatever the apps dir stands on.
+const PIN = { releases: '8785d3b63bcfffac1a456487e49bfd048c092996' }; // 0.3.0
+
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 const index = {};
@@ -32,8 +36,19 @@ for (const id of ['weather', 'leads', 'usage', 'kanban', 'releases']) {
   const from = join(apps, `ygg-mod-${id}`);
   if (!existsSync(join(from, 'pack'))) continue;
   const dir = join(out, id);
-  cpSync(join(from, 'pack'), join(dir, 'pack'), { recursive: true });
-  cpSync(join(from, 'PACK.sha256'), join(dir, 'PACK.sha256'));
+  if (PIN[id]) {
+    const git = (...a) => execFileSync('git', ['-C', from, ...a], { stdio: ['ignore', 'pipe', 'pipe'] });
+    try {
+      git('cat-file', '-e', `${PIN[id]}^{commit}`);
+    } catch {
+      git('fetch', '-q', 'origin'); // brings the commit in, the working copy stays
+    }
+    mkdirSync(dir, { recursive: true });
+    execFileSync('tar', ['-x', '-C', dir], { input: git('archive', PIN[id], 'pack', 'PACK.sha256') });
+  } else {
+    cpSync(join(from, 'pack'), join(dir, 'pack'), { recursive: true });
+    cpSync(join(from, 'PACK.sha256'), join(dir, 'PACK.sha256'));
+  }
   index[id] = { id, dir, sha: sha(readFileSync(join(dir, 'PACK.sha256'))) };
 }
 

@@ -1016,8 +1016,13 @@ async function groupR() {
     await tid(page, 'ask-always').click();
     await until(async () => (await body.innerText()).includes('The icon'));
     const t = await body.innerText();
-    check(g, `${root}: the page shows home's plan`, /Refused/.test(t) && /A root is off/.test(t) && /1 piece · starts at 23:00/.test(t) && /12 green so far/.test(t) && /One row per skin/.test(t), t.slice(0, 300));
-    check(g, `${root}: Motoko is drawn`, (await painted(page, inner(page).locator('.mo').first())) > 300);
+    check(g, `${root}: the page shows home's plan`, /Tonight 23:00/i.test(t) && /Night work/.test(t) && /Lab\s*1 missing|Lab\s*off/.test(t) && /1 today/.test(t), t.slice(0, 300));
+    check(g, `${root}: no figure on it, that is the skin's`, (await inner(page).locator('img, canvas, .mo').count()) === 0);
+    const night = inner(page).locator('.card', { hasText: 'Night work' });
+    await night.locator('.top').click();
+    check(g, `${root}: a tap on a piece says how far its checks are`, /12 green so far/.test(await night.innerText()) && !/12 green so far/.test(t), await text(night));
+    await inner(page).locator('summary', { hasText: 'today' }).click();
+    check(g, `${root}: a tap on today names what shipped`, (await inner(page).locator('.ship').innerText()).includes('One row per skin'));
     const pics = await inner(page).locator('.card', { hasText: 'Held work' }).locator('[role=img]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')));
     check(g, `${root}: held work shows why, the CPU is told once, for everything together`, pics.join(' | ') === 'held: another check runs first, 2 more wait' && (await inner(page).locator('[aria-label$="percent of the CPU left"]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')).join())) === 'now: 62 percent of the CPU left,if everything runs now: 32 percent of the CPU left' && !/integrator|have not started/.test(t), pics.join(' | '));
     // the field is bifrost's, under the sealed page; what is written goes to home's MAIN, wherever the app is open
@@ -1040,34 +1045,34 @@ async function groupR() {
     await page.screenshot({ path: path.join(OUT, `releases-sent-${root === LAB ? 'joined' : 'home'}.png`) });
     // one key for all that waits: what happens first, then how far each piece is
     const all = inner(page).locator('.card.all');
-    check(g, `${root}: before the tap it says what happens`, /3 pieces[\s\S]*one test[\s\S]*about 1 h 50 min[\s\S]*live[\s\S]*since 15:34/.test(await all.innerText()), await text(all));
+    check(g, `${root}: before the tap it says what happens`, /3 pieces[\s\S]*1 h 50[\s\S]*live/.test(await all.innerText()), await text(all));
     await page.screenshot({ path: path.join(OUT, `releases-all-${root === LAB ? 'joined' : 'home'}.png`) });
     fs.rmSync(path.join(dir, 'run.json'), { force: true });
     await all.getByRole('button', { name: 'run everything now' }).click();
     await ask.waitFor({ timeout: 20000 });
     check(g, `${root}: it is asked for, nothing starts before the yes`, (await text(ask)).startsWith('releases wants to choose when work ships') && !fs.existsSync(path.join(dir, 'run.json')), await text(ask));
     await tid(page, 'ask-once').click();
-    await until(async () => /Running everything/.test(await all.innerText()));
+    await until(async () => (await all.getByRole('button', { name: 'undo' }).count()) === 1);
     const run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'));
     check(g, `${root}: one tap moves all that waits to now, kept at home`, run.items.length === 3 && Object.values(kept()).every((c) => c.choice === 'now') && (await all.getByRole('img', { name: 'in line' }).count()) === 3, JSON.stringify([run, kept()]));
     // the scan's next looks
     const show = (state, step, more) => fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify({ ...view, at: Date.now(), run: { at: run.at, state, handed: true, nobody: false, ended: null, done: 23, of: 91, items: run.items.map((x) => ({ ...x, step })), ...more } }));
     show('testing', 'testing');
-    check(g, `${root}: the open page follows by itself: testing`, await until(async () => /23 of about 91 tests done/.test(await all.innerText()), 40000), await text(all));
+    check(g, `${root}: the open page follows by itself: testing`, await until(async () => /23 \/ 91/.test(await all.innerText()), 40000), await text(all));
     await page.screenshot({ path: path.join(OUT, `releases-running-${root === LAB ? 'joined' : 'home'}.png`) });
-    await all.getByRole('button', { name: 'back to the usual plan' }).click();
-    check(g, `${root}: one tap takes it back, each piece is where it was`, (await until(async () => /Everything now/.test(await all.innerText()))) && Object.keys(kept()).length === 0 && JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')).off > run.at, JSON.stringify(kept()));
+    await all.getByRole('button', { name: 'undo' }).click();
+    check(g, `${root}: one tap takes it back, each piece is where it was`, (await until(async () => (await all.getByRole('button', { name: 'run everything now' }).count()) === 1)) && Object.keys(kept()).length === 0 && JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')).off > run.at, JSON.stringify(kept()));
     fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify(view));
     const hold = inner(page).locator('.card', { hasText: 'Night work' }).getByRole('button', { name: 'hold' });
     await hold.click(); // allowed once above: the same opening is not asked again
     await until(async () => kept_(dir, 'feat/a') === 'hold');
     check(g, `${root}: hold is kept at home`, kept()['feat/a']?.choice === 'hold', JSON.stringify(kept()));
-    await until(async () => (await body.innerText()).includes('moving to hold'));
-    check(g, `${root}: the page says it moves`, (await body.innerText()).includes('moving to hold'));
+    await until(async () => (await inner(page).getByRole('img', { name: 'moving' }).count()) === 1);
+    check(g, `${root}: the page says it moves`, (await inner(page).getByRole('img', { name: 'moving' }).count()) === 1);
     await page.screenshot({ path: path.join(OUT, `releases-${root === LAB ? 'joined' : 'home'}.png`) });
     await hold.click();
     check(g, `${root}: the same key lets it go`, await until(async () => !kept_(dir, 'feat/a')));
-    await inner(page).getByRole('button', { name: 'release note' }).first().click();
+    await inner(page).locator('.ship').first().click();
     // every artifact opens in the comment view (e2e/opened.ts), which frames the note
     await page.waitForURL(/\/artifacts\/comments\?name=release-r1\.html(&|$)/, { timeout: 15000 }).catch(() => {});
     const note = page.frameLocator('iframe[data-testid=comments-page]').locator('h1');
@@ -1099,7 +1104,8 @@ async function groupR() {
       await tid(page, 'app-key-releases').waitFor({ timeout: 20000 });
       await openApp(page, 'releases');
       const body = inner(page).locator('body');
-      await until(async () => /Roots/i.test(await body.innerText()));
+      await until(async () => (await inner(page).locator('summary').count()) === 2);
+      for (const top of await inner(page).locator('.top, summary').all()) await top.click();
       const t = await body.innerText();
       check(g, `${root}: the real plan is drawn`, real.items.every((i) => t.includes(i.title)) && real.roots.every((r) => t.includes(r.name)), t.slice(0, 400));
       fs.writeFileSync(path.join(OUT, `real-${root === LAB ? 'joined' : 'home'}.txt`), t);
