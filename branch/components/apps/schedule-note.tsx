@@ -68,7 +68,7 @@ export function ScheduleNote({ onOpenMain }: { onOpenMain: () => void }) {
             setSaid(null);
           }}
           maxLength={COMMENT_MAX}
-          placeholder="ask about the schedule"
+          placeholder="your question"
           aria-label="ask MAIN about the schedule"
           data-testid="schedule-field"
         />
