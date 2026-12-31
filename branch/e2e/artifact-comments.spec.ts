@@ -589,6 +589,15 @@ test('a tap in the page is an answer: named in the foot, kept, sent once; what t
     await expect(send(page)).toBeDisabled();
     await tap('A2', 'yes').check();
     await expect(said(page)).toHaveText('A2 yes');
+    // back to no while the yes is on its way: the no waits, it is not lost
+    await page.route('**/api/session/*/messages', async (route) => {
+      if (route.request().method() === 'POST') await new Promise((ok) => setTimeout(ok, 1200));
+      await route.continue();
+    });
+    await send(page).click();
+    await tap('A2', 'no').check();
+    await expect(said(page)).toHaveText(/^sent to MAIN .* A2 no$/);
+    await page.unroute('**/api/session/*/messages');
     // words typed on a point before it had keys: in the foot's field, never sent unseen
     await page.evaluate((n) => {
       const k = `ygg-comments:${n}`;
