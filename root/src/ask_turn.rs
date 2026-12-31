@@ -227,9 +227,9 @@ fn says(w: &[String]) -> bool {
     w.len() >= 4 && !LOOK.contains(&w[0]) && !PRAISE.contains(&w[0]) && w.iter().any(|x| TELLS.contains(x))
 }
 
-/// His message without what is not his own words here: links, message ids, "📷 image 1" (until 12-27 "[image 1]") and what it quotes.
+/// His message without what is not his own words here: the line that says he wrote under the release plan, links, message ids, "📷 image 1" (until 12-27 "[image 1]") and what it quotes.
 pub(crate) fn bare(text: &str) -> String {
-    let mut quoted = crate::go_guard::own_words(text);
+    let mut quoted = crate::go_guard::own_words(crate::releases::own_words(text));
     while let Some((from, to)) = quoted.find("[image").and_then(|i| quoted[i..].find(']').map(|j| (i, i + j + 1))) {
         quoted.replace_range(from..to, " ");
     }

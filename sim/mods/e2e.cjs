@@ -969,9 +969,10 @@ async function groupR() {
   const real = process.env.RELEASE_VIEW && JSON.parse(fs.readFileSync(process.env.RELEASE_VIEW, 'utf8'));
   const item = (id, title, group, state, line, note = '') => ({ id, title, group, goes: group === 'now' ? 'now' : 'tonight', kind: 'repair', head: 'abcdef12', waits: 'its checks are running', checks: { state, line }, note, ready_at: Date.now() });
   const view = {
-    at: Date.now(), night: { line: '1 piece · starts at 23:00', late: [] }, lagging: [],
+    at: Date.now(), night: { from: '23:00', line: '1 piece · starts at 23:00', late: [] }, lagging: [],
+    brief: 'the-plan-is-only-told', machine: { free: 62, test: 30, running: true, since: '15:34', waiting: 2, mem_gb: 12 }, took: { minutes: 108, checks: 91 },
     moments: [{ kind: 'refused', title: 'The icon', line: 'tree-e2e 2 · being tried again' }, { kind: 'off', title: 'Lab', line: 'its update waits · it is missing: one row per skin' }],
-    items: [item('fix/icon', 'The icon', 'now', 'repeating', 'tree-e2e 2 · being tried again'), item('feat/a', 'Night work', 'tonight', 'running', '12 green so far')],
+    items: [item('fix/icon', 'The icon', 'now', 'repeating', 'tree-e2e 2 · being tried again'), item('feat/a', 'Night work', 'tonight', 'running', '12 green so far'), { ...item('fix/q', 'Held work', 'now', 'none', 'its checks have not started'), held: 'queue', waits: 'another check runs first' }],
     shipped: [{ id: 'r1', at: Date.now(), what: ['One row per skin'], where: 'home', note: 'release-r1.html' }],
     roots: [{ id: HOME, name: HOME, home: true, state: 'same', version: '7dfc426f', missing: [] }, { id: LAB, name: 'Lab', state: 'off', version: 'a51c722a', missing: ['One row per skin'] }],
   };
@@ -995,11 +996,48 @@ async function groupR() {
     const t = await body.innerText();
     check(g, `${root}: the page shows home's plan`, /Refused/.test(t) && /A root is off/.test(t) && /1 piece · starts at 23:00/.test(t) && /12 green so far/.test(t) && /One row per skin/.test(t), t.slice(0, 300));
     check(g, `${root}: Motoko is drawn`, (await painted(page, inner(page).locator('.mo').first())) > 300);
-    const hold = inner(page).locator('.card', { hasText: 'Night work' }).getByRole('button', { name: 'hold' });
-    await hold.click();
+    const pics = await inner(page).locator('.card', { hasText: 'Held work' }).locator('[role=img]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')));
+    check(g, `${root}: held work shows why, the CPU is told once, for everything together`, pics.join(' | ') === 'held: another check runs first, 2 more wait' && (await inner(page).locator('[aria-label$="percent of the CPU left"]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')).join())) === 'now: 62 percent of the CPU left,if everything runs now: 32 percent of the CPU left' && !/integrator|have not started/.test(t), pics.join(' | '));
+    // the field is bifrost's, under the sealed page; what is written goes to home's MAIN, wherever the app is open
+    const field = tid(page, 'schedule-field'), at = await field.boundingBox(), shell = await tid(page, 'app-page').boundingBox(), pageBox = await tid(page, 'app-frame').boundingBox();
+    check(g, `${root}: the field and its key stand at the bottom, under the page and not in it`, at && at.y >= pageBox.y + pageBox.height && at.y + at.height <= shell.y + shell.height && shell.y + shell.height <= page.viewportSize().height && (await inner(page).locator('input, textarea').count()) === 0, JSON.stringify([at, pageBox, shell]));
+    const words = `why is held work waiting? (${root})`;
+    const inMain = async () => (await req(`${BRAIN}/session/${SID}/message`)).body.filter((m) => m.info.role === 'user' && m.parts.some((p) => (p.text || '').includes(words)));
+    const sessions = (await req(`${BRAIN}/session`)).body.length;
+    await field.fill(words);
+    check(g, `${root}: written is not sent`, (await inMain()).length === 0);
+    await page.screenshot({ path: path.join(OUT, `releases-field-${root === LAB ? 'joined' : 'home'}.png`) });
+    await tid(page, 'schedule-send').click();
+    await until(async () => /sent to MAIN/.test(await text(tid(page, 'schedule-said'))));
+    const [got, ...more] = await inMain();
+    // as the chat gets it: a message with no other sender is the owner's own
+    const rows = (await api(`/api/session/main/messages`)).body, shown = (Array.isArray(rows) ? rows : rows?.messages || []).filter((m) => m.role === 'user' && m.text.includes(words));
+    check(g, `${root}: it is in home's MAIN once, as the owner's own message, and says where it came from`, got && !more.length && got.parts[0].text === `From the release schedule\n\n${words}` && shown.length === 1 && !shown[0].from && !shown[0].auto, JSON.stringify([shown, got?.parts]).slice(0, 400));
+    check(g, `${root}: MAIN has the plan with it`, /the-plan-is-only-told/.test(got?.info.meta?.linked || ''), got?.info.meta?.linked);
+    check(g, `${root}: the field is empty, no new sheet, no new session`, (await field.inputValue()) === '' && (await ask.count()) === 0 && (await req(`${BRAIN}/session`)).body.length === sessions);
+    await page.screenshot({ path: path.join(OUT, `releases-sent-${root === LAB ? 'joined' : 'home'}.png`) });
+    // one key for all that waits: what happens first, then how far each piece is
+    const all = inner(page).locator('.card.all');
+    check(g, `${root}: before the tap it says what happens`, /3 pieces[\s\S]*one test[\s\S]*about 1 h 50 min[\s\S]*live[\s\S]*since 15:34/.test(await all.innerText()), await text(all));
+    await page.screenshot({ path: path.join(OUT, `releases-all-${root === LAB ? 'joined' : 'home'}.png`) });
+    fs.rmSync(path.join(dir, 'run.json'), { force: true });
+    await all.getByRole('button', { name: 'run everything now' }).click();
     await ask.waitFor({ timeout: 20000 });
-    check(g, `${root}: a choice is asked for by itself, nothing is kept before the yes`, (await text(ask)).startsWith('releases wants to choose when work ships now, tonight or hold') && !kept_(dir, 'feat/a'), await text(ask));
-    await tid(page, 'ask-always').click();
+    check(g, `${root}: it is asked for, nothing starts before the yes`, (await text(ask)).startsWith('releases wants to choose when work ships') && !fs.existsSync(path.join(dir, 'run.json')), await text(ask));
+    await tid(page, 'ask-once').click();
+    await until(async () => /Running everything/.test(await all.innerText()));
+    const run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'));
+    check(g, `${root}: one tap moves all that waits to now, kept at home`, run.items.length === 3 && Object.values(kept()).every((c) => c.choice === 'now') && (await all.getByRole('img', { name: 'in line' }).count()) === 3, JSON.stringify([run, kept()]));
+    // the scan's next looks
+    const show = (state, step, more) => fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify({ ...view, at: Date.now(), run: { at: run.at, state, handed: true, nobody: false, ended: null, done: 23, of: 91, items: run.items.map((x) => ({ ...x, step })), ...more } }));
+    show('testing', 'testing');
+    check(g, `${root}: the open page follows by itself: testing`, await until(async () => /23 of about 91 tests done/.test(await all.innerText()), 40000), await text(all));
+    await page.screenshot({ path: path.join(OUT, `releases-running-${root === LAB ? 'joined' : 'home'}.png`) });
+    await all.getByRole('button', { name: 'back to the usual plan' }).click();
+    check(g, `${root}: one tap takes it back, each piece is where it was`, (await until(async () => /Everything now/.test(await all.innerText()))) && Object.keys(kept()).length === 0 && JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')).off > run.at, JSON.stringify(kept()));
+    fs.writeFileSync(path.join(dir, 'view.json'), JSON.stringify(view));
+    const hold = inner(page).locator('.card', { hasText: 'Night work' }).getByRole('button', { name: 'hold' });
+    await hold.click(); // allowed once above: the same opening is not asked again
     await until(async () => kept_(dir, 'feat/a') === 'hold');
     check(g, `${root}: hold is kept at home`, kept()['feat/a']?.choice === 'hold', JSON.stringify(kept()));
     await until(async () => (await body.innerText()).includes('moving to hold'));
@@ -1017,6 +1055,16 @@ async function groupR() {
     await page.goBack({ waitUntil: 'domcontentloaded' });
     await page.locator('main').first().waitFor({ timeout: 30000 });
     check(g, `${root}: back is the chat again`, /\/session\/main/.test(page.url()), page.url());
+    // from the open app to MAIN: his words are there
+    await openBar(page);
+    await openApp(page, 'releases');
+    const again = tid(page, 'schedule-field');
+    await again.fill('and tonight?');
+    await tid(page, 'schedule-send').click();
+    await tid(page, 'schedule-open-main').click();
+    await until(async () => (await tid(page, 'app-page').count()) === 0);
+    const chat = await until(async () => /why is held work waiting/.test(await page.locator('main').innerText()) && (await page.locator('main').innerText()));
+    check(g, `${root}: "open MAIN" shows home's MAIN with the message, without the plan`, /\/session\/main(\?|$)/.test(page.url()) && chat && shown[0] && !/the-plan-is-only-told/.test(JSON.stringify(shown)), `${page.url()} ${String(chat).slice(-300)}`);
     check(g, `${root}: no page errors`, page.errors.length === 0, page.errors.join(' | '));
     await ctx.close();
   }

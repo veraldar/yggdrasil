@@ -68,7 +68,7 @@ export function permForCall(call: string, args: unknown): string | null {
   if (call === 'roots.sessions') return 'sessions.read.all';
   if (call === 'usage.get') return 'usage.read';
   if (call === 'releases.get') return 'releases.read';
-  if (call === 'releases.choose') return 'releases.choose';
+  if (call === 'releases.choose' || call === 'releases.run') return 'releases.choose';
   if (call === 'net.get') {
     const site = (args as { site?: unknown } | null)?.site;
     return typeof site === 'string' ? `net.read:${site}` : null;
@@ -133,7 +133,7 @@ export function askWords(app: string, perm: string, root: string): { what: strin
           : perm === 'releases.read'
             ? 'what ships and when, its checks, each root’s version · never messages'
             : perm === 'releases.choose'
-              ? 'now, tonight or hold, for one line at a time · never past a red check, never a yes in your name'
+              ? 'now, tonight or hold, for one line or for all that waits · never past a red check, never a yes in your name'
               : '';
   return {
     what: readWhat(perm, root),

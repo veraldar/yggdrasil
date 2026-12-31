@@ -1225,6 +1225,38 @@ async fn the_release_plan_is_homes_and_a_choice_needs_its_own_permission() {
     std::fs::remove_file(dir.join("choices.json")).unwrap();
     assert_eq!(call(&p.hurl, "releases", "lab", "releases.choose", json!({ "id": "fix/x", "choice": null }), None).await.0, 200);
     assert_eq!(kept(), json!({}));
+    // (an app gets 20 calls a second, and this test is quick)
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    // run everything now: what waits goes now, what is held, asks or is built stays; taking it back puts each piece back
+    let piece = |id: &str, group: &str| json!({ "id": id, "title": id, "group": group, "goes": if group == "now" { "now" } else { "tonight" }, "checks": { "state": "none", "line": "" } });
+    let mut many = view.clone();
+    many["items"] = json!([piece("fix/a", "now"), piece("feat/b", "tonight"), piece("feat/c", "tonight"), piece("feat/ask", "yes"), piece("feat/found", "found"), piece("feat/d", "building")]);
+    std::fs::write(dir.join("view.json"), many.to_string()).unwrap();
+    std::fs::write(dir.join("choices.json"), r#"{"feat/c":{"choice":"hold","at":1},"feat/b":{"choice":"tonight","at":2}}"#).unwrap();
+    let run = |on: Value| call(&p.hurl, "releases", "lab", "releases.run", json!({ "on": on }), None);
+    let reader = call(&p.hurl, "releases", "home", "releases.run", json!({ "on": true }), None).await;
+    assert_eq!((reader.0, reader.1["perm"].as_str(), dir.join("run.json").exists()), (403, Some("releases.choose"), false), "reading does not let it run");
+    assert_eq!(run(json!("yes")).await.0, 400);
+    let r = run(json!(true)).await;
+    assert_eq!((r.0, r.1["data"]["count"].clone()), (200, json!(2)), "{:?}", r.1);
+    let all = kept();
+    assert_eq!((all["fix/a"]["choice"].as_str(), all["feat/b"]["choice"].as_str(), all["feat/c"]["choice"].as_str(), all.as_object().unwrap().len()), (Some("now"), Some("now"), Some("hold"), 3), "{all}");
+    let d = call(&p.hurl, "releases", "lab", "releases.get", json!({}), None).await.1["data"]["run"].clone();
+    assert_eq!((d["state"].as_str(), d["handed"].clone(), d["items"].as_array().map(Vec::len)), (Some("line"), json!(false), Some(2)), "seen before the next look: {d}");
+    many["run"] = json!({ "at": d["at"], "state": "testing", "done": 4, "ended": null });
+    std::fs::write(dir.join("view.json"), many.to_string()).unwrap();
+    assert_eq!(call(&p.hurl, "releases", "lab", "releases.get", json!({}), None).await.1["data"]["run"]["done"], 4, "then the look's own words");
+    let before = std::fs::read(dir.join("run.json")).unwrap();
+    assert_eq!((run(json!(true)).await.0, std::fs::read(dir.join("run.json")).unwrap()), (200, before), "a second tap starts nothing");
+    // moved by hand meanwhile: that stays
+    assert_eq!(call(&p.hurl, "releases", "lab", "releases.choose", json!({ "id": "fix/a", "choice": "hold" }), None).await.0, 200);
+    assert_eq!(run(json!(false)).await.0, 200);
+    let all = kept();
+    assert_eq!((all["fix/a"]["choice"].as_str(), all["feat/b"]["choice"].as_str(), all["feat/b"]["at"].clone(), all["feat/c"]["choice"].as_str()), (Some("hold"), Some("tonight"), json!(2), Some("hold")), "{all}");
+    assert_eq!(call(&p.hurl, "releases", "lab", "releases.get", json!({}), None).await.1["data"]["run"], Value::Null);
+    many["items"] = json!([piece("feat/ask", "yes")]);
+    std::fs::write(dir.join("view.json"), many.to_string()).unwrap();
+    assert_eq!(run(json!(true)).await.0, 400, "nothing waits: nothing starts");
     // a look that stopped is told
     let mut old = view;
     old["at"] = json!(crate::now_ms() - 6 * 60_000);

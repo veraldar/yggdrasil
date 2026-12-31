@@ -12,7 +12,7 @@ H=$T/heavy.sh
 sed -e "s/app-heavy\.slice/app-$N.slice/g; s/ygg-heavy\.scope/$N.scope/g; s/ygg-heavy\.lock/$N.lock/g" "${HEAVY:-$HERE/../scripts/heavy.sh}" >"$H"; chmod +x "$H"
 unset YGG_HEAVY YGG_HEAVY_MEM YGG_HEAVY_SWAP
 export YGG_JOB_SESSION=none # this test's own jobs, also when it runs in a unit (8. tests the marker)
-trap 'systemctl --user stop "$N.scope" "app-$N.slice" 2>/dev/null; systemctl --user revert "app-$N.slice" 2>/dev/null; rm -rf "$T" "$XDG_RUNTIME_DIR/$N.lock" "$XDG_RUNTIME_DIR/$N.lock.by"' EXIT
+trap 'systemctl --user stop "$N.scope" "app-$N.slice" 2>/dev/null; systemctl --user revert "app-$N.slice" 2>/dev/null; rm -rf "$T" "$XDG_RUNTIME_DIR/$N.lock" "$XDG_RUNTIME_DIR/$N.lock.by" "$XDG_RUNTIME_DIR/$N.lock.first"' EXIT
 bad=0
 t() { if [ "$2" = 0 ]; then echo "PASS $1"; else bad=$((bad + 1)); echo "FAIL $1${3:+  [$3]}"; fi; }
 hog='import sys,time
@@ -30,6 +30,15 @@ grep -q "waits: one heavy job at a time. Running now: job" "$T/waits"; t "the on
 "$H" -- sleep 2.5 & sleep 0.4
 for i in 1 2 3 4; do "$H" -- bash -c 'echo $1 >>"$0"' "$T/line" $i 2>/dev/null & sleep 0.4; done; wait
 [ "$(tr -d '\n' <"$T/line")" = 1234 ]; t "the ones waiting go in the order they came" $? "$(tr '\n' ' ' <"$T/line")"
+
+# 1d. a job that goes first starts after the one that runs, before the ones that wait, and they keep their order
+"$H" -- sleep 2.5 & sleep 0.4
+for i in 1 2 3; do "$H" -- bash -c 'echo $1 >>"$0"' "$T/first" $i 2>/dev/null & sleep 0.3; done
+"$H" -f -- bash -c 'echo F >>"$0"; sleep 0.5' "$T/first" 2>/dev/null & wait
+[ "$(tr -d '\n' <"$T/first")" = F123 ]; t "a job that goes first is next, the others keep their order" $? "$(tr '\n' ' ' <"$T/first")"
+# …and one that is killed while it waits holds nobody back
+"$H" -- sleep 1.5 & sleep 0.3; "$H" -f -- true 2>/dev/null & f=$!; sleep 0.3; kill -9 $f; wait $f 2>/dev/null
+timeout 15 "$H" -- true 2>/dev/null; t "one that goes first and dies holds nobody back" $?; wait
 
 # 1c. a job that had to wait leaves nothing holding its caller's pipe (a tool reading its output would hang)
 "$H" -- sleep 1 & sleep 0.3; t0=$SECONDS; "$H" -- true 2>&1 | cat >/dev/null; wait
