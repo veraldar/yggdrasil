@@ -28,10 +28,17 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { registerHooks } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
+// the app's alias (trunk-auth.ts imports another file of branch/lib)
+registerHooks({
+  resolve: (spec, ctx, next) =>
+    next(spec.startsWith('@/lib/') ? pathToFileURL(path.join(HERE, '../../branch/lib', `${spec.slice(6)}.ts`)).href : spec, ctx),
+});
 const ta = await import(path.join(HERE, '../../branch/lib/trunk-auth.ts'));
 const { regionOf } = await import(path.join(HERE, '../../branch/lib/region.ts'));
 
