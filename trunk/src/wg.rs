@@ -2221,6 +2221,7 @@ mod tests {
         let (evil, mine, thor) = (root("evil", 9), root("mine", 1), root("thor", 2));
         let st = crate::v1::state::TrunkState::open(Some(path.clone()), "https://t", &trunk.public_b64u(), "mine");
         st.update(|s| s.directory = proto::sign_directory(&trunk, 1, 1, &[evil.clone(), mine.clone(), thor.clone()]));
+        st.write_now().unwrap();
         let new = || TrunkSource { path: path.clone(), key: None, seen: (None, None), held: (None, vec![], 0), prefix: 24 };
         let ids = |s: &mut TrunkSource| s.read(&me, &mut |_| ()).1.iter().map(|p| (p.id.clone(), p.home)).collect::<Vec<_>>();
         let mut src = new();
