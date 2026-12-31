@@ -39,6 +39,20 @@ def check(name, ok, detail=""):
     return ok
 
 
+def fresh(client):
+    """A client that renews an access token that ran out, as every page does."""
+    plain = client.req
+
+    def req(method, path, body=None, **k):
+        r = plain(method, path, body, **k)
+        if r.status == 401 and r.j("reauth") == "refresh" and plain("POST", "/t/auth/refresh", {}).status == 200:
+            r = plain(method, path, body, **k)
+        return r
+
+    client.req = req
+    return client
+
+
 class Key:
     """A browser's P-256 key; node signs the way WebCrypto does (r || s)."""
 
@@ -77,7 +91,7 @@ def main():
     a = ap.parse_args()
     a.bin = os.path.abspath(a.bin)
     d = tempfile.mkdtemp(prefix="home-list-")
-    t = Trunk(a.bin, os.path.join(d, "trunk"))
+    t = Trunk(a.bin, os.path.join(d, "trunk"), fast=not a.app)  # fast: an access token lives 15 s
     procs, srv = [], None
     try:
         t.start()
@@ -85,7 +99,7 @@ def main():
         p = subprocess.run([sys.executable, os.path.join(HERE, "trunk-v1", "claim-admin.py"), "--url", t.url, "--origin", t.public_url,
                             "--ctl", " ".join(t.ctl_prefix), "--xff", "127.0.0.1"], capture_output=True, text=True, timeout=60, env=env)
         out = json.loads(p.stdout)
-        owner = t.client(xff="127.0.0.1")
+        owner = fresh(t.client(xff="127.0.0.1"))
         for k, v in out["cookies"].items():
             owner.jar[k] = (v, "/t/auth" if k == "bifrost_refresh" else "/")
         step = out["last_step"]
@@ -98,13 +112,16 @@ def main():
             nonlocal step
             os.makedirs(folder, exist_ok=True)
             rk, wk = bn("root-key", os.path.join(folder, "root.key")), bn("wg-key", os.path.join(folder, "wg.key"))
-            inst = t.client(xff="100.64.242.1")
+            inst = t.client(xff="127.0.0.1")  # the approver's own region: no code asked
             r = inst.post("/t/roots/enroll", {"hostname": name, "os": "linux", "arch": "x86_64", "root_pub": rk["public_key"],
                                               "wg_pub": wk["public_key"], "has_app": has_app, "has_voice": False})
             code, step = totp_fresh(out["totp_secret"], step)
             owner.post("/t/auth/step-up", {"totp": code})
-            owner.post("/t/roots/enroll/%s/approve" % r.j("id"), {"name": name})
-            return inst.post("/t/roots/enroll/%s/poll" % r.j("id"), {"secret": r.j("poll_secret")})
+            ok = owner.post("/t/roots/enroll/%s/approve" % r.j("id"), {"name": name})
+            got = inst.post("/t/roots/enroll/%s/poll" % r.j("id"), {"secret": r.j("poll_secret")})
+            if got.j("status") != "approved":
+                raise SystemExit("the rig could not enroll %s: %r %r %r" % (name, r, ok, got))
+            return got
 
         rd = os.path.join(d, "door")
         res = enroll("door", rd, True)
@@ -138,7 +155,7 @@ def main():
         def newcomer(xff):
             """What the server can do alone: its console mints a sign-in, and a device takes it."""
             ok, q = t.ctl("pair-qr")
-            c = t.client(xff=xff)
+            c = fresh(t.client(xff=xff))
             r = c.post("/t/pair/redeem", {"token": json.loads(q)["url"].split("t=", 1)[1]})
             assert ok and r.status == 200, r
             return c
