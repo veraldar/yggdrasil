@@ -23,7 +23,7 @@ const eye = () => {
   const f = () => {
     const main = document.querySelector('[data-testid="session-title"]');
     if (/^\/session\//.test(location.pathname) && main) {
-      const w = document.querySelector('[data-testid="skin-wait"]');
+      const w = document.querySelector('[data-testid="page-wait"]');
       const fig = document.querySelector('[data-testid="skin-text-spot"] [data-testid="skin-home"]');
       const s = {
         wait: !!w && getComputedStyle(w).display !== 'none' && w.getBoundingClientRect().height >= innerHeight,

@@ -97,6 +97,8 @@ export const SKIN_CHANGED = 'ygg:skin-changed';
 export const skinChanged = () => window.dispatchEvent(new Event(SKIN_CHANGED));
 
 const POLL_MS = 15_000;
+/** pages that never wear a skin, and have nothing of one in them */
+const NO_SKIN = /^\/(pair|login|trunk)(\/|$)/;
 async function jsonOf(sha: string, p: string): Promise<unknown> {
   try {
     const r = await fetch(`/api/skin/${sha}/${p}`, { signal: AbortSignal.timeout(15_000) });
@@ -137,7 +139,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const [looked, setLooked] = useState(false); // the client has looked (`off` is its answer now)
   // the pairing and sign-in pages have no roots to ask (their 401s are their own business); /trunk is the trunk's own page and never wears a skin
   useEffect(() => {
-    setOff(currentSkinOff() || /^\/(pair|login|trunk)(\/|$)/.test(location.pathname));
+    setOff(currentSkinOff() || NO_SKIN.test(location.pathname));
     setLooked(true);
   }, []);
 
@@ -347,11 +349,19 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const ctx = useMemo(() => ({ worn, ui, settled, setScope }), [worn, ui, settled, setScope]);
   return (
     <SkinCtx.Provider value={ctx}>
-      <div ref={screen} className="oz-skinwait" data-testid="skin-wait" role="status" aria-label="loading">
-        <i />
-        <i />
-        <i />
-      </div>
+      {!NO_SKIN.test(pathname ?? '') && (
+        <div
+          ref={screen}
+          className="oz-pagewait"
+          data-testid="page-wait"
+          role="status"
+          aria-label="loading"
+        >
+          <i />
+          <i />
+          <i />
+        </div>
+      )}
       {children}
     </SkinCtx.Provider>
   );
