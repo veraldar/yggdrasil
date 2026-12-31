@@ -3,19 +3,16 @@
  *  /api/artifact, which takes a bare name, never serves it. Server only. */
 import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import path from 'path';
-import { type Store, commentsTarget, mergeStores, parseStore } from '@/lib/artifact-comments';
+import { type Store, isPage, mergeStores, parseStore } from '@/lib/artifact-comments';
 import { ARTIFACTS_DIR, resolveArtifact } from '@/lib/artifacts';
 
 export const STORE_MAX_BYTES = 1_000_000;
 
 const fileOf = (name: string) => path.join(ARTIFACTS_DIR, 'comments', `${name}.json`);
 
-/** a page that is here and takes comments: nothing else gets a file */
+/** an artifact that is here: nothing else gets a file */
 export async function takesComments(name: string): Promise<boolean> {
-  if (!/\.html$/i.test(name)) return false;
-  const a = await resolveArtifact(name);
-  if (!a) return false;
-  return commentsTarget(await readFile(a.file, 'utf8').catch(() => '')) !== null;
+  return isPage(name) && !!(await resolveArtifact(name));
 }
 
 export async function readCopy(name: string): Promise<Store> {

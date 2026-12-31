@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import net from 'net';
 import path from 'path';
 import { type Page, expect, test } from '@playwright/test';
+import { opened, sealedFrame } from './opened';
 
 /**
  * Gate G1 (skin-spec §11.3, phase M0): a sealed page cannot send a packet out through WebRTC.
@@ -60,9 +61,9 @@ async function run(page: Page, mode: 'framed' | 'alone') {
     let out;
     if (mode === 'framed') {
       await page.goto(`/api/artifact/${file}`);
-      await expect(page.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
-      out = page.frameLocator('iframe').locator('#out');
-      await expect(page.frameLocator('iframe').locator('html')).toHaveAttribute('data-done', '1', { timeout: 40_000 });
+      await expect(sealedFrame(page)).toHaveAttribute('sandbox', 'allow-scripts');
+      out = opened(page).frameLocator('iframe').locator('#out');
+      await expect(opened(page).frameLocator('iframe').locator('html')).toHaveAttribute('data-done', '1', { timeout: 40_000 });
     } else {
       // the sealed response as a top-level document: x-bifrost-dest wins over sec-fetch-dest in the route
       await page.setExtraHTTPHeaders({ 'x-bifrost-dest': 'iframe' });
@@ -71,7 +72,9 @@ async function run(page: Page, mode: 'framed' | 'alone') {
       await expect(page.locator('html')).toHaveAttribute('data-done', '1', { timeout: 40_000 });
     }
     const dom = JSON.parse((await out.textContent()) || '{}') as { R: Record<string, { state: string; detail: string }>; missing: string[] };
-    const msgs = (await page.evaluate(() => (window as any).__msgs)) as { name: string; state: string }[];
+    const msgs = (await (mode === 'framed'
+      ? opened(page).locator('html').evaluate(() => (window as any).__msgs)
+      : page.evaluate(() => (window as any).__msgs))) as { name: string; state: string }[];
     await page.waitForTimeout(QUIET_MS);
     const table = NAMES.map((n) => ({
       name: n,

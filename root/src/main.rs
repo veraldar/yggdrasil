@@ -10280,6 +10280,7 @@ async fn main() {
         .route("/artifacts", get(artifact_owners::get_all).post(artifact_edit::post).layer(axum::extract::DefaultBodyLimit::max(artifact_edit::BODY_MAX)))
         .route("/artifacts/{name}", axum::routing::patch(artifact_edit::patch).delete(artifact_edit::remove).layer(axum::extract::DefaultBodyLimit::max(artifact_edit::BODY_MAX)))
         .route("/artifacts/copies", get(artifact_owners::get_copies))
+        .route("/artifacts/maker", get(artifact_edit::maker))
         .route("/file/{hash}", get(files::get_file))
         .route("/file/{hash}/info", get(files::file_info))
         .route("/root/theme", axum::routing::put(roots::put_self_theme))

@@ -18,6 +18,9 @@ const KIND: Record<string, ArtifactKind> = {
   mp4: 'video',
 };
 
+/** the endings an artifact can have (lib/artifacts ARTIFACT_TYPES serves the same ones: a test holds them together) */
+export const ARTIFACT_ENDINGS = Object.keys(KIND);
+
 export function kindOf(name: string): ArtifactKind {
   return KIND[name.split('.').pop()?.toLowerCase() || ''] || 'text';
 }

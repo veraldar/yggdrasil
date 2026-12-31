@@ -1,11 +1,34 @@
-/** GET / PUT /api/artifact-comments?name=<page>.html — the box's copy of the words written under
- *  the page's points (lib/artifact-comments-store). Saving is not sending: what reaches a session
- *  is only the message the owner's "send back" posts. */
+/** GET / PUT /api/artifact-comments?name=<page> — which session made the page, and the box's copy of
+ *  the words written under it (lib/artifact-comments-store). Saving is not sending: what reaches a session
+ *  is only the message the owner's "send back" posts. A page on another root (?root=) keeps no copy
+ *  here: its name may be another page's on this one. */
 import { NextResponse } from 'next/server';
-import { parseStore } from '@/lib/artifact-comments';
+import { type Maker, isPage, parseStore, whereOf } from '@/lib/artifact-comments';
 import { STORE_MAX_BYTES, readCopy, takesComments, writeCopy } from '@/lib/artifact-comments-store';
+import { ocFetch } from '@/lib/oc';
 
 export const dynamic = 'force-dynamic';
+
+/** the brain reads its sessions for the page's link; a slow or older one: nobody knows, so MAIN */
+const MAKER_MS = 4_000;
+const asMaker = (d: { session?: unknown; title?: unknown } | null | undefined): Maker | null =>
+  typeof d?.session === 'string' && typeof d.title === 'string'
+    ? { session: d.session, title: d.title }
+    : null;
+async function makerOf(name: string): Promise<Maker | null> {
+  const q = `name=${encodeURIComponent(name)}`;
+  return ocFetch(`/artifacts/maker?${q}`, { signal: AbortSignal.timeout(MAKER_MS) })
+    .then(asMaker)
+    .catch(() => null);
+}
+/** the session another root's link names, when this brain's list has it */
+async function sessionHere(id?: string): Promise<Maker | null> {
+  if (!id) return null;
+  type Row = { id: string; title?: string };
+  const list = (await ocFetch('/session').catch(() => [])) as Row[];
+  const s = list.find((r) => r.id === id);
+  return s ? { session: s.id, title: s.title || s.id } : null;
+}
 
 const no = (error: string, status: number) => NextResponse.json({ error }, { status });
 const nameOf = (req: Request) => new URL(req.url).searchParams.get('name') || '';
@@ -13,8 +36,12 @@ const fresh = { headers: { 'Cache-Control': 'no-store' } };
 
 export async function GET(req: Request) {
   const name = nameOf(req);
+  const at = whereOf(new URL(req.url).searchParams);
+  if (at.root && isPage(name))
+    return NextResponse.json({ store: {}, maker: await sessionHere(at.session) }, fresh);
   if (!(await takesComments(name))) return no('not found', 404);
-  return NextResponse.json({ store: await readCopy(name) }, fresh);
+  const [store, maker] = await Promise.all([readCopy(name), makerOf(name)]);
+  return NextResponse.json({ store, maker }, fresh);
 }
 
 export async function PUT(req: Request) {

@@ -225,3 +225,35 @@ async fn a_joined_root_s_files_are_changed_through_it_and_by_its_rule() {
     let (code, v) = req("POST", &format!("{url}/root/lab/artifacts"), &phone(), Some(json!({ "name": "a.md", "content_b64": b64("x") }))).await;
     assert_eq!((code, v["offline"].clone()), (503, json!(true)), "{v}");
 }
+
+/// A session titled `title` whose messages are (who, when, words).
+fn say(st: &AppState, title: &str, said: &[(&str, u64, String)]) -> String {
+    let id = crate::new_session(st, title, None, None, None, None)["id"].as_str().unwrap().to_string();
+    crate::with_session(st, &id, |s| {
+        for (role, at, text) in said {
+            s.messages.push(json!({ "info": { "id": format!("msg_{at}"), "role": role, "time": { "created": at } }, "parts": [{ "type": "text", "text": text }] }));
+        }
+    });
+    id
+}
+
+#[tokio::test]
+async fn the_maker_of_a_page_is_the_first_session_that_gave_its_link() {
+    let (st, url, ..) = home("maker").await;
+    let link = |n: &str| format!("Here it is: /api/artifact/{n}");
+    say(&st, "[MAIN]", &[("assistant", 1, link("plan.html"))]);
+    say(&st, "Asked about it", &[("user", 2, link("plan.html")), ("assistant", 9, link("plan.html"))]);
+    say(&st, "Other names", &[("assistant", 3, format!("{} {} {}?root=lab&session=ses_1", link("plan.html.bak"), link("my-plan.html"), link("plan.html")))]);
+    let lead = say(&st, "Plan lead", &[("assistant", 5, format!("{}.", link("plan.html")))]);
+    let get = |n: &'static str| {
+        let u = format!("{url}/artifacts/maker?name={n}");
+        async move { req("GET", &u, &phone(), None).await }
+    };
+    let (code, v) = get("plan.html").await;
+    assert_eq!((code, v["session"].as_str(), v["title"].as_str()), (200, Some(lead.as_str()), Some("Plan lead")));
+    let (code, v) = get("nobody.html").await;
+    assert_eq!((code, v), (200, json!({ "session": null, "title": null })));
+    assert_eq!(get("..%2Fx.html").await.0, 400);
+    // another root learns nothing of the sessions here
+    assert_eq!(req("GET", &format!("{url}/artifacts/maker?name=plan.html"), &lab_calls(), None).await.0, 403);
+}

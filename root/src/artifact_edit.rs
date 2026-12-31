@@ -178,6 +178,59 @@ fn move_said(st: &AppState, from: &str, to: Option<&str>) {
     }
 }
 
+/// `text` links this root's file `name` (`/api/artifact/<name>`): not a longer name, not another root's file.
+fn links(text: &str, name: &str) -> bool {
+    let link = format!("/api/artifact/{name}");
+    text.match_indices(&link).any(|(at, _)| {
+        let rest = &text[at + link.len()..];
+        let mut c = rest.chars();
+        match c.next() {
+            Some('?') => !rest.split(|c: char| c.is_whitespace() || ")\"'`<>".contains(c)).next().unwrap_or_default().contains("root="),
+            // `x.html` in `x.html.bak` and `x.html-2` is another name; a full stop after the link is not
+            Some('.' | '-') => !c.next().is_some_and(|c| c.is_ascii_alphanumeric()),
+            Some(c) => !(c.is_ascii_alphanumeric() || c == '_'),
+            None => true,
+        }
+    })
+}
+
+/// The session that made a page: no write is recorded with its session, so it is the one that gave the owner the link
+/// first, in a reply of its own. Never MAIN: it passes on what others made. One session is looked at a time, so a long
+/// history holds nobody up.
+pub fn session_of(st: &AppState, name: &str) -> Option<(String, String)> {
+    let ids: Vec<String> = st.sessions.lock().unwrap().keys().cloned().collect();
+    let mut first: Option<(u64, String, String)> = None;
+    for id in ids {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(&id) else { continue };
+        let title = s.info["title"].as_str().unwrap_or_default();
+        if crate::is_main_title(title) {
+            continue;
+        }
+        let at = s
+            .messages
+            .iter()
+            .filter(|m| m["info"]["role"] == "assistant" && links(&crate::message_text(m), name))
+            .filter_map(|m| m["info"]["time"]["created"].as_u64())
+            .min();
+        if let Some(at) = at.filter(|at| first.as_ref().is_none_or(|(b, ..)| at < b)) {
+            first = Some((at, id.clone(), title.to_string()));
+        }
+    }
+    first.map(|(_, id, title)| (id, title))
+}
+
+/// `GET /artifacts/maker?name=` → `{session, title}`, both null when no session here gave its link.
+pub async fn maker(State(st): State<AppState>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    let name = q.get("name").cloned().unwrap_or_default();
+    if !files::safe_artifact_name(&name) {
+        return no(StatusCode::BAD_REQUEST, "not an artifact name").into_response();
+    }
+    let found = tokio::task::spawn_blocking(move || session_of(&st, &name)).await.ok().flatten();
+    let (session, title) = found.unzip();
+    Json(json!({ "session": session, "title": title })).into_response()
+}
+
 // ── versions ─────────────────────────────────────────────────────────────────
 
 pub fn versions_dir(st: &AppState, name: &str) -> PathBuf {
