@@ -179,3 +179,10 @@ Unknown keys are an error (same rule as today's bridge config).
   `/t/claim/passkey/begin|finish`, `/t/auth/recovery`, `/t/auth/recover/ticket`, `/t/auth/recover/passkey/begin|finish`, `/t/account/password/add`,
   `/t/unclaim`. Migration `003_passkey_backup` (IDP range, additive: `passkeys.backup_eligible`, `passkeys.backed_up`). Recovery
   codes are 16 characters (`XXXX-XXXX-XXXX-XXXX`) for an account with no password and no OAuth identity, 8 otherwise.
+- **A10 (lead, 12-31 — corrects spec §3.1 P11 / §13 B25; app)** A page behind a trunk that knows the root's key and **has never had
+  the pinned channel** keeps retrying (`connecting` ↔ `reconnecting`, never `fallback`), but it is not fail-closed: from the first
+  failed try until the channel opens, the service worker sends its `/api/*` requests over the trunk's TLS at once, and the trunk can
+  read them. (Before 12-31 they went there too, after a wait of up to 16 s.) A browser that never had a channel on any page waits, on
+  its next page, only until the `/offer` answer shows the right key. The label then says "no channel yet — via the trunk's TLS".
+  Unchanged: a channel that was up and dropped sends nothing until it is back, `refused` sends nothing at all, and websockets to
+  `/rtc` (voice) wait for the channel. The price: a trunk that blocks the channel can keep such a page on its TLS.

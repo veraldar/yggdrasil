@@ -92,8 +92,9 @@ pub struct BridgeConfig {
     /// ICE over TCP through the trunk: the address(es) phones dial for media
     /// (the access point's :443). Each /offer advertises a passive TCP host
     /// candidate there; those connections arrive on the bridge's own loopback
-    /// ICE-TCP listener (the ap dial-out hands them over by ufrag). Empty = off.
-    pub ice_tcp: Vec<SocketAddr>,
+    /// ICE-TCP listener (the ap dial-out hands them over by ufrag). None = off;
+    /// an empty list = on, its address not known yet (IceTcp::resolving).
+    pub ice_tcp: Option<IceTcp>,
     /// the pinned channel's HTTP tunnel (data channel "tun"): the same stream
     /// law as the access point's edge (ap.rs). None = no tunnel.
     pub tunnel: Option<Arc<crate::ap::DialConfig>>,
@@ -102,6 +103,39 @@ pub struct BridgeConfig {
     /// trunk v1 (spec §5.7): register a fresh /offer's ufrag with the trunk and wait for its ack
     /// (≤ 500 ms) before the answer carrying it goes out
     pub ice_register: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+}
+
+/// Where phones dial ICE over TCP. Read at every /offer, because the address may come late: a bridge
+/// that starts at boot is up before DNS is (12-31 07:37: one failed lookup, kept as "no address": from
+/// then until its next start no browser outside the LAN could open the pinned channel).
+#[derive(Clone, Default)]
+pub struct IceTcp(Arc<Mutex<Vec<SocketAddr>>>);
+
+impl IceTcp {
+    pub fn fixed(addrs: Vec<SocketAddr>) -> Self {
+        IceTcp(Arc::new(Mutex::new(addrs)))
+    }
+    pub fn get(&self) -> Vec<SocketAddr> {
+        self.0.lock().unwrap().clone()
+    }
+    /// `lookup` now; while it finds nothing, again every `every` on a thread of its own.
+    pub fn resolving(lookup: impl Fn() -> Vec<SocketAddr> + Send + 'static, every: Duration) -> Self {
+        let it = IceTcp::fixed(lookup());
+        if it.get().is_empty() {
+            eprintln!("  bridge: pinned channel ICE-TCP — the trunk's name does not resolve yet, asking again");
+            let late = it.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(every);
+                let found = lookup();
+                if !found.is_empty() {
+                    eprintln!("  bridge: pinned channel ICE-TCP — the trunk's name resolves now: {found:?}");
+                    *late.0.lock().unwrap() = found;
+                    return;
+                }
+            });
+        }
+        it
+    }
 }
 
 pub struct BridgeHandle {
@@ -439,7 +473,7 @@ pub fn start(cfg: BridgeConfig) -> Result<BridgeHandle, String> {
 
     let tokens = cfg.tokens.clone().unwrap_or_else(|| Arc::new(TokenStore::open(cfg.tokens_file.clone())));
     let ufrags: Arc<Mutex<HashSet<String>>> = Arc::default();
-    let ice_listener = if cfg.ice_tcp.is_empty() {
+    let ice_listener = if cfg.ice_tcp.is_none() {
         None
     } else {
         let l = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bridge ice-tcp bind: {e}"))?;
@@ -447,7 +481,7 @@ pub fn start(cfg: BridgeConfig) -> Result<BridgeHandle, String> {
         Some(l)
     };
     let ice_listen = ice_listener.as_ref().and_then(|l| l.local_addr().ok());
-    let ice_tcp = cfg.ice_tcp.clone();
+    let ice_tcp = cfg.ice_tcp.clone().unwrap_or_default();
     // the tunnel's streams are the ap's (async) stream law: their own runtime
     let tunnel = cfg.tunnel.clone().map(|t| {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -719,7 +753,7 @@ pub fn start(cfg: BridgeConfig) -> Result<BridgeHandle, String> {
                 &admit_tx,
                 &roots_reg,
                 &oc,
-                &ice_tcp,
+                &ice_tcp.get(),
                 &ufrags,
                 ice_register.as_deref(),
             );
@@ -738,7 +772,6 @@ pub fn start(cfg: BridgeConfig) -> Result<BridgeHandle, String> {
             let mut buf = vec![0u8; 4000];
             let mut last_check = Instant::now();
             let mut ice_conns: Vec<TcpIce> = vec![];
-            let ice_dest = ice_tcp.first().copied();
 
             loop {
                 if stop.load(Ordering::SeqCst) {
@@ -858,7 +891,7 @@ pub fn start(cfg: BridgeConfig) -> Result<BridgeHandle, String> {
                 // the advertised trunk candidate (str0m matches it), the source
                 // the connection's own address, never loopback (ice_tcp_remote:
                 // a peer-reflexive remote — learned from the packet, like UDP).
-                if let (Some(l), Some(dest)) = (ice_listener.as_ref(), ice_dest) {
+                if let (Some(l), Some(dest)) = (ice_listener.as_ref(), ice_tcp.get().first().copied()) {
                     while let Ok((sock, peer)) = l.accept() {
                         let _ = sock.set_nonblocking(true);
                         let _ = sock.set_nodelay(true);
@@ -2463,7 +2496,7 @@ pub fn bridge_test() -> Result<(), String> {
         name: "selftest".into(),
         dtls_cert_file: Some(dir.join("dtls.json")),
         public_url: None,
-        ice_tcp: vec![],
+        ice_tcp: None,
         tunnel: None,
         tokens: None,
         ice_register: None,
@@ -3252,6 +3285,14 @@ mod dtls_load {
     /// A bridge with one device token (an upstream that counts / serves TOTAL bytes), its ICE-TCP
     /// listener on when `tcp`: (the bridge, the token, its temp dir, the advertised ICE-TCP address).
     fn rig(tcp: bool) -> (BridgeHandle, String, std::path::PathBuf, SocketAddr) {
+        rig_ice(tcp.then(|| IceTcp::fixed(vec![ADVERTISED.parse().unwrap()])))
+    }
+
+    // the ICE-TCP candidate the bridge advertises (the ap's :443 in real life): the phone
+    // talks to the bridge's listener and calls it by this address
+    const ADVERTISED: &str = "127.0.0.2:443";
+
+    fn rig_ice(ice_tcp: Option<IceTcp>) -> (BridgeHandle, String, std::path::PathBuf, SocketAddr) {
         let up = upstream();
         let dir = std::env::temp_dir().join(format!("bfn-dtls-load-{}", uuid_like()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3274,9 +3315,7 @@ mod dtls_load {
             ice_demux: None,
             trunk_link: None,
         });
-        // the ICE-TCP candidate the bridge advertises (the ap's :443 in real life): the phone
-        // talks to the bridge's listener and calls it by this address
-        let advertised: SocketAddr = "127.0.0.2:443".parse().unwrap();
+        let advertised: SocketAddr = ADVERTISED.parse().unwrap();
         let h = start(BridgeConfig {
             http: "127.0.0.1:0".parse().unwrap(),
             media: "127.0.0.1:0".parse().unwrap(),
@@ -3300,7 +3339,7 @@ mod dtls_load {
             name: "dtls-load".into(),
             dtls_cert_file: Some(dir.join("dtls.json")),
             public_url: None,
-            ice_tcp: if tcp { vec![advertised] } else { vec![] },
+            ice_tcp,
             tunnel: Some(dial),
             tokens: None,
             ice_register: None,
@@ -3541,6 +3580,39 @@ mod dtls_load {
         }
         assert!(!phone.mapped.is_empty(), "no binding success crossed ICE-TCP");
         assert!(phone.mapped.iter().all(|a| !a.ip().is_loopback()), "a loopback XOR-MAPPED-ADDRESS: {:?}", phone.mapped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 12-31 07:37: the machine booted, the bridge was up before DNS, and it kept the failed lookup as
+    /// "no ICE-TCP address" until its next start: no /offer named the trunk's :443, no phone outside
+    /// the LAN could open the pinned channel. The address is asked again until the name resolves.
+    #[test]
+    fn a_bridge_started_before_dns_opens_the_channel_once_the_name_resolves() {
+        let _one = serial();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = asked.clone();
+        let ice = IceTcp::resolving(
+            move || match n.fetch_add(1, Ordering::SeqCst) {
+                0..=2 => vec![], // "Temporary failure in name resolution"
+                _ => vec![ADVERTISED.parse().unwrap()],
+            },
+            Duration::from_millis(50),
+        );
+        assert!(ice.get().is_empty(), "the bridge starts while the name does not resolve");
+        let (h, tok, dir, advertised) = rig_ice(Some(ice.clone()));
+        let t0 = Instant::now();
+        while ice.get().is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "never asked again ({} lookups)", asked.load(Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut phone = Phone::connect(h.http, &tok, Some((h.ice_listen.expect("the ICE-TCP listener"), advertised)));
+        let t_open = Instant::now();
+        while !phone.open {
+            assert!(t_open.elapsed() < Duration::from_secs(15), "the tun channel never opened");
+            phone.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 4, "asked until it resolved, then no more");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

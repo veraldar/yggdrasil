@@ -45,6 +45,10 @@ const SAY: Record<PinState, string> = {
   reconnecting: 'reconnecting — nothing sent meanwhile',
   refused: 'box key mismatch — nothing sent',
 };
+/** the channel never opened on this page: the worker sends its requests over the trunk's TLS meanwhile */
+const SAY_MISSED = "no channel yet — via the trunk's TLS";
+/** only with the worker in charge: without it the page itself holds its requests (lib/pinned.ts inPage) */
+const byWorker = () => typeof navigator !== 'undefined' && !!navigator.serviceWorker?.controller;
 
 export function PinStateLine() {
   const s = usePinState();
@@ -57,7 +61,11 @@ export function PinStateLine() {
     return () => window.removeEventListener('bifrost:unpaired', on);
   }, []);
   const text =
-    s.state === 'refused' && s.why === PIN_CHANGED_ALARM ? PIN_CHANGED_ALARM : SAY[s.state];
+    s.state === 'refused' && s.why === PIN_CHANGED_ALARM
+      ? PIN_CHANGED_ALARM
+      : s.missed && byWorker()
+        ? SAY_MISSED
+        : SAY[s.state];
   return (
     // the look and the place are styles/brand.css § pin (a caption like the band's, and a spot
     // no page's chrome uses — on the front page, the roots' top-right corner)

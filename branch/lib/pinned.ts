@@ -301,6 +301,8 @@ let link: Link | null = null;
 let opening: Promise<void> | null = null;
 /** this page had the channel up once: a later failure is a loss (reconnecting), never a fallback */
 let wasPinned = false;
+/** an answer to this page's /offer carried the pinned key (assertPinned) */
+let keyOk = false;
 let retryMs = RETRY_FIRST_MS;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 /** when this page lost its channel (0: not lost now), and when it last became visible */
@@ -317,8 +319,10 @@ const listeners = new Set<(s: PinState, why: string) => void>();
 const waiters: Array<() => void> = [];
 let origFetch: typeof fetch | null = null;
 
-type PinSnap = { state: PinState; why: string };
-const OFF: PinSnap = { state: 'off', why: '' };
+/** `missed`: a try failed and this page never had the channel: its requests take the trunk's TLS until
+ *  it opens (public/sw.js) */
+type PinSnap = { state: PinState; why: string; missed: boolean };
+const OFF: PinSnap = { state: 'off', why: '', missed: false };
 /** the current state as one object, replaced on every change (a stable snapshot for React) */
 let snap: PinSnap = OFF;
 
@@ -399,7 +403,7 @@ function setState(s: PinState, w = '') {
   if (s !== state) stateAt = Date.now();
   state = s;
   why = w;
-  snap = { state, why };
+  snap = { state, why, missed: !wasPinned && (s === 'reconnecting' || (s === 'connecting' && snap.missed)) };
   for (const l of listeners) l(s, w);
   if (s !== 'connecting' && s !== 'reconnecting') waiters.splice(0).forEach((f) => f());
   tellWorker();
@@ -460,7 +464,9 @@ export function usePinState(): PinSnap {
 
 function tellWorker() {
   try {
-    navigator.serviceWorker?.controller?.postMessage({ bifrostPin: state, at: stateAt });
+    // `opened`: had this page the channel, ever? `keyOk`: the box's answer carried the right key — what
+    // the worker needs to know of a channel that never opens (public/sw.js)
+    navigator.serviceWorker?.controller?.postMessage({ bifrostPin: state, at: stateAt, opened: wasPinned, keyOk });
   } catch {
     /* no worker: nothing to tell */
   }
@@ -570,6 +576,10 @@ async function openLinkSteps(
     }
     const answer = (await r.json()) as RTCSessionDescriptionInit;
     assertPinned(answer.sdp || '', pin); // a swapped key ends it HERE: PinMismatch
+    if (!keyOk) {
+      keyOk = true;
+      tellWorker();
+    }
     await pc.setRemoteDescription(answer);
     await new Promise<void>((done, fail) => {
       if (dc.readyState === 'open') return done();
