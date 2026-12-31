@@ -13,7 +13,7 @@ import { type Page, expect, test } from '@playwright/test';
  *  artifact) played through its try-it. The voice turn itself is
  *  first-turn-voice.spec.ts. */
 import script from '../lib/onboard-script.json';
-import { gotoHome } from './home';
+import { expectHomeTitle, gotoHome } from './home';
 
 /** what the twin's door must call its brain, from the rig's own yggdrasil.env (the file the app reads);
  *  an upstream this spec does not know fails loudly instead of being guessed */
@@ -205,7 +205,7 @@ test('door: first paint → hold → greeting → language · style · brain →
   await expect(roots).toBeVisible();
   await expect(page.getByTestId('tree-door')).toHaveCount(0);
   await expect(page.getByTestId('tree-first')).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'BIFROST' })).toBeVisible();
+  await expectHomeTitle(page);
   await expect(roots).not.toHaveClass(/grow/, { timeout: 5_000 });
   await expect(page.getByTestId('roots-hit')).toHaveAttribute('href', '/session/main');
   await expect(page.locator('.oz-sw', { hasText: '[MAIN]' })).toHaveCount(0);

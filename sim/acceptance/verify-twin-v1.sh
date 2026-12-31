@@ -81,7 +81,7 @@ run_pw() {
   [ "$name" = tree-first ] && [ -n "${VERIFY_ONLY:-}" ] && return 0
   local jf="$OUT/$name.json"
   local lf="$OUT/$name.log"
-  PLAYWRIGHT_JSON_OUTPUT_NAME="$jf" timeout 1800 npx playwright test "$@" --workers=1 --reporter=list,json >"$lf" 2>&1
+  PLAYWRIGHT_JSON_OUTPUT_NAME="$jf" timeout 1800 npx playwright test "$@" --output="$OUT/pw-$name" ${VERIFY_PW_ARGS:-} --workers=1 --reporter=list,json >"$lf" 2>&1
   local rc=$?
   local stats
   stats=$(python3 - "$jf" <<'PY' 2>/dev/null || echo "0 0 0"

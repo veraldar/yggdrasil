@@ -12,8 +12,7 @@ const fixtures: Record<string, string | Buffer> = {
   [`${PFX}-report.md`]: '## CF Heading\n\nrendered **bold** md body\n',
   [`${PFX}-util.py`]: 'def cf_util():\n    return "cf-py-body"\n',
   [`${PFX}-spec.pdf`]: '%PDF-1.4\n',
-  [`${PFX}-page.html`]:
-    '<html><body style="background:#fff"><h1>CF Iframe Page</h1></body></html>',
+  [`${PFX}-page.html`]: '<html><body style="background:#fff"><h1>CF Iframe Page</h1></body></html>',
   [`${PFX}-shot.png`]: Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     'base64'
@@ -38,6 +37,9 @@ const HEADERS = {
   'X-Run-Ended': String(Date.now()),
   'Cache-Control': 'no-store',
 };
+
+// the transcript is mocked on the page's own network: behind a trunk the service worker would fetch it past the mock
+test.use({ serviceWorkers: 'block' });
 
 test.beforeAll(async () => {
   await mkdir('../artifacts', { recursive: true });
