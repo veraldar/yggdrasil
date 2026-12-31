@@ -74,8 +74,11 @@ export function ArtifactCommentsScreen() {
   const owed = useRef({ dirty: false, busy: false, due: 0 });
   const points = useRef<Point[]>([]);
   const boxes = useRef(new Map<string, { box: HTMLTextAreaElement; note: HTMLElement | null }>());
-  /** the points answered by a tap: their radios, and the one that was on when last looked at */
-  const taps = useRef(new Map<string, { radios: HTMLInputElement[]; on?: HTMLInputElement }>());
+  /** the points answered by a tap: their radios, the one that was on when last looked at, and the one the
+   *  page itself had on */
+  const taps = useRef(
+    new Map<string, { radios: HTMLInputElement[]; on?: HTMLInputElement; own?: HTMLInputElement }>()
+  );
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
   const [maker, setMaker] = useState<Maker | null>(null);
@@ -199,10 +202,18 @@ export function ArtifactCommentsScreen() {
       if (box.scrollHeight + 2 > box.offsetHeight) box.style.height = h;
     }
     for (const [id, tap] of taps.current) {
-      const on = tap.radios.find((r) => r.checked);
+      let on = tap.radios.find((r) => r.checked);
       if (on === tap.on) continue;
+      const sent = store.current[id]?.sent;
+      if (!answerOf(on?.value)) {
+        // taken back: what he sent last, else what the page had
+        on = tap.radios.find((r) => r.value === sent) ?? tap.own ?? on;
+        if (on) on.checked = true;
+      }
       tap.on = on;
-      store.current[id] = { ...store.current[id], t: answerOf(on?.value) ?? '', at: Date.now() };
+      // back on what the page had, with nothing sent since: no news
+      const t = on === tap.own && sent === undefined ? '' : (answerOf(on?.value) ?? '');
+      store.current[id] = { ...store.current[id], t, at: Date.now() };
       changed = true;
     }
     if (changed) {
@@ -256,11 +267,21 @@ export function ArtifactCommentsScreen() {
         ...doc.querySelectorAll<HTMLInputElement>(`input[type=radio][data-answer="${id}"]`),
       ].filter((r) => answerOf(r.value) !== null);
       if (radios.length) {
-        const was = store.current[id]?.t;
-        const kept = was ? radios.find((r) => r.value === was) : undefined;
+        const own = radios.find((r) => r.defaultChecked);
+        const was = store.current[id];
+        const kept = was?.t ? radios.find((r) => r.value === was.t) : undefined;
         if (kept) kept.checked = true;
+        else if (was?.t.trim() && was.t.trim() !== was.sent) {
+          // words typed here before the point had keys: into the foot's field, where he sees them
+          const rest = store.current[WHOLE]?.t ?? '';
+          const t = `${rest}${rest && '\n'}${id}: ${was.t}`.slice(0, COMMENT_MAX);
+          store.current[WHOLE] = { ...store.current[WHOLE], t, at: Date.now() };
+          store.current[id] = { ...was, t: '', at: Date.now() };
+          keep();
+          owe();
+        }
         // what is on now is the page's own or already kept: not a tap
-        taps.current.set(id, { radios, on: radios.find((r) => r.checked) });
+        taps.current.set(id, { radios, on: radios.find((r) => r.checked), own });
         points.current.push({ id, to });
         continue;
       }
@@ -282,6 +303,8 @@ export function ArtifactCommentsScreen() {
       boxes.current.set(id, { box, note });
       points.current.push({ id, to });
     }
+    // the foot names a tap before a quick thumb can send it
+    doc.addEventListener('change', () => read());
     const css = doc.defaultView!.getComputedStyle(doc.body);
     setGround(css.backgroundColor);
     if (wholeBox.current) {
@@ -415,7 +438,11 @@ export function ArtifactCommentsScreen() {
           ready={!sending && n > 0}
           sending={sending}
           onSend={() => void send()}
-          said={said ?? (tapped ? { tone: 'ok', text: tapped } : null)}
+          said={
+            tapped
+              ? { tone: said?.tone ?? 'ok', text: said ? `${said.text} · ${tapped}` : tapped }
+              : said
+          }
         >
           <textarea
             ref={wholeBox}

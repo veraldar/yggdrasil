@@ -566,18 +566,39 @@ test('a tap in the page is an answer: named in the foot, kept, sent once; what t
     await page.reload();
     await expect(tap('A1', 'no')).toBeChecked();
     await expect(said(page)).toHaveText('A1 no · A2 no');
+    // back on what the page had: no news, and never a yes of his
     await tap('A2', 'yes').check();
-    await expect(said(page)).toHaveText('A1 no · A2 yes');
+    await expect(said(page)).toHaveText('A1 no');
+    await tap('A2', 'no').check();
+    await expect(said(page)).toHaveText('A1 no · A2 no');
     await send(page).click();
     await expect(said(page)).toContainText('sent to MAIN');
     await arrives(page, name, 1);
     expect((await inMain(page, name))[0]).toBe(
-      `Comments on /api/artifact/${name}\n\nPoint A1: no\n\nPoint A2: yes`
+      `Comments on /api/artifact/${name}\n\nPoint A1: no\n\nPoint A2: no`
     );
     await page.reload();
     await expect(tap('A1', 'no')).toBeChecked();
     await page.waitForTimeout(700);
     await expect(send(page)).toBeDisabled();
+    // taking back a change returns to what was sent; the page's own yes is news now
+    await tap('A1', 'yes').check();
+    await expect(said(page)).toHaveText('A1 yes');
+    await tap('A1', 'none').click({ noWaitAfter: true });
+    await expect(tap('A1', 'no')).toBeChecked();
+    await expect(send(page)).toBeDisabled();
+    await tap('A2', 'yes').check();
+    await expect(said(page)).toHaveText('A2 yes');
+    // words typed on a point before it had keys: in the foot's field, never sent unseen
+    await page.evaluate((n) => {
+      const k = `ygg-comments:${n}`;
+      const d = JSON.parse(localStorage.getItem(k) || '{}');
+      d.A3 = { t: 'an old draft', at: Date.now() };
+      localStorage.setItem(k, JSON.stringify(d));
+      window.addEventListener('pagehide', () => localStorage.setItem(k, JSON.stringify(d)));
+    }, name);
+    await page.reload();
+    await expect(page.getByTestId('comment-field')).toHaveValue('A3: an old draft');
   } finally {
     rmSync(path.join(ART, name), { force: true });
     rmSync(path.join(ART, 'comments', `${name}.json`), { force: true });
