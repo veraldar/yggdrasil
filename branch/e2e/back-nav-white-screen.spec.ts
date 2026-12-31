@@ -2,6 +2,7 @@ import { mkdir, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { expect, test } from '@playwright/test';
 import { OC } from './brain';
+import { opened, openedUrl } from './opened';
 
 /** The white screen after an artifact back-press (owner 12-11 20:35): opening an
  *  html artifact is a full-page load away from the app; the back press re-loads
@@ -46,8 +47,8 @@ test('back from an artifact with a mid-flight dead document: the boot guard relo
 
   // open the artifact (html → window.location.assign, a full page load)
   await page.getByRole('button', { name: NAME, exact: true }).click();
-  await page.waitForURL(new RegExp(`/api/artifact/${NAME}`));
-  await expect(page.getByText('xxxx', { exact: false })).toBeVisible();
+  await page.waitForURL(openedUrl(NAME));
+  await expect(opened(page).getByText('xxxx', { exact: false })).toBeVisible();
 
   // the owner's back press — and the document dies mid-body, once (the pinned
   // channel's death): most of the HTML arrived (Chromium painted the prefix),
@@ -63,7 +64,7 @@ test('back from an artifact with a mid-flight dead document: the boot guard relo
     await route.fulfill({ status: resp.status(), headers: head, body: body.subarray(0, Math.floor(body.length * 0.85)) });
   });
   await page.evaluate(() => history.back());
-  await page.waitForURL(/\/artifacts/);
+  await page.waitForURL(/\/artifacts$/);
 
   // the app comes back BY ITSELF (the guard's stream-error reload), within the
   // probe's 12 s budget — never the default white screen, never a manual refresh
@@ -77,10 +78,10 @@ test('a clean back from an artifact lands the gallery directly (no reload, no er
   await page.goto('/artifacts');
   await expect(page.getByTestId('artifacts-view')).toBeVisible();
   await page.getByRole('button', { name: NAME, exact: true }).click();
-  await page.waitForURL(new RegExp(`/api/artifact/${NAME}`));
-  await expect(page.getByText('xxxx', { exact: false })).toBeVisible();
+  await page.waitForURL(openedUrl(NAME));
+  await expect(opened(page).getByText('xxxx', { exact: false })).toBeVisible();
   await page.evaluate(() => history.back());
-  await page.waitForURL(/\/artifacts/);
+  await page.waitForURL(/\/artifacts$/);
   await expect(page.getByTestId('artifacts-view')).toBeVisible({ timeout: 10_000 });
   expect(await page.evaluate(() => document.body?.innerText || '')).not.toMatch(
     /Application error: a client-side exception/

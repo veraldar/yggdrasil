@@ -48,6 +48,7 @@ export default defineConfig({
             url: `${baseURL}/api/ping`,
             env: {
               OPENCODE_URL: BRAIN,
+              YGG_DOOR_TOKEN: 'e2e-door', // the owner's mark, as real-brains.sh knows it
               ARTIFACTS_DIR: process.env.E2E_HOME_ARTIFACTS,
               ARTIFACTS_MAIN_DIR: '',
               BIFROST_AUTH: 'tailnet',
