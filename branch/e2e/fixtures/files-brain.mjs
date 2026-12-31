@@ -258,7 +258,7 @@ const server = createServer(async (req, res) => {
           .filter((x) => x.type === 'text')
           .map((x) => x.text || '')
           .join('\n');
-        const exact = files.length === 0 && /^reply with exactly:\s*([\s\S]+)$/i.exec(txt.trim());
+        const exact = files.length === 0 && /^reply (?:with exactly|verbatim):\s*([\s\S]+)$/i.exec(txt.trim());
         const reply = {
           info: {
             id: id('msg_'),

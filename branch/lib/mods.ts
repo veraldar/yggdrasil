@@ -67,6 +67,8 @@ export function permForCall(call: string, args: unknown): string | null {
   if (call === 'sessions.list') return 'sessions.read';
   if (call === 'roots.sessions') return 'sessions.read.all';
   if (call === 'usage.get') return 'usage.read';
+  if (call === 'releases.get') return 'releases.read';
+  if (call === 'releases.choose') return 'releases.choose';
   if (call === 'net.get') {
     const site = (args as { site?: unknown } | null)?.site;
     return typeof site === 'string' ? `net.read:${site}` : null;
@@ -79,6 +81,8 @@ const SHORT: Record<string, string> = {
   'sessions.read': 'read sessions',
   'sessions.read.all': 'read sessions on every root',
   'usage.read': 'read harness usage',
+  'releases.read': 'read the release plan',
+  'releases.choose': 'choose when work ships',
 };
 /** in the app's bar and under its row: the site itself for a site */
 export const permShort = (p: string): string => (p.startsWith(SITE) ? p.slice(SITE.length) : (SHORT[p] ?? p));
@@ -126,7 +130,11 @@ export function askWords(app: string, perm: string, root: string): { what: strin
         ? 'titles, roles and states · never messages'
         : perm === 'usage.read'
           ? 'how much of each engine’s limit is used · never messages or keys'
-          : '';
+          : perm === 'releases.read'
+            ? 'what ships and when, its checks, each root’s version · never messages'
+            : perm === 'releases.choose'
+              ? 'now, tonight or hold, for one line at a time · never past a red check, never a yes in your name'
+              : '';
   return {
     what: readWhat(perm, root),
     detail,

@@ -31,13 +31,13 @@ use serde_json::{Map, Value, json};
 use crate::{
     AppState, door, modnet, now_ms,
     packs::{self, Pack, Refusal, err, unprocessable},
-    peers, publish, with_session,
+    peers, publish, releases, with_session,
 };
 
 pub const KIND: packs::Kind = packs::Kind { dir: "mods", noun: "app" };
 
-/// The reads of this house an app may ask for. A site is not one of them (`sites`, modnet.rs).
-pub const WANTS: &[&str] = &["sessions.read", "sessions.read.all", "usage.read"];
+/// What an app may ask for in this house: reads, and one choice (`releases.choose`, releases.rs). A site is not one of them (`sites`, modnet.rs).
+pub const WANTS: &[&str] = &["sessions.read", "sessions.read.all", "usage.read", "releases.read", "releases.choose"];
 pub const MAX_SITES: usize = 5;
 const MAX_ICON: usize = 32 * 1024;
 /// Packs the library keeps at most (a root's session can offer without the door).
@@ -1091,6 +1091,8 @@ async fn broker(st: &AppState, id: &str, body: &Value, wire: &modnet::Wire) -> R
         "sessions.list" => Some("sessions.read".into()),
         "roots.sessions" => Some("sessions.read.all".into()),
         "usage.get" => Some("usage.read".into()),
+        "releases.get" => Some("releases.read".into()),
+        "releases.choose" => Some("releases.choose".into()),
         "net.get" => {
             let site = args["site"].as_str().filter(|s| !s.is_empty() && s.len() <= 253).ok_or_else(|| No::new("bad_args", "site required"))?;
             Some(format!("net.read:{site}"))
@@ -1126,6 +1128,9 @@ async fn broker(st: &AppState, id: &str, body: &Value, wire: &modnet::Wire) -> R
         "sessions.list" => sessions_list(st, &root).await,
         "roots.sessions" => Ok(roots_sessions(st).await),
         "usage.get" => usage_get(st, &root).await,
+        // the plan is home's, whichever root the app is on for
+        "releases.get" => releases::get(st).ok_or_else(|| No::new("offline", "home keeps no release plan")),
+        "releases.choose" => releases::choose(st, args).map_err(|e| No::new("bad_args", e)),
         "net.get" => {
             let (site, path) = (args["site"].as_str().unwrap_or_default(), args["path"].as_str().ok_or_else(|| No::new("bad_args", "path required"))?);
             let key = format!("{}|{id}", st.data_dir.display());

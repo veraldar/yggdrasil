@@ -1171,3 +1171,63 @@ async fn the_apps_on_this_machine_install_from_their_lines_and_answer_their_page
     }
     assert_eq!(seen, ["weather", "leads", "usage", "kanban"]);
 }
+
+/// The release plan (releases.rs): home's plan for an app on any root, trimmed to what the page is told; a choice is its
+/// own permission, only for a line of the plan, kept in a file the plan's scan and the deploy read.
+#[tokio::test]
+async fn the_release_plan_is_homes_and_a_choice_needs_its_own_permission() {
+    let p = pair("releases").await;
+    let sha = offered(&p.hurl, &card("releases", "0.1.0", &["releases.read", "releases.choose"], &[])).await;
+    for root in ["", "lab"] {
+        turn_on(&p.hurl, root, "releases", &sha).await;
+    }
+    let no = call(&p.hurl, "releases", "lab", "releases.get", json!({}), None).await;
+    assert_eq!((no.0, no.1["error"].as_str(), no.1["perm"].as_str()), (403, Some("denied"), Some("releases.read")), "{:?}", no.1);
+    for root in ["", "lab"] {
+        assert_eq!(put_mods(&p.hurl, root, json!({ "op": "grant", "id": "releases", "perm": "releases.read" })).await.0, 200, "{root}");
+    }
+    let none = call(&p.hurl, "releases", "lab", "releases.get", json!({}), None).await;
+    assert_eq!((none.0, none.1["error"].as_str()), (502, Some("offline")), "no plan is kept yet: {:?}", none.1);
+
+    let dir = p.home.data_dir.join("release-plan");
+    std::fs::create_dir_all(&dir).unwrap();
+    let item = json!({ "id": "fix/x", "title": "X", "kind": "repair", "head": "abcdef12", "full": "s3cret-full", "session": "ses_s3cret", "group": "now", "waits": "w", "goes": "now", "checks": { "state": "red", "line": "one failed" }, "note": "", "ready_at": 5 });
+    let view = json!({ "at": crate::now_ms(), "night": { "line": "n" }, "moments": [], "lagging": [], "items": [item],
+        "shipped": [{ "id": "r1", "at": 1, "sha": "s3cret", "what": ["a"], "where": "home", "note": "release-r1.html" }],
+        "roots": [{ "id": "lab", "name": "Lab", "home": false, "online": false, "state": "off", "version": "v", "version_at": 2, "missing": ["a"], "full": "s3cret" }] });
+    std::fs::write(dir.join("view.json"), view.to_string()).unwrap();
+    for root in ["home", "lab"] {
+        let r = call(&p.hurl, "releases", root, "releases.get", json!({}), None).await;
+        let d = &r.1["data"];
+        assert_eq!((r.0, d["items"][0]["title"].as_str(), d["roots"][0]["missing"].clone(), d["stale"].clone()), (200, Some("X"), json!(["a"]), json!(false)), "{root}: {:?}", r.1);
+        assert_eq!((d["items"][0]["choice"].clone(), d["items"][0]["moving"].clone()), (Value::Null, json!(false)));
+        assert!(!r.1.to_string().contains("s3cret"), "{root}");
+    }
+
+    let hold = json!({ "id": "fix/x", "choice": "hold" });
+    let no = call(&p.hurl, "releases", "lab", "releases.choose", hold.clone(), None).await;
+    assert_eq!((no.0, no.1["perm"].as_str(), dir.join("choices.json").exists()), (403, Some("releases.choose"), false), "reading does not let it choose");
+    assert_eq!(put_mods(&p.hurl, "lab", json!({ "op": "grant", "id": "releases", "perm": "releases.choose" })).await.0, 200);
+    let kept = || serde_json::from_slice::<Value>(&std::fs::read(dir.join("choices.json")).unwrap()).unwrap();
+    assert_eq!(call(&p.hurl, "releases", "lab", "releases.choose", hold.clone(), None).await.0, 200);
+    assert_eq!(kept()["fix/x"]["choice"], "hold");
+    let d = call(&p.hurl, "releases", "lab", "releases.get", json!({}), None).await.1["data"].clone();
+    assert_eq!((d["items"][0]["choice"].as_str(), d["items"][0]["moving"].clone()), (Some("hold"), json!(true)), "seen before the next look");
+    for bad in [json!({ "id": "other", "choice": "now" }), json!({ "id": "fix/x", "choice": "ship" }), json!({ "id": "fix/x", "choice": 1 }), json!({ "choice": "now" })] {
+        let r = call(&p.hurl, "releases", "lab", "releases.choose", bad.clone(), None).await;
+        assert_eq!((r.0, r.1["error"].as_str()), (400, Some("bad_args")), "{bad}");
+    }
+    assert_eq!(kept()["fix/x"]["choice"], "hold", "a refused call changes nothing");
+    // a file that does not read may hold something back: it is not written over
+    std::fs::write(dir.join("choices.json"), "{").unwrap();
+    assert_eq!(call(&p.hurl, "releases", "lab", "releases.choose", hold, None).await.0, 400);
+    assert_eq!(std::fs::read(dir.join("choices.json")).unwrap(), b"{");
+    std::fs::remove_file(dir.join("choices.json")).unwrap();
+    assert_eq!(call(&p.hurl, "releases", "lab", "releases.choose", json!({ "id": "fix/x", "choice": null }), None).await.0, 200);
+    assert_eq!(kept(), json!({}));
+    // a look that stopped is told
+    let mut old = view;
+    old["at"] = json!(crate::now_ms() - 6 * 60_000);
+    std::fs::write(dir.join("view.json"), old.to_string()).unwrap();
+    assert_eq!(call(&p.hurl, "releases", "home", "releases.get", json!({}), None).await.1["data"]["stale"], true);
+}

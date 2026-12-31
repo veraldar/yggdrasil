@@ -6,6 +6,7 @@ import { registerHooks } from 'node:module';
 const LIB = new URL('../branch/lib/', import.meta.url).href;
 registerHooks({
   resolve(spec, ctx, next) {
+    if (spec === 'next/server') return next('next/server.js', ctx);
     if (spec.startsWith('@/lib/')) return next(`${LIB}${spec.slice(6)}.ts`, ctx);
     if (/^\.\.?\//.test(spec) && !/\.\w+$/.test(spec) && ctx.parentURL?.startsWith(LIB)) return next(`${spec}.ts`, ctx);
     return next(spec, ctx);

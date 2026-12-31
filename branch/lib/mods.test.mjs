@@ -14,6 +14,7 @@ test('the permissions of a pack: wants, then one net.read per site; the call eac
   assert.equal(M.permForCall('sessions.list', {}), 'sessions.read');
   assert.equal(M.permForCall('roots.sessions', {}), 'sessions.read.all');
   assert.equal(M.permForCall('usage.get', {}), 'usage.read');
+  assert.deepEqual([M.permForCall('releases.get', {}), M.permForCall('releases.choose', {})], ['releases.read', 'releases.choose']);
   assert.equal(M.permForCall('net.get', { site: 'api.open-meteo.com', path: '/x' }), 'net.read:api.open-meteo.com');
   for (const c of ['store.get', 'store.put', 'ui.open', 'nope']) assert.equal(M.permForCall(c, {}), null);
 });
@@ -22,6 +23,7 @@ test('D2 / D8: the short words of a permission', () => {
   assert.equal(M.permShort('sessions.read'), 'read sessions');
   assert.equal(M.permShort('sessions.read.all'), 'read sessions on every root');
   assert.equal(M.permShort('usage.read'), 'read harness usage');
+  assert.equal(M.wantsLine(['releases.read', 'releases.choose'], [], 'thor'), 'wants to read the release plan and choose when work ships');
   assert.equal(M.permShort('net.read:api.open-meteo.com'), 'api.open-meteo.com');
   assert.equal(M.permRow('net.read:api.open-meteo.com'), 'read from api.open-meteo.com');
   assert.equal(M.permRow('sessions.read'), 'read sessions');

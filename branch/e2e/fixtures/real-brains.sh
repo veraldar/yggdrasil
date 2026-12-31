@@ -22,15 +22,19 @@ esac
 rm -rf "$BASE/home" "$BASE/lab"
 mkdir -p "$BASE/bin" "$BASE/home/work/artifacts" "$BASE/lab/work/artifacts" "$BASE/home/data" "$BASE/lab/data"
 cp -f "${BIN:-$HOME/.cache/p2-reach/target/release/yggdrasil}" "$BASE/bin/yggdrasil"
-echo '{"agent":{}}' >"$BASE/agents.json"
+# the build role on the brain's own loop and the mock: its default is a harness program
+echo '{"agent":{"build":{"harness":"root","model":"mock"}}}' >"$BASE/agents.json"
 export TMPDIR=$BASE
+# harness programs that answer nothing: never this machine's own logins
+mkdir -p "$BASE/stub"
+for h in opencode codex claude; do printf '#!/bin/sh\nexit 1\n' >"$BASE/stub/$h"; chmod +x "$BASE/stub/$h"; done
 python3 "$ROOT_SRC/mock/mock_upstream.py" "$MOCK" >"$BASE/mock.log" 2>&1 &
 echo $! >>"$BASE/pids"
 start() { # name port other other_port
-  env YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock \
-    YGG_UPSTREAM_MODEL=mock YGG_WAKE_DEBOUNCE_MS=400 YGG_PEER_TOKEN=e2e-token YGG_FILE_MAX_MB="${YGG_FILE_MAX_MB:-5}" \
+  env -u CLAUDE_CODE_OAUTH_TOKEN HOME="$BASE/$1" PATH="$BASE/stub:$PATH" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock \
+    YGG_UPSTREAM_MODEL=mock YGG_WAKE_DEBOUNCE_MS=400 YGG_PROVIDERS="$BASE/none.json" YGG_PEER_TOKEN=e2e-token YGG_DOOR_TOKEN=e2e-door YGG_FILE_MAX_MB="${YGG_FILE_MAX_MB:-5}" \
     YGG_LISTEN="127.0.0.1:$2" YGG_DATA_DIR="$BASE/$1/data" YGG_PROJECT_DIR="$BASE/$1/work" YGG_PROFILES="$BASE/agents.json" \
-    YGG_ROOT_NAME="$1" YGG_PEERS="$3=http://127.0.0.1:$4" CLAUDE_CONFIG_DIR="$BASE/$1/claude" \
+    YGG_ROOT_NAME="$1" YGG_HOME_ROOT=home YGG_PEERS="$3=http://127.0.0.1:$4" CLAUDE_CONFIG_DIR="$BASE/$1/claude" \
     "$BASE/bin/yggdrasil" >"$BASE/$1.log" 2>&1 &
   echo $! >>"$BASE/pids"
 }

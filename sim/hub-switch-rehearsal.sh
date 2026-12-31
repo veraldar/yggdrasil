@@ -33,7 +33,7 @@ RIG_PID='' SNI_PID=''
 ALL_UNITS=(
   "$P-brain.service" "$P-librarian.service" "$P-cclive.service" "$P-voice-agent.service"
   "$P-app.service" "$P-app-tailnet.service" "$P-bridge.service" "$P-wg.service"
-  "$P-trunk-report.timer" "$P-trunk-watch.timer" "$P-trunk-report.service" "$P-trunk-watch.service" "$P.slice"
+  "$P-trunk-report.timer" "$P-trunk-watch.timer" "$P-trunk-report.service" "$P-trunk-watch.service" "$P-release-plan.timer" "$P-release-plan.service" "$P.slice"
 )
 PASS=0 FAIL=0
 say() { printf '\n== %s\n' "$*"; }
