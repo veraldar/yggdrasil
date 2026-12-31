@@ -8,16 +8,21 @@
  *  is as tall as the page, so the screen scrolls as one page and the send key, which is the app's own,
  *  sits at its end. The words are kept in localStorage as they are typed, and a copy on the box
  *  (/api/artifact-comments), so a phone with an emptied cache — or the other address of the app —
- *  shows them again. */
+ *  shows them again. A page that marks no points of its own gets one field for the whole of it
+ *  (components/app/artifact-comment-whole). */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArtifactCommentWhole } from '@/components/app/artifact-comment-whole';
 import {
   type Batch,
   COMMENT_MAX,
   DEFAULT_TARGET,
   type Point,
   type Store,
+  type Where,
   commentsMessage,
   commentsTarget,
+  isPage,
+  marksPoints,
   mergeStores,
   parseStore,
   pendingBatches,
@@ -25,17 +30,24 @@ import {
   storeWithin,
   targetLabel,
   targetOf,
+  whereOf,
 } from '@/lib/artifact-comments';
+import {
+  type Said,
+  clock,
+  copyUrl,
+  dropKey,
+  loadCopy,
+  post,
+  sendKey,
+  storeKey,
+} from '@/lib/artifact-comments-send';
 
-/** a bare .html artifact name, as the route takes it (lib/artifacts, which reads the disk) */
-const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.html$/i;
 /** how often the boxes are read and the frame's height set */
 const TICK_MS = 250;
 /** the box's copy: written once the typing has paused this long; after a failed write, this long */
 const SAVE_QUIET_MS = 800;
 const SAVE_RETRY_MS = 5_000;
-/** a box slow to give its copy must not hold the page: the phone's own words show without it */
-const LOAD_MS = 6_000;
 
 /** the boxes' look, in the page's own colours. On each element, not as a stylesheet: brand.css does
  *  not reach into the frame, and the app builds none at run time (lib/skin/css-scope.test.mjs) */
@@ -47,65 +59,6 @@ const BOX_CSS =
 const NOTE_CSS = 'display:block;text-align:right;font-size:12px;color:var(--m,GrayText)';
 
 type Skin = { bg: string; ink: string; font: string };
-type Said = { tone: 'ok' | 'bad'; text: string } | null;
-
-const storeKey = (name: string) => `ygg-comments:${name}`;
-const copyUrl = (name: string) => `/api/artifact-comments?name=${encodeURIComponent(name)}`;
-
-async function loadCopy(name: string): Promise<Store> {
-  try {
-    const r = await fetch(copyUrl(name), {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(LOAD_MS),
-    });
-    if (!r.ok) return {};
-    return parseStore(JSON.stringify(((await r.json()) as { store?: unknown }).store ?? {}));
-  } catch {
-    return {};
-  }
-}
-const clock = () => new Date().toTimeString().slice(0, 5);
-
-/** one delivery's key: the same words to the same session keep it, so a try again after a lost
- *  answer is the same message to the app (POST /messages runs a key once) */
-function sendKey(name: string, to: string, text: string): string {
-  const slot = `${storeKey(name)}:key:${to}`;
-  try {
-    const kept = JSON.parse(localStorage.getItem(slot) || 'null') as {
-      k: string;
-      t: string;
-    } | null;
-    if (kept?.t === text) return kept.k;
-  } catch {
-    /* a new key below */
-  }
-  const k = `cm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  try {
-    localStorage.setItem(slot, JSON.stringify({ k, t: text }));
-  } catch {
-    /* no storage: the key lasts this try */
-  }
-  return k;
-}
-
-async function post(
-  to: string,
-  text: string,
-  key: string
-): Promise<{ ok: boolean; gone: boolean; why: string }> {
-  try {
-    const r = await fetch(`/api/session/${encodeURIComponent(to)}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, async: true, key }),
-    });
-    if (r.ok) return { ok: true, gone: false, why: '' };
-    const d = (await r.json().catch(() => null)) as { error?: string; code?: string } | null;
-    return { ok: false, gone: d?.code === 'session_gone', why: d?.error || `error ${r.status}` };
-  } catch {
-    return { ok: false, gone: false, why: 'no connection' };
-  }
-}
 
 export function ArtifactCommentsScreen() {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -119,6 +72,7 @@ export function ArtifactCommentsScreen() {
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
   const [problem, setProblem] = useState('');
+  const [whole, setWhole] = useState<{ name: string; at: Where; to: string | null } | null>(null);
   const [skin, setSkin] = useState<Skin | null>(null);
   const [waiting, setWaiting] = useState<Batch[]>([]);
   const [count, setCount] = useState(0);
@@ -128,15 +82,21 @@ export function ArtifactCommentsScreen() {
   // the page's text first, through fetch: a run-out sign-in is renewed there (components/device-auth),
   // which a frame's own load cannot do
   useEffect(() => {
-    const n = new URLSearchParams(location.search).get('name') || '';
-    if (!NAME_RE.test(n) || n.includes('..')) return setProblem('no such page');
+    const q = new URLSearchParams(location.search);
+    const n = q.get('name') || '';
+    if (!isPage(n)) return setProblem('no such page');
+    const at = whereOf(q);
+    // only a page of this box that runs nothing marks points of its own
+    if (at.root || !/\.html$/i.test(n) || /\.live\.html$/i.test(n))
+      return setWhole({ name: n, at, to: null });
     let live = true;
     fetch(`/api/artifact/${n}?plain=1`, { headers: { accept: '*/*' }, cache: 'no-store' })
       .then(async (r) => {
         if (!r.ok) throw new Error(r.status === 404 ? 'no such page' : `error ${r.status}`);
-        const to = commentsTarget(await r.text());
-        if (!to) throw new Error('this page takes no comments');
-        kept.current = await loadCopy(n);
+        const text = await r.text();
+        const to = commentsTarget(text);
+        if (!to || !marksPoints(text)) return live && setWhole({ name: n, at, to });
+        kept.current = (await loadCopy(n)).store;
         if (!live) return;
         setMain(to);
         setName(n);
@@ -322,7 +282,7 @@ export function ArtifactCommentsScreen() {
       // what went, not what the box holds by now
       for (const i of b.items)
         store.current[i.id] = { t: store.current[i.id]?.t ?? i.text, sent: i.text, at: Date.now() };
-      localStorage.removeItem(`${storeKey(name)}:key:${to}`);
+      dropKey(name, to);
       done.push(targetLabel(to));
     }
     keep();
@@ -339,6 +299,7 @@ export function ArtifactCommentsScreen() {
     setSending(false);
   }
 
+  if (whole) return <ArtifactCommentWhole {...whole} />;
   if (problem)
     return (
       <main className="mx-auto max-w-md px-3 py-6 text-[13px]" data-testid="comments-problem">

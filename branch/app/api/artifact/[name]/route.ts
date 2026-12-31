@@ -10,7 +10,15 @@
 import { NextResponse } from 'next/server';
 import { readFile, stat } from 'fs/promises';
 import path from 'path';
-import { commentsBounce, commentsTarget } from '@/lib/artifact-comments';
+import {
+  type Where,
+  commentsBounce,
+  commentsHref,
+  isPage,
+  marksPoints,
+  whereOf,
+  withCommentKey,
+} from '@/lib/artifact-comments';
 import { isCompressibleType, maybeGzip } from '@/lib/artifact-gzip';
 import { bytesWithRoot, linksRoot } from '@/lib/artifact-root-links';
 import { ARTIFACT_TYPES, resolveArtifact, safeArtifactName } from '@/lib/artifacts';
@@ -64,7 +72,8 @@ async function serve(
   bytes: () => Promise<Uint8Array>,
   stream: (() => ReadableStream<Uint8Array>) | null,
   source: string,
-  tag?: string
+  tag?: string,
+  at: Where = {}
 ): Promise<Response> {
   // top-level navigation (address bar / new tab / gallery corner button):
   // md renders as a phone-readable page, other text wraps raw in the
@@ -83,11 +92,16 @@ async function serve(
   const html = type.startsWith('text/html');
   const svg = type.startsWith('image/svg+xml');
   const md = type.startsWith('text/markdown');
-  const sealedFlag = new URL(req.url).searchParams.get('sealed') === '1';
+  const q = new URL(req.url).searchParams;
+  const sealedFlag = q.get('sealed') === '1';
+  // a page opened on its own carries the key to its comment field (lib/artifact-comments). Only a load that
+  // says it is one: a frame, a fetch, ?plain=1 and the app's own films are the file as it is.
+  const keyed = dest === 'document' && isPage(name) && source !== 'builtin' && !q.has('plain');
   // a sealed live page (<name>.live.html): top-level loads get the app's envelope that frames it
   // (an explicit document load always; an ambiguous one unless it IS the frame, ?sealed=1)
   if (html && isLiveName(name) && (dest === 'document' || (doc && !sealedFlag))) {
-    return new Response(envelopeHtml(name, new URL(req.url).search), {
+    const href = keyed ? commentsHref(name, at) : undefined;
+    return new Response(envelopeHtml(name, new URL(req.url).search, href), {
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -100,10 +114,10 @@ async function serve(
       },
     });
   }
-  // a page that takes comments (lib/artifact-comments), opened on its own: on to the app's view of
+  // a page that marks its points (lib/artifact-comments), opened on its own: on to the app's view of
   // it. Only this box's own files (they carry a tag): another root's points name its own sessions.
-  if (html && doc && tag && !isLiveName(name) && !new URL(req.url).searchParams.has('plain')) {
-    if (commentsTarget(Buffer.from(await bytes()).toString('utf-8'))) {
+  if (html && doc && tag && !isLiveName(name) && !q.has('plain')) {
+    if (marksPoints(Buffer.from(await bytes()).toString('utf-8'))) {
       return new Response(commentsBounce(name), {
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
@@ -114,11 +128,13 @@ async function serve(
       });
     }
   }
-  if (md && doc) {
+  // ?page=1: the comment view frames the readable page, not the source
+  if (md && (doc || q.get('page') === '1')) {
     try {
-      const rendered = new TextEncoder().encode(
+      const page = new TextEncoder().encode(
         renderMdPage(name, Buffer.from(await bytes()).toString('utf-8'))
       );
+      const rendered = keyed ? withCommentKey(page, name, at) : page;
       return await respondCompressed(
         req,
         'text/html; charset=utf-8',
@@ -131,7 +147,7 @@ async function serve(
           'Content-Security-Policy': 'sandbox allow-same-origin',
           'X-Content-Type-Options': 'nosniff',
         },
-        tag ? `${name}:${tag}:md-doc` : undefined
+        tag ? `${name}:${tag}:md-doc${keyed ? ':key' : ''}` : undefined
       );
     } catch {
       /* the parser refused the file: it still reads, below, as plain text */
@@ -224,12 +240,14 @@ async function serve(
     return new Response(stream(), { headers });
   }
   // a sealed page goes out behind the WebRTC lock-out prelude (lib/live-artifact: sealedBody)
+  const withKey = html && !live && keyed;
+  const raw = liveText !== null ? new TextEncoder().encode(sealedBody(liveText)) : await bytes();
   return await respondCompressed(
     req,
     type,
-    liveText !== null ? new TextEncoder().encode(sealedBody(liveText)) : await bytes(),
+    withKey ? withCommentKey(raw, name, at) : raw,
     headers,
-    tag ? `${name}:${tag}:${liveText !== null ? 'sealed' : 'raw'}` : undefined
+    tag ? `${name}:${tag}:${live ? 'sealed' : withKey ? 'key' : 'raw'}` : undefined
   );
 }
 
@@ -265,7 +283,8 @@ async function remote(req: Request, name: string, type: string, root: string, se
       .then((b) =>
         pageLinks ? bytesWithRoot(new Uint8Array(b), root, session) : new Uint8Array(b)
       ));
-  return serve(req, name, type, bytes, pageLinks ? null : () => body, root);
+  const from = whereOf(new URLSearchParams({ root, session }));
+  return serve(req, name, type, bytes, pageLinks ? null : () => body, root, undefined, from);
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ name: string }> }) {

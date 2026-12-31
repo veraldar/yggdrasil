@@ -6,7 +6,12 @@
  *  session's). The page itself stays script-free: opened on its own it sends the phone to the app's
  *  /artifacts/comments, which frames it, puts a box under each point from outside and posts what the
  *  owner typed as his own chat message. Nothing the page says goes into that message but the point
- *  numbers: a title like "Your yes is a tap" would read as his yes. */
+ *  numbers: a title like "Your yes is a tap" would read as his yes.
+ *
+ *  Every other page (html, sealed live, md) opens as it always did, with a small "comment" key in its
+ *  corner (`withCommentKey`): it leads to the same app view, which then shows the page as it is with one
+ *  field for the whole page under it. That comment goes to the session that made the page (the brain's
+ *  GET /artifacts/maker), or to MAIN when nobody knows which one did. */
 
 export type Point = { id: string; to: string };
 /** what one box holds: the words now, the words last delivered, and when either last changed (ms;
@@ -23,6 +28,29 @@ const POINT_RE = /^[A-Za-z]?\d{1,3}$/;
 /** a session by its slug or id */
 const TARGET_RE = /^[A-Za-z0-9_-]{1,60}$/;
 
+/** the box for the page as a whole; no page can mark a point with it */
+export const WHOLE = 'page';
+/** the session that made a page */
+export type Maker = { session: string; title: string };
+/** where a page lies when not here: another root, and the session there that gave its link */
+export type Where = { root?: string; session?: string };
+const ROOT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** the pages one can write under: a bare .html (sealed live ones too) or .md name */
+export const isPage = (name: string) =>
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.(html|md)$/i.test(name) && !name.includes('..');
+export const whereOf = (q: URLSearchParams): Where => {
+  const root = q.get('root') || '';
+  const session = q.get('session') || '';
+  if (!ROOT.test(root)) return {};
+  return { root, ...(TARGET_RE.test(session) && { session }) };
+};
+const whereQuery = ({ root, session }: Where) =>
+  root ? `root=${encodeURIComponent(root)}${session ? `&session=${session}` : ''}` : '';
+/** the page's name as its link has it, root and all */
+export const addressOf = (name: string, at: Where) =>
+  at.root ? `${name}?${whereQuery(at)}` : name;
+
 export const pointId = (v: unknown): string | null =>
   typeof v === 'string' && POINT_RE.test(v) ? v : null;
 export const targetOf = (v: unknown, or: string = DEFAULT_TARGET): string =>
@@ -38,8 +66,42 @@ export function commentsTarget(html: string): string | null {
   return m ? targetOf(m[1]) : null;
 }
 
-export const commentsHref = (name: string) =>
-  `/artifacts/comments?name=${encodeURIComponent(name)}`;
+/** the page marks points of its own: a box under each, not one for the whole */
+export const marksPoints = (html: string) =>
+  commentsTarget(html) !== null && /\sdata-comment=/.test(html);
+
+export const commentsHref = (name: string, at: Where = {}) =>
+  `/artifacts/comments?name=${encodeURIComponent(name)}${at.root ? `&${whereQuery(at)}` : ''}`;
+
+/** the key, at the end of a page's own bytes: what a parser finds after </html> still lands in the
+ *  body. A link, as the page runs no script; every property on it is the key's own, so no page's
+ *  style reaches it. */
+export function withCommentKey(page: Uint8Array, name: string, at: Where = {}): Uint8Array {
+  const css = [
+    'all:initial',
+    'position:fixed',
+    'right:12px',
+    'bottom:calc(12px + env(safe-area-inset-bottom,0px))',
+    'z-index:2147483647',
+    'padding:10px 14px',
+    'border:1px solid #ffffff66',
+    'border-radius:999px',
+    'background:#080810e6',
+    'color:#fff',
+    'font:14px/1.4 system-ui,sans-serif',
+    'cursor:pointer',
+  ]
+    .map((d) => `${d}!important`)
+    .join(';');
+  const key = new TextEncoder().encode(
+    `\n<style>@media print{#ygg-comment-key{display:none!important}}</style>` +
+      `<a id="ygg-comment-key" href="${commentsHref(name, at).replace(/&/g, '&amp;')}" style="${css}">comment</a>`
+  );
+  const out = new Uint8Array(page.length + key.length);
+  out.set(page);
+  out.set(key, page.length);
+  return out;
+}
 
 /** what a top-level load of an opted-in page gets: on to the app's view of it (`name` is a
  *  sanitized artifact name). A refresh, not a 302: it reads the same through the pinned channel,
@@ -77,7 +139,9 @@ export function commentsMessage(name: string, items: Item[], gone?: string): str
   return [
     `Comments on /api/artifact/${name}`,
     ...(gone ? [`(meant for the session ${gone}, which is gone)`] : []),
-    ...items.map((i) => `Point ${i.id}${i.changed ? ' (changed)' : ''}: ${i.text}`),
+    ...items.map((i) =>
+      i.id === WHOLE ? i.text : `Point ${i.id}${i.changed ? ' (changed)' : ''}: ${i.text}`
+    ),
   ].join('\n\n');
 }
 
@@ -89,7 +153,7 @@ export function parseStore(raw: string | null): Store {
       { t?: unknown; sent?: unknown; at?: unknown }
     >;
     for (const [id, v] of Object.entries(d)) {
-      if (!pointId(id) || typeof v?.t !== 'string') continue;
+      if ((id !== WHOLE && !pointId(id)) || typeof v?.t !== 'string') continue;
       out[id] = {
         t: v.t.slice(0, COMMENT_MAX),
         ...(typeof v.sent === 'string' && { sent: v.sent.slice(0, COMMENT_MAX) }),

@@ -202,5 +202,8 @@ test("far's sealed live page loads as its frame (one read of the body) with link
 
 test("the home root's own report is served as it is", async () => {
   const t = await (await get('home.html', '', doc)).text();
-  assert.equal(t, '<img src="/api/artifact/a.jpg"><img src="b.jpg">');
+  // its own bytes, then the comment key (lib/artifact-comments)
+  const [page, key] = t.split('\n<style>');
+  assert.equal(page, '<img src="/api/artifact/a.jpg"><img src="b.jpg">');
+  assert.ok(key.includes('href="/artifacts/comments?name=home.html"'));
 });

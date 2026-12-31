@@ -119,9 +119,11 @@ test('through the pinned tunnel the SW stamps x-bifrost-dest', async () => {
   assert.equal(await fr.text(), sealedBody(PAGE));
 });
 
-test('normal artifacts are unchanged (plus nosniff)', async () => {
+test('normal artifacts are unchanged (plus nosniff, and the comment key after their last byte)', async () => {
   const doc = await get('plain.html', DOC);
-  assert.equal(await doc.text(), PAGE);
+  const text = await doc.text();
+  assert.ok(text.startsWith(PAGE));
+  assert.match(text.slice(PAGE.length), /^\n<style>[^<]*<\/style><a id="ygg-comment-key" [^<]*>comment<\/a>$/);
   assert.equal(doc.headers.get('content-security-policy'), 'sandbox allow-same-origin');
   const fr = await get('plain.html', { 'sec-fetch-dest': 'iframe', accept: 'text/html' });
   assert.equal(fr.headers.get('content-security-policy'), null);

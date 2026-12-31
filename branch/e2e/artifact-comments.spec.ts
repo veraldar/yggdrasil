@@ -282,3 +282,105 @@ test('a page that comes in two pieces has a box under every point, not only the 
     door.close();
   }
 });
+
+// ── a page that marks no points: one field for the whole of it, back to the session that made it ──
+// needs e2e/artifact-comment-seed.mjs in the twin's data dir before its brain starts
+const DECK = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Deck</title>
+<style>a{color:red!important;display:block!important;position:static!important}body{margin:0}section{height:100vh;background:#eef}</style></head>
+<body><section><h1>One</h1><a id="next" href="/api/artifact/ac-made.md">the notes</a></section><section id="two">Two</section>
+<script>parent.document.title='PWNED'</script></body></html>`;
+const LIVE = `<!doctype html><title>Live</title><p id="p">still</p><script>document.getElementById('p').textContent='alive'</script>`;
+const PAGES: Record<string, string> = {
+  'ac-made.html': DECK,
+  'ac-made.live.html': LIVE,
+  'ac-made.md': '# Notes\n\nsome words',
+  [`ac-nobody-${RUN}.html`]: DECK,
+};
+test.beforeAll(() => {
+  for (const [n, text] of Object.entries(PAGES)) writeFileSync(path.join(ART, n), text);
+});
+test.afterAll(() => {
+  for (const n of Object.keys(PAGES)) {
+    rmSync(path.join(ART, n), { force: true });
+    rmSync(path.join(ART, 'comments', `${n}.json`), { force: true });
+  }
+});
+const field = (page: Page) => page.getByTestId('comment-field');
+const key = (page: Page) => page.locator('#ygg-comment-key');
+async function inMaker(page: Page, mark: string): Promise<string[]> {
+  const r = await page.request.get('/api/session/ses_acpagemaker/messages');
+  expect(r.ok()).toBeTruthy();
+  const d = await r.json();
+  const list: Array<{ role: string; text: string }> = Array.isArray(d) ? d : d.messages;
+  return list.filter((m) => m.role === 'user' && m.text.includes(mark)).map((m) => m.text);
+}
+
+test('any page: the key in its corner, the page as it is, the comment to the session that made it', async ({
+  page,
+}) => {
+  await page.goto('/artifacts');
+  await page.goto('/api/artifact/ac-made.html');
+  await expect(page).toHaveURL(/\/api\/artifact\/ac-made\.html$/); // it opens as it always did
+  const k = (await key(page).boundingBox())!;
+  expect(k.x + k.width).toBeGreaterThan(330); // the page's own a{…!important} does not reach the key
+  expect(k.y + k.height).toBeGreaterThan(740);
+  expect(k.height).toBeGreaterThanOrEqual(38);
+  if (process.env.AC_SHOTS) await page.screenshot({ path: `${process.env.AC_SHOTS}/1-page.png` });
+  await key(page).tap();
+  await expect(page).toHaveURL(/\/artifacts\/comments\?name=ac-made\.html$/);
+  await expect(send(page)).toHaveText('send back to Page maker');
+  await expect(send(page)).toBeDisabled();
+  // a slide sized by the screen is one frame tall, and no script of the page ran
+  const inner = page.frameLocator('[data-testid=comments-page]');
+  await expect(inner.locator('h1')).toBeVisible();
+  const [frame, slide] = [
+    (await page.getByTestId('comments-page').boundingBox())!,
+    (await inner.locator('section').first().boundingBox())!,
+  ];
+  expect(Math.abs(frame.height - slide.height)).toBeLessThan(2);
+  await expect(inner.locator('#ygg-comment-key')).toHaveCount(0);
+  await expect(page).toHaveTitle('ac-made.html');
+  await field(page).fill(`bigger title ${RUN}`);
+  if (process.env.AC_SHOTS)
+    await page.screenshot({ path: `${process.env.AC_SHOTS}/2-comment.png` });
+  await page.waitForTimeout(1200); // past the pause after which the box keeps a copy
+  await page.evaluate(() => localStorage.removeItem('ygg-comments:ac-made.html'));
+  await page.reload();
+  await expect(field(page)).toHaveValue(`bigger title ${RUN}`);
+  await send(page).tap();
+  await expect(said(page)).toHaveText(/^sent to Page maker · \d\d:\d\d$/);
+  await expect(field(page)).toHaveValue('');
+  await expect
+    .poll(() => inMaker(page, RUN), { timeout: 30_000 })
+    .toEqual([`Comments on /api/artifact/ac-made.html\n\nbigger title ${RUN}`]);
+  expect(await inMain(page, `bigger title ${RUN}`)).toEqual([]);
+  // the same words again are a second message, not a repeat of the first
+  await field(page).fill(`bigger title ${RUN}`);
+  await send(page).tap();
+  await expect.poll(async () => (await inMaker(page, RUN)).length, { timeout: 30_000 }).toBe(2);
+});
+
+test('nobody known to have made it: MAIN; a link in the page leaves the view', async ({ page }) => {
+  await page.goto('/artifacts');
+  await page.goto(`/artifacts/comments?name=ac-nobody-${RUN}.html`);
+  await expect(send(page)).toHaveText('send back to MAIN');
+  await field(page).fill(`nobody ${RUN}`);
+  await send(page).tap();
+  await arrives(page, `nobody ${RUN}`, 1);
+  await page.frameLocator('[data-testid=comments-page]').locator('#next').tap();
+  await expect(page).toHaveURL(/\/api\/artifact\/ac-made\.md$/);
+});
+
+test('a sealed live page still runs, sealed; an md page is readable', async ({ page }) => {
+  await page.goto('/artifacts');
+  await page.goto('/api/artifact/ac-made.live.html');
+  await key(page).tap();
+  await expect(send(page)).toHaveText('send back to Page maker');
+  const frame = page.getByTestId('comments-page');
+  await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+  await expect(page.frameLocator('[data-testid=comments-page]').locator('#p')).toHaveText('alive');
+  await page.goto('/api/artifact/ac-made.md');
+  await key(page).tap();
+  await expect(page.frameLocator('[data-testid=comments-page]').locator('h1')).toHaveText('Notes');
+  await expect(send(page)).toHaveText('send back to Page maker');
+});

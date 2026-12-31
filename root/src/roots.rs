@@ -1979,6 +1979,7 @@ pub(crate) mod tests {
             .route("/root/{name}/artifacts", get(get_artifacts).post(crate::artifact_edit::post_root))
             .route("/artifacts", get(crate::artifact_owners::get_all).post(crate::artifact_edit::post))
             .route("/artifacts/copies", get(crate::artifact_owners::get_copies))
+            .route("/artifacts/maker", get(crate::artifact_edit::maker))
             .route("/root/{name}/sessions", get(get_sessions))
             .route("/tree/report", post(crate::tree_report))
             .route("/event/feed", post(crate::relay::feed))

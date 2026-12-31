@@ -29,6 +29,8 @@ const PLAIN = PLAN.replace('<meta name="ygg-comments" content="main">', '');
 writeFileSync(path.join(dir, 'plan.html'), PLAN);
 writeFileSync(path.join(dir, 'plain.html'), PLAIN);
 writeFileSync(path.join(dir, 'plan.live.html'), PLAN);
+writeFileSync(path.join(dir, 'notes.md'), '# Notes\n\nwords');
+writeFileSync(path.join(dir, 'log.txt'), 'words');
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const C = await import('./artifact-comments.ts');
@@ -166,7 +168,7 @@ const put = async (name, body, headers = { 'content-type': 'application/json' })
 };
 
 test('the box keeps a copy: a fresh phone reads back what was written', async () => {
-  assert.deepEqual((await load('plan.html')).body, { store: {} });
+  assert.deepEqual((await load('plan.html')).body, { store: {}, maker: null });
   assert.equal((await put('plan.html', { store: { 1: { t: 'one', at: 10 } } })).status, 200);
   // a second writer that never saw point 1: it stays
   await put('plan.html', { store: { 2: { t: 'two', at: 11 } } });
@@ -191,9 +193,16 @@ test('saves at the same time keep every point', async () => {
   assert.equal(Object.keys((await load('plan.live.html')).body.store).length, 12);
 });
 
-test('only an opted-in page here gets a file, and only the app writes it', async () => {
+test('only a page that is here gets a file, and only the app writes it', async () => {
   const body = { store: { 1: { t: 'x' } } };
-  for (const name of ['plain.html', 'gone.html', '../x.html', 'plan.html.json', '']) {
+  for (const name of [
+    'gone.html',
+    'log.txt',
+    'door-tree.html',
+    '../x.html',
+    'plan.html.json',
+    '',
+  ]) {
     assert.equal((await put(name, body)).status, 404, name);
     assert.equal((await load(name)).status, 404, name);
   }
@@ -213,4 +222,74 @@ test('only an opted-in page here gets a file, and only the app writes it', async
   // words are not ids: a record under any other key is dropped
   const got = await put('plan.html', { store: { yes: { t: 'go' } } });
   assert.ok(!('yes' in got.body.store));
+});
+
+test("another root's page keeps no copy here", async () => {
+  const r = await copy.GET(new Request(`${URL_OF('plain.html')}&root=lab&session=ses_1`));
+  assert.deepEqual(await r.json(), { store: {}, maker: null });
+});
+
+// ── a comment field on every page ──
+const DOC = { 'sec-fetch-dest': 'document', accept: 'text/html' };
+const keyed = (t) => t.includes('id="ygg-comment-key"');
+
+test('a page opened on its own is itself plus the comment key', async () => {
+  const { r, text } = await get('plain.html', DOC);
+  assert.ok(text.startsWith(PLAIN), 'not one byte of the page is changed');
+  assert.equal(text.match(/id="ygg-comment-key"/g).length, 1);
+  assert.ok(text.includes('href="/artifacts/comments?name=plain.html"'));
+  assert.equal(r.headers.get('content-security-policy'), 'sandbox allow-same-origin');
+  for (const name of ['notes.md', 'plan.live.html'])
+    assert.ok(keyed((await get(name, DOC)).text), name);
+  // the pinned channel says it is a document under its own name
+  assert.ok(keyed((await get('plain.html', { 'x-bifrost-dest': 'document' })).text));
+});
+
+test('frames, fetches, ?plain=1 and other files carry no key', async () => {
+  for (const [name, headers, q] of [
+    ['plain.html', { 'sec-fetch-dest': 'iframe', accept: 'text/html' }],
+    ['plain.html', { accept: '*/*' }],
+    ['plain.html', { accept: 'text/html,*/*' }], // does not say what it is
+    ['plain.html', DOC, '?plain=1'],
+    ['notes.md', { 'sec-fetch-dest': 'empty', accept: '*/*' }],
+    ['plan.live.html', { 'sec-fetch-dest': 'iframe' }, '?sealed=1'],
+    ['log.txt', DOC],
+    ['door-tree.html', DOC],
+  ]) {
+    assert.ok(
+      !keyed((await get(name, headers, q)).text),
+      `${name} ${JSON.stringify(headers)} ${q ?? ''}`
+    );
+  }
+  assert.equal((await get('plain.html', DOC, '?plain=1')).text, PLAIN);
+});
+
+test('the comment view frames an md page readable, and a page with points as before', async () => {
+  const frame = { 'sec-fetch-dest': 'iframe', accept: 'text/html' };
+  const { r, text } = await get('notes.md', frame, '?plain=1&page=1');
+  assert.match(r.headers.get('content-type'), /text\/html/);
+  assert.ok(text.includes('<h1') && !keyed(text));
+  assert.ok(C.marksPoints(PLAN) && !C.marksPoints(PLAIN));
+  // it opts in and marks nothing: the field for the whole page
+  assert.ok(!C.marksPoints(PLAN.replace(' data-comment="1"', '')));
+});
+
+test('the comment on a whole page is his words under its address, root and all', () => {
+  const items = [{ id: C.WHOLE, text: 'make it blue', changed: true }];
+  assert.equal(
+    C.commentsMessage(C.addressOf('a.html', {}), items),
+    'Comments on /api/artifact/a.html\n\nmake it blue'
+  );
+  const at = C.whereOf(new URLSearchParams('root=lab&session=ses_1'));
+  assert.equal(C.addressOf('a.html', at), 'a.html?root=lab&session=ses_1');
+  assert.equal(
+    C.commentsHref('a.html', at),
+    '/artifacts/comments?name=a.html&root=lab&session=ses_1'
+  );
+  assert.deepEqual(C.whereOf(new URLSearchParams('root=../x&session=ses_1')), {});
+  // a page cannot mark a point with the whole page's box; its words are kept all the same
+  assert.equal(C.pointId(C.WHOLE), null);
+  assert.deepEqual(C.parseStore('{"page":{"t":"a"},"pages":{"t":"b"}}'), { page: { t: 'a' } });
+  for (const no of ['a.png', '../a.html', 'a..html', '.x.html', 'a.html/b'])
+    assert.ok(!C.isPage(no), no);
 });

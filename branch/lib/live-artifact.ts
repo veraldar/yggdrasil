@@ -147,8 +147,9 @@ const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** `search` = the request's own query (?root=&session= for another root's artifact), kept so the
- *  frame asks for the same file; sealed=1 tells the route this load is the frame, never an envelope */
-export function envelopeHtml(name: string, search: string): string {
+ *  frame asks for the same file; sealed=1 tells the route this load is the frame, never an envelope.
+ *  `comment` = where the page's comment field is (lib/artifact-comments) */
+export function envelopeHtml(name: string, search: string, comment?: string): string {
   const q = new URLSearchParams(search);
   q.set('sealed', '1');
   const src = `/api/artifact/${encodeURIComponent(name)}?${q.toString()}`;
@@ -162,10 +163,12 @@ export function envelopeHtml(name: string, search: string): string {
     `body{display:flex;flex-direction:column;font:13px/1.4 "Commit Mono",ui-monospace,Menlo,monospace}` +
     `header{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid #ffffff22}` +
     `header a{color:#fff;text-decoration:none;padding:4px 10px;border:1px solid #ffffff44;border-radius:6px}` +
-    `header span{opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}` +
+    `header span{flex:1;opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}` +
     `iframe{flex:1;width:100%;border:0;background:#080810}` +
     `</style>` +
-    `<header><a id="b" href="/" aria-label="back">←</a><span>${esc(name)} · sealed</span></header>` +
+    `<header><a id="b" href="/" aria-label="back">←</a><span>${esc(name)} · sealed</span>` +
+    (comment ? `<a id="ygg-comment-key" href="${esc(comment)}">comment</a>` : '') +
+    `</header>` +
     `<iframe sandbox="allow-scripts" allow="" referrerpolicy="no-referrer" src="${esc(src)}" title="${esc(name)}"></iframe>` +
     `<script>${BACK_JS}</script></html>`
   );
