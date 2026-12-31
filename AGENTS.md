@@ -13,6 +13,7 @@ This box runs everything. Mac Studio serves speech models (MLX Qwen3-ASR/TTS) on
 
 ## Verify
 - heavy jobs (a test gate, a rig, board routing, anything that takes gigabytes) go one at a time, each in a memory limit: `scripts/heavy.sh [-m 6G] -- <command>` (any repo here: `~/.local/share/yggdrasil/hub/current/scripts/heavy.sh`). The big sims do it themselves; the full brain suite: `scripts/heavy.sh -- cargo test --release`. Who dies when memory runs out: `scripts/hub-units.sh memory`, proof `sim/oom/squeeze-vm.sh`
+- every push is read first: the `pre-push` hook (`scripts/push-scan.py`, tests `scripts/push-scan-test.py`) stops one that carries a live key of this machine, the shape of a key, a memory dump or a word of `~/.config/yggdrasil/push-scan.deny`. In a new clone, or after a change to it: `scripts/push-scan.py --install`. Never `--no-verify`
 - pwa: `cd branch && npm run build` + e2e: `cd branch && npx playwright test`
 - agent: `cd branch/voice && uv run agent.py console` (local mic test)
 - deploy: `cd trunk/deploy && docker compose up -d`

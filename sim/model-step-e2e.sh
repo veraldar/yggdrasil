@@ -161,7 +161,7 @@ row() { # NAME VERDICT EVIDENCE
 }
 
 # ================================================================================= the cases
-KZ=sk-test-zai-0123456789abcdef; KO=sk-or-test-0123456789abcdef; KA=sk-ant-test-0123456789abcdef
+KZ=sk-test-zai-0123456789abcdef; KO=sk-or-test-0123456789abcdef; KA=sk-ant-test-0123456789abcdef # push-scan: fake
 KW=sk-oai-test-0123456789abcdef; KX=sk-test-other-0123456789ab
 
 say "case zai"
