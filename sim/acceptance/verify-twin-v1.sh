@@ -68,6 +68,9 @@ fi
 
 export TWIN_AUTH="$AUTH" TWIN_FRONT_PORT="$FRONT" TWIN_LIVEKIT=1 TWIN_VOICE_AGENT=1 TWIN_TAP=0 TWIN_HARNESS="${TWIN_HARNESS:-1}"  # 1: roles-badges + engines-into-settings need the harness engines installed (a fresh twin holds no live sessions to resume)
 export TWIN_ARTIFACTS_DIR="$ROOT/artifacts" VERIFY_LIVE=0
+# every spec here is ONE signed-in device: a hundred page loads in three minutes spend the app's 300-request
+# bucket, and a random spec then reads a 429 (12-31: 95 of them in one run). lib/gate.test.mjs tests the limit itself.
+export TWIN_RATE_BURST="${TWIN_RATE_BURST:-5000}"
 export PW_BASE_URL="$BASE" E2E_OC_URL="http://127.0.0.1:4250" TS_BRAIN="http://127.0.0.1:4250" E2E_ARTIFACTS_DIR="$ROOT/artifacts"
 
 TOTAL_PASS=0

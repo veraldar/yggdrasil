@@ -231,3 +231,17 @@ test('trunk pages carry the mode marker lib/pinned.ts reads at boot (P11); /api,
   mode('devices');
   assert.equal(marker(await gate.pageGate(req('/pair'))), '', 'devices unchanged');
 });
+
+// the same law as in devices mode (gate.test.mjs, 12-08: "no voice token"): a document's own pictures spend a
+// bucket of their own, never the one the voice token, the messages and the lists draw from
+test("trunk: a document pulling its pictures never starves the device's other calls", async (t) => {
+  process.env.BIFROST_AUTH = 'trunk';
+  const cookie = token({ did: 'dev_flood' });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let refusedAt = 0;
+  for (let i = 1; i <= 400 && !refusedAt; i++)
+    if ((await gate.deviceGate(req(`/api/artifact/heavy-${i % 150}.jpg`, { cookie }))).status === 429) refusedAt = i;
+  assert.ok(refusedAt > 250, `a flood still meets a limit (refused at ${refusedAt})`);
+  for (const p of ['/api/token', '/api/session/main/messages', '/api/artifact'])
+    assert.notEqual((await gate.deviceGate(req(p, { cookie }))).status, 429, p);
+});

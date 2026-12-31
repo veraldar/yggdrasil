@@ -96,7 +96,7 @@ async function trunkDeviceGate(req: NextRequest): Promise<NextResponse> {
       { status: 401, headers: { 'Cache-Control': 'no-store' } }
     );
   }
-  const rl = rateTake(`dev:${v.claims.did}`);
+  const rl = rateTake(`${artifactFileRead(req) ? 'art' : 'dev'}:${v.claims.did}`); // as in devices mode below
   if (!rl.ok) return tooMany(rl.retryAfter);
   // what an admin allowed this branch on each root (the trunk's permissions page)
   return (await branchGate(req, v.claims)) ?? NextResponse.next();
