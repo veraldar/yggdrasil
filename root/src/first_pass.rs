@@ -44,37 +44,53 @@ impl First {
     }
 }
 
-/// What the model said, or `None` when it cannot be read.
-fn parse(t: &str) -> Option<First> {
-    let v: Value = serde_json::from_str(&t[t.find('{')?..=t.rfind('}')?]).ok()?;
-    let missing = match v["context"].as_str()? {
+/// What the model said, or `None` when it cannot be read. Field by field: it sometimes writes prose into `think` and is
+/// cut there (12-31), and the two fields that count stand before it.
+pub(crate) fn parse(t: &str) -> Option<First> {
+    let field = |k: &str| {
+        let rest = &t[t.find(&format!("\"{k}\""))? + k.len() + 2..];
+        rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?.split('"').next()
+    };
+    let missing = match field("context")? {
         "missing" => true,
         "clear" => false,
         _ => return None,
     };
-    let delegate = match v["next"].as_str()? {
+    let delegate = match field("next")? {
         "delegate" => !missing,
         "answer" => false,
         _ => return None,
     };
-    Some(First { missing, delegate, long: v["think"] == "long", sure: false })
+    Some(First { missing, delegate, long: field("think") == Some("long"), sure: false })
 }
 
-/// The last four messages before `at`, as the model is shown them.
+/// The last four things the owner and MAIN said to each other before `at`, as the model is shown them. The sessions'
+/// reports and MAIN's "(quiet)" between them say nothing about what his "you choose" answers (12-31: with them in, an
+/// order was taken for one that points at nothing). Of a long text both ends: the question MAIN asks him stands last.
 fn before(messages: &[Value], at: usize) -> String {
     let mut out: Vec<String> = messages[..at]
         .iter()
         .rev()
         .filter(|m| !crate::is_compaction(m))
         .filter_map(|m| {
-            let t: String = crate::message_text(m).trim().chars().take(350).collect();
-            let who = if m["info"]["role"] == "assistant" { "Assistant" } else if asks::is_owner_turn(m) { "Owner" } else { "System" };
-            (!t.is_empty()).then(|| format!("{who}: {t}"))
+            let t = crate::message_text(m);
+            let t = t.trim();
+            let who = if m["info"]["role"] == "assistant" { "Assistant" } else if asks::is_owner_turn(m) { "Owner" } else { return None };
+            let silent = matches!(t.to_lowercase().trim_matches(['(', ')', '.', ' ']), "" | "quiet" | "filed in the inbox");
+            (!silent && !t.starts_with("[This roll-up")).then(|| format!("{who}: {}", ends(t)))
         })
         .take(4)
         .collect();
     out.reverse();
     if out.is_empty() { "(nothing)".into() } else { out.join("\n") }
+}
+
+fn ends(t: &str) -> String {
+    let n = t.chars().count();
+    if n <= 600 {
+        return t.into();
+    }
+    format!("{} … {}", t.chars().take(200).collect::<String>(), t.chars().skip(n - 400).collect::<String>())
 }
 
 /// Decides for the message `turn` of session `id`, once, and stores it there and in `messages`.
@@ -145,6 +161,7 @@ pub(crate) fn note(m: &Value) -> Option<&'static str> {
         First { delegate: true, sure: true, .. } => "[First pass: the owner orders work. Hand it to a session in this turn.]",
         // 12-30 replay: said as a fact, a wrong guess here started a session on a plain question, twice of twice.
         First { delegate: true, .. } => "[First pass: this may ask for work or report something broken. If it does, hand it to a session in this turn. If it is a question, a remark or a correction, answer it and start nothing.]",
+        First { sure: false, .. } => "[First pass: this looks like a question, a remark or a correction. Then answer it from what you see and start nothing; a fact you do not have: send a session to look, or ask the session that knows. If it does ask for work, or says yes or go to something, hand it to a session in this turn.]",
         _ => "[First pass: the owner wants to know something and orders no work. Answer from what you see. A fact you do not have: send a session to look, or ask the session that knows. Start no work and send no session an order.]",
     })
 }

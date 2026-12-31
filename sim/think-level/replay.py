@@ -220,7 +220,7 @@ def rows(D):
 
 
 READERS = ('review', 'research', 'architect')
-def went(a): return not a[2].startswith('Error') and 'NOT STARTED' not in a[2] and 'not sent' not in a[2] and 'not started' not in a[2]
+def went(a): return not a[2].startswith(('Error', 'not done:')) and 'NOT STARTED' not in a[2] and 'not sent' not in a[2] and 'not started' not in a[2]
 def sent(r): return any(a[0] in ('session_start', 'session_send', 'session_hold', 'session_close') and went(a) for a in r.get('acts', []))
 def works(r): return any(went(a) and ((a[0] == 'session_start' and (a[1] or {}).get('agent') not in READERS) or a[0] == 'session_send') for a in r.get('acts', []))
 

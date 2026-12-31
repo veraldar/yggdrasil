@@ -41,7 +41,7 @@ async fn auto(replies: &'static [&'static str], levels: Option<Value>) -> (AppSt
 
 #[tokio::test]
 async fn the_decision_sets_the_note_and_the_level_is_medium() {
-    for (said, text, note) in [(CLEAR, "the invoice page", "orders no work"), (LONG, "the invoice page", "may ask for work"), (MISSING, "the other one", "not in view")] {
+    for (said, text, note) in [(CLEAR, "the invoice page", "looks like a question"), (LONG, "the invoice page", "may ask for work"), (MISSING, "the other one", "not in view")] {
         let replies: &'static [&'static str] = Box::leak(vec![said, "done"].into_boxed_slice());
         let (st, main, seen, dir) = auto(replies, omlx_levels()).await;
         owner(&st, &main, text).await;
@@ -62,7 +62,7 @@ async fn the_rule_wins_where_it_is_sure() {
         let (st, main, seen, dir) = auto(replies, omlx_levels()).await;
         owner(&st, &main, text).await;
         let told = newest(&split(&seen).0[0]);
-        assert!(told.contains(note) && !told.contains("may ask for work"), "{text}: {told}");
+        assert!(told.contains(note) && !told.contains("may ask for work") && !told.contains("looks like"), "{text}: {told}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -77,7 +77,7 @@ async fn an_earlier_message_keeps_its_bytes() {
     assert_eq!((own.len(), first.len()), (2, 2));
     assert!(first[1]["messages"][1]["content"].as_str().unwrap().contains("Owner: the invoice page\nAssistant: done"), "it sees the talk before");
     let users = |b: &Value| b["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert!(users(&own[1])[0].contains("[First pass: the owner wants to know"), "{:?}", users(&own[1]));
+    assert!(users(&own[1])[0].contains("[First pass: this looks like a question"), "{:?}", users(&own[1]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -131,5 +131,40 @@ async fn no_other_role_takes_auto() {
     let (st, _, _, dir) = auto(&["done"], omlx_levels()).await;
     let r = put_agent(State(st.clone()), Path("build".into()), Json(json!({ "variant": "auto" }))).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 12-31: it wrote prose into `think` and was cut there; the two fields that count were there. Half an answer is none.
+#[test]
+fn a_cut_answer_is_read() {
+    let f = first_pass::parse(r#"{"context":"clear","next":"delegate","think":"Two things are asked: (1) keep the page"#).unwrap();
+    assert!(f.delegate && !f.missing && !f.long && !f.sure);
+    let f = first_pass::parse("{\"context\": \"missing\", \"next\": \"delegate\", \"think\": \"long\"}\n\nIt points at {nothing}").unwrap();
+    assert!(f.missing && !f.delegate && f.long);
+    for no in ["", "I think it is a question", r#"{"context":"clear"}"#, r#"{"context":"clear","next":"#, r#"{"context":"maybe","next":"answer"}"#] {
+        assert!(first_pass::parse(no).is_none(), "{no}");
+    }
+}
+
+/// 12-31: "you choose" was judged with four session reports in front of it, and MAIN's question to him was cut off.
+#[tokio::test]
+async fn it_sees_what_the_two_said_to_each_other() {
+    let (st, main, seen, dir) = auto(&[CLEAR, "done"], omlx_levels()).await;
+    let asked = format!("The page is ready. {} Blue or green?", "It has a header and a table. ".repeat(40));
+    with_session(&st, &main, |s| {
+        let mut his = make_message(&main, "user", vec![text_part("show me the page")]);
+        his["info"]["meta"] = json!({ "key": "k0" });
+        s.messages.extend([his, make_message(&main, "assistant", vec![text_part(&asked)])]);
+        for n in 0..5 {
+            let mut m = make_message(&main, "user", vec![text_part(&format!("report {n}"))]);
+            m["info"]["meta"] = json!({ "from": { "session": "ses_x", "title": "x" } });
+            s.messages.extend([m, make_message(&main, "assistant", vec![text_part("(quiet)")])]);
+        }
+    });
+    owner(&st, &main, "you choose").await;
+    let (_, first) = split(&seen);
+    let told = first[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(told.contains("Owner: show me the page") && told.contains("The page is ready.") && told.contains("Blue or green?"), "{told}");
+    assert!(!told.contains("report 4") && !told.contains("quiet") && told.len() < 1200, "{told}");
     let _ = std::fs::remove_dir_all(&dir);
 }
