@@ -303,6 +303,74 @@ with tempfile.TemporaryDirectory() as t:
     run("drop", "feat/lost", "an experiment")
     check("dropped is gone", "feat/lost" not in scan()[1])
 
+    # ── the integrator hears of a commit once ──
+    again = branch("fix/again", "root/again.rs")
+    usual = brain["/session"]
+
+    def news():
+        """What the integrator hears from one more scan."""
+        n = len(posts)
+        scan()
+        return [words for _, words in posts[n:]]
+
+    fixer = S("ses_f", "Fix: again", "fix", {"headline": "done on fix/again", "status": "done"})
+    brain["/session"] = [*usual, fixer]
+    heard = news()
+    check("a new repair is told", len(heard) == 1 and "fix/again" in heard[0], heard)
+    fixer["card"]["status"] = "working"
+    check("its session is at work again: the line is away", "fix/again" not in scan()[1])
+    fixer["card"]["status"] = "done"
+    heard = news()
+    check("…and back with the same commit it is not told again", not heard, heard)
+    with open(f"{data}/holds.json", "w") as f:
+        json.dump({"holds": [{"id": "ses_f", "at": int(clock[0] * 1000), "reason": "pause this"}]}, f)
+    heard = news()
+    check("its session is put on hold after that: told", len(heard) == 1 and "take it out" in heard[0] and "fix/again" in heard[0], heard)
+    os.remove(f"{data}/holds.json")
+    heard = news()
+    check("…and that it may go again", len(heard) == 1 and "Ready now" in heard[0], heard)
+    git("checkout", "-q", "fix/again")
+    more = commit("root/again.rs", "a second commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    run("train", more, f"{t}/not-begun")
+    heard = news()
+    check("a commit in a train that is registered is no news", not heard, heard)
+    choose(fix_again="hold")
+    heard = news()
+    check("…a hold on it is", len(heard) == 1 and "take it out" in heard[0], heard)
+    choose()
+    heard = news()
+    check("…and letting it go", len(heard) == 1 and "Ready now" in heard[0], heard)
+    git("checkout", "-q", "fix/again")
+    commit("root/again.rs", "a third commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    heard = news()
+    check("a commit the train does not have is told", len(heard) == 1, heard)
+    git("branch", "fix/begun", "fix/again")
+    heard, items = news(), scan()[1]
+    check("a branch just begun from another has no work of its own: not told, not in the list", not heard and "fix/begun" not in items and "fix/again" in items, heard)
+    git("checkout", "-q", "fix/begun")
+    commit("root/begun.rs", "its own commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    heard = news()
+    check("…its first commit is told, by its own title", len(heard) == 1 and "Its own commit: fix/begun" in heard[0], heard)
+    git("checkout", "-q", "--detach", "fix/begun")
+    loose = commit("root/loose.rs", "made on no branch", at=clock[0] - 3600)
+    git("branch", "fix/loose")
+    git("checkout", "-q", "tree-next")
+    git("branch", "release-x", loose)
+    heard = news()
+    check("work made before its branch is told, also when a train has it since", len(heard) == 1 and "fix/loose" in heard[0], heard)
+    fixer["card"].update(headline="done on fix/ask", ask=["Shall we also do another thing? I suggest yes."])
+    branch("fix/ask", "root/ask.rs")
+    heard, i = news(), scan()[1]["fix/ask"]
+    check("a repair does not wait for a question of its session: the one who ships it reads the question", i["group"] == "now" and len(heard) == 1 and "Shall we also do another thing?" in heard[0], (i, heard))
+    run("add", "fix/ask", "--ask", "Ship it? I suggest yes.")
+    check("…it does when the question was put on it", scan()[1]["fix/ask"]["group"] == "yes")
+    for name in ("fix/again", "fix/begun", "fix/loose", "fix/ask"):
+        run("drop", name, "a test")
+    brain["/session"] = usual
+
     # ── run everything now ──
     clock[0] = DAYTIME + 86400
     branch("fix/one", "root/one.rs", at=clock[0] - 60)
@@ -347,6 +415,13 @@ with tempfile.TemporaryDirectory() as t:
     check("the checks run: how many are done", (v["run"]["state"], v["run"]["done"], [x["step"] for x in v["run"]["items"]]) == ("testing", 2, ["testing", "testing"]), v["run"])
     late_gates("head x 14:59:00\nok  cargo 1 15:00:00\nRED node 1 rc=1 15:01:00\n")
     check("a red check shows on the run", scan()[0]["run"]["state"] == "red")
+    run("check", both, "node 1", "repeating", "two tests met on one port")
+    v, _ = scan()
+    check("…tried again, it is testing, not lost", (v["run"]["state"], [x["step"] for x in v["run"]["items"]]) == ("testing", ["testing", "testing"]), v["run"])
+    check("…and still ships nothing", run("may-ship", both, ok=False).returncode == 1)
+    run("check", both, "node 1", "red", "red again")
+    check("…red again, it is red", scan()[0]["run"]["state"] == "red")
+    run("check", both, "node 1", "green", "alone it passes")
     late_gates("head x 23:10:00\nok  cargo 1 23:50:00\nok  node 1 23:55:00\nok  tree 1 00:20:00\nGATES DONE red=0 00:20:00\n")
     v, _ = scan()
     check("green, and how long the checks took is known from now on, over midnight too", (v["run"]["state"], v["took"]) == ("green", {"minutes": 70, "checks": 3}), (v["run"], v["took"]))

@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation';
 import { AppIcon } from '@/components/apps/app-icon';
 import { AppSheet } from '@/components/apps/app-sheet';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
-import { type ModInfo, draftWithAsk, fileUrl, updatable, updateNews, wantsLine } from '@/lib/mods';
+import { type ModInfo, behind, draftWithAsk, fileUrl, newestOf, updatable, updateNews, wantsLine } from '@/lib/mods';
 import { putRootMods, useLibrary } from '@/lib/mods-client';
 import { rootLabel, rowsOfTree, type NamedRoot } from '@/lib/root-names';
 
@@ -50,9 +50,8 @@ export default function AppLibraryPage() {
     setBusy(m.id);
     setError('');
     const failed: string[] = [];
-    for (const [root, on] of Object.entries(m.roots)) {
-      if (!m.update || on.sha256 === m.update.sha256) continue;
-      const a = await putRootMods(root, { op: 'on', id: m.id, sha256: m.update.sha256 });
+    for (const root of behind(m)) {
+      const a = await putRootMods(root, { op: 'on', id: m.id, sha256: newestOf(m).sha256 });
       if (!a.ok) failed.push(a.error);
     }
     setError(failed.join(' · '));
@@ -60,7 +59,7 @@ export default function AppLibraryPage() {
     reload();
   }
 
-  const onRoots = (m: ModInfo) => Object.keys(m.roots).map((r) => rootLabel(r, rows)).join(', ');
+  const onRoots = (m: ModInfo) => behind(m).map((r) => rootLabel(r, rows)).join(', ');
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col px-3 pb-6" data-testid="app-library">
@@ -80,9 +79,9 @@ export default function AppLibraryPage() {
                       <AppIcon src={fileUrl(m.sha256, m.icon)} />
                     </span>
                     <span className="nm">
-                      <b>{m.name}</b> {m.version}
+                      <b>{m.name}</b> {versionOf(m)}
                       <small>
-                        {updatable(m) ? `${m.update!.version} ready · ` : ''}built by {rootLabel(m.built_by, rows)}
+                        {updatable(m) ? `${newestOf(m).version} ready${m.update ? '' : ` for ${onRoots(m)}`} · ` : ''}built by {rootLabel(m.built_by, rows)}
                       </small>
                     </span>
                     {updatable(m) ? (
@@ -119,13 +118,13 @@ export default function AppLibraryPage() {
           {error}
         </p>
       )}
-      {ask?.update && (
+      {ask && (
         <AppSheet label={`update ${ask.name}`} testId="app-update" onClose={() => setAsk(null)}>
           <p className="pq">
             update <b>{ask.name}</b> on <b>{onRoots(ask)}</b>?
           </p>
           <p className="pw">
-            {ask.update.version} · built by {rootLabel(ask.built_by, rows)}
+            {newestOf(ask).version} · built by {rootLabel(ask.built_by, rows)}
             <br />
             New: it <b>{wantsLine(newWants(ask), newSites(ask), home)}</b>. You are asked about that the first time it opens.
           </p>
@@ -144,5 +143,7 @@ export default function AppLibraryPage() {
   );
 }
 
+/** the version the row names: the one a root is still on */
+const versionOf = (m: ModInfo) => (m.update ? m.version : (m.roots[behind(m)[0]]?.version ?? m.version));
 const newWants = (m: ModInfo) => updateNews(m).filter((p) => !p.startsWith('net.read:'));
 const newSites = (m: ModInfo) => updateNews(m).filter((p) => p.startsWith('net.read:')).map((p) => p.slice('net.read:'.length));

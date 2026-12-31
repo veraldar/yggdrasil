@@ -307,6 +307,15 @@ fn row_of(packs_: &Map<String, Value>, id: &str) -> Option<(String, Value, Optio
     Some(((*sha).clone(), (*rec).clone(), newer))
 }
 
+/// The version a root has on, in the library row: with its own words, so a root that stayed behind can be told from the
+/// others and an update can name what it asks for that this one does not.
+fn on_root(st: &AppState, sha: &str) -> Value {
+    match kept_card(st, sha) {
+        Some(c) => json!({ "sha256": sha, "version": c.version, "wants": c.wants, "sites": c.sites }),
+        None => json!({ "sha256": sha }),
+    }
+}
+
 /// `GET /mods` → the library: one row per app id.
 pub async fn get_mods(State(st): State<AppState>) -> Response {
     let mine = read_state(&st);
@@ -325,11 +334,11 @@ pub async fn get_mods(State(st): State<AppState>) -> Response {
             let mut roots = Map::new();
             for (root, apps) in &seen {
                 if let Some(s) = apps[id.as_str()].as_str().filter(|_| !removed.contains(root) && *root != st.config.peers.me) {
-                    roots.insert(root.clone(), json!({ "sha256": s }));
+                    roots.insert(root.clone(), on_root(&st, s));
                 }
             }
             if let Some(s) = mine["mods"][id.as_str()]["sha256"].as_str() {
-                roots.insert(st.config.peers.me.clone(), json!({ "sha256": s }));
+                roots.insert(st.config.peers.me.clone(), on_root(&st, s));
             }
             let update = newer.and_then(|s| kept_card(&st, &s).map(|c| json!({ "sha256": s, "version": c.version, "wants": c.wants, "sites": c.sites })));
             Some(json!({ "id": id, "name": card.name, "version": card.version, "sha256": sha, "state": rec["state"], "built_by": rec["built_by"], "scope": "all",

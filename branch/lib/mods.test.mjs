@@ -101,6 +101,18 @@ test('D1: an app with a newer pack that some root has not moved to says so; what
   assert.equal(M.updatable(lib({})), false);
 });
 
+test('a root that took the new version alone leaves the others behind, and they say so', () => {
+  const [a, b] = ['a'.repeat(64), 'b'.repeat(64)], words = { version: '0.1.0', wants: ['sessions.read'], sites: [] };
+  const m = lib({ sha256: b, version: '0.2.0', wants: ['sessions.read', 'usage.read'], roots: { home: { sha256: a, ...words }, thor: { sha256: b } } });
+  assert.deepEqual([M.updatable(m), M.behind(m), M.updateNews(m)], [true, ['home'], ['usage.read']]);
+  const at = (root, sha256) => M.appsOn({ root, rev: 1, mods: { kanban: { sha256, version: 'x', name: 'kanban', grants: {} } } }, [m])[0];
+  assert.deepEqual(at('home', a).next, { sha256: b, version: '0.2.0', wants: ['usage.read'], sites: [] });
+  assert.deepEqual([at('home', a).wants, at('thor', b).next], [['sessions.read'], undefined]);
+  // a brain that does not tell the old version's words: all the new one wants is named, never less
+  const old = { ...m, roots: { home: { sha256: a } } };
+  assert.deepEqual([M.updateNews(old), M.updatable(old)], [['sessions.read', 'usage.read'], true]);
+});
+
 test('D8: when a grant was given', () => {
   assert.equal(M.since(new Date(2026, 11, 24, 17, 2).getTime()), 'since 24 Dec 17:02');
 });

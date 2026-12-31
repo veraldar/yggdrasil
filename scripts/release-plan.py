@@ -23,7 +23,7 @@ the owner's yes is never handed over.
 
 Files, in <data>/release-plan/: records.json (the commands here), choices.json and run.json (the brain), view.json (the scan).
 """
-import argparse, fcntl, importlib.util, json, os, re, subprocess, sys, time, urllib.request
+import argparse, fcntl, functools, importlib.util, json, os, re, subprocess, sys, time, urllib.request
 from contextlib import contextmanager
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -270,6 +270,32 @@ def not_started(goes, m, at):
 # ── the work ─────────────────────────────────────────────────────────────────
 
 
+@functools.lru_cache(maxsize=1)
+def bases():
+    """Where each branch began, when that was another branch's commit at that moment: {name: (sha, moved since)}. Git's own
+    record of each branch says so (12-31: three new branches were told as ready, each with the work and the title of the
+    branch it began from). A branch made at a commit that was nobody's is itself the work: it has no base."""
+    log, out = {}, {}
+    for line in git("log", "--walk-reflogs", "--branches", "--date=unix", "--format=%gD%x09%H%x09%gs").splitlines():
+        where, sha, what = line.split("\t", 2)
+        name, _, when = where.removeprefix("refs/heads/").rpartition("@{")
+        log.setdefault(name, []).append((sha, int(when.rstrip("}")), what.startswith("branch: Created from")))
+    held = {}
+    for name, had in log.items():
+        for sha, when, made in had:
+            held.setdefault(sha, []).append((name, when, made))
+    for name, had in log.items():
+        sha, when, made = had[-1]
+        if made and any(other != name and (t < when or (t == when and not new)) for other, t, new in held[sha]):
+            out[name] = (sha, len(had) > 1)
+    return out
+
+
+def own(name, newest):
+    """The range of a branch's own commits: not what is live, nor what it began from."""
+    return [f"refs/heads/{name}", f"^{newest}", *(f"^{sha}" for sha, _ in [bases().get(name, ("", 0))] if sha)]
+
+
 def branches(rec, at):
     """The branches that are news, in the plan, or were noticed before: [(name, head, committed)], newest first."""
     out = []
@@ -279,7 +305,8 @@ def branches(rec, at):
             continue
         if at - int(made) < FOUND_DAYS * DAY or name in rec["items"] or name in rec["seen"]:
             out.append((name, head, int(made)))
-    return out
+    # no commit of its own yet: no work, unless somebody put it in the plan
+    return [b for b in out if b[0] in rec["items"] or bases().get(b[0], ("", True))[1]]
 
 
 def went_out(head, newest):
@@ -332,7 +359,7 @@ def above(s, sessions):
 
 def begun(name, newest):
     """When the work on a branch began: its first own commit, as it was first written."""
-    first = git("log", "--no-merges", "--reverse", "--format=%at", f"{newest}..refs/heads/{name}").split()
+    first = git("log", "--no-merges", "--reverse", "--format=%at", *own(name, newest)).split()
     return min(map(int, first)) if first else 0
 
 
@@ -347,7 +374,7 @@ def stopped(name, s, holds_, sessions, newest):
 def does(name, newest):
     """What a branch does, in the first line of the commit that says it: the one that shares a word with the branch's name,
     else its first. Codes in brackets are not for a title."""
-    lines = [x for x in git("log", "--no-merges", "--reverse", "--format=%s", f"{newest}..refs/heads/{name}").split("\n") if x.strip()]
+    lines = [x for x in git("log", "--no-merges", "--reverse", "--format=%s", *own(name, newest)).split("\n") if x.strip()]
     words = {w for w in re.split(r"[^a-z]+", name.split("/", 1)[-1].lower()) if len(w) > 3}
     best = next((x for x in lines if words & set(re.split(r"[^a-z]+", x.lower()))), lines[0] if lines else "")
     return re.sub(r"\s*\([^()]*\)", "", best).strip().rstrip(".")
@@ -367,8 +394,10 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
     for name, head, made in branches(rec, at):
         r = rec["items"].get(name, {})
         if r.get("dropped"):
+            rec.get("told", {}).pop(name, None)
             continue
         if went_out(head, newest):
+            rec.get("told", {}).pop(name, None)
             rec["seen"].pop(name, None)
             rec.get("titles", {}).pop(name, None)
             continue
@@ -392,11 +421,15 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
         stop, beside = stopped(name, s, all_holds, sessions, newest)
         if beside:
             item["beside"] = f"its session was put on hold on {time.strftime('%m-%d', time.localtime(beside['at'] / 1000))}, before this work began: {beside.get('reason') or 'no reason given'}"[:300]
+        if ask and not r.get("ask") and kind != "batch":
+            # a repair ships by the rule: what its session asks may be about something else (12-31: one question about a
+            # new idea put three finished repairs under "waits for your yes")
+            item["asks"] = str(ask)[:300]
         if stop:
             item["group"], item["waits"] = "hold", f"stopped: {stop.get('reason') or 'on hold'}"[:400]
         elif goes == "hold":
             item["group"], item["waits"] = "hold", "stays back until you let it go"
-        elif ask:
+        elif ask and (r.get("ask") or kind == "batch"):
             item["group"], item["waits"] = "yes", str(ask)[:400]
         elif working:
             item["group"], item["waits"] = "building", "its session is still at work on it"
@@ -414,7 +447,7 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
                 "red": "nothing ships while a check is red",
                 "green": "checks done · waits for a quiet moment" if goes == "now" or is_night(at) else "checks done · goes out tonight",
             }[checks["state"]]
-        item["full"] = head
+        item["full"], item["train"] = head, (train or "")[:8] or None
         out.append(item)
     return out
 
@@ -555,7 +588,7 @@ def wake(to, text):
 
 
 def line(i):
-    return f"- {i['title']}: {i['id']} at {i['head']} ({i['kind']}; checks: {i['checks']['line']})" + (f"\n  ({i['beside']}. Does that cover it? Then `drop` it.)" if i.get("beside") else "")
+    return f"- {i['title']}: {i['id']} at {i['head']} ({i['kind']}; checks: {i['checks']['line']})" + (f"\n  ({i['beside']}. Does that cover it? Then `drop` it.)" if i.get("beside") else "") + (f"\n  (its session has a question open: {i['asks']} About this work? Then it waits for the answer.)" if i.get("asks") else "")
 
 
 HOW = "Register the merged commit's gate summary with `scripts/release-plan.py train SHA SUMMARY`; the deploy refuses a red, unfinished or missing one. A branch that is not for release: `release-plan.py drop BRANCH WHY`. The owner reads each title in the app: where one does not say in plain words what the work does, `release-plan.py title BRANCH TEXT`."
@@ -581,7 +614,7 @@ def run_view(rec, items, to, at):
         elif i["group"] not in ("now", "tonight"):
             step = "held"
         else:
-            step = {"none": "line", "running": "testing" if i["done"] else "line", "green": "green"}.get(i["checks"]["state"], "red")
+            step = {"none": "line", "running": "testing" if i["done"] else "line", "repeating": "testing", "green": "green"}.get(i["checks"]["state"], "red")
         out.append({"id": x["id"], "title": (i or x)["title"], "step": step})
     steps, took = {x["step"] for x in out}, gate_took(rec) or {}
     if not steps - {"live", "out", "held"}:
@@ -617,12 +650,14 @@ def due_run(rec, items, to):
 
 def due(rec, items, rows, to, at):
     """Hands over what is due: a repair when it is finished, a line the owner moved, the batch when the night begins."""
-    told = rec["told"]
-    for name in [n for n in told if n not in {i["id"] for i in items}]:
-        del told[name]
-    fresh = []
+    # what was told is kept while a line is away: its session at work again hides it for a while (12-31: the same commit
+    # was told twice). work() forgets it once the branch is live or dropped
+    told, fresh = rec["told"], []
     for i in items:
-        key = f"{i['full']} {i['goes']}"
+        key = f"{i['full']} {'hold' if i['group'] == 'hold' else i['goes']}"
+        # in a train the integrator registered: no news, unless the owner moved it or let it go
+        if i["train"] and i["group"] in ("now", "tonight") and not i["choice"] and not told.get(i["id"], "").endswith(" hold"):
+            told[i["id"]] = key
         if told.get(i["id"]) == key:
             continue
         if i["group"] == "now" and at - i["ready_at"] / 1000 >= SETTLED_S:

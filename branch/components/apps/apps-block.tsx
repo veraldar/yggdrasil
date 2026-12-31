@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AppIcon } from '@/components/apps/app-icon';
-import { type ModInfo, blockLine, fileUrl, packOn } from '@/lib/mods';
+import { type ModInfo, blockLine, fileUrl, newestOf, packAt } from '@/lib/mods';
 import { type RootAnswer, getRootMods, putRootMods, useLibrary } from '@/lib/mods-client';
 
 export function AppsBlock({
@@ -35,7 +35,7 @@ export function AppsBlock({
   async function flip(m: ModInfo, on: boolean) {
     setBusy(m.id);
     setError('');
-    const a = await putRootMods(root, on ? { op: 'on', id: m.id, sha256: m.update?.sha256 ?? m.sha256 } : { op: 'off', id: m.id });
+    const a = await putRootMods(root, on ? { op: 'on', id: m.id, sha256: newestOf(m).sha256 } : { op: 'off', id: m.id });
     if (a.ok) setMine(a);
     else setError(a.error);
     setBusy('');
@@ -52,19 +52,19 @@ export function AppsBlock({
         <ul className="oz-app-list">
           {lib.mods.map((m) => {
             const on = mine.data.mods[m.id] ?? null;
-            const newest = m.update?.sha256 ?? m.sha256;
+            const newest = newestOf(m);
             // the words of the version that root has on; off there: of the one a tap would turn on
-            const pack = on ? packOn(m, on.sha256) : (m.update ?? m);
+            const pack = on ? packAt(m, root, on.sha256) : newest;
             const name = (
               <>
-                <b>{m.name}</b> {on?.version ?? pack?.version}
+                <b>{m.name}</b> {on?.version ?? newest.version}
                 <small>{blockLine(pack, on)}</small>
               </>
             );
             return (
               <li key={m.id} className="oz-app-row" data-testid={`app-row-${m.id}`}>
                 <span className="oz-k sm oz-app-box">
-                  <AppIcon src={fileUrl(on?.sha256 ?? newest, m.icon)} />
+                  <AppIcon src={fileUrl(on?.sha256 ?? newest.sha256, m.icon)} />
                 </span>
                 {on ? (
                   <Link className="nm" href={`/roots/${slug}/apps/${m.id}`} data-testid={`app-perms-${m.id}`}>

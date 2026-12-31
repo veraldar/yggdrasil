@@ -7,11 +7,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AppSheet } from '@/components/apps/app-sheet';
+import { AppUpdate } from '@/components/apps/app-update';
 import { ScheduleNote } from '@/components/apps/schedule-note';
 import { type Answer, createBroker } from '@/lib/mod-broker';
 import { modEnvelope } from '@/lib/mod-envelope';
 import { type RootApp, askWords, permShort, permsOf } from '@/lib/mods';
 import {
+  appsChanged,
   callApp,
   endTicket,
   grantedSeen,
@@ -77,6 +79,8 @@ export function AppHost({
   const heard = useRef(0);
   // the phone's back closes the page (D7)
   useOverlayEntry(true, closeApp);
+  // a chat stays open for days: whether a newer version waits is asked when the app is opened
+  useEffect(() => void appsChanged(), []);
 
   const envelope = useMemo(() => (typeof location === 'undefined' ? '' : modEnvelope(location.origin, app.page)), [app.page]);
 
@@ -275,6 +279,7 @@ export function AppHost({
         <div className="oz-app-bar" data-testid="app-bar">
           <b>{app.name}</b>
           <span className="oz-app-tag">app</span>
+          {app.next && <AppUpdate root={root} label={label} id={app.id} name={app.name} next={app.next} />}
           <small>
             {['built by ' + app.builtBy, app.version, 'sealed', ...(state === 'dead' ? ['stopped'] : perms)].join(' · ')}
           </small>
