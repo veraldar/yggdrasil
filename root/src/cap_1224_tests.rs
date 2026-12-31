@@ -110,30 +110,31 @@ fn the_cap_refusal_names_every_closable_session_and_sends_nobody_to_the_tree() {
     assert!(t.contains("Only these may be closed: every other session in your [tree] view is at work, a lead, pinned or waiting on the owner"), "{t}");
 }
 
-/// R1224-20. A finished fix whose report's ROUTE items are still open is not offered — session_close
-/// would refuse it — and the refusal says why; once its items are let go it is offered again. A broken
-/// brain offers fix0, and closing it is refused.
+/// R1224-20: the cap offers only what session_close does — both agree on a session with open ROUTE items.
+/// R1229-28: a finished one closes with them open (the items stay on MAIN's route list, nobody skips them to
+/// free a slot), so the cap offers it; one still at work is refused and not offered.
 #[test]
-fn the_cap_never_offers_a_session_whose_route_items_are_open() {
+fn the_cap_and_close_agree_on_a_session_whose_route_items_are_open() {
     let st = capped("cap-route");
-    let ev = json!({ "id": new_id("evt"), "at": now_ms(), "from": "fix0", "title": "fix0", "profile": "review", "status": "done",
-        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing",
-        "body": "ROUTE — final:\n1. Broken — the probe reads the wrong port — fix session\n", "delivered": false });
-    crate::ledger::on_report(&st, "main", &ev);
-    let open = crate::ledger::open_ids_for(&st, "main", &["fix0".to_string()]);
-    assert_eq!(open.len(), 1, "{:?}", crate::ledger::items(&st, "main"));
-    // close refuses it…
-    let c = close(&st, "main", &json!({ "id": "fix0" }));
-    assert!(!c.ok && c.output.contains("still has open ROUTE items"), "{}", c.output);
-    // …so the cap does not offer it, and says why
+    for id in ["fix0", "work0"] {
+        let ev = json!({ "id": new_id("evt"), "at": now_ms(), "from": id, "title": id, "profile": "review", "status": "done",
+            "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing",
+            "body": "ROUTE — final:\n1. Broken — the probe reads the wrong port — fix session\n", "delivered": false });
+        crate::ledger::on_report(&st, "main", &ev);
+    }
+    let owes = |id: &str| crate::ledger::open_ids_for(&st, "main", &[id.to_string()]);
+    let (mine, theirs) = (owes("fix0"), owes("work0"));
+    assert_eq!((mine.len(), theirs.len()), (1, 1), "{:?}", crate::ledger::items(&st, "main"));
     let t = start(&st, "main", &json!({"brief": "write the thing", "agent": "build", "title": "The thing"})).output;
-    assert!(!t.contains("- \"fix0\""), "offered a session close refuses: {t}");
-    assert!(t.contains(&format!("Not offered, its ROUTE items are still open (session_close refuses it until each is dispatched or route_skip'd): \"fix0\" (id=fix0) owes {}.", open[0])), "{t}");
-    for i in 1..7 {
+    for i in 0..7 {
         assert!(t.contains(&format!("(id=fix{i})")), "fix{i}: {t}");
     }
-    // let go: offered again
-    crate::ledger::skip(&st, "main", &open[0], "done by hand", false).unwrap();
-    let t = start(&st, "main", &json!({"brief": "write the thing", "agent": "build", "title": "The thing"})).output;
-    assert!(t.contains("- \"fix0\"") && !t.contains("Not offered"), "{t}");
+    assert!(!t.contains("(id=work0)\n") && !t.contains("- \"work0\""), "offered a session at work: {t}");
+    // the one at work is refused, its item named
+    let c = close(&st, "main", &json!({ "id": "work0" }));
+    assert!(!c.ok && c.output.contains(theirs[0].as_str()), "{}", c.output);
+    // the finished one closes, and its item is still open
+    let c = close(&st, "main", &json!({ "id": "fix0" }));
+    assert!(c.ok && c.output.contains(mine[0].as_str()), "{}", c.output);
+    assert_eq!(owes("fix0"), mine, "the item did not go with the session");
 }
