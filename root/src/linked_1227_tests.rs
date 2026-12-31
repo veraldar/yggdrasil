@@ -127,6 +127,11 @@ async fn a_question_from_the_release_schedule_brings_the_plan() {
     for (t, k) in [("why is it held?", Kind::Question), ("push the icon now", Kind::Order), ("yes", Kind::Order)] {
         assert_eq!(kind(&format!("{}\n\n{t}", crate::releases::FROM_PLAN)), k, "{t}");
     }
+    // a wish for a change is told as not done; a question is not
+    for (t, order) in [("push the icon now", true), ("hold the icon", true), ("cancel everything", true), ("ship it all now", true), ("why is it held?", false), ("what if I push it now?", false), ("what goes out tonight?", false)] {
+        let l = crate::releases::told(&m.st, &format!("{}\n\n{t}", crate::releases::FROM_PLAN)).unwrap();
+        assert_eq!(l.contains("It has NOT been done"), order, "{t}");
+    }
     // the app writes the same line
     assert!(include_str!("../../branch/lib/schedule-note.ts").contains(&format!("'{}'", crate::releases::FROM_PLAN)));
     let _ = std::fs::remove_dir_all(&m.dir);
