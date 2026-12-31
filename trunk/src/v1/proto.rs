@@ -266,8 +266,18 @@ impl SignKey {
     }
 }
 
-/// Atomic 0600 write (tmp + rename).
+/// Atomic 0600 write (tmp + sync + rename): whole after a crash too.
 pub fn write_private(p: &std::path::Path, text: &str) -> Result<(), String> {
+    replace_private(p, text, true)
+}
+
+/// The same without waiting for the disk: atomic for every reader, but a crash can leave it empty or cut.
+/// Only for a copy whose readers can do without it (state.rs `early_path`).
+pub fn write_private_unsynced(p: &std::path::Path, text: &str) -> Result<(), String> {
+    replace_private(p, text, false)
+}
+
+fn replace_private(p: &std::path::Path, text: &str, sync: bool) -> Result<(), String> {
     use std::io::Write as _;
     let tmp = p.with_extension(format!("tmp{}", std::process::id()));
     {
@@ -280,7 +290,11 @@ pub fn write_private(p: &std::path::Path, text: &str) -> Result<(), String> {
         }
         let mut f = o.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
+        if sync {
+            #[cfg(test)]
+            slow_sync::wait(p);
+            f.sync_all().map_err(|e| e.to_string())?;
+        }
     }
     #[cfg(unix)]
     {
@@ -288,6 +302,22 @@ pub fn write_private(p: &std::path::Path, text: &str) -> Result<(), String> {
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
     std::fs::rename(&tmp, p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// Tests: a disk that takes its time to sync the files under one folder.
+#[cfg(test)]
+pub mod slow_sync {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    static SLOW: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
+    pub fn set(dir: &Path, d: Duration) {
+        SLOW.lock().unwrap().push((dir.into(), d));
+    }
+    pub fn wait(p: &Path) {
+        let d = SLOW.lock().unwrap().iter().find(|(dir, _)| p.starts_with(dir)).map(|x| x.1);
+        std::thread::sleep(d.unwrap_or_default());
+    }
 }
 
 pub fn verify(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
