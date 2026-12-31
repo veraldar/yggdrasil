@@ -58,6 +58,10 @@ test('B25: directory pin from /t/me/roots is remembered per rootId; first-contac
     return { status: r.status, via: r.headers.get('x-bifrost-via') };
   });
   expect(probe).toEqual({ status: 503, via: 'reconnecting' });
+  // under an artifact the foot says it, and no caption floats over the foot
+  await page.goto('/artifacts/comments?name=none.html&whole=1');
+  await expect(page.getByTestId('comments-said')).toHaveText('reconnecting — nothing sent meanwhile', { timeout: 15_000 });
+  await expect(badge).toBeHidden();
 });
 
 test('D3: same rootId with a changed dtls_fp in /t/me/roots → refused + alarm, never falls back, never dials /offer', async ({

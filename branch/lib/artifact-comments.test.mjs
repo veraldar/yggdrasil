@@ -23,7 +23,7 @@ registerHooks({
     return next(spec, ctx);
   },
   load(url, ctx, next) {
-    if (!url.endsWith('.tsx')) return next(url, ctx);
+    if (!/(\.tsx|\/lib\/(pinned|p2p)\.ts)$/.test(url)) return next(url, ctx); // node strips types only, these two need more
     const { outputText: source } = ts.transpileModule(readFileSync(new URL(url), 'utf8'), {
       compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: 99 },
     });
@@ -238,7 +238,7 @@ test("another root's page keeps no copy here", async () => {
   assert.deepEqual(await r.json(), { store: {}, maker: null });
 });
 
-// ── the rule: no artifact opens on its own without the comment field and "send back" ──
+// ── the rule: no artifact opens on its own without the comment field and its send key ──
 const { ARTIFACT_TYPES } = await import('./artifacts.ts');
 const DOC = { 'sec-fetch-dest': 'document', accept: 'text/html' };
 const ENDINGS = Object.keys(ARTIFACT_TYPES);
@@ -282,14 +282,14 @@ test('the view: the artifact, the field and the button, for every kind', () => {
     for (const id of ['comments-page', 'comment-field', 'comments-send'])
       assert.equal(html.split(`data-testid="${id}"`).length, 2, `${name}: ${id}`);
     assert.match(html, /<textarea[^>]*data-testid="comment-field"/, name);
-    assert.match(html, /<button[^>]*data-testid="comments-send"[^>]*>send back<\/button>/, name);
+    assert.match(html, /<button[^>]*aria-label="send to [^"]+"[^>]*data-testid="comments-send"[^>]*><svg/, name);
   }
 });
 
 test('a page with boxes of its own: the field and the button stand under it from the first moment', () => {
   const html = drawn(Screen, {});
   assert.match(html, /<textarea[^>]*data-testid="comment-field"/);
-  assert.match(html, /<button[^>]*data-testid="comments-send"[^>]*>send back<\/button>/);
+  assert.match(html, /<button[^>]*aria-label="send to [^"]+"[^>]*data-testid="comments-send"[^>]*><svg/);
 });
 
 test('who it goes to is a name, never an id', () => {

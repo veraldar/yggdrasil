@@ -540,6 +540,9 @@ test('a plan page tapped in the chat takes comments and sends them to MAIN over 
     await expect(box(2)).toBeVisible({ timeout: 30_000 });
     console.log(`[comments] boxes ${Date.now() - t0} ms after the tap`);
 
+    // the foot stands alone: "end to end" is not said over it
+    await expect(page.getByTestId('pin-state')).toBeHidden();
+    await expect(page.getByTestId('comments-said')).toBeHidden();
     const words = `over the pinned channel ${Date.now().toString(36)}`;
     await box(1).fill(words);
     await page.reload();

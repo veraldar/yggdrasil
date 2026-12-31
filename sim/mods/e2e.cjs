@@ -603,6 +603,9 @@ async function groupS() {
   await openApp(page, 'kanban');
   await key.waitFor();
   check(g, 'the open app has the key in its bar', /update to 0\.2\.0[\s\S]*0\.1\.0/.test(await text(tid(page, 'app-bar'))), await text(tid(page, 'app-bar')));
+  // the first opening asks for access, over everything else: that is answered first
+  await tid(page, 'ask-once').click();
+  await tid(page, 'app-ask').waitFor({ state: 'detached' });
   await page.screenshot({ path: path.join(OUT, 'update-in-the-bar.png') });
   await key.click();
   await up.waitFor();
@@ -611,6 +614,7 @@ async function groupS() {
   check(g, 'one tap: the open app is the new version, the key is gone', await until(async () => / 0\.2\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())) && (await rootMods(HOME)).kanban.version === '0.2.0', await text(tid(page, 'app-bar')).catch((e) => e.message));
 
   // "ask": only the draft of MAIN, a draft already there is kept, nothing is sent
+  await go(page, `${APP}/settings/apps`);
   const count = async () => (await req(`${BRAIN}/session/${SID}/message`)).body.length;
   const before = await count();
   await page.evaluate(() => localStorage.setItem('oz-draft:main', 'the voice keeps dropping'));
