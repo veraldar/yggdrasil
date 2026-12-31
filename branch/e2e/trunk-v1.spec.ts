@@ -388,6 +388,7 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
         YGG_PEER_TOKEN: r.token,
         YGG_PEERS_FROM: `http://127.0.0.1:${p.wgHttp}/_wg/_roots`,
         YGG_PEERS_VIA: `http://127.0.0.1:${p.wgHttp}/_wg/{id}`,
+        ...(name === 'home' ? {} : { YGG_ROOT_MAIN: '1' }), // it joined home, as root.sh writes it (R1227-2)
       });
     }
 
@@ -682,6 +683,8 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     }, 15_000);
     expect(pinnedBefore).toBe(true);
 
+    // removing a root asks a fresh second factor (12-30); the rig's freshness lasts seconds
+    await ensureFresh();
     const t0 = Date.now();
     const del = await request.delete(`${BASE}/t/roots/${roots.lab.id}`, { headers: adminHdr });
     expect(del.status()).toBe(200);

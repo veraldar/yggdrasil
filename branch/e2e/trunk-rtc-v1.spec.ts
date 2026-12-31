@@ -643,7 +643,8 @@ test('G3.2 v1 trunk rtc: QR pairing, voice over the trunk, ufrag routing, revoke
       const roots = phone.getByTestId('roots');
       await expect(roots).toHaveAttribute('data-phase', 'speaking', { timeout: 120_000 });
       const speakMs = Date.now() - released;
-      await expect(roots).not.toHaveAttribute('data-phase', 'speaking', { timeout: 120_000 });
+      // (the mock echoes its whole prompt: ~100 s of speech at the usual pace, more when the speech server is busy)
+      await expect(roots).not.toHaveAttribute('data-phase', 'speaking', { timeout: 240_000 });
       const pcm = Buffer.concat(A.roomTts.chunks);
       replyBytes = pcm.length;
       expect(pcm.length, 'reply audio arrived over the room').toBeGreaterThan(16_000);
