@@ -122,14 +122,15 @@ def leg_job(b, main_id):
         turn = b.send(sid, "Reply with exactly: STARTED")
         wait(lambda: b.answered(sid, turn), 10)
     unit, log = job(b, lost, "rig-lost", "echo work; sleep 5; exit 7")
-    body = json.dumps({"parts": [{"type": "text", "text": "the job is done: Reply with exactly: READ"}]})
-    job(b, told, "rig-told", f"echo work; sleep 5; curl -s -H 'content-type: application/json' -d '{body}' 'http://127.0.0.1:{b.port}/session/{told}/message?async=1&origin=none' >/dev/null; sleep 1")
+    # as the prompts say: the job's last step but one is scripts/self-wake.sh, and it runs on for a moment
+    wake = os.path.join(HERE, "..", "scripts", "self-wake.sh")
+    job(b, told, "rig-told", f"echo work; sleep 5; YGG_BRAIN_URL=http://127.0.0.1:{b.port} {wake} --session {told} 'the job is done: Reply with exactly: READ'; sleep 2")
     notes = lambda sid: [text(m) for m in b.msgs(sid) if m["info"]["role"] == "user" and "[brain note]" in text(m)]
     got = wait(lambda: notes(lost), 25) or [""]
     check("job: its session is woken with the unit, the exit and the log", unit in got[0] and "FAILED (exit 7)" in got[0] and log in got[0], got)
     time.sleep(8)
     check("job: …once", len(notes(lost)) == 1, notes(lost))
-    check("job: one that told its session is not told again", not notes(told), notes(told))
+    check("job: one that told its session (self-wake.sh) is not told again", any("the job is done" in text(m) for m in b.msgs(told)) and not notes(told), notes(told))
 
 
 def main():

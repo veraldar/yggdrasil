@@ -49,6 +49,9 @@ pub struct Job {
     pub woke: Option<u64>,
 }
 
+/// Who the brain's own wake is from.
+const WATCH: &str = "job watch";
+
 type Book = BTreeMap<String, Job>;
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -136,11 +139,16 @@ fn look(st: &AppState, book: &mut Book, now_running: &[(String, String, Option<S
             eprintln!("JOBS {} of {} ended{}", j.unit, j.session, j.failed.as_ref().map(|f| format!(": {f}")).unwrap_or_default());
         }
     }
+    // a session with one job: a wake it sent itself is that job's
+    let mut jobs_of: BTreeMap<String, usize> = BTreeMap::new();
+    for j in book.values() {
+        *jobs_of.entry(j.session.clone()).or_default() += 1;
+    }
     // read, closed, or old: off the record
     book.retain(|_, j| {
         let Some(ended) = j.ended else { return true };
         let sessions = st.sessions.lock().unwrap();
-        now.saturating_sub(ended) < KEEP_MS && sessions.get(&j.session).is_some_and(|s| s.info["archived"] != true && !was_read(&s.messages, j))
+        now.saturating_sub(ended) < KEEP_MS && sessions.get(&j.session).is_some_and(|s| s.info["archived"] != true && !was_read(&s.messages, j, jobs_of[&j.session] == 1))
     });
     let mut wake: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for j in book.values_mut().filter(|j| j.woke.is_none() && j.ended.is_some_and(|e| now.saturating_sub(e) >= GRACE_LOOKS * every_ms())) {
@@ -170,13 +178,31 @@ impl Job {
 
 /// Did a turn of the session take the end in? One that began after the job was last seen running and finished without an
 /// error (a job wakes its session as its last step, so its message may stand just before the end), or one that was
-/// running then and whose words or calls name the job or its log.
-fn was_read(messages: &[Value], j: &Job) -> bool {
+/// running then and whose words or calls name the job or its log. Or one that answered the job's own wake
+/// (`scripts/self-wake.sh`) while the job still ran its last steps: a wake sent in the `GRACE_LOOKS` before the end that
+/// names the job or its log, or any such wake when it is the session's only job (`only`).
+fn was_read(messages: &[Value], j: &Job, only: bool) -> bool {
     let names: Vec<&str> = [Some(j.unit.trim_end_matches(".service").trim_end_matches(".scope")), j.log.as_deref().and_then(|l| l.rsplit('/').next())].into_iter().flatten().collect();
+    let names_it = |m: &Value| names.iter().any(|n| m["parts"].to_string().contains(n));
+    let last_steps = j.seen.saturating_sub(GRACE_LOOKS * every_ms()).max(j.since);
+    let wakes: Vec<&str> = messages
+        .iter()
+        .rev()
+        .take(400)
+        .filter(|m| m["info"]["role"] == "user" && m["info"]["meta"]["from"]["session"] == j.session.as_str() && m["info"]["meta"]["from"]["title"] != WATCH)
+        .filter(|m| m["info"]["time"]["created"].as_u64().is_some_and(|c| c >= last_steps) && (only || names_it(m)))
+        .filter_map(|m| m["info"]["id"].as_str())
+        .collect();
     messages.iter().rev().take(400).filter(|m| m["info"]["role"] == "assistant" && m["info"]["error"].is_null()).any(|m| {
         let t = &m["info"]["time"];
-        let Some(done) = t["completed"].as_u64().filter(|d| *d > j.seen) else { return false };
-        t["created"].as_u64().is_some_and(|c| c >= j.seen) || (done > j.ended.unwrap_or(u64::MAX) && names.iter().any(|n| m["parts"].to_string().contains(n)))
+        let Some(done) = t["completed"].as_u64() else { return false };
+        if m["info"]["parentID"].as_str().is_some_and(|p| wakes.contains(&p)) {
+            return true;
+        }
+        if done <= j.seen {
+            return false;
+        }
+        t["created"].as_u64().is_some_and(|c| c >= j.seen) || (done > j.ended.unwrap_or(u64::MAX) && names_it(m))
     })
 }
 
@@ -194,7 +220,7 @@ pub fn sweep(st: &AppState) {
         wake
     };
     for (sid, text) in wake {
-        let from = json!({ "session": sid, "title": "job watch" });
+        let from = json!({ "session": sid, "title": WATCH });
         let turn = crate::Turn { parts: vec![crate::text_part(&text)], modality: None, auto_turn: false, internal: false, origin: None, completes: None, from: Some(from), digest_hint: None };
         match crate::submit(st, &sid, turn) {
             Ok(_) => eprintln!("JOBS woke {sid}: {text}"),

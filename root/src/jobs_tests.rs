@@ -85,6 +85,44 @@ fn r1229_29_a_job_that_was_read_wakes_nobody() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
+/// The job's own wake was answered while it still ran its last steps (found by sim/restart-told-e2e.py): told. A wake long
+/// before the end is news on the way, and one that may be another job's counts only when it names this one.
+#[test]
+fn r1229_29_a_wake_answered_in_the_jobs_last_steps_counts() {
+    let well = |_: &str, _: u64| None;
+    let t0 = now_ms();
+    // (the wake's time, its words, does a second job of the session run?) → read?
+    let cases = [
+        (5 * T, "all done", false, true),
+        (T / 2, "half way", false, false),
+        (5 * T, "all done", true, false),
+        (5 * T, "all done: /tmp/bread/gates.log", true, true),
+    ];
+    for (n, (at, words, second, read)) in cases.into_iter().enumerate() {
+        let st = door(&format!("jobs-last-{n}"));
+        let mut book = Book::new();
+        let other = ("lead".to_string(), "other.service".to_string(), None);
+        let mut now_running = runs();
+        if second {
+            now_running.push(other.clone());
+        }
+        look(&st, &mut book, &now_running, t0, well);
+        let mut ask = crate::make_message("lead", "user", vec![crate::text_part(words)]);
+        ask["info"]["time"]["created"] = json!(t0 + at);
+        ask["info"]["meta"]["from"] = json!({ "session": "lead", "title": "self-wake timer" });
+        let id = ask["info"]["id"].clone();
+        crate::with_session(&st, "lead", |s| s.messages.push(ask));
+        turn(&st, t0 + at + 10, t0 + at + 900, "Read, all green.", Value::Null);
+        crate::with_session(&st, "lead", |s| s.messages.last_mut().unwrap()["info"]["parentID"] = id);
+        // it still ran at the next look, and is gone at the one after
+        look(&st, &mut book, &now_running, t0 + 6 * T, well);
+        let left = if second { vec![other] } else { vec![] };
+        look(&st, &mut book, &left, t0 + 7 * T, well);
+        assert_eq!(!book.values().any(|j| j.unit == UNIT), read, "case {n}: {book:?}");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+}
+
 #[test]
 fn r1229_29_a_unit_of_its_own_is_a_job() {
     let mine = "/user.slice/user-1000.slice/user@1000.service/hub.slice/hub-brain.service";
