@@ -3,6 +3,7 @@ import http from 'http';
 import { performance } from 'perf_hooks';
 import { createHmac } from 'crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'fs';
+import { gotoHomeOnDevice } from './home';
 import { rootRolesFile } from './rig-roles';
 import { join } from 'path';
 import { type Page, devices, expect, test } from '@playwright/test';
@@ -454,9 +455,9 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
       localStorage.setItem('bifrost-first-turn', '1');
     });
     await phone.reload();
-    // the merged app (tree-next 8164f8cd, in v1.0.0) may land on /roots until a root is picked: pick the door root
-    await phone.waitForTimeout(1500);
-    if (new URL(phone.url()).pathname === '/roots') await phone.getByRole('button', { name: /home/ }).first().tap();
+    // a device that walked the door lands on the roots list, where a tile opens that root's MAIN (12-26);
+    // the door root's own screen, with its list, is /<name>
+    await gotoHomeOnDevice(phone);
     await expect(phone.getByRole('button', { name: 'new session', exact: true })).toBeVisible({ timeout: 20_000 });
     const word = `G36-TURN-${Date.now().toString(36)}`;
     await phone.getByRole('button', { name: 'new session', exact: true }).tap();
@@ -1019,7 +1020,7 @@ test('G3.6 storyboard end to end (15 steps)', async ({ browser, request }) => {
     await expect(ap.locator('#d-uc-yes')).toBeDisabled();
     // U1.9: the four rows
     const sheetTxt = await ap.locator('#d-unclaim-sheet').innerText();
-    for (const k of ['account', 'devices', 'computers', 'after']) expect(sheetTxt, `U1.9 row ${k}`).toContain(k);
+    for (const k of ['account', 'branches', 'roots', 'after']) expect(sheetTxt, `U1.9 row ${k}`).toContain(k);
     const host = ((await ap.locator('#d-uc-host').textContent()) || '').trim();
     expect(host.length).toBeGreaterThan(0);
     await ap.locator('#d-uc-name').fill('not-' + host);
