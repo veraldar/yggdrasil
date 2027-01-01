@@ -33,7 +33,7 @@ fn proc(pid: u32, ppid: u32, comm: &str) -> Proc {
 }
 
 fn report(title: Option<&str>, cores: f64) -> Report {
-    Report { title: title.map(String::from), program: "python3".into(), cores, over: true, since: 7, jobs: 3, of: 16, ..Default::default() }
+    Report { title: title.map(String::from), program: "python3".into(), cores, over: true, since: 7, of: 16, ..Default::default() }
 }
 
 fn node(label: &str, machine: &str, top: Option<Report>) -> Node {
@@ -145,8 +145,8 @@ fn the_limit_starts_from_the_size() {
 fn the_limit_steps_slowly_and_stays_in_bounds() {
     let calm = |v: f64| vec![(v, false); 200];
     assert_eq!(next_limit(30.0, 25.0, &calm(10.0), 2), 25.0, "too few days: the start value");
-    assert_eq!(next_limit(25.0, 25.0, &calm(10.0), 5), 22.5, "a tenth a day");
-    assert_eq!(next_limit(15.5, 25.0, &calm(1.0), 5), 15.0, "not under 0.6 × the start");
+    assert_eq!(next_limit(39.0, 25.0, &calm(10.0), 5), 35.1, "a tenth a day");
+    assert_eq!(next_limit(25.0, 25.0, &calm(1.0), 5), 25.0, "never under the start, however quiet the days were");
     assert_eq!(next_limit(39.0, 25.0, &calm(90.0), 5), 40.0, "not over 1.6 × the start");
     assert_eq!(next_limit(25.0, 25.0, &calm(10.0), 5), next_limit(25.0, 25.0, &calm(10.0), 5));
 }
@@ -164,7 +164,7 @@ fn minutes_over_the_limit_teach_nothing() {
 }
 
 #[test]
-fn the_pill_takes_two_minutes_to_come_and_does_not_flicker() {
+fn the_pill_takes_five_minutes_to_come_and_does_not_flicker() {
     let run = |g: &mut Gate, v: f64, looks: u32| {
         for i in 0..looks {
             g.look(v, 25.0, 1000 + u64::from(i));
@@ -172,9 +172,9 @@ fn the_pill_takes_two_minutes_to_come_and_does_not_flicker() {
         g.on
     };
     let mut g = Gate::default();
-    assert!(!run(&mut g, 60.0, 3), "a 90 s spike");
+    assert!(!run(&mut g, 60.0, 9), "a build of 4.5 minutes");
     assert!(!run(&mut g, 5.0, 1));
-    assert!(run(&mut g, 60.0, 4), "2 minutes");
+    assert!(run(&mut g, 60.0, 10), "5 minutes");
     // it hovers at the limit: on all the time
     for i in 0..40 {
         assert!(run(&mut g, if i % 2 == 0 { 26.0 } else { 23.0 }, 1));
@@ -193,9 +193,9 @@ fn another_machine_starts_the_limit_over_and_a_restart_keeps_it() {
     let mut k = Kept::default();
     let day = 100 * DAY_MS;
     tune(&mut k, "16 cores", 25.0, day, |_| (vec![], 0));
-    let quiet = |_| (vec![(5.0, false); 99], 5);
+    let quiet = |_| (vec![(30.0, false); 99], 5);
     tune(&mut k, "16 cores", 25.0, day + DAY_MS, quiet);
-    assert_eq!(k.limit, 22.5);
+    assert!((k.limit - 27.5).abs() < 0.001, "{}", k.limit);
     tune(&mut k, "16 cores", 25.0, day + DAY_MS + HOUR, |_| panic!("once a day"));
     k.gate.look(90.0, 25.0, 1);
     let mut again: Kept = serde_json::from_str(&serde_json::to_string(&k).unwrap()).unwrap();
@@ -308,11 +308,11 @@ fn only_what_reads_back_is_said_to_wait() {
     assert!(!back(&[22], &[]), "the slice is not idle");
     idle(&format!("{APP}/sim.service"), "0");
     assert!(!back(&[], &unit));
-    // and the line says it only then
-    for (waits, says) in [(back(&[22], &[]), false), (true, true)] {
+    // and there is a line only then
+    for (waits, said) in [(back(&[22], &[]), false), (true, true)] {
         let r = Report { waits, ..report(Some("arm"), 10.0) };
-        let line = lines(&[node("omarchy", "m", Some(r))])[0].clone().unwrap();
-        assert_eq!(line.contains("waits"), says, "{line}");
+        let line = lines(&[node("omarchy", "m", Some(r))])[0].clone();
+        assert_eq!(line.is_some_and(|l| l.contains("now waits")), said);
     }
     let _ = std::fs::remove_dir_all(d);
 }
@@ -443,47 +443,62 @@ fn why_a_root_is_silent() {
 fn the_lines_of_a_slow_machine() {
     let one = |n: Node| lines(&[node("omarchy", "m0", None), n])[1].clone().unwrap();
     let lab = |r: Report| one(node("omarchy-lab", "m1", Some(r)));
-    let waiting = |cores: f64| Report { waits: true, was: Some(10.0), ..report(Some("bread oven heat model"), cores) };
-    assert_eq!(lab(waiting(10.0)), "omarchy-lab's \"bread oven heat model\" is using 10 of 16 cores, so it now waits behind your work.");
-    assert_eq!(lab(waiting(2.0)), "omarchy-lab's \"bread oven heat model\" was using 10 of 16 cores, so it now waits behind your work.");
-    assert_eq!(lab(report(Some("arm"), 10.0)), "omarchy-lab's \"arm\" is using 10 of 16 cores.", "no claim without the read-back");
+    let waiting = |title: &str, cores: f64| Report { waits: true, was: Some(10.0), ..report(Some(title), cores) };
+    assert_eq!(lab(waiting("bread oven heat model", 10.0)), "omarchy-lab's \"bread oven heat model\" is using 10 of 16 cores, so it now waits behind your work.");
+    assert_eq!(lab(waiting("bread oven heat model", 2.0)), "omarchy-lab's \"bread oven heat model\" was using 10 of 16 cores, so it now waits behind your work.");
     let mac = |r: Report| one(Node { os: "macos".into(), ..node("hub", "m2", Some(Report { of: 28, ..r })) });
     assert_eq!(mac(report(Some("arm"), 20.0)), "hub's \"arm\" is using 20 of 28 cores. It can't be made to wait there yet.");
-    assert_eq!(mac(report(None, 20.0)), "python3 is using 20 of 28 cores on the Mac.");
-    assert_eq!(lab(Report { jobs: 12, ..report(Some("arm"), 5.0) }), "12 jobs share 16 cores. The biggest, \"arm\", uses 5.");
-    assert_eq!(lab(Report { jobs: 0, program: String::new(), ..report(None, 0.0) }), "All 16 cores are busy, and no single job stands out.");
-    let long = lab(report(Some("a very long title that goes on and on past forty characters"), 10.0));
-    assert_eq!(long, "omarchy-lab's \"a very long title that goes on and on p…\" is using 10 of 16 cores.");
+    let long = lab(waiting("a very long title that goes on and on past forty characters", 10.0));
+    assert_eq!(long, "omarchy-lab's \"a very long title that goes on and on p…\" is using 10 of 16 cores, so it now waits behind your work.");
     assert_eq!(long.split('"').nth(1).unwrap().chars().count(), 40);
-    assert_eq!(one(Node { incognito: true, ..node("omarchy-lab", "m1", Some(report(Some("secret"), 10.0))) }), "Another root's job is using 10 of 16 cores.");
+    let secret = Node { incognito: true, ..node("omarchy-lab", "m1", Some(waiting("secret", 10.0))) };
+    assert_eq!(one(secret), "Another root's job is using 10 of 16 cores, so it now waits behind your work.");
+}
+
+/// A busy machine with nothing done about it and nothing to name is not a thing to look at.
+#[test]
+fn no_pill_without_a_job_that_was_made_to_wait() {
+    let lab = |r: Report| lines(&[node("omarchy", "m1", Some(r))]);
+    assert_eq!(lab(report(Some("arm"), 10.0)), vec![None], "big, but nothing was made to wait");
+    assert_eq!(lab(report(None, 14.0)), vec![None], "a bare program");
+    assert_eq!(lab(report(Some("arm"), 2.0)), vec![None], "many small jobs");
+    let mac = |r: Report| lines(&[Node { os: "macos".into(), ..node("hub", "m2", Some(Report { of: 28, ..r })) }]);
+    assert_eq!(mac(report(Some("arm"), 13.0)), vec![None], "under half the cores");
+    assert_eq!(mac(report(None, 20.0)), vec![None], "no session to name");
+}
+
+#[test]
+fn a_job_that_has_the_machine_to_itself_is_left_alone() {
+    let job = |whose: Whose, cores: f64| Group { whose, cores, program: "cargo".into() };
+    let build = || job(Whose::Mine("ses_build".into()), 14.0);
+    let none = BTreeMap::new();
+    assert_eq!(to_hold(&[build(), job(Whose::Program("cargo".into()), 0.4)], &none, 8.0, 2.0), None, "nobody waits behind it");
+    let busy = [build(), job(Whose::Mine("ses_other".into()), 1.5), job(Whose::Program("cargo".into()), 0.8)];
+    assert_eq!(to_hold(&busy, &none, 8.0, 2.0), Some(("ses_build".to_string(), 14.0)));
+    assert_eq!(to_hold(&busy, &none, 15.0, 2.0), None, "not a big one");
+    let told = BTreeMap::from([("ses_build".to_string(), Moved { was: 14.0, episode: 1, units: vec![] })]);
+    assert_eq!(to_hold(&busy, &told, 8.0, 2.0), None, "told once");
 }
 
 #[test]
 fn one_slow_pill_per_computer_on_home_if_it_runs_there() {
-    let nodes = [node("omarchy", "m1", Some(Report { over: true, ..report(Some("mine"), 1.0) })), node("omarchy-lab", "m1", Some(report(Some("arm"), 10.0))),
-        node("hub", "m2", Some(report(Some("a"), 3.0))), node("sif", "m2", Some(report(Some("b"), 9.0)))];
+    let waits = |title: &str, cores: f64| Some(Report { waits: true, ..report(Some(title), cores) });
+    let nodes = [node("omarchy", "m1", waits("mine", 1.0)), node("omarchy-lab", "m1", waits("arm", 10.0)), node("hub", "m2", waits("a", 3.0)), node("sif", "m2", waits("b", 9.0))];
     let got = lines(&nodes);
-    assert_eq!(got[0].as_deref(), Some("omarchy-lab's \"arm\" is using 10 of 16 cores."), "the biggest of the computer, on home's tile");
+    assert_eq!(got[0].as_deref(), Some("omarchy-lab's \"arm\" is using 10 of 16 cores, so it now waits behind your work."), "the biggest of the computer, on home's tile");
     assert_eq!((&got[1], &got[3]), (&None, &None));
-    assert_eq!(got[2].as_deref(), Some("sif's \"b\" is using 9 of 16 cores."), "else on the computer's first tile");
+    assert!(got[2].as_deref().unwrap().starts_with("sif's \"b\""), "else on the computer's first tile: {got:?}");
     // without a shared id the lab's job would show on the lab
     let mut apart = nodes.clone();
     apart[1].machine = None;
     assert!(lines(&apart)[1].is_some());
     // no root over: no pill; stale wins on a tile
-    let calm = [node("omarchy", "m1", Some(Report { over: false, ..report(Some("mine"), 12.0) }))];
+    let calm = [node("omarchy", "m1", Some(Report { over: false, waits: true, ..report(Some("mine"), 12.0) }))];
     assert_eq!(lines(&calm), vec![None]);
     let mut gone = nodes.to_vec();
     gone[2].stale = true;
     gone[2].age_ms = 5 * MIN;
     assert_eq!(compose(&gone, 10 * HOUR)[2].as_ref().unwrap().kind, "stale");
-}
-
-/// A bare program nearly as big as a session's job: the session's title is the better name.
-#[test]
-fn a_named_job_goes_before_a_program_of_the_same_size() {
-    let got = lines(&[node("omarchy", "m1", Some(report(None, 10.1))), node("omarchy-lab", "m1", Some(report(Some("arm"), 10.0)))]);
-    assert_eq!(got[0].as_deref(), Some("omarchy-lab's \"arm\" is using 10 of 16 cores."));
 }
 
 /// Home's `GET /root` makes the line from what the lab reports, and nobody but the owner reads it.
@@ -492,14 +507,14 @@ async fn session_titles_reach_only_the_owner() {
     let st = state("privacy", peers_of("home", "lab=http://127.0.0.1:1", None));
     let mine = Report { since: 5, ..report(Some("home secret"), 1.0) };
     *st.config.peers.load.mine.lock().unwrap() = Some(mine);
-    let lab = json!({ "name": "lab", "hardware": { "os": "linux", "cpus": 16, "machine": machine_id() }, "load": { "top": report(Some("lab secret"), 10.0).json() } });
+    let lab = json!({ "name": "lab", "hardware": { "os": "linux", "cpus": 16, "machine": machine_id() }, "load": { "top": Report { waits: true, ..report(Some("lab secret"), 10.0) }.json() } });
     st.config.peers.seen.lock().unwrap().insert("lab".into(), (now_ms(), lab));
     let answer = |who: crate::perms::Who| {
         let st = st.clone();
         async move { crate::perms::scoped(who, async { crate::perms::root_answer(&st, crate::peers::describe(&st)) }).await }
     };
     let owner = answer(crate::perms::Who::Owner).await;
-    assert_eq!(owner["why"]["line"], "lab's \"lab secret\" is using 10 of 16 cores.", "{}", owner["why"]);
+    assert_eq!(owner["why"]["line"], "lab's \"lab secret\" is using 10 of 16 cores, so it now waits behind your work.", "{}", owner["why"]);
     assert_eq!(owner["load"]["top"]["title"], "home secret");
     assert_eq!(owner["roots"][0]["why"], Value::Null);
     for who in [crate::perms::Who::Root(Some("lab".into())), crate::perms::Who::Local] {

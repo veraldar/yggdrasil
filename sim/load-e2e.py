@@ -159,7 +159,7 @@ def main():
                    "YGG_LISTEN": f"127.0.0.1:{port}", "YGG_DATA_DIR": os.path.join(d, "data"), "YGG_PROFILES": os.path.join(d, "agents.json"),
                    "YGG_PROJECT_DIR": os.path.join(d, "work"), "YGG_ROOT_NAME": name, "YGG_PEERS": f"{other}=http://127.0.0.1:{oport}",
                    "YGG_JOBS_MS": "2000", "YGG_PEERS_POLL_MS": "1000", "YGG_STALE_MS": "6000", "YGG_LOAD_SLICE": bg,
-                   "YGG_LOAD_PROC": procdir, "YGG_LOAD_BIG": "0.15", "YGG_LOAD_TREE": "0.15", "YGG_USAGE_ZAI_URL": "off"}
+                   "YGG_LOAD_PROC": procdir, "YGG_LOAD_BIG": "0.15", "YGG_LOAD_TREE": "0.15", "YGG_LOAD_REST": "0", "YGG_USAGE_ZAI_URL": "off"}
             if name == "lab":
                 env.update({"YGG_ROOT_MAIN": "1", "YGG_LOAD_PRESSURE_DIR": pressure})
             else:

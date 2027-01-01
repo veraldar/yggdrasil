@@ -2,9 +2,11 @@
 //!
 //! Every brain looks at its machine each half minute: how long programs wait for a processor (`Waiting`), whether that
 //! is over this machine's own limit (`next_limit`, `Gate`), and which job is the biggest (`groups`, `top_of`). When the
-//! limit is passed and the biggest job is one of this brain's sessions, that job is moved into a slice that only gets
+//! limit is passed, the biggest job is one of this brain's sessions and others want the processor too, that job is moved into a slice that only gets
 //! the processor when nothing else wants it (`give_way`); the claim "it now waits" is made only after reading it back
 //! (`reads_back`). What a brain found is its `load.top` in `GET /root`.
+//!
+//! A slow machine is a thing to show only when there is something to tell (`tells`): a job made to wait, or one that cannot be.
 //!
 //! The home brain turns these reports, and the silence of roots that stopped answering (`stale_limit_ms`), into one
 //! `why {kind, line, since}` per tile (`compose`). No model writes a line.
@@ -20,8 +22,8 @@ use sha2::Digest;
 use crate::{AppState, now_ms};
 
 const DAY_MS: u64 = 86_400_000;
-/// over the limit this many looks in a row (2 min): the pill comes
-const ON_LOOKS: u32 = 4;
+/// over the limit this many looks in a row (5 min): the machine is slow. Shorter than that is a build that ends by itself.
+const ON_LOOKS: u32 = 10;
 /// under `OFF_AT` × the limit this many looks (5 min): it goes
 const OFF_LOOKS: u32 = 10;
 const OFF_AT: f64 = 0.8;
@@ -154,8 +156,9 @@ pub fn big_job(cores: usize) -> f64 {
 }
 
 /// The day's step of a machine's limit: the 95th percentile of the last days' minutes, those over the limit left out
-/// (a machine that is always overloaded would learn to call that normal). Within 0.6–1.6 × the start value, at most a
-/// tenth of change a day; fewer than 3 days of readings: the start value.
+/// (a machine that is always overloaded would learn to call that normal). From the start value to 1.6 × it: the quiet
+/// minutes of a machine are under its limit by definition, so without that floor the limit would sink day after day. At
+/// most a tenth of change a day; fewer than 3 days of readings: the start value.
 pub fn next_limit(prev: f64, start: f64, minutes: &[(f64, bool)], days: usize) -> f64 {
     if days < 3 {
         return start;
@@ -166,7 +169,7 @@ pub fn next_limit(prev: f64, start: f64, minutes: &[(f64, bool)], days: usize) -
     }
     calm.sort_by(f64::total_cmp);
     let p95 = calm[((calm.len() as f64 * 0.95).ceil() as usize).clamp(1, calm.len()) - 1];
-    p95.clamp(0.6 * start, 1.6 * start).clamp(0.9 * prev, 1.1 * prev)
+    p95.clamp(0.9 * prev, 1.1 * prev).clamp(start, 1.6 * start)
 }
 
 /// Is the pill on? It takes a while to come and longer to go, so it does not flicker at the limit.
@@ -519,8 +522,6 @@ pub struct Report {
     pub waits: bool,
     pub over: bool,
     pub since: u64,
-    /// jobs on the machine that use half a core or more
-    pub jobs: usize,
     pub of: usize,
 }
 
@@ -528,7 +529,7 @@ impl Report {
     pub fn json(&self) -> Value {
         let round = |c: f64| (c * 10.0).round() / 10.0;
         json!({ "title": self.title, "program": self.program, "cores": round(self.cores), "was": self.was.map(round),
-            "did": self.waits.then_some("waits"), "over": self.over, "since": self.since, "jobs": self.jobs, "of": self.of })
+            "did": self.waits.then_some("waits"), "over": self.over, "since": self.since, "of": self.of })
     }
 
     pub fn read(v: &Value) -> Option<Report> {
@@ -540,7 +541,6 @@ impl Report {
             waits: v["did"] == "waits",
             over: v["over"] == true,
             since: v["since"].as_u64().unwrap_or(0),
-            jobs: v["jobs"].as_u64().unwrap_or(0) as usize,
             of: v["of"].as_u64().unwrap_or(1) as usize,
         })
     }
@@ -597,37 +597,26 @@ fn lasted(ms: u64) -> String {
     if min < 120 { format!("{min} min") } else { format!("{} h", min / 60) }
 }
 
+/// A slow machine gets a pill only when there is something to tell: a job was made to wait, or (the Mac, where none can
+/// be yet) a session holds half the cores. Programs waiting with neither is a busy machine, not a thing to look at.
+fn tells(os: &str, r: &Report) -> bool {
+    r.over && (r.waits || (os == "macos" && r.title.is_some() && r.cores >= big_job(r.of)))
+}
+
 /// The line of a slow machine: `r` is the job, on root `n`; `other` = an incognito root that is not home's.
 fn slow_line(n: &Node, r: &Report, other: bool) -> String {
     let (c, of) = (r.cores.round() as u64, r.of);
-    let mac = n.os == "macos";
-    let big = r.cores >= big_job(of);
     let title = r.title.as_deref().map(cut).filter(|t| !t.is_empty());
     let subject = match &title {
         _ if other => "Another root's job".to_string(),
         Some(t) => format!("{}'s \"{t}\"", n.label),
         None => r.program.clone(),
     };
-    if r.waits && (big || r.was.is_some()) {
-        let used = if big { format!("is using {c}") } else { format!("was using {}", r.was.unwrap_or(r.cores).round()) };
-        return format!("{subject} {used} of {of} cores, so it now waits behind your work.");
+    if !r.waits {
+        return format!("{subject} is using {c} of {of} cores. It can't be made to wait there yet.");
     }
-    if c == 0 || (title.is_none() && r.program.is_empty()) {
-        return format!("All {of} cores are busy, and no single job stands out.");
-    }
-    if !big && r.jobs >= 2 {
-        let named = match &title {
-            _ if other => "another root's job".to_string(),
-            Some(t) => format!("\"{t}\""),
-            None => r.program.clone(),
-        };
-        return format!("{} jobs share {of} cores. The biggest, {named}, uses {c}.", r.jobs);
-    }
-    match (&title, big) {
-        (Some(_), true) if mac => format!("{subject} is using {c} of {of} cores. It can't be made to wait there yet."),
-        (None, _) => format!("{subject} is using {c} of {of} cores on {}.", if mac { "the Mac" } else { n.label.as_str() }),
-        _ => format!("{subject} is using {c} of {of} cores."),
-    }
+    let used = if r.cores >= big_job(of) { format!("is using {c}") } else { format!("was using {}", r.was.unwrap_or(r.cores).round()) };
+    format!("{subject} {used} of {of} cores, so it now waits behind your work.")
 }
 
 /// One `why` per root, in the order given (home first). Slow: one per computer, on home's tile if home runs there, else
@@ -645,23 +634,13 @@ pub fn compose(nodes: &[Node], now: u64) -> Vec<Option<Why>> {
         }
     }
     for (_, list) in &computers {
-        let reports: Vec<(usize, &Report)> = list.iter().filter(|i| !nodes[**i].stale).filter_map(|&i| Some((i, nodes[i].top.as_ref()?))).collect();
-        let Some(since) = reports.iter().filter(|(_, r)| r.over).map(|(_, r)| r.since).min() else { continue };
-        // the biggest any root there reports; one with a session's title before a bare program nearly as big, and
-        // what was made to wait is still the one that caused it
+        let reports: Vec<(usize, &Report)> = list.iter().filter(|i| !nodes[**i].stale).filter_map(|&i| Some((i, nodes[i].top.as_ref().filter(|r| tells(&nodes[i].os, r))?))).collect();
+        let Some(since) = reports.iter().map(|(_, r)| r.since).min() else { continue };
+        // the biggest any root there reports; what was made to wait by the size that caused it
         let size = |r: &Report| if r.waits { r.cores.max(r.was.unwrap_or(0.0)) } else { r.cores };
-        let most = reports.iter().map(|(_, r)| size(r)).fold(0.0, f64::max);
-        let Some(&(at, best)) = reports
-            .iter()
-            .filter(|(_, r)| size(r) >= 0.8 * most)
-            .max_by(|(_, a), (_, b)| (a.waits, a.title.is_some()).cmp(&(b.waits, b.title.is_some())).then(size(a).total_cmp(&size(b))))
-        else {
-            continue;
-        };
+        let Some(&(at, best)) = reports.iter().max_by(|(_, a), (_, b)| size(a).total_cmp(&size(b))) else { continue };
         let n = &nodes[at];
-        let mut best = best.clone();
-        best.jobs = reports.iter().map(|(_, r)| r.jobs).max().unwrap_or(0);
-        out[list[0]] = Some(Why { kind: "slow", line: slow_line(n, &best, at != 0 && n.incognito), since });
+        out[list[0]] = Some(Why { kind: "slow", line: slow_line(n, best, at != 0 && n.incognito), since });
     }
 
     // stale
@@ -1089,6 +1068,16 @@ fn give_way(k: &mut Kept, seen: &Looked, slice: &str, min_tree: f64) -> HashSet<
     waits
 }
 
+/// Which session's job to make wait: the biggest not yet told to, if it is one of this brain's, holds half the cores, and
+/// the rest of the machine wants at least `rest` of them. A job that has the machine to itself keeps nobody waiting.
+fn to_hold(groups: &[Group], moved: &BTreeMap<String, Moved>, big: f64, rest: f64) -> Option<(String, f64)> {
+    let left: Vec<Group> = groups.iter().filter(|g| !matches!(&g.whose, Whose::Mine(s) if moved.contains_key(s))).cloned().collect();
+    let g = top_of(&left).filter(|g| g.cores >= big)?;
+    let Whose::Mine(sid) = &g.whose else { return None };
+    let others: f64 = groups.iter().map(|g| g.cores).sum::<f64>() - g.cores;
+    (others >= rest).then(|| (sid.clone(), g.cores))
+}
+
 /// The job that explains this slow episode: one made to wait in it, read back as waiting; the biggest of those.
 fn held_job(k: &Kept, waits: &HashSet<String>) -> Option<(String, f64)> {
     let now = k.moved.iter().filter(|(s, m)| k.gate.on && m.episode == k.gate.since && waits.contains(*s));
@@ -1139,13 +1128,11 @@ pub fn look(st: &AppState) {
 
     let big = env_num("YGG_LOAD_BIG").unwrap_or_else(|| big_job(ncpu));
     let min_tree = env_num("YGG_LOAD_TREE").unwrap_or(1.0);
-    // one job at a time: the biggest of ours that is a big one and not yet told to wait
+    let rest = env_num("YGG_LOAD_REST").unwrap_or_else(|| (ncpu as f64 / 8.0).max(1.0));
+    // one job at a time
     if k.gate.on && cfg!(target_os = "linux") {
-        let left: Vec<Group> = seen.groups.iter().filter(|g| !matches!(&g.whose, Whose::Mine(s) if k.moved.contains_key(s))).cloned().collect();
-        if let Some(g) = top_of(&left).filter(|g| g.cores >= big) {
-            if let Whose::Mine(sid) = &g.whose {
-                k.moved.entry(sid.clone()).or_insert(Moved { was: g.cores, episode: k.gate.since, units: vec![] });
-            }
+        if let Some((sid, was)) = to_hold(&seen.groups, &k.moved, big, rest) {
+            k.moved.entry(sid).or_insert(Moved { was, episode: k.gate.since, units: vec![] });
         }
     }
     let waits = if k.moved.is_empty() { HashSet::new() } else { give_way(&mut k, &seen, &bg_slice(), min_tree) };
@@ -1157,7 +1144,7 @@ pub fn look(st: &AppState) {
         let cores = seen.groups.iter().find(|g| matches!(&g.whose, Whose::Mine(m) if *m == sid)).map_or(0.0, |g| g.cores);
         (sid, cores, was)
     });
-    let mut report = Report { over: k.gate.on, since: k.gate.since, jobs: seen.groups.iter().filter(|g| g.cores >= 0.5).count(), of: ncpu, ..Default::default() };
+    let mut report = Report { over: k.gate.on, since: k.gate.since, of: ncpu, ..Default::default() };
     if let Some((sid, cores, was)) = held {
         report.title = mine.get(&sid).cloned();
         (report.cores, report.was, report.waits) = (cores, Some(was), true);
@@ -1166,7 +1153,6 @@ pub fn look(st: &AppState) {
         report.program = g.program.clone();
         if let Whose::Mine(s) = &g.whose {
             report.title = mine.get(s).cloned();
-            report.waits = waits.contains(s);
         }
     }
     report = carried(&k, first, report);
