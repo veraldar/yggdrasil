@@ -17,7 +17,7 @@ const CSP = readFileSync(join(__dirname, '..', '..', 'trunk', 'src', 'v1', 'http
 const LOST = `<!doctype html><html lang="en" data-theme="utopia"><head><meta charset="utf-8"><title>BIFROST · computer offline</title>
 <link rel="stylesheet" href="/t/s/tokens.css"><link rel="stylesheet" href="/t/s/brand.css"><link rel="stylesheet" href="/t/s/shell.css">
 <script src="/t/s/shell.js" defer></script></head>
-<body class="oz" data-page="lost"><main>${read('lost.html').replace('{{WHY}}', 'it stopped answering')}</main></body></html>`;
+<body class="oz" data-page="lost"><main>${read('lost.html').replace('{{WHY}}', 'it stopped answering').replace('{{ROOT}}', 'rt_mine')}</main></body></html>`;
 
 /** `down`: the computer is away · `up`: it answers · `flaky`: it answers the question, and the page is lost again
  *  · `stale`: the sign-in's short token ran out while the page waited */
@@ -25,6 +25,8 @@ let mode: 'down' | 'up' | 'flaky' | 'stale' = 'down';
 let asks: string[] = [];
 let loads: number[] = [];
 let renewals = 0;
+/** the page's own computer, as the trunk lists it: linked, away, or taken off the trunk */
+let mine: 'linked' | 'away' | 'removed' = 'linked';
 let server: http.Server;
 let base = '';
 
@@ -43,6 +45,10 @@ test.beforeAll(async () => {
       renewals++;
       mode = 'down';
       return send(200, 'application/json', '{}');
+    }
+    if (path === '/t/me/roots') {
+      const own = mine === 'removed' ? [] : [{ id: 'rt_mine', online: mine === 'linked' }];
+      return send(200, 'application/json', JSON.stringify([...own, { id: 'rt_other', online: true }]));
     }
     if (path === '/framed') return send(200, 'text/html', '<!doctype html><iframe src="/some/page"></iframe>', "default-src 'self'");
     if (path === '/favicon.ico') return send(404, 'text/plain', '');
@@ -66,6 +72,7 @@ test.beforeEach(() => {
   asks = [];
   loads = [];
   renewals = 0;
+  mine = 'linked';
 });
 
 const ADDRESS = '/some/page?x=1#door=7';
@@ -129,6 +136,32 @@ test('“try again” asks at once, and loads nothing while the computer is away
   await page.getByRole('link', { name: 'Try again' }).click();
   await expect(page.locator('#app')).toBeVisible();
   expect(page.url()).toBe(base + ADDRESS);
+});
+
+test('another computer answers while this page’s own is away: the page waits for its own', async ({ page }) => {
+  mine = 'away';
+  await page.clock.install(); // the page's own waits stand still: every ask here is a tap
+  await page.goto(base + ADDRESS);
+  await expect(page.getByRole('heading', { name: /not answering/ })).toBeVisible();
+  mode = 'up'; // the trunk hands `HEAD /`, and any page, to the other computer
+  for (let i = 1; i <= 3; i++) {
+    await page.getByRole('link', { name: 'Try again' }).click();
+    await expect.poll(() => asks.length).toBe(i);
+    await expect(page.locator('#l-status')).toContainText('asking again');
+  }
+  expect(loads, 'nothing is asked of the other computer for this address').toHaveLength(1);
+  mine = 'linked';
+  await page.getByRole('link', { name: 'Try again' }).click();
+  await expect(page.locator('#app')).toBeVisible();
+  expect(page.url()).toBe(base + ADDRESS);
+});
+
+test('a computer that was taken off the trunk is not waited for', async ({ page }) => {
+  await page.goto(base + ADDRESS);
+  await expect(page.getByRole('heading', { name: /not answering/ })).toBeVisible();
+  mine = 'removed';
+  mode = 'up';
+  await expect(page.locator('#app')).toBeVisible({ timeout: 20_000 });
 });
 
 test('a page that is lost again after each reload waits longer each time', async ({ page }) => {

@@ -705,7 +705,7 @@ impl Hub {
             count("relay.lost");
             door.st = 502;
             door.why = "lost";
-            let _ = wr.write_all(&self.lost_reply(wants_page, head_only, why)).await;
+            let _ = wr.write_all(&self.lost_reply(root, wants_page, head_only, why)).await;
         }
         let _ = wr.shutdown().await;
         reader.abort();
@@ -842,12 +842,18 @@ impl Hub {
     }
 
     /// What a person (or a script) gets when the root's link ended before one byte of its answer came back.
-    fn lost_reply(&self, page: bool, head_only: bool, why: &str) -> Vec<u8> {
+    fn lost_reply(&self, root: &str, page: bool, head_only: bool, why: &str) -> Vec<u8> {
         use crate::v1::http::Resp;
         let replaced = why == "taken over";
         let reason = if replaced { LOST_REPLACED } else { LOST_STOPPED };
         let r = if page {
-            self.lost_pages.get().map(|p| p[usize::from(replaced)].clone()).unwrap_or_else(|| {
+            let made = self.lost_pages.get().map(|p| {
+                // the page names the computer it waits for
+                let mut r = p[usize::from(replaced)].clone();
+                r.body = String::from_utf8_lossy(&r.body).replace("{{ROOT}}", &crate::v1::shell::esc(root)).into_bytes();
+                r
+            });
+            made.unwrap_or_else(|| {
                 Resp::html(502, format!("<!doctype html><title>computer offline</title><p>Your computer lost its connection to the trunk ({reason}). It will reconnect by itself; reload in a moment.</p>\n"))
                     .header("Retry-After", "5")
             })

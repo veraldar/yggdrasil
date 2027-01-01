@@ -561,6 +561,11 @@ fn a_page_lost_with_the_link_is_a_trunk_page_that_comes_back_by_itself() {
     assert!(head.contains(&format!("content-security-policy: {}", crate::v1::http::CSP_SHELL.to_ascii_lowercase())), "the trunk's page CSP, unchanged: {head}");
     assert!(body.contains("data-page=\"lost\"") && body.contains("/t/s/shell.js") && body.contains("lost its connection"), "{body}");
     assert!(body.contains("(its link was replaced)") && !body.contains("{{"), "the reason is filled in: {body}");
+    // it names the computer it waits for, by the id the script finds in the list of computers
+    let id = result["root_id"].as_str().unwrap();
+    assert!(body.contains(&format!("data-root=\"{id}\"")), "{body}");
+    let (st, mine) = t.call("GET", "/t/me/roots", None, Some(&admin), false);
+    assert!(st == 200 && mine.as_array().unwrap().iter().any(|r| r["id"] == id && r["online"].is_boolean()), "{mine}");
 
     // in a frame (an artifact) it is the same answer, and the browser refuses to draw it (frame-ancestors 'none')
     let (st, head, _) = lost("GET", "Accept: text/html\r\nSec-Fetch-Dest: iframe\r\n");

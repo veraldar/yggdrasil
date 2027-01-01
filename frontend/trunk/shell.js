@@ -638,6 +638,8 @@ async function startingPage() {
 // until it answers, then load this very address again — a page a person opened, so nothing is ever sent twice.
 // The question is `HEAD /`: relayed like the page, and not a path the app's service worker carries over its own
 // channel. Fewer asks the longer it takes, none while the page is hidden.
+// The trunk picks the computer by the phone, not by the address: with two of them another one answers while this
+// page's own is still away, and it does not have what was asked for. So the page also waits for its own.
 const LOST_WAITS = [2, 3, 5, 8, 13, 20, 30]; // seconds; the last one repeats
 
 async function lostPage() {
@@ -651,6 +653,12 @@ async function lostPage() {
   let timer = 0;
   let asking = false;
   let renewed = false;
+  const mine = $('l-box').dataset.root;
+  const mineBack = async () => {
+    const r = await call('GET', '/t/me/roots');
+    if (r.status === 200 && Array.isArray(r.data)) return !r.data.some((x) => x.id === mine && !x.online);
+    return r.status === 401 || r.status === 403; // signed out: the address itself leads to the sign-in
+  };
   const again = () => {
     try { sessionStorage.setItem(KEY, JSON.stringify({ step, at: Date.now() })); } catch (e) { /* no storage */ }
     location.reload();
@@ -678,8 +686,10 @@ async function lostPage() {
       const s = (await post('/t/auth/refresh')).status;
       if (s === 200) renewed = true;
       else if (s && s !== 429) { again(); return; } // signed out: the address itself leads to the sign-in
-    } else if (st && ![429, 502, 503, 504].includes(st)) { again(); return; }
-    else renewed = false;
+    } else {
+      renewed = false;
+      if (st && ![429, 502, 503, 504].includes(st) && (await mineBack())) { again(); return; }
+    }
     asking = false;
     next();
   };
