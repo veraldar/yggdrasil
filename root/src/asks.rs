@@ -121,7 +121,7 @@ pub fn collect(sessions: &HashMap<String, Session>, me: &str) -> Vec<Ask> {
                 .take_while(|r| r["info"]["role"] != "user" || !is_owner_turn(r))
                 // older transcripts carry no parentID on replies: a reply is then any assistant turn up to
                 // the next owner turn
-                .filter(|r| r["info"]["role"] == "assistant" && (r["info"]["parentID"] == m["info"]["id"] || r["info"]["parentID"].is_null()))
+                .filter(|r| r["info"]["role"] == "assistant" && r["info"]["summary"] != true && (r["info"]["parentID"] == m["info"]["id"] || r["info"]["parentID"].is_null()))
                 .filter(|r| r["info"]["time"]["completed"].is_number())
                 .map(message_text)
                 .last();

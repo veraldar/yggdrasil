@@ -196,6 +196,8 @@ async fn r0101_31_an_outdated_tell_closes_on_its_reason() {
     // line and is no work in a roll-up (R0101-17), so the list's own control is the repair beside it
     let (_, owed, _) = ledger::rollup_lists(&m.st, &main).unwrap();
     assert!(owed.iter().any(|l| l.contains(&ids[3])) && !owed.iter().any(|l| ids[..3].iter().any(|id| l.contains(id))), "{owed:?}");
+    // the roll-up still names the open telling by id, in its own list, and neither closed one
+    assert_eq!(ledger::still_to_say(&m.st, &main), vec![ids[1].clone()]);
     let line = ledger::open_line(&m.st, &main).unwrap();
     assert!(line.contains(&ids[1]) && line.contains(&ids[3]) && !line.contains(&ids[0]) && !line.contains(&ids[2]), "{line}");
     let view = tree::snapshot(&m.st, &main);

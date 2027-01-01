@@ -1203,7 +1203,7 @@ fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, na
     // R1225-8 (12-24 13:48 #8782: his reply about leads cited MAIN's 13:13 leads list, and a relay of it settled both
     // of the duplex lead's questions, put at 13:38): the id must be of the message that put THIS question to him
     let puts_it = |x: &Value| x["info"]["time"]["created"].as_u64().unwrap_or(0) >= since && shared(&message_text(x), q.question) >= 1;
-    if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)) && puts_it(x))) {
+    if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["summary"] != true && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)) && puts_it(x))) {
         return true;
     }
     // R1231-14 (12-30 14:36 #10671: a link and "can go", to "May I take <that page> off the site?": without its link the
@@ -1301,7 +1301,7 @@ const TIE_STOP: &[&str] = &[
 /// Was item `n` of the numbered list MAIN put to the owner (the nearest message of MAIN's before his
 /// answer at `owner_at` that has an item `n`) about `question` / the session `title` / `target`, and more than any other
 /// item of that list (`the_one_about`)?
-fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &str, title: &str, target: &str) -> bool {
+pub(crate) fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &str, title: &str, target: &str) -> bool {
     // R0101-21: his comments on a page answer the page's points, never a list in the chat
     if door_messages.get(owner_at).is_some_and(|m| crate::points::comments(&message_text(m)).is_some()) {
         return false;
@@ -1309,7 +1309,7 @@ fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &
     let list = door_messages[..owner_at.min(door_messages.len())]
         .iter()
         .rev()
-        .filter(|m| m["info"]["role"] == "assistant")
+        .filter(|m| m["info"]["role"] == "assistant" && m["info"]["summary"] != true)
         .take(8)
         .map(|m| numbered_lines(&message_text(m)))
         .find(|lines| lines.len() >= 2 && lines.iter().any(|(k, _)| *k == n));
@@ -2872,7 +2872,7 @@ pub(crate) fn owner_answers(door_messages: &[Value], t: &str) -> bool {
     if !is_owner_question(t) || ends_in_tag_question(t) {
         return true;
     }
-    cited_msg_ids(t).iter().any(|id| door_messages.iter().any(|m| m["info"]["role"] == "assistant" && m["info"]["id"].as_str().is_some_and(|x| x.starts_with(id))))
+    cited_msg_ids(t).iter().any(|id| door_messages.iter().any(|m| m["info"]["role"] == "assistant" && m["info"]["summary"] != true && m["info"]["id"].as_str().is_some_and(|x| x.starts_with(id))))
 }
 
 /// How recent an owner message must be for a sender's quote of it to count as his word (12-14,
@@ -6217,7 +6217,7 @@ pub(crate) fn trunk_alert_line(e: &Value) -> bool {
 
 /// The session `e` came from wrote to this door directly (`meta.from.session`) after the previous
 /// report of it was delivered, and the door answered that message with more than (quiet).
-fn direct_message_answered(messages: &[Value], e: &Value) -> bool {
+pub(crate) fn direct_message_answered(messages: &[Value], e: &Value) -> bool {
     let Some(from) = e["from"].as_str().filter(|f| *f != "external") else { return false };
     let at = e["at"].as_u64().unwrap_or(u64::MAX);
     let Some(i) = messages.iter().rposition(|m| {
@@ -6227,7 +6227,7 @@ fn direct_message_answered(messages: &[Value], e: &Value) -> bool {
     };
     let t = messages[i]["info"]["time"]["created"].as_u64().unwrap_or(0);
     let answered = messages[i + 1..].iter().any(|m| {
-        m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number() && m["info"]["meta"]["internal"] != true && !crate::is_quiet(&crate::message_text(m))
+        m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number() && m["info"]["meta"]["internal"] != true && m["info"]["summary"] != true && !crate::is_quiet(&crate::message_text(m))
     });
     let owner_since = messages[i + 1..].iter().any(|m| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > t);
     answered && !owner_since && at.saturating_sub(t) < 30 * 60_000

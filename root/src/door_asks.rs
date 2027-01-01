@@ -80,7 +80,7 @@ pub fn asked_by_main(messages: &[Value], inbox: &[Value], e: &Value) -> Option<u
             return None; // the owner wrote after anything older: it was answered
         }
         let done = m["info"]["time"]["completed"].as_u64();
-        if m["info"]["role"] != "assistant" || m["info"]["meta"]["internal"] == true {
+        if m["info"]["role"] != "assistant" || m["info"]["meta"]["internal"] == true || m["info"]["summary"] == true {
             continue;
         }
         let Some(done) = done else { continue };
@@ -309,7 +309,7 @@ pub fn carried_unsaid(messages: &[Value], o: &Value) -> bool {
     let Some(i) = messages.iter().position(|m| m["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.contains(&o["id"]))) else { return false };
     let done = |m: &&Value| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number();
     messages[i..].iter().any(|m| done(&m) && m["info"]["parentID"] == messages[i]["info"]["id"])
-        && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && asks_it(&message_text(m), q))
+        && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && m["info"]["summary"] != true && asks_it(&message_text(m), q))
 }
 
 /// When the owner was given the question of report `o`: the first visible reply since the turn that carried it that asks

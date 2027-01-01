@@ -171,6 +171,9 @@ mod rollup_1224_tests;
 #[path = "rollup_memory_tests.rs"]
 mod rollup_memory_tests;
 #[cfg(test)]
+#[path = "rollup_not_told_tests.rs"]
+mod rollup_not_told_tests;
+#[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
 #[cfg(test)]

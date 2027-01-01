@@ -1253,10 +1253,10 @@ impl Item {
 
 /// When the owner wrote `quote` as an answer to the idea `i`: his message holds the quote and names the idea (its id or
 /// its words), or it follows a reply of MAIN that does.
-fn his_answer_to(messages: &[Value], quote: &str, i: &Item) -> Option<u64> {
+pub(crate) fn his_answer_to(messages: &[Value], quote: &str, i: &Item) -> Option<u64> {
     let mut reply = String::new();
     for m in messages {
-        if m["info"]["role"] == "assistant" {
+        if m["info"]["role"] == "assistant" && m["info"]["summary"] != true {
             let t = crate::message_text(m);
             if !t.trim().is_empty() && !crate::is_quiet(&t) {
                 reply = t;
