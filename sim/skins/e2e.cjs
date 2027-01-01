@@ -4878,9 +4878,23 @@ async function groupZ(b) {
     {
       const c2 = await zphone(b);
       const q = await c2.newPage();
+      // RED=lateskin: the skin's answer comes in the middle of the long press, and nobody waited for it
+      const late = RED === 'lateskin' && S.pack;
+      let letSkin = () => {};
+      if (late) {
+        const go = new Promise((r) => (letSkin = r));
+        await q.route('**/api/skin/*/skin.json', async (r) => { await go; await r.continue(); });
+      }
       await q.goto(`${APP}/${ROOT}`, { waitUntil: 'domcontentloaded' });
       await q.getByTestId('roots-key').waitFor({ timeout: 60000 });
+      // the plain header stands until the skin's answer is there, then the set's own header takes its place: a press that is
+      // down at that moment is on a key that is gone
+      if (S.pack && !late) await q.waitForFunction((u) => document.documentElement.getAttribute('data-ui') === u && !!document.querySelector('[data-testid="list-head"]'), S.set, { timeout: 60000 });
       await q.waitForTimeout(1500);
+      if (late) {
+        console.log(`lateskin: header before the press: data-ui=${await q.evaluate(() => document.documentElement.getAttribute('data-ui'))}`);
+        setTimeout(letSkin, 200);
+      }
       ids = await rowIds(q);
       chk(`${S.set} · home list: today's keys (roots · requests · artifacts · refresh), no ⋮`, JSON.stringify(ids.head) === JSON.stringify(['roots-key', 'requests-key', 'artifacts-key', 'refresh-key']) && (await q.getByTestId('more-key').count()) === 0, JSON.stringify(ids));
       await hold(q, q.getByTestId('artifacts-key'));
