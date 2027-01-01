@@ -2,13 +2,17 @@
 """load-e2e.py — "why slow?" with the real user systemd: a job that slows the machine is made to wait.
 
 Two brains in units of their own (home, and a joined `lab`, each with its own HOME). The lab's fake harness runs a busy
-loop pinned to one core; a rival loop in app.slice (beside the brain's unit, at the same weight) is pinned to the same core. The lab brain is then told the machine is
+loop pinned to one core; a rival loop (beside the brain's unit, at the same weight) is pinned to the same core. The lab brain is then told the machine is
 over its limit (a fixture pressure folder; home reads the real one) and must move the loop into an idle slice:
 the rival gets the core, the harness stays, home's tile says why, stopping the lab brain still ends the job, and then
 home's tile says the lab is silent.
 
 The slice is this run's own (YGG_LOAD_SLICE): the live one is never touched. The brains look only at this run's
 processes (YGG_LOAD_PROC: a folder of links), so nothing else running on the machine can be the biggest job.
+
+The rig's units stand in a slice of their own at the top, not in app.slice: a slice's weight is split over the cores it
+is busy on, so on a busy machine a pinned rival in app.slice held a twentieth of app.slice's weight and got 0.63 of the
+core where it gets 0.97 on a quiet one. Here the whole weight is on the pinned core, whatever else runs.
 
   sim/load-e2e.py --bin root/target/release/yggdrasil [--port-base 4460]
 """
@@ -18,8 +22,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE_BIN = os.path.join(HERE, "fake-harness")
 MOCK = os.path.join(HERE, "..", "root", "mock", "mock_upstream.py")
 DOOR, PEER = "load-e2e-door", "load-e2e-peer"
-# rig-limits.sh
-LIMITS = ["--slice=app-rigs.slice", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=512M"]
+# this run's own slice for its units (no dash: at the top, beside app.slice), with rig-limits.sh's caps
+RIG = f"yggloadrigwork{os.getpid()}.slice"
+LIMITS = [f"--slice={RIG}", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=512M"]
 FAILS = []
 
 
@@ -140,6 +145,7 @@ def main():
             sysctl("stop", u)
             sysctl("reset-failed", u)
         set_pressure("0.00")
+        sysctl("set-property", "--runtime", RIG, "MemoryMax=8G", "MemorySwapMax=2G", "ManagedOOMSwap=kill", "ManagedOOMMemoryPressure=kill")
         unit(mock, ["python3", MOCK, str(mock_port)], {}, LIMITS)
         for name, u, port, other, oport in (("home", home, home_port, "lab", lab_port), ("lab", lab, lab_port, "home", home_port)):
             d = os.path.join(tmp, name)
@@ -180,7 +186,7 @@ def main():
         before_cg, cli_cg = cgroup(job), cgroup(cli)
         check("the job sits in the lab brain's unit", before_cg.endswith(f"/{lab}.service"), before_cg)
         got = share(other, job)
-        check("before: the rival gets about half the core", 0.3 < got < 0.7, f"{got:.2f}")
+        check(f"before: the rival gets about half the core ({got:.2f})", 0.3 < got < 0.7, f"{got:.2f}")
         check("no pill while all is well", req(home_port, "GET", "/root").get("why") is None, req(home_port, "GET", "/root").get("why"))
 
         set_pressure("90.00")
@@ -188,7 +194,7 @@ def main():
         check("the job is moved into the idle slice", moved, cgroup(job))
         check("the slice is idle", moved and idle(cgroup(job).rsplit("/", 1)[0]), cgroup(job))
         got = share(other, job)
-        check("after: the rival gets at least 0.9 of the core", got >= 0.9, f"{got:.2f}")
+        check(f"after: the rival gets at least 0.9 of the core ({got:.2f})", got >= 0.9, f"{got:.2f}")
         check("the harness has not moved", cgroup(cli) == cli_cg, f"{cli_cg} → {cgroup(cli)}")
         for prop in ("ManagedOOMSwap", "ManagedOOMMemoryPressure"):
             check(f"systemd-oomd may still take the slice ({prop})", sysctl("show", "-p", prop, "--value", bg) == "kill", sysctl("show", "-p", prop, "--value", bg))
@@ -199,7 +205,7 @@ def main():
         mine += [job2] if job2 else []
         check("what was started in between is moved too", job2 and wait(lambda: f"/{bg}/" in cgroup(job2), 40), job2 and cgroup(job2))
         # a job with a unit of its own is not moved: its unit gives way
-        unit(own_job, ["taskset", "-c", str(core), "python3", "-c", "while True: pass"], {"LOADRIG": tag, "YGG_JOB_SESSION": sid}, ["--slice=app.slice"])
+        unit(own_job, ["taskset", "-c", str(core), "python3", "-c", "while True: pass"], {"LOADRIG": tag, "YGG_JOB_SESSION": sid}, LIMITS)
         owned = wait(lambda: int(sysctl("show", "-p", "MainPID", "--value", own_job) or 0), 10)
         went = wait(lambda: idle(cgroup(owned)), 40)
         check("a job with a unit of its own waits in that unit", went and cgroup(owned).endswith(f"/{own_job}.service"), cgroup(owned))
@@ -232,8 +238,9 @@ def main():
         for pid in mine:
             if f"LOADRIG={tag}".encode() in (open(f"/proc/{pid}/environ", "rb").read() if os.path.exists(f"/proc/{pid}/environ") else b""):
                 os.kill(pid, 9)
-        sysctl("stop", bg)
-        sysctl("revert", bg)
+        for s in (bg, RIG):
+            sysctl("stop", s)
+            sysctl("revert", s)
         if FAILS:
             print(f"kept: {tmp}")
         else:
