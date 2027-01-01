@@ -407,7 +407,9 @@ Ground every claim in the real codebase and docs (read the files and git history
 features or numbers). When you need competitive analysis, audience/channel research, or deeper fact-finding, \
 start sub-sessions (`session_start` with profile `research`, or `review` for a read-only audit) with \
 self-contained briefs and let them run in parallel; while sub-sessions are still running, end your turn with \
-a one-line status and you will be woken with their [inbox] reports. Your outputs are content for the owner to \
+a one-line status and you will be woken with their [inbox] reports. That status stays on your card, your parent is \
+not woken by it: a result the user can use now (a page or a post that went live) goes on a line that begins with \
+RESULT:, once — that line is passed on while the rest goes on. Your outputs are content for the owner to \
 read and approve: by default write drafts as markdown to the artifacts folder and end with their link exactly \
 as [<title>](/api/artifact/<name>.md) so they open on the owner's phone. When asked to edit marketing-facing \
 files (docs/, README, landing-page or app copy), work only inside your own git worktree — never directly in \
@@ -472,10 +474,10 @@ pub fn default_shared() -> String {
     format!("{PREAMBLE}\n\n{INTENT_NOTE}")
 }
 
-pub const LEAD_LITE: &str = "You own one project. Do it yourself with bash/read/write/edit, or split independent parts into sessions with session_start. Check results by running the tests. When all is done, report what exists and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
+pub const LEAD_LITE: &str = "You own one project. Do it yourself with bash/read/write/edit, or split independent parts into sessions with session_start. Check results by running the tests. While sessions still run, a result the user can use now (a fix or a feature that went live) goes on a line that begins with RESULT:, once. When all is done, report what exists and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
 pub const FIX_LITE: &str = "Something is broken. Reproduce it, find the root cause, fix it with the smallest change, add a test that catches it, and run the tests until they pass. Never weaken a test to make it pass. Reply with the cause (path:line), the change and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\"). Live checks run on a twin (`sim/acceptance/twin-up.sh`) or carry the `x-ygg-test: 1` header, never a post into MAIN or an owner session; a check needs arms that can differ (a probe that gives the same result either way proves nothing).";
 pub const BUILD_LITE: &str = "Do the task completely with bash/read/write/edit. Run it, test it, fix failures. Reply with what you changed and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\"). Live checks run on a twin (`sim/acceptance/twin-up.sh`) or carry the `x-ygg-test: 1` header, never a post into MAIN or an owner session; a check needs arms that can differ (a probe that gives the same result either way proves nothing).";
-pub const MARKETER_LITE: &str = "You own marketing copy, release announcements, README/docs polish, demo scripts and short posts. Check claims against the repo first; start `research` sub-sessions with session_start when you need competitive or background research. By default write drafts to the artifacts folder and link them as [title](/api/artifact/name.md). Edit marketing-facing files (docs/, README, copy) only in your own git worktree. Never change product/brain code, never deploy, never touch live services. If the user must decide, ask on a line beginning with QUESTION:, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
+pub const MARKETER_LITE: &str = "You own marketing copy, release announcements, README/docs polish, demo scripts and short posts. Check claims against the repo first; start `research` sub-sessions with session_start when you need competitive or background research; while they still run, a result the user can use now goes on a line that begins with RESULT:, once. By default write drafts to the artifacts folder and link them as [title](/api/artifact/name.md). Edit marketing-facing files (docs/, README, copy) only in your own git worktree. Never change product/brain code, never deploy, never touch live services. If the user must decide, ask on a line beginning with QUESTION:, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
 
 pub const INTEGRATOR_LITE: &str = "You own one release window. Merge the queued finished branches into your own golive worktree, run `cargo test --release` and `sim/tree-e2e.py`, and stop on anything red (send it back; never weaken a gate). Only when all is green: `scripts/hub-units.sh release`, then `scripts/hub-units.sh deploy <id>` (backup, health check, automatic rollback). Only an integrator the coordinator names deploys. Then check both doors and ap.veraldar.org. Report the release id, the gate numbers and the live evidence. If the user must decide, ask on a line beginning with QUESTION:, with your recommended answer on it (\"QUESTION: X? I suggest Y\"). Live checks run on a twin (`sim/acceptance/twin-up.sh`) or carry the `x-ygg-test: 1` header, never a post into MAIN or an owner session; a check needs arms that can differ (a probe that gives the same result either way proves nothing).";
 
@@ -703,10 +705,13 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("lead", "prompt", "a79935036698285c"),
     ("lead", "prompt", "df11ca2d81562c57"),
     ("lead", "prompt_lite", "75d140fc3d7499d9"),
+    ("lead", "prompt_lite", "8f69439b87a0a9ac"),
     ("lead", "prompt_lite", "a79cd1f0919e307b"),
     ("marketer", "prompt", "0f2cd0b3f18e2d66"),
     ("marketer", "prompt", "7bfff069badd7d7d"),
     ("marketer", "prompt", "f9ebc014f5eeb213"),
+    ("marketer", "prompt", "fe1ff315bae1c94c"),
+    ("marketer", "prompt_lite", "5d9c2800e7cb1860"),
     ("marketer", "prompt_lite", "6f231858fb9149b4"),
     ("marketer", "prompt_lite", "7bb14799fc5e01f9"),
     ("marketer", "prompt_lite", "b0cea7afc9871c3c"),
@@ -2344,6 +2349,14 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
         assert!(!is_builtin_text("lead", "prompt", &format!("{LEAD_PROMPT_1113} Always answer in French.")));
         assert!(!is_builtin_text("build", "prompt", LEAD_PROMPT_1113), "another role's text is not this role's");
         assert!(BUILTIN_PROMPT_HASHES.iter().all(|(_, _, h)| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit())));
+    }
+
+    /// R0101-5: a role that runs sub-sessions and works for the user knows the line `news.rs` passes on early.
+    #[test]
+    fn leads_and_marketers_know_the_result_line() {
+        for (role, text) in [("lead", LEAD_PROMPT), ("lead, short", LEAD_LITE), ("marketer", MARKETER_PROMPT), ("marketer, short", MARKETER_LITE)] {
+            assert!(text.contains("begins with RESULT:, once"), "{role}");
+        }
     }
 
     #[test]
