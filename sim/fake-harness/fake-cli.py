@@ -21,7 +21,7 @@ The prompt is the turn's message (claude and copilot: stdin; agy: one JSON user 
   anything else                           answers "OK"
 Hits are appended to $FAKE_CLI_LOG (name + prompt head) when set.
 """
-import base64, json, os, re, subprocess, sys, time, urllib.request
+import base64, json, os, re, subprocess, sys, time, urllib.error, urllib.request
 
 NAME = os.path.basename(sys.argv[0])
 # the brain to call (tree-e2e sets it on the brain, which passes it down). Not a YGG_* name: a brain
@@ -130,7 +130,11 @@ def run_script(text):
             body = {"title": args["title"], "agent": args.get("agent", "build"), "parentID": me}
             if args.get("engine"):
                 body["engine"] = args["engine"]
-            child = api("POST", "/session", body)
+            try:
+                child = api("POST", "/session", body)
+            except urllib.error.HTTPError as e:  # the brain's no: the turn reads it, it does not crash
+                out.append(e.read().decode(errors="replace"))
+                continue
             api("POST", f"/session/{child['id']}/message", {"parts": [{"type": "text", "text": args["brief"]}], "meta": {"from": {"session": me}, "origin": me}})
             out.append(f"STARTED {args['title']}")
     return "; ".join(out)

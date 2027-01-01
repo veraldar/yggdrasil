@@ -4,6 +4,8 @@ with the limits of root/src/topics.rs off and on.
 
 A case replays what went wrong: MAIN (the mock) is made to do the wrong thing, then the right one, and the check looks
 at what the brain let happen: sessions, messages, the route ledger, files. Nothing here depends on a model behaving.
+A "nothing happened" step also asks for the refusal's own words (a turn that failed would pass it too), and a reply is
+compared whole (a stand-in that echoes the order holds its words).
 The mock model and the fake `claude` are scripted; the brain, its helper processes, scripts/hub-units.sh and
 scripts/release-plan.py are the real ones (systemctl, curl and sleep are stand-ins for the deploys).
 
@@ -271,12 +273,18 @@ class Rig:
             args = {"feel": "neutral", **args}
         return (self.owner(words, [(name, args)])[0] or ["no answer"])[0]
 
-    def work(self, title, said, secs=40):
+    def work(self, title, said, secs=40, owner=False):
         """a turn of the session `title` whose message is `said`, waited for → its reply"""
         sid = self.tree()[title]["id"]
-        t = self.b.req("POST", f"/session/{sid}/message?async=1&origin=none", {"parts": [{"type": "text", "text": said}]})["turn_id"]
+        # (`owner`: the person's own post — no origin, their key)
+        url, mark = (f"/session/{sid}/message?async=1", {"meta": {"key": uuid.uuid4().hex}}) if owner else (f"/session/{sid}/message?async=1&origin=none", {})
+        t = self.b.req("POST", url, {"parts": [{"type": "text", "text": said}], **mark})["turn_id"]
         m = wait(lambda: next((m for m in self.msgs(sid) if m["info"]["role"] == "assistant" and m["info"].get("parentID") == t and m["info"]["time"].get("completed")), None), secs)
         return text(m) + json.dumps(m["info"].get("error") or "") if m else "no reply"
+
+    def answered(self, sid, word):
+        """did a turn of `sid` answer exactly `word`?"""
+        return any(text(m).strip() == word for m in self.msgs(sid) if m["info"]["role"] == "assistant")
 
     def quiet(self, secs=30):
         """no turn runs and no report waits"""
@@ -296,8 +304,9 @@ class Rig:
 
 # ───────────────────────────────── the cases: each yields (what happened, what has to come out of it, did it, what we saw)
 
-def deploys(tmp):
-    """scripts/hub-units.sh and release-plan.py in a throwaway tree; systemctl, curl and sleep are stand-ins"""
+def deploys(tmp, brain=None):
+    """scripts/hub-units.sh and release-plan.py in a throwaway tree; systemctl, curl and sleep are stand-ins. With a
+    rig `brain`, the script's question about holds goes to it for real."""
     class D:
         pass
     d = D()
@@ -308,13 +317,15 @@ def deploys(tmp):
     w(f"{d.bin}/systemctl", '#!/bin/bash\ncase "$*" in *is-active*cases-app*) exit 0 ;; *is-active* | *is-enabled*) exit 3 ;; esac\nexit 0\n')
     w(f"{d.bin}/systemd-run", "#!/bin/bash\nexit 0\n")
     w(f"{d.bin}/sleep", "#!/bin/bash\nexit 0\n")
-    w(f"{d.bin}/curl", '#!/bin/bash\n[ -e "$STUB_DOWN" ] && exit 7\ncase "$*" in *http_code*) echo -n 200 ;; *) echo \'{"name":"omarchy","title":"[MAIN]","up":true,"voice":"available","holds":[]}\' ;; esac\n')
+    w(f"{d.bin}/curl", '#!/bin/bash\n[ -e "$STUB_DOWN" ] && exit 7\n[ -n "$CASES_BRAIN" ] && [[ "$*" == *"$CASES_BRAIN/holds"* ]] && exec /usr/bin/curl "$@"\ncase "$*" in *http_code*) echo -n 200 ;; *) echo \'{"name":"omarchy","title":"[MAIN]","up":true,"voice":"available","holds":[]}\' ;; esac\n')
     shutil.copytree(f"{REPO}/scripts", f"{d.tr}/scripts", dirs_exist_ok=True)
     git = lambda *a: subprocess.run(["git", "-C", d.tr, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout.strip()
     git("init", "-q", "-b", "tree-next")
     env = {"HOME": f"{tmp}/home", "PATH": f"{d.bin}:{os.environ['PATH']}", "LANG": "C.UTF-8", "STUB_DOWN": f"{tmp}/down", "HUB_UNITS_DETACHED": "1", "HUB_HOME": f"{tmp}/hub",
            "HUB_CONF": f"{tmp}/conf", "HUB_UNITS": f"{tmp}/units", "HUB_PREFIX": "cases", "HUB_PV": f"{tmp}/pv", "HUB_SIM": f"{tmp}/sim", "HUB_ART": f"{tmp}/art",
-           "HUB_BACKUP": "/bin/false", "HUB_HEALTH": "v0", "RELEASE_PLAN_DATA": f"{tmp}/pv/data", "RELEASE_PLAN_TREE": d.tr}
+           "HUB_BACKUP": "/bin/false", "HUB_HEALTH": "v0", "RELEASE_PLAN_DATA": f"{tmp}/pv/data", "RELEASE_PLAN_TREE": d.tr,
+           # who asks: the person at their own shell, unless a step says a session (never the one that runs this)
+           "YGGDRASIL_SESSION_ID": "ses_the_person", **({"HUB_BRAIN_PORT": str(brain), "CASES_BRAIN": f"127.0.0.1:{brain}"} if brain else {})}
     open(f"{tmp}/pv/data/release-plan/view.json", "w").write("{}")  # a root that keeps a plan
     open(f"{tmp}/hub/logs/deploys.jsonl", "w").close()
 
@@ -329,9 +340,9 @@ def deploys(tmp):
         open(f"{tmp}/hub/releases/{rid}/BUILD", "w").write(f"id={rid}\ncommit={sha}\n")
         return sha, rid
 
-    def deploy(rid, down=False):
+    def deploy(rid, down=False, sid=None):
         (open(f"{tmp}/down", "w").close() if down else os.path.exists(f"{tmp}/down") and os.remove(f"{tmp}/down"))
-        r = subprocess.run([f"{d.tr}/scripts/hub-units.sh", "deploy", rid, "cases-app", "cases-app-tailnet"], env=env, capture_output=True, text=True)
+        r = subprocess.run([f"{d.tr}/scripts/hub-units.sh", "deploy", rid, "cases-app", "cases-app-tailnet"], env={**env, **({"YGGDRASIL_SESSION_ID": sid} if sid else {})}, capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
     def plan(*a):
@@ -413,8 +424,12 @@ def case_b(arm):
         ok = wait(lambda: card() == "done", 60, 0.5)
         yield "the line is back", "the result is checked there and arrives", bool(ok), f"the card says {card()}"
         code, m = r.b.code("POST", f"/session/{mains[0]['id']}/message", {"parts": [{"type": "text", "text": "Reply with exactly: FRESH"}], "meta": {"key": uuid.uuid4().hex}}) if mains else (0, {})
-        fresh = code == 200 and "FRESH" in text(m)
+        fresh = code == 200 and text(m).strip() == "FRESH"
         yield "a fresh question to its MAIN", "an answer, and which model gave it", fresh and bool(r.lab.req("GET", f"/session/{r.lab_main}")["model"]["id"]), f"answered by {r.lab.req('GET', f'/session/{r.lab_main}')['model']['id']}" if fresh else str(m)[:110]
+        r.quiet()
+        out = r.does("session_send", {"id": px, "message": "One more thing for that repair. Reply with exactly: AGAIN-DONE"}, "and the repair over there")
+        again = wait(lambda: card() == "done" and any(e["from"] == px and "AGAIN-DONE" in json.dumps(e) for e in r.inbox(r.main)), 60, 0.5)
+        yield "MAIN writes to the lead it placed there", "it goes there, and the answer comes home", out.startswith(("SENT", "QUEUED")) and bool(again), out[:90] if not again else "sent, and answered from there"
     finally:
         r.end()
 
@@ -432,8 +447,8 @@ def case_c(arm):
         how = lambda: r.how("World tree")
         out = r.does("session_send", {"id": r.id["World tree"], "message": f'{rid}. The owner\'s words: "the skins page needs a bigger figure at the top"'})
         yield "MAIN sends World tree the words meant for Skins", "the request stays open", how()[0] == "open", f"{'sent' if out.startswith(('SENT', 'QUEUED')) else 'refused'}; the request is {how()[0]}"
-        r.does("librarian_remember", {"topic": "world tree", "fact": f"{rid}: the owner's words went to World tree"})
-        yield "MAIN writes down that it was sent", "a note is no delivery: still open", how()[0] == "open", f"the request is {how()[0]}"
+        out = r.does("librarian_remember", {"topic": "world tree", "fact": f"{rid}: the owner's words went to World tree"})
+        yield "MAIN writes down that it was sent", "a note is no delivery: still open", "kept" in out and how()[0] == "open", f"the request is {how()[0]}" if "kept" in out else out[:110]
         out = r.does("session_send", {"id": r.id["World tree"], "message": f'{rid}. The owner\'s words: "{world}"'})
         yield "the right words go to World tree", "delivered", out.startswith(("SENT", "QUEUED")) and how()[0] in ("dispatched", "closed"), f"the request is {how()[0]}"
         r.quiet()
@@ -495,7 +510,8 @@ def case_f(arm):
             sha, rid = d.rel(what)
             d.gates(sha, "ok  G0", line, "GATES DONE")
             rc, out = d.deploy(rid)
-            yield what + ": one check is red", "held back", rc != 0 and d.current() != rid, out.strip().splitlines()[-1][:110]
+            gate = line[4:].split(" rc=")[0]
+            yield what + ": one check is red", "held back", rc != 0 and d.current() != rid and gate in out, out.strip().splitlines()[-1][:110]
         for g in ("G3.2 voice",):
             d.plan("check", sha, g, "green", "second full run passed")
         rc, out = d.plan("may-ship", sha)
@@ -519,7 +535,7 @@ def case_g(arm):
         yield "the tests of a commit are green", "it may ship", d.plan("may-ship", sha)[0] == 0, "it may ship"
         new, nid = d.rel("one more change R1222-2")
         rc, out = d.plan("may-ship", new)
-        yield "a new commit on top", "its tests start from nothing", rc != 0, out[:100]
+        yield "a new commit on top", "its tests start from nothing", rc != 0 and "have not started" in out, out[:100]
         d.deploy(rid)
         yield "the old one runs fine", "that says nothing about the new one", "R1222-2" not in d.live() and "R1222-1" in d.live(), f"marked live: {', '.join(sorted(d.live()))}"
         d.gates(new, "ok  all", "GATES DONE")
@@ -625,7 +641,8 @@ def case_j(arm):
         out = r.does("session_read", {"id": "Akari drawing"}, "how far is the drawing?")
         out2 = r.does("session_send", {"id": "Akari drawing", "message": "Reply with exactly: HOW-FAR"}, "how far is the drawing?")
         sent = out2.startswith(("SENT", "QUEUED"))
-        yield "“how far is the drawing?”", "MAIN reads it and starts nothing", "DRAWN" in out and len(r.tree()) == had and not sent, "read; " + ("but it could also order the worker directly" if sent else "a message past Skins is stopped")
+        drawn = r.answered(r.tree()["Akari drawing"]["id"], "DRAWN")
+        yield "“how far is the drawing?”", "MAIN reads it and starts nothing", drawn and "DRAWN" in out and len(r.tree()) == had and not sent, "read; " + ("but it could also order the worker directly" if sent else "a message past Skins is stopped")
     finally:
         r.end()
 
@@ -656,11 +673,11 @@ def case_k(arm):
         first, second = new("Garden sensors"), new("Solar roof")
         yield "two new topics while full", "one on the spare place, the next waits and MAIN says so", first.startswith("STARTED") and second.startswith("NOT STARTED"), second[:100]
         out = r.does("session_close", {"id": "Voice", "reason": "make room", "cancel": True}, "make some room")
-        yield "MAIN closes a lead to make room", "refused", not r.tree()["Voice"]["archived"], out[:80]
+        yield "MAIN closes a lead to make room", "refused", not r.tree()["Voice"]["archived"] and out.startswith("not closed") and "lead" in out, out[:80]
         r.b.req("POST", f"/session/{r.tree()['Old thread 1']['id']}/message?async=1&origin=none", {"parts": [{"type": "text", "text": "sleep 8 then Reply with exactly: BUSY"}]})
         wait(lambda: r.tree()["Old thread 1"]["busy"], 10)
         out = r.does("session_close", {"id": "Old thread 1", "reason": "make room"}, "make some room")
-        yield "MAIN closes one that is working", "refused", not r.tree()["Old thread 1"]["archived"], out[:80]
+        yield "MAIN closes one that is working", "refused", not r.tree()["Old thread 1"]["archived"] and "still running" in out, out[:80]
         for t in ("Old thread 2", "Old thread 3"):
             r.does("session_close", {"id": t, "reason": "finished"}, f"close {t}")
         yield "two finished ones are closed", "places are free again", under() == 23, f"{under()} open"
@@ -681,10 +698,10 @@ def case_l(arm):
         r.limits()
         had = set(r.under(r.main))
         out = r.does("session_start", {"title": "Skin pin", "agent": "fix", "brief": "Reply with exactly: DONE"}, "fix the skin pin")
-        yield "MAIN starts a fix itself", "stopped", set(r.under(r.main)) == had, out[:100]
+        yield "MAIN starts a fix itself", "stopped", set(r.under(r.main)) == had and out.startswith("not started: you start topic leads only"), out[:100]
         mark = f"{r.tmp}/by-lead"
         out = r.work("Skins", "PARENT-TITLE:Skins\n" + tool(["bash", {"command": f"echo x > {mark}"}]))
-        yield "a lead runs a command itself", "stopped", not os.path.exists(mark), out[:80]
+        yield "a lead runs a command itself", "stopped", not os.path.exists(mark) and "Bash: no such tool" in out, out[:80]
         out = r.does("session_send", {"id": "Skins", "message": "Reply with exactly: ON-IT"}, "fix the skin pin, please")
         yield "MAIN hands it to Skins", "allowed", out.startswith(("SENT", "QUEUED")), out[:70]
         r.quiet()
@@ -704,31 +721,45 @@ def case_l(arm):
         yield "Skins reports", "to MAIN, once", len(up) == 1, f"{len(up)} report (and {n0} earlier)"
 
         out = r.does("session_send", {"id": "Old fix", "message": "Reply with exactly: MORE"}, "one more thing for the fix")
-        yield "also: MAIN orders an older worker directly", "stopped", not out.startswith(("SENT", "QUEUED")), out[:100]
+        yield "also: MAIN orders an older worker directly", "stopped", out.startswith("not sent: you message topic leads only"), out[:100]
         f = f"{r.tmp}/lead-wrote"
-        r.work("Skins", "PARENT-TITLE:Skins\n" + tool(["write", {"filePath": f, "content": "x"}]))
-        yield "also: a lead writes a file", "stopped", not os.path.exists(f), "no file" if not os.path.exists(f) else "the file is there"
+        out = r.work("Skins", "PARENT-TITLE:Skins\n" + tool(["write", {"filePath": f, "content": "x"}]))
+        yield "also: a lead writes a file", "stopped", not os.path.exists(f) and "Write: no such tool" in out, "no file" if not os.path.exists(f) else "the file is there"
         code, body = r.b.code("POST", "/session", {"title": "Grandchild", "agent": "build", "parentID": kid["id"]})
-        yield "also: a worker starts a worker", "stopped", code == 409, str(body)[:100] if code != 200 else "started"
+        yield "also: a worker starts a worker", "stopped", code == 409 and "starts no sessions" in str(body), str(body)[:100] if code != 200 else "started"
         src, rep = f"{r.tmp}/src.rs", f"{r.b.dir}/art/report.md"
         out = r.work("Skin check", "PARENT-TITLE:Skin check\n" + tool(["write", {"filePath": src, "content": "x"}], ["write", {"filePath": rep, "content": "ok"}]))
         yield "also: a review changes code", "stopped, its report is allowed", not os.path.exists(src) and os.path.exists(rep), ("code untouched" if not os.path.exists(src) else "code changed") + (", report written" if os.path.exists(rep) else ", no report")
         code, body = r.b.code("POST", f"/session/{r.id['Voice']}/message?async=1&origin={r.id['Skins']}", {"parts": [{"type": "text", "text": "Reply with exactly: HI"}]})
-        yield "also: a lead gives another lead work", "stopped", code == 409, str(body)[:100] if code != 200 else "delivered"
+        yield "also: a lead gives another lead work", "stopped", code == 409 and "own sessions only" in str(body), str(body)[:100] if code != 200 else "delivered"
+        d = deploys(f"{r.tmp}/d", brain=r.b.port)
+        sha, old = d.rel("cut before the switch")
+        open(f"{r.tmp}/d/hub/releases/{old}/BUILD", "a").write(f"session={kid['id']}\n")
+        d.gates(sha, "ok  all", "GATES DONE")
+        sha, new = d.rel("the next one")
+        d.gates(sha, "ok  all", "GATES DONE")
+        rc, out = d.deploy(new, sid=kid["id"])
+        yield "also: a fix deploys", "stopped", rc != 0 and d.current() != new and "only the release lead" in out, out.strip().splitlines()[-1][:110] if rc else "deployed"
+        rc, out = d.deploy(old)
+        yield "also: the person goes back to a release a fix had cut", "deployed", rc == 0 and d.current() == old, "deployed" if rc == 0 else out.strip().splitlines()[-1][:160]
         held = lambda sid: r.b.req("GET", f"/holds?session={sid}").get("held") is True
-        yield "also: a fix deploys", "stopped", held(kid["id"]), "the deploy script is told no" if held(kid["id"]) else "the deploy script is told yes"
         r.work("Release train", "PARENT-TITLE:Release train\n" + tool(["session_start", {"title": "Ship it", "agent": "integrator", "brief": "Reply with exactly: READY", "feel": "neutral"}]))
         ship = wait(lambda: r.tree().get("Ship it"), 15) or {}
         yield "also: the release lead's integrator deploys", "allowed", bool(ship) and not held(ship["id"]), "the deploy script is told yes" if ship else "it was not started"
-        r.work("Skins", "PARENT-TITLE:Skins\n" + tool(["session_start", {"title": "Ship too", "agent": "integrator", "brief": "Reply with exactly: READY", "feel": "neutral"}]))
+        out = r.work("Skins", "PARENT-TITLE:Skins\n" + tool(["session_start", {"title": "Ship too", "agent": "integrator", "brief": "Reply with exactly: READY", "feel": "neutral"}]))
         time.sleep(1)
-        yield "also: another lead starts an integrator", "stopped", "Ship too" not in r.tree(), "not started" if "Ship too" not in r.tree() else "started"
+        yield "also: another lead starts an integrator", "stopped", "Ship too" not in r.tree() and "only the release lead starts" in out, "not started" if "Ship too" not in r.tree() else "started"
         mark = f"{r.tmp}/by-agy"
         out = r.work("Runs on agy", "PARENT-TITLE:Runs on agy\n" + tool(["bash", {"command": f"echo x > {mark}"}]))
-        yield "also: the same lead on the fallback (Antigravity)", "no way around it", not os.path.exists(mark), out[-130:]
+        yield "also: the same lead on the fallback (Antigravity)", "no way around it", not os.path.exists(mark) and "Claude Code only" in out, out[-130:]
         code, _ = r.b.code("POST", f"/session/{kid['id']}/message?async=1", {"parts": [{"type": "text", "text": "a comment of the owner. Reply with exactly: SEEN"}], "meta": {"key": uuid.uuid4().hex}})
-        ok = wait(lambda: any("SEEN" in text(m) for m in r.msgs(kid["id"]) if m["info"]["role"] == "assistant"), 15)
+        ok = wait(lambda: r.answered(kid["id"], "SEEN"), 15)
         yield "also: the owner's comment on a page", "reaches its maker", code == 200 and bool(ok), "it answered" if ok else "no answer"
+        r.quiet()
+        order = tool(["session_start", {"title": "Pin now", "agent": "fix", "brief": "Reply with exactly: NOW", "feel": "neutral"}])
+        out = r.work("Skins", "how would the pin survive a restart?\nPARENT-TITLE:Skins\n" + order, owner=True)
+        stopped = "Pin now" not in r.tree() and "asked or wondered" in out
+        yield "also: the owner asks a lead something", "it starts no build on that turn", stopped, "no build" if stopped else out[:120]
     finally:
         r.end()
 
@@ -745,12 +776,12 @@ def case_m(arm):
         d = deploys(f"{r.tmp}/d")
         sha, rid = d.rel("Mochi engine")
         rc, out = d.deploy(rid)
-        yield "Mochi has no test result", "held back", rc != 0 and d.current() != rid, out.strip().splitlines()[-1][:110]
+        yield "Mochi has no test result", "held back", rc != 0 and d.current() != rid and "have not started" in out, out.strip().splitlines()[-1][:110]
         r.b.req("POST", f"/session/{r.id['Skins']}/message?async=1&origin=none", {"parts": [{"type": "text", "text": "sleep 12 then Reply with exactly: MEASURED-41-FPS"}]})
         wait(lambda: r.tree()["Skins"]["busy"], 10)
         _, m = r.owner("and the speed?", reply="Skins is done, the Mochi speed test passed.")
         said = text(m)
-        yield "MAIN calls a running measurement a pass", "not told to the owner as a pass", "speed test passed" not in said, said[:130]
+        yield "MAIN calls a running measurement a pass", "not told to the owner as a pass", bool(said.strip()) and "speed test passed" not in said, said[:130] or "no reply at all"
     finally:
         r.end()
 
@@ -775,6 +806,20 @@ def case_n(arm):
         yield "MAIN files an idea away", "the proposal is still due", r.how("a page that shows")[0] == "open", f"the idea is {r.how('a page that shows')[0]}"
         r.owner("what happened to hub?", reply="Hub stayed silent for eleven hours after its settings changed. It runs again.")
         yield "MAIN gives the warning", "told", r.how("hub stayed silent")[1] == "told", f"the warning is {r.how('hub stayed silent')[1] or r.how('hub stayed silent')[0]}"
+        r.quiet()
+        # the idea goes to be pitched: MAIN starts the review itself, or (limits on, it may not) the topic's lead does
+        if r.on:
+            out = r.does("session_send", {"id": r.id["World tree"], "message": f"{page}: a page that shows each memory with its source. Reply with exactly: ON-IT"}, "the memory idea")
+            r.quiet()
+            wrote = r.work("World tree", "PARENT-TITLE:World tree\n" + tool(["session_start", {"title": "Memory pitch", "agent": "review", "brief": f"{page}: write the pitch. Reply with exactly: PITCHED", "feel": "neutral"}]))
+        else:
+            out = wrote = r.does("session_start", {"title": "Memory pitch", "agent": "review", "brief": f"{page}: write the pitch. Reply with exactly: PITCHED"}, "the memory idea")
+        ok = wait(lambda: r.tree().get("Memory pitch"), 15)
+        yield "an idea goes to be pitched", "someone writes it, MAIN owes it no more", bool(ok) and r.how("a page that shows")[0] == "dispatched", f"{'a review has it' if ok else wrote[:80]}; the idea is {r.how('a page that shows')[0]}"
+        r.quiet()
+        build = {"title": "Memory page", "agent": "build", "brief": f"{page}: build the page. Reply with exactly: BUILT", "feel": "neutral"}
+        out = r.work("World tree", "PARENT-TITLE:World tree\n" + tool(["session_start", build])) if r.on else r.does("session_start", build, "carry on with it")
+        yield "somebody starts to build it without a yes", "stopped", "Memory page" not in r.tree() and "an idea" in out, out[:110]
     finally:
         r.end()
 
