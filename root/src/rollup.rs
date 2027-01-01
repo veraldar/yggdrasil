@@ -240,7 +240,8 @@ An item marked \"asked …, no answer yet\" was put to the owner and is still wa
 the owner\" as asked <when>, no answer yet — never as answered or settled (only his own words answer it), and never ask it again.\n\
 Owed by the agent (to hand off, or in work and not live yet; not the owner's): {}.\n\
 Done — never list these as open or waiting on anyone: {}.\n\
-An ask, a \"waiting on you\" or an open item in the lines that is not in this ledger is not waiting on the owner: leave it out (the sessions' own open questions are shown live every turn).",
+An ask, a \"waiting on you\" or an open item in the lines or an earlier roll-up that is not in this ledger is never listed as waiting on the owner. \
+If it is a question to the owner that no later line answers, drops or withdraws, keep it as an open point under its own topic, with its page; else leave it out.",
         list(owed),
         list(done)
     )
@@ -319,9 +320,44 @@ pub fn waiting_block(at: &str, waiting: &[String]) -> String {
     format!("\n\n{WAITING}{at}; your sessions' own questions, and what was answered since, are in the line \"Owner's list now\" of each turn:]\n{items}")
 }
 
+/// Heads the points of a dropped waiting list that the ledger does not know (`without_waiting`).
+pub const OPEN_POINTS: &str = "**Open points the route ledger does not hold (gone once a later line answers one):**";
+
+/// What the ledger does not know of one point of a waiting list: nothing of one that opens with a route id or says
+/// "nothing"; of one that names an id further on, the parts (`points_of`) that name none.
+fn not_in_ledger(point: &str) -> Option<String> {
+    let said = point.trim_start_matches(|c: char| !c.is_alphabetic());
+    let id_first = crate::names_route_id(said.split_whitespace().next().unwrap_or_default());
+    if id_first || ["", "nothing", "none"].contains(&said.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_lowercase().as_str()) {
+        return None;
+    }
+    let left: Vec<&str> = points_of(said).into_iter().filter(|p| !crate::names_route_id(p)).collect();
+    (!left.is_empty()).then(|| format!("{}{}", &point[..point.len() - said.len()], left.join("; ")))
+}
+
+/// `line` cut at each `; ` that stands in no bracket.
+fn points_of(line: &str) -> Vec<&str> {
+    let (mut out, mut from, mut depth) = (Vec::new(), 0, 0i32);
+    for (i, c) in line.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ';' if depth <= 0 => {
+                out.push(line[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(line[from..].trim());
+    out
+}
+
 /// `summary` without the list of what waits on the owner that the model wrote: the line that opens it ("Waiting on the
 /// owner …", as a heading, a bold line or a line with a colon) and the list under it. A line that says it all by itself
 /// ("Waiting on the owner: nothing.") goes alone. Everything else stays as it is.
+/// A point of it that names no route id is a question the ledger does not know, and no list of the brain's has it (01-01:
+/// two such were open, and their sessions' cards held them no more): it stays where it stood, as an open point.
 pub fn without_waiting(summary: &str) -> String {
     let bare = |l: &str| l.trim_start_matches(|c: char| c.is_whitespace() || "#*_->•\"".contains(c)).to_lowercase();
     let opens = |l: &str| ["waiting on the owner", "waiting on the user", "waiting for the owner", "waits on the owner"].iter().any(|w| bare(l).starts_with(w));
@@ -335,26 +371,28 @@ pub fn without_waiting(summary: &str) -> String {
         let t = l.trim_start();
         t.len() < l.len() || ["- ", "* ", "• "].iter().any(|b| t.starts_with(b)) || t.split_once(['.', ')']).is_some_and(|(n, r)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && r.starts_with(' '))
     };
+    let indent = |l: &str| l.len() - l.trim_start().len();
     let lines: Vec<&str> = summary.lines().collect();
-    let (mut out, mut i): (Vec<&str>, usize) = (Vec::new(), 0);
+    let (mut out, mut i): (Vec<String>, usize) = (Vec::new(), 0);
     while i < lines.len() {
         let l = lines[i];
+        i += 1;
         if !opens(l) {
-            out.push(l);
-            i += 1;
+            out.push(l.to_string());
             continue;
         }
-        i += 1;
-        let depth = heading(l);
-        let (point, indent) = (item(l), |l: &str| l.len() - l.trim_start().len());
+        let (depth, point) = (heading(l), item(l));
+        let mut points: Vec<String> = Vec::new();
         // not a heading, and it goes on after its colon (or has none and is a point of a list): the line is the whole list
         let end = l.trim_end().trim_end_matches(['*', '_']);
-        if depth.is_none() && !end.ends_with(':') && (point || end.contains(": ") || end.contains(":** ")) {
-            continue;
+        let alone = depth.is_none() && !end.ends_with(':') && (point || end.contains(": ") || end.contains(":** "));
+        if alone {
+            let said = l.split_once(":** ").or_else(|| l.split_once(": ")).map_or("", |(_, said)| said);
+            points = points_of(said).into_iter().map(|p| format!("{}{}- {p}", &l[..indent(l)], if point { "  " } else { "" })).collect();
         }
         // `held`: a line of it was read; `listed`: one of them was a point
         let (mut held, mut listed, mut gap) = (false, false, false);
-        while i < lines.len() {
+        while !alone && i < lines.len() {
             let n = lines[i];
             if n.trim().is_empty() {
                 gap = held;
@@ -373,12 +411,24 @@ pub fn without_waiting(summary: &str) -> String {
                 break;
             }
             let sub = heading(n).is_some();
+            if !sub {
+                // what is set under a point, and a line that runs on, is that point's
+                match points.last_mut() {
+                    Some(p) if held && !gap && (!item(n) || indent(n) > indent(p)) => *p += &format!("\n{n}"),
+                    _ => points.push(if item(n) { n.to_string() } else { format!("- {n}") }),
+                }
+            }
             (held, listed, gap) = (!sub, !sub && (listed || item(n)), false);
             i += 1;
         }
+        let open: Vec<String> = points.iter().filter_map(|p| not_in_ledger(p)).collect();
+        if !open.is_empty() {
+            out.push(format!("{}{}{OPEN_POINTS}", &l[..indent(l)], if point { "- " } else { "" }));
+            out.extend(open);
+        }
         // what follows stands apart, as it did
-        if i < lines.len() && out.last().is_some_and(|o| !o.trim().is_empty()) {
-            out.push("");
+        if !alone && i < lines.len() && out.last().is_some_and(|o| !o.trim().is_empty()) {
+            out.push(String::new());
         }
     }
     out.join("\n").trim_end().to_string()

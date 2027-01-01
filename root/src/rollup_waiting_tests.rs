@@ -71,15 +71,15 @@ async fn an_answered_question_is_not_copied_on_as_waiting() {
     let (tx, _rx) = mpsc::channel::<Event>(64);
     rollup_after_reply(&st, &id, &tx).await;
     let first = stored(&st, &id);
-    assert!(!first.contains(&oven) && !first.contains("the cellar"), "{first}");
+    assert!(!first.contains(&oven), "{first}");
     assert_eq!(first.matches(&sign).count(), 1, "{first}");
     assert!(first.contains("no answer yet") && first.contains(rollup::WAITING), "{first}");
-    assert!(first.contains("The floor is dry.\n\n## Machines\n- The mixer runs."), "{first}");
+    assert!(first.contains(&format!("The floor is dry.\n\n{}\n- Whether the cellar is to be painted.\n\n## Machines\n- The mixer runs.", rollup::OPEN_POINTS)), "{first}");
 
     // one stored before this was built holds the model's own list; the next request has none of it, nor of the brain's
     with_session(&st, &id, |s| {
         let m = s.messages.iter_mut().find(|m| m["info"]["summary"] == true).unwrap();
-        m["parts"] = json!([text_part(&format!("The floor is dry.\n\n**Waiting on the owner:**\n- {oven} (the small oven)\n\nThe mixer runs.{}", rollup::waiting_block("01-01 10:00 CET", &["R0101-99 (the old gate)".to_string()])))]);
+        m["parts"] = json!([text_part(&format!("The floor is dry.\n\n**Waiting on the owner:**\n- {oven} (the small oven)\n- Whether the cellar is to be painted.\n\nThe mixer runs.{}", rollup::waiting_block("01-01 10:00 CET", &["R0101-99 (the old gate)".to_string()])))]);
     });
     exchanges(&st, &id, 36);
     he_says("Blue ones on white it is.");
@@ -89,6 +89,7 @@ async fn an_answered_question_is_not_copied_on_as_waiting() {
     let sent = mock.seen.lock().unwrap().last().unwrap()["messages"][1]["content"].as_str().unwrap().to_string();
     let before = sent.split("\n\n").take_while(|p| !p.starts_with("[earlier turn]")).collect::<Vec<_>>().join("\n\n");
     assert!(before.contains("EARLIER ROLL-UP: The floor is dry.") && before.contains("The mixer runs."), "{before}");
+    assert!(before.contains(&format!("{}\n- Whether the cellar", rollup::OPEN_POINTS)), "{before}");
     assert!(!before.contains(&oven) && !before.contains("the old gate"), "{before}");
     let second = stored(&st, &id);
     assert!(!second.contains(&oven) && !second.contains(&sign), "{second}");
@@ -109,21 +110,22 @@ async fn a_session_with_no_ledger_keeps_its_own_list() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
-/// The shapes the list came in over the weeks, and what stands beside it.
+/// The shapes the list came in over the weeks, and what stands beside it. What the ledger knows by id goes with the list.
 #[test]
 fn only_the_waiting_list_goes() {
     for (text, left) in [
-        ("A.\n\n## Waiting on the owner\n- x\n- y\n\n## B\n- z", "A.\n\n## B\n- z"),
-        ("A.\n\n## Waiting on the owner\n\n### From the ledger\n- x\n\n### On pages\n- y\n\n## B\nz", "A.\n\n## B\nz"),
-        ("A.\n\nWaiting on the owner (his words only):\n- x\n  more of x\n- y\n\nOwed by the agent:\n- z", "A.\n\nOwed by the agent:\n- z"),
-        ("A.\n\n**Waiting on the owner:**\n1. x\n2. y\n**Owed:**\n- z", "A.\n\n**Owed:**\n- z"),
-        ("A.\n\n**Waiting on the owner** (never ask again)\n- x\n\nB.", "A.\n\nB."),
-        ("**Waiting on the owner**\nThe oven, and the sign.\n\nThe mixer runs.", "The mixer runs."),
+        ("A.\n\n## Waiting on the owner\n- R0101-1 x\n- R0101-2 y\n\n## B\n- z", "A.\n\n## B\n- z"),
+        ("A.\n\n## Waiting on the owner\n\n### From the ledger\n- R0101-1 x\n\n### On pages\n- R0101-2 y\n\n## B\nz", "A.\n\n## B\nz"),
+        ("A.\n\nWaiting on the owner (his words only):\n- R0101-1 x\n  more of x\n- R0101-2 y\n\nOwed by the agent:\n- z", "A.\n\nOwed by the agent:\n- z"),
+        ("A.\n\n**Waiting on the owner:**\n1. R0101-1 x\n2. R0101-2 y\n**Owed:**\n- z", "A.\n\n**Owed:**\n- z"),
+        ("A.\n\n**Waiting on the owner** (never ask again)\n- R0101-1 x\n\nB.", "A.\n\nB."),
+        ("**Waiting on the owner**\nThe oven (R0101-1), and the sign (R0101-2).\n\nThe mixer runs.", "The mixer runs."),
         ("A.\nWaiting on the owner: nothing.\n- the mixer runs", "A.\n- the mixer runs"),
-        ("- a\n- Waiting on the owner: x; y\n- b", "- a\n- b"),
-        ("- a\n- **Waiting on the owner:**\n  - x\n  - y\n- b", "- a\n\n- b"),
-        ("A.\n\n## Waiting on the owner\n- x", "A."),
-        ("**Waiting on the owner**\n\nThe oven, and the sign.\n\nThe mixer runs.", "The mixer runs."),
+        ("A.\n\n## Waiting on the owner\n- **None** as it stands.\n\nB.", "A.\n\nB."),
+        ("- a\n- Waiting on the owner: R0101-1 (x; or y?); R0101-2 (z)\n- b", "- a\n- b"),
+        ("- a\n- **Waiting on the owner:**\n  - R0101-1 x\n  - R0101-2 y\n- b", "- a\n\n- b"),
+        ("A.\n\n## Waiting on the owner\n- R0101-1 x", "A."),
+        ("**Waiting on the owner**\n\nThe oven (R0101-1).\n\nThe mixer runs.", "The mixer runs."),
     ] {
         assert_eq!(rollup::without_waiting(text), left, "{text}");
     }
@@ -135,6 +137,27 @@ fn only_the_waiting_list_goes() {
     ] {
         assert_eq!(rollup::without_waiting(stays), stays);
     }
+}
+
+/// A question the ledger does not know is in no list of the brain's: it stays where it stood, as an open point, under no
+/// "waiting" heading, whole, and a second pass changes nothing. BASE (1ca70a2c): it was gone.
+#[test]
+fn a_question_the_ledger_does_not_know_stays_as_an_open_point() {
+    let o = rollup::OPEN_POINTS;
+    for (text, left) in [
+        ("A.\n\n## Waiting on the owner\n- R0101-1 x\n- May the mill have a key? (the mill page)\n  The miller suggests yes.\n- R0101-2 y\n\n## B\n- z", format!("A.\n\n{o}\n- May the mill have a key? (the mill page)\n  The miller suggests yes.\n\n## B\n- z")),
+        ("- a\n- **Waiting on the owner:**\n  - R0101-1 x\n  - the mill key\n- b", format!("- a\n- {o}\n  - the mill key\n\n- b")),
+        ("- a\n- Waiting on the owner (each asked): R0101-1 (x; or y?); the mill key (tin; or brass?)\n- b", format!("- a\n- {o}\n  - the mill key (tin; or brass?)\n- b")),
+        // (a point of pages that also names one the ledger knows loses that part alone)
+        ("A.\n\nWaiting on the owner:\n- On the pages: the mill key (tin; or brass?); R0101-1 again; and the lamp.\n- R0101-2 x — asked 12-20; no answer yet\n\nB.", format!("A.\n\n{o}\n- On the pages: the mill key (tin; or brass?); and the lamp.\n\nB.")),
+        ("**Waiting on the owner**\nThe key of the mill,\nand its lamp.\n\nThe mixer runs.", format!("{o}\n- The key of the mill,\nand its lamp.\n\nThe mixer runs.")),
+    ] {
+        let now = rollup::without_waiting(text);
+        assert_eq!(now, left, "{text}");
+        assert_eq!(rollup::without_waiting(&now), now);
+    }
+    let ask = rollup::owner_list_note(&[], &[], &[]);
+    assert!(ask.contains("no later line answers") && ask.contains("open point under its own topic"), "{ask}");
 }
 
 /// Not in the gate: a real record. `ROLL_DIR` = a folder with `rec.json` (a copy of a session) and `route-ledger.json`.
@@ -150,7 +173,7 @@ async fn replay_the_waiting_list_over_a_record() {
     let (mut shown, mut n) = (Vec::new(), 0);
     for (i, m) in all.iter().enumerate().filter(|(_, m)| m["info"]["summary"] == true) {
         let (text, now) = (message_text(m), rollup::without_waiting(rollup::summary_alone(&message_text(m))));
-        let gone: Vec<&str> = { let mut keep = now.lines().filter(|l| !l.trim().is_empty()).peekable(); rollup::summary_alone(&text).lines().filter(|l| !l.trim().is_empty()).filter(|l| if keep.peek() == Some(l) { keep.next(); false } else { true }).collect() };
+        let gone: Vec<&str> = rollup::summary_alone(&text).lines().filter(|l| !l.trim().is_empty() && !now.lines().any(|n| n == *l)).collect();
         n += 1;
         shown.push(json!({ "at": i, "before": rollup::summary_alone(&text).len(), "after": now.len(), "gone": gone, "left": now }));
     }
