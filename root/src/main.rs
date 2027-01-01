@@ -188,6 +188,7 @@ mod mods_tests;
 mod packs;
 mod peers;
 mod perms;
+mod points;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
 // catalog have no brain caller yet
@@ -4823,6 +4824,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // R1223-17: the owner's own words answer an Owner's call that was put to them
     if prof.name == "coordinator" && speaker_of(&user_msg) == "OWNER" {
         ledger::owner_said(st, id, &message_text(&user_msg));
+        // R0101-21: what the points of the page he comments on ask, before the page is written anew
+        if let Some(p) = points::asked(st, id, &message_text(&user_msg)) {
+            user_msg["info"]["meta"]["points"] = p;
+        }
     }
     // root-coord: the door's owner turn carries every undelivered report, frozen on the
     // message at creation (rendered as `[inbox since your last turn]` — cache law)

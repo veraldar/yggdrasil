@@ -312,6 +312,18 @@ pub fn carried_unsaid(messages: &[Value], o: &Value) -> bool {
         && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && asks_it(&message_text(m), q))
 }
 
+/// When the owner was given the question of report `o`: the first visible reply since the turn that carried it that asks
+/// it, else the report's own time.
+pub fn put_time(messages: &[Value], o: &Value) -> Option<u64> {
+    let q = o["needs"].as_str().filter(|n| !n.is_empty())?;
+    let carried = messages.iter().position(|m| m["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.contains(&o["id"])));
+    let asked = messages[carried.unwrap_or(messages.len())..]
+        .iter()
+        .filter(|m| m["info"]["role"] == "assistant" && m["info"]["meta"]["internal"] != true && asks_it(&message_text(m), q))
+        .find_map(|m| m["info"]["time"]["completed"].as_u64());
+    asked.or(o["at"].as_u64())
+}
+
 /// The byte ranges of the sentences of one line: each ends at a `.`, `!` or `?` (closing quotes, brackets and
 /// marks with it) before a space, or at the line's end. `5.5` cuts nothing, nor does a stop inside brackets
 /// (`(renew vs. swap)`) or a quote the sentence runs on after (`"may I?" — the services …`).

@@ -382,7 +382,7 @@ pub(crate) fn only_questions(message: &str, words: &str) -> bool {
     let marks: &[char] = &['"', '“', '”', '«', '»', ' ', '—', '–', '-', Q];
     // his words hold their own "." and "?": they are one mark now, so the split sees only the sender's
     sentences(&t).iter().all(|(s, asks)| {
-        if *asks {
+        if *asks || asks_back(s) {
             return true;
         }
         match (s.find(Q), s.rfind(Q)) {
@@ -394,6 +394,19 @@ pub(crate) fn only_questions(message: &str, words: &str) -> bool {
             _ => false,
         }
     })
+}
+
+/// R0101-26 (12-29 #10411: his question, passed on whole with "Report back to the owner through me.", was refused as an
+/// order): a sentence that only says where the answer goes ("Report back.", "Please tell me the answer in one line.").
+/// "Report the result when the job ends" names work, and is none.
+fn asks_back(s: &str) -> bool {
+    const PLAIN: &[&str] = &[
+        "please", "pls", "then", "and", "just", "report", "reply", "answer", "answers", "tell", "let", "know", "back", "to", "me", "him", "them", "the", "owner", "user", "through", "via", "with", "your", "an", "a", "it",
+        "here", "in", "one", "two", "few", "short", "plain", "line", "lines", "sentence", "sentences", "words",
+    ];
+    let w = words(s);
+    let first = w.iter().map(String::as_str).find(|x| !matches!(*x, "please" | "pls" | "then" | "and" | "just"));
+    matches!(first, Some("report" | "reply" | "answer" | "tell" | "let")) && w.iter().all(|x| PLAIN.contains(&x.as_str()))
 }
 
 /// The role a hand-off would run: `session_start`'s `agent`, or the role of the session a `session_send` names.
