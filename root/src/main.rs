@@ -7946,9 +7946,11 @@ async fn agent_loop(
                 claims::unsent_arrow_claim(&run.text, &sent_titles, &open.iter().map(|o| o.0.clone()).collect::<Vec<_>>())
             } else {
                 // R0101-36: "the lead is on it" is a status line while that lead is at work, unless a send was refused, or
-                // the owner's own message started the turn: then it is said of what they just asked for
-                let busy: Vec<String> = if refused_this_turn || is_direct_turn(&messages) { Vec::new() } else { open.iter().filter(|o| claims::at_work(&o.1)).map(|o| o.0.clone()).collect() };
+                // the owner's own message orders or reports something: then it is said of that ("where is it?" gets a status)
                 let asked = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).map(message_text).unwrap_or_default();
+                let own = asked.rsplit(USER_MESSAGE_LINE).next().unwrap_or_default();
+                let new_work = is_direct_turn(&messages) && ask_turn::kind(own) != ask_turn::Kind::Question;
+                let busy: Vec<String> = if refused_this_turn || new_work { Vec::new() } else { open.iter().filter(|o| claims::at_work(&o.1)).map(|o| o.0.clone()).collect() };
                 claims::dispatch_claim_at(&run.text, refused_this_turn || ledger::has_open_work(st, id), claims::AtWork { titles: &busy, turn: &asked })
             };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);

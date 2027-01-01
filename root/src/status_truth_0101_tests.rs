@@ -293,9 +293,8 @@ async fn woken(m: &Scripted, main: &str) -> Value {
     tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
 }
 
-/// R0101-36: the owner asks for something, nothing is sent, and "the lead is on it" is said of that, however busy the lead.
-#[tokio::test]
-async fn r0101_36_on_the_owners_own_message_a_busy_lead_excuses_nothing() {
+/// MAIN with a lead at work and something open in the route ledger, so that status-like hand-offs are read.
+async fn busy_lead() -> (Scripted, String) {
     let m = scripted().await;
     let main = m.session("[MAIN]", "coordinator", None);
     let lead = m.session("Think level lead", "junior", Some(&main));
@@ -303,6 +302,24 @@ async fn r0101_36_on_the_owners_own_message_a_busy_lead_excuses_nothing() {
     ledger::on_report(&m.st, &main, &json!({ "id": "e1", "at": now_ms(), "from": "ses_eval", "title": "Evaluation", "status": "done",
         "body": "ROUTE — what MAIN should pass on:\n1. Broken — the clock on the tile shows the wrong hour after midnight — one fix session" }));
     m.set(vec![says("The Think level lead is on it.")]);
+    (m, main)
+}
+
+/// R0101-36: asked where something stands, "the lead is on it" is the answer: no mark, no retry.
+#[tokio::test]
+async fn r0101_36_a_status_question_gets_its_status() {
+    for (asked, unsent) in [("where is the think level work?", false), ("is the think level lead still at work?", false), ("make the picker smaller", true), ("the picker is missing", true)] {
+        let (m, main) = busy_lead().await;
+        let text = message_text(&m.turn(&main, asked).await);
+        assert_eq!((text.ends_with("(not sent yet)"), m.n()), (unsent, if unsent { 2 } else { 1 }), "{asked}: {text}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+}
+
+/// R0101-36: the owner asks for something, nothing is sent, and "the lead is on it" is said of that, however busy the lead.
+#[tokio::test]
+async fn r0101_36_on_the_owners_own_message_a_busy_lead_excuses_nothing() {
+    let (m, main) = busy_lead().await;
     assert!(!message_text(&woken(&m, &main).await).ends_with("(not sent yet)"), "a status line in an answer to reports");
     assert!(message_text(&m.turn(&main, "make the picker smaller").await).ends_with("(not sent yet)"), "a hand-off nobody made");
     let _ = std::fs::remove_dir_all(&m.dir);
