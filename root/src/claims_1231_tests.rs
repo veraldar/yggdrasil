@@ -51,6 +51,90 @@ fn r1231_22_a_relayed_score_is_no_hand_off() {
     }
 }
 
+/// Review of 52084ebf, 1: "Starting", "Sending", "Routing" open a heading or a plain sentence more often than a hand-off.
+#[test]
+fn r1231_21_an_opening_ing_word_is_a_claim_only_with_what_goes_out() {
+    for no_claim in [
+        "**Routing repair:** live on the tablet since noon.",
+        "Starting point: the calm look, with its own colours.",
+        "Starting order: the server first, then the two pages.",
+        "Starting at 21:30: the merge.",
+        "Starting it at 21:30: the merge, then the gates.",
+        "Sending photos now works again.",
+        "Sending a photo works now.",
+        "Starting a room now works from the tablet.",
+        "Starting a session: press the plus, then pick a role.",
+        "Starting the app:",
+        "Routing fix live now.",
+        "Starting now, the list is sorted by age.",
+    ] {
+        assert_eq!(dispatch_claim(no_claim), None, "{no_claim}");
+    }
+    for said in ["Sending them on:", "Sending it there:", "Starting two builders:", "Starting the page's queued gate now:", "Sending it now to the map lead.", "Sending it back: the page is empty."] {
+        assert!(dispatch_claim(said).is_some(), "{said}");
+    }
+}
+
+/// Review, 2: the retry asks for "nothing is sent in this turn"; a reply that says so is through.
+#[test]
+fn r1231_21_a_reply_that_says_nothing_was_sent_is_through() {
+    for through in [
+        "I started the map build on your message; nothing new is sent in this turn.",
+        "I've started the map build on your message; nothing new is sent in this turn.",
+        "I sent nothing in this turn.",
+        "I started nothing this turn: the map lead has the page from this morning.",
+        "I sent the page to the map lead on your message. I have sent nothing new in this turn.",
+        "→ Map lead: the page it was sent is done. I sent nothing.",
+    ] {
+        assert_eq!(dispatch_claim(through), None, "{through}");
+    }
+    for said in ["I sent the page to the map lead. I sent nothing to the tablet.", "I sent the page to the map lead. The designer sent nothing in this turn."] {
+        assert!(dispatch_claim(said).is_some(), "{said}");
+    }
+}
+
+/// Review, 3: what goes to the user, and "started with", are no hand-offs.
+#[test]
+fn r1231_21_what_i_sent_you_is_no_hand_off() {
+    for no_claim in [
+        "I sent you two pages tonight; the second is the one to read.",
+        "I started with the oldest item, because the rest waits for it.",
+        "I launched it in an empty browser, and the page opens.",
+        "I handed you the wrong page.",
+        "I just started from the last good copy.",
+    ] {
+        assert_eq!(dispatch_claim(no_claim), None, "{no_claim}");
+    }
+    for said in ["I sent your answer to the map lead.", "I handed it to the map lead.", "I started that one with your pictures."] {
+        assert!(dispatch_claim(said).is_some(), "{said}");
+    }
+}
+
+/// Review, 5: what a report or the user said is not MAIN's own claim.
+#[test]
+fn r1231_21_quoted_words_are_not_mains_claim() {
+    for quoted in [
+        "Its report says: \"Done. I started the gate on the merge, and it ends at noon.\"",
+        "The lead writes, “I sent the fix to the integrator.”",
+        "> I started the app and it is empty.",
+        "\"Starting the map page now\" was wrong.",
+    ] {
+        assert_eq!(dispatch_claim(quoted), None, "{quoted}");
+    }
+    assert!(dispatch_claim("You asked for \"the map page\", and I started the build on it.").is_some());
+}
+
+/// Review, 6: "sent 2 of 3 pages" is a hand-off with a count, as before 52084ebf; a score stands alone.
+#[test]
+fn r1231_22_a_count_of_what_was_sent_is_a_hand_off() {
+    for real in ["→ Map lead: sent 2 of 3 pages.", "→ Map lead: started 1 of 2 sessions, the second waits.", "→ Map lead: started 2 of 2 sessions."] {
+        assert!(dispatch_claim(real).is_some(), "{real}");
+    }
+    for score in ["→ Map lead: orders handed over 21/24 against 24/24.", "→ Map lead: orders handed over 24/24 in the long run.", "→ Map lead: rooms started 4 of 5, one red."] {
+        assert_eq!(dispatch_claim(score), None, "{score}");
+    }
+}
+
 #[tokio::test]
 async fn r1231_23_a_fact_gives_the_owner_s_words_their_own_time() {
     let st = tree_state("claims1231-time");
@@ -77,4 +161,20 @@ async fn r1231_23_a_fact_gives_the_owner_s_words_their_own_time() {
     let utc = last("22:14") / 60_000;
     assert_eq!(fact(&format!("Owner said {:02}:{:02}Z: \"take the blue coat for the winter look\".", utc / 60 % 24, utc % 60)), None, "UTC is a right time too");
     assert!(fact("Owner said 22:14: \"take the red coat off and burn it all\".").is_some_and(|n| n.starts_with(MISQUOTED_IN_FACT)), "a misquote is still one");
+}
+
+/// Review, 7: the words read before a quote began in the middle of "22:14", and "2:14" was refused.
+#[tokio::test]
+async fn r1231_23_a_time_is_never_cut_in_half() {
+    let st = tree_state("claims1231-cut");
+    let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
+    main.info["agent"] = json!("coordinator");
+    main.messages = vec![owner_msg("take the blue coat for the winter look", last("22:14"))];
+    st.sessions.lock().unwrap().insert(k, main);
+    for n in 0..70 {
+        let fact = |time: &str| format!("On 12-30 at {time} {} the owner said: \"take the blue coat for the winter look\".", "x".repeat(n));
+        let refused = |time: &str| remember_misquote_refusal(&st, "main", &json!({ "topic": "looks", "fact": fact(time) }));
+        assert_eq!(refused("22:14"), None, "{}", fact("22:14"));
+        assert!(n > 30 || refused("22:42").is_some(), "a wrong time in full view: {}", fact("22:42"));
+    }
 }
