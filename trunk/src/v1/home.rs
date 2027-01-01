@@ -3,8 +3,7 @@
 //! The trunk signs access tokens and the directory of roots, on a rented server. Taken over, that
 //! server could sign itself a device or a root. So home does not take its word alone: beside the
 //! trunk's signature, a device must hold a key home knows, and a root must be on home's list. What
-//! is new waits for a yes that is SIGNED with the key of a device already on the list: the trunk can
-//! carry a yes, never make one. At the computer itself `trunk home-list yes CODE` does the same.
+//! is new waits for a yes that is SIGNED with the key of a device already on the list. At the computer itself `trunk home-list yes CODE` does the same.
 //!
 //! One file, `home-list.json` beside the trunk state, 0600: the bridge and the command write it,
 //! under a lock; the wg node reads it. `trunk home-list on` makes it (the bridge fills it at its next
@@ -14,12 +13,13 @@
 //!
 //! A device's key is a P-256 key its browser made and cannot export. It proves it (`POST
 //! /api/home/prove`) and gets a short pass, the `bifrost_home` cookie, for the requests that come
-//! through the trunk's TLS. Inside the pinned channel nothing more is asked: the channel itself was
-//! opened with the pass (`/offer`), and the trunk cannot write into it.
+//! through the trunk's TLS. Inside the pinned channel only the list is asked: the channel was opened
+//! with the pass (`/offer`) and may outlive it, whoever opened it.
 //!
 //! What this cannot stop: the trunk also delivers the app's pages and carries the pass, so a trunk
-//! that was taken over can act beside a device while the owner uses it. It cannot stay: no device
-//! and no root of its own gets on the list.
+//! that was taken over can act beside a device while the owner uses it, and sign a yes with that
+//! device's key: it can get a device or a root of its own on the list. Not advised to be on yet
+//! (review 2027-01-01, SECURITY.md).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
