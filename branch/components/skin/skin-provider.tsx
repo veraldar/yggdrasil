@@ -47,12 +47,14 @@ import {
   SKIN_WAIT,
   clearPainted,
   paintScope,
+  paintedPic,
   paintedSkin,
   paintedVars,
   rememberPaint,
+  rememberPic,
 } from '@/lib/skin/paint';
 import { useDeviceScheme, usePackSchemes } from '@/lib/skin/schemes';
-import { waitLook } from '@/lib/skin/wait-look';
+import { WAIT_PIC_VAR, readWaitPic, waitMark } from '@/lib/skin/wait-look';
 import { WORD_KEYS, setWorn } from '@/lib/skin/worn';
 
 export type Worn = {
@@ -137,10 +139,19 @@ function applyTheme(t: ThemeLook | null) {
 /** the loading screen, when it is up, takes the drawing of the skin whose colours <html> has just got (the root changed its skin since this
  *  phone was here: the page opened on the old one's) */
 function dressWait(screen: HTMLElement | null, skin: string | undefined) {
-  const el = document.documentElement;
-  if (!el.hasAttribute(SKIN_WAIT)) return;
+  if (!document.documentElement.hasAttribute(SKIN_WAIT)) return;
   screen?.removeAttribute('style');
-  el.setAttribute(SKIN_WAIT, waitLook(skin));
+  if ((waitSkin ?? paintedSkin()) !== skin) showWait(skin ?? null);
+}
+/** the skin the loading screen was last put up for by the app (null: the pre-paint script did it, for the skin painted) */
+let waitSkin: string | null = null;
+function showWait(skin: string | null) {
+  const el = document.documentElement;
+  const { mark, url } = waitMark(skin, paintedPic(skin));
+  waitSkin = skin;
+  if (url) el.style.setProperty(WAIT_PIC_VAR, url);
+  else el.style.removeProperty(WAIT_PIC_VAR);
+  el.setAttribute(SKIN_WAIT, mark);
 }
 
 export function SkinProvider({ children }: { children: React.ReactNode }) {
@@ -310,6 +321,23 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sha, wordsFile, worn?.look]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // the skin's own loading picture, for the next page (this one may have started without it)
+  const waitFile = worn?.manifest.wait ?? null;
+  useEffect(() => {
+    if (!sha || !skinId || !themeOn?.startsWith(sha)) return; // after the theme: what is kept for this page is then this skin's
+    const at = paintScope();
+    if (!waitFile) return rememberPic(at, skinId, null);
+    let live = true;
+    void fetch(`/api/skin/${sha}/${waitFile}`, { signal: AbortSignal.timeout(15_000) })
+      .then(async (r) => (r.ok ? readWaitPic(new Uint8Array(await r.arrayBuffer())) : null))
+      .then((pic) => {
+        if (live) rememberPic(at, skinId, pic);
+      })
+      .catch(() => {}); // no answer: what is kept stays
+    return () => {
+      live = false;
+    };
+  }, [sha, skinId, waitFile, themeOn]);
   // one page, not two (lib/skin/dress.ts): the loading screen stands until the theme, the words and whatever the page holds for are in
   const pathname = usePathname();
   const held = useDressHeld();
@@ -335,10 +363,12 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
           if (now === last)
             for (const [k, v] of Object.entries(paintedVars()))
               if (k.startsWith('--oz-')) screen.current?.style.setProperty(k, v);
-          el.setAttribute(SKIN_WAIT, waitLook(now));
+          showWait(now);
         },
         hide: (late) => {
           el.removeAttribute(SKIN_WAIT);
+          el.style.removeProperty(WAIT_PIC_VAR);
+          waitSkin = null;
           screen.current?.removeAttribute('style');
           if (late) diagEvent('skin', 'the page is shown before its skin was complete');
         },

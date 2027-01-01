@@ -122,6 +122,11 @@
       },
       "description": "per look: the speech voice id and speed the app asks for"
     },
+    "wait": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+\\.webp$",
+      "description": "1.3: the skin's picture for the app's loading screen: one to three squares in a row (the figure; its eyes shut; what floats around it), transparent, at most 24000 bytes."
+    },
     "preview": {
       "type": "string",
       "pattern": "^[A-Za-z0-9._/-]+\\.webp$",

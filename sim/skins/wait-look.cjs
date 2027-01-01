@@ -1,5 +1,6 @@
 // The loading screen shows the drawing of the skin that is worn (owner 01-01), from its first frame. Stand-in packs: duo's files under
-// the ids of the real skins, each in a ground colour of its own, so a drawing over another skin's colours is seen too.
+// the ids of the real skins, each in a ground colour of its own, so a drawing over another skin's colours is seen too. `blob` brings its own
+// picture (contract 1.3 `wait`): a phone that has it shows it, a new phone shows the logo. BLOB=<a skin repo> wears that one's real pack.
 //   load     a page load of a root by a phone that has been there     tap   by a tap on the root list, a new phone
 //   changed  the root has put on another skin since the phone was there: never one skin's drawing on the other's colours, and it ends right
 //   alike    the screens of two skins, in the same colours and at the same moment, are not the same picture
@@ -17,7 +18,7 @@ const SLOW = Number(process.env.SLOW || 700);
 const j = async (u, o) => (await fetch(u, { headers: { 'content-type': 'application/json', origin: APP }, ...o })).json();
 // id of the pack → its colours and the drawing it must get
 const SKINS = {
-  blob: { look: 'blob', ui: 'soft', bg: '#ffeaf0', text: '#3a1f3b', info: '#5b3fc0', active: '#964b06', success: '#1d7350' },
+  blob: { look: 'pic3', fresh: 'yggdrasil', ui: 'soft', bg: '#ffeaf0', text: '#3a1f3b', info: '#5b3fc0', active: '#964b06', success: '#1d7350' },
   akari: { look: 'akari', ui: 'soft', bg: '#13122b', text: '#fff6e8', info: '#6fdcff', active: '#ffd23f', success: '#6ff0b4' },
   vanta: { look: 'vanta', ui: 'edge', bg: '#0c0b14', text: '#efeaff', info: '#a898ff', active: '#e6b86a', success: '#8fd6b4' },
   other: { look: 'yggdrasil', ui: 'plain', bg: '#07180e', text: '#e9ebf5', info: '#7ab4e6', active: '#e6b35a', success: '#72d19a' },
@@ -32,7 +33,7 @@ const eye = () => {
       const up = getComputedStyle(w).display !== 'none';
       const s = {
         up,
-        look: up ? [...w.children].filter((e) => e.getBoundingClientRect().height > 0).map((e) => e.dataset.wait ?? e.tagName.toLowerCase()).join('+') : '',
+        look: up ? [...w.children].filter((e) => e.getBoundingClientRect().height > 0).map((e) => (e.dataset.wait === 'pic' ? document.documentElement.getAttribute('data-skin-wait') : e.dataset.wait) ?? e.tagName.toLowerCase()).join('+') : '',
         bg: up ? getComputedStyle(w).backgroundColor : '',
         fig: document.querySelector('[data-testid="skin-text-spot"] [data-testid="skin-home"]')?.dataset.state === 'ready',
       };
@@ -49,12 +50,24 @@ const eye = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wait-look-'));
   const tok = fs.readFileSync(path.join(RIG, 'door-token'), 'utf8').trim();
   const pack = {};
+  const b = await chromium.launch();
+  // the stand-in picture: three transparent squares (a canvas with alpha is written as the .webp the contract asks for)
+  const art = await b.newPage();
+  const wait = Buffer.from(await art.evaluate(() => {
+    const c = Object.assign(document.createElement('canvas'), { width: 360, height: 120 });
+    const g = c.getContext('2d');
+    for (const [i, col] of ['#3a7bff', '#ff7b3a', '#7bff3a'].entries()) { g.fillStyle = col; g.beginPath(); g.arc(120 * i + 60, 70, 40 - 12 * i, 0, 7); g.fill(); }
+    return c.toDataURL('image/webp', 0.8).split(',')[1];
+  }), 'base64');
+  await art.close();
   for (const [id, c] of Object.entries(SKINS)) {
     const d = path.join(dir, id);
-    fs.cpSync(path.join(PACKS, 'duo/pack'), path.join(d, 'pack'), { recursive: true });
+    const real = id === 'blob' && process.env.BLOB;
+    fs.cpSync(path.join(real || path.join(PACKS, 'duo'), 'pack'), path.join(d, 'pack'), { recursive: true });
     const m = JSON.parse(fs.readFileSync(path.join(d, 'pack/skin.json'), 'utf8'));
-    fs.writeFileSync(path.join(d, 'pack/skin.json'), JSON.stringify({ ...m, id, name: `Stand-in ${id}`, version: '0.0.1', ui: c.ui }));
-    for (const t of m.themes) {
+    if (id === 'blob' && !real) fs.writeFileSync(path.join(d, 'pack/wait.webp'), wait);
+    if (!real) fs.writeFileSync(path.join(d, 'pack/skin.json'), JSON.stringify({ ...m, ...(id === 'blob' ? { wait: 'wait.webp' } : {}), id, name: `Stand-in ${id}`, version: '0.0.1', ui: c.ui }));
+    for (const t of real ? [] : m.themes) {
       const f = path.join(d, `pack/themes/${t}.json`);
       const th = JSON.parse(fs.readFileSync(f, 'utf8'));
       for (const k of ['bg', 'text', 'info', 'active', 'success']) th.tokens[k] = c[k];
@@ -70,7 +83,6 @@ const eye = () => {
   const wear = (id) => j(`${APP}/api/roots/lab/skin`, { method: 'PUT', body: JSON.stringify(id ? pack[id] : { id: null }) });
   const lab = (await j(`${APP}/api/roots`)).roots.find((r) => r.id === 'lab');
   const url = `${APP}/session/main-lab?id=${lab.main_proxy}`;
-  const b = await chromium.launch();
   let bad = 0;
   const say = (ok, name, detail) => { if (!ok) bad++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name}  — ${detail}`); };
   const phone = async () => {
@@ -110,13 +122,14 @@ const eye = () => {
     const before = Object.keys(pics).at(-1);
     await keep.p.goto(url, { waitUntil: 'domcontentloaded' });
     const ch = await seen(keep.p);
+    if (id === 'blob') await keep.p.waitForFunction(() => /"pic":"3\|data:/.test(localStorage.getItem('oz-skin-paint') ?? ''), null, { timeout: 10000 }).catch(() => say(false, 'kept: the picture is on the phone', 'not within 10 s'));
     if (before) {
       const of = (x) => [before, id].find((k) => x.look === SKINS[k].look && x.bg === rgb(SKINS[k].bg));
       say(ch.length > 0 && ch.every(of) && of(ch.at(-1)) === id, `changed ${before} → ${id}`, short(ch));
     }
     await keep.p.goto(url, { waitUntil: 'domcontentloaded' });
     // the picture: this moment of the animation, first as it is, then in one set of colours for all
-    await keep.p.evaluate(() => { const w = document.querySelector('[data-testid="page-wait"]'); window.__copy = w.cloneNode(true); window.__copyMark = document.documentElement.getAttribute('data-skin-wait'); window.__copyUi = document.documentElement.getAttribute('data-ui'); });
+    await keep.p.evaluate(() => { const w = document.querySelector('[data-testid="page-wait"]'); window.__copy = w.cloneNode(true); window.__copyPic = document.documentElement.style.getPropertyValue('--skin-wait-pic'); window.__copyMark = document.documentElement.getAttribute('data-skin-wait'); window.__copyUi = document.documentElement.getAttribute('data-ui'); });
     const s = await seen(keep.p);
     say(right(id, s), `load ${id}: ${SKINS[id].look}`, short(s));
     const picture = async (own) => {
@@ -124,9 +137,10 @@ const eye = () => {
         document.querySelector('#copy')?.remove();
         const w = window.__copy.cloneNode(true);
         w.id = 'copy';
-        for (const [k, v] of Object.entries(own ?? c)) if (k !== 'look' && k !== 'ui') w.style.setProperty(`--oz-${k}`, v);
+        for (const [k, v] of Object.entries(own ?? c)) if (k !== 'look' && k !== 'ui' && k !== 'fresh') w.style.setProperty(`--oz-${k}`, v);
         document.body.append(w);
         document.documentElement.setAttribute('data-skin-wait', window.__copyMark);
+        document.documentElement.style.setProperty('--skin-wait-pic', window.__copyPic);
         if (window.__copyUi) document.documentElement.setAttribute('data-ui', window.__copyUi);
         for (const a of document.getAnimations()) if (w.contains(a.effect.target)) { a.pause(); a.currentTime = 1250; }
       }, [own, SKINS.other]);
@@ -150,7 +164,7 @@ const eye = () => {
     await p.waitForURL(/\/session\/main-lab/, { timeout: 20000 });
     const s = await seen(p);
     // a new phone has no colours of this root yet: the drawing is right from the first frame, its colours come with the theme
-    say(s.length > 0 && s.every((x) => x.look === SKINS[id].look) && s.at(-1).bg === rgb(SKINS[id].bg), `tap ${id}: ${SKINS[id].look}`, short(s));
+    say(s.length > 0 && s.every((x) => x.look === (SKINS[id].fresh ?? SKINS[id].look)) && s.at(-1).bg === rgb(SKINS[id].bg), `tap ${id}, a new phone: ${SKINS[id].fresh ?? SKINS[id].look}`, short(s));
     await c.close();
   }
   await wear(null);

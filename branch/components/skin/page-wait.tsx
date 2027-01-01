@@ -1,38 +1,18 @@
 import { WAIT_LOOKS, type WaitLook } from '@/lib/skin/wait-look';
 
-/** The drawings of the loading screen, one per skin: all of them are in the page's HTML (a few dozen empty elements, no file to load) and
+/** What the loading screen can show (lib/skin/wait-look.ts): all of it is in the page's HTML (a few dozen empty elements, no file to load) and
  *  the mark on <html> shows one. Every moving part is an element of its own that only moves, scales or fades, so the browser can run it
  *  beside the page's start. The shapes are in styles/skin-wait.css. */
 const DRAWINGS: Record<WaitLook, React.ReactNode> = {
-  // a tree: the trunk grows, splits, splits again, and a leaf opens at every tip
+  // the logo (docs/brand/fork-mono.svg): the trunk grows up into its long bough, then the short one
   yggdrasil: (
     <>
-      <i className="t" />
-      <i className="b l" />
-      <i className="b r" />
-      <i className="u l" />
-      <i className="u r" />
-      <i className="w l" />
-      <i className="w r" />
-      <i className="f a" />
-      <i className="f b2" />
-      <i className="f c" />
-      <i className="f d" />
-    </>
-  ),
-  // Mochi: hops, lands soft, blinks
-  blob: (
-    <>
-      <i className="sh" />
-      <i className="bd">
-        <i className="gl" />
-        <i className="ey l" />
-        <i className="ey r" />
-        <i className="ck l" />
-        <i className="ck r" />
-        <i className="mo" />
+      <i className="lw a">
+        <i className="lg" />
       </i>
-      <i className="dr" />
+      <i className="lw b">
+        <i className="lg" />
+      </i>
     </>
   ),
   // Akari ("light"): the striped sun comes up inside its ring
@@ -49,19 +29,24 @@ const DRAWINGS: Record<WaitLook, React.ReactNode> = {
       <i className="sp b2" />
     </>
   ),
-  // Vanta: an eye opens in the dark, looks, and the sound goes out on both sides
+  // Vanta: a cyber eye comes online — a targeting ring, brackets, a scan line, and the picture tears in cyan and magenta
   vanta: (
     <>
-      <i className="ar l a" />
-      <i className="ar l b2" />
-      <i className="ar r a" />
-      <i className="ar r b2" />
-      <i className="lid">
-        <i className="ir">
-          <i className="pu" />
+      <i className="rg a" />
+      <i className="rg b" />
+      <i className="br" />
+      {['c', 'm', 'w'].map((k) => (
+        <i key={k} className={`gh ${k}`}>
+          <i className="lid">
+            <i className="ir" />
+          </i>
         </i>
-      </i>
-      <i className="ln" />
+      ))}
+      <i className="sl a" />
+      <i className="sl b" />
+      <i className="sc" />
+      <i className="da l" />
+      <i className="da r" />
     </>
   ),
 };
@@ -74,6 +59,15 @@ export function WaitDrawings() {
           {DRAWINGS[l]}
         </div>
       ))}
+      {/* the skin's own picture (contract 1.3 `wait`): the figure, its eyes shut for a moment, and what floats around it */}
+      <div className="oz-wd" data-wait="pic" aria-hidden="true">
+        <i className="sh" />
+        <i className="hop">
+          <i className="p p1" />
+          <i className="p p2" />
+        </i>
+        <i className="p p3" />
+      </div>
     </>
   );
 }
