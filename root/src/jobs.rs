@@ -6,10 +6,11 @@
 //! job that ends without doing so (it crashed first, it was killed, its wake was refused).
 //!
 //! A job is a systemd unit of its own whose processes carry a session's id (`holds::SESSION_ENV`, `holds::JOB_ENV`;
-//! `scripts/detach-job.sh`, `scripts/heavy.sh`, a bare `systemd-run` with the id). Every half minute the brain looks which
-//! ones run. One that is gone is on record as ended, with its result where systemd's journal has it and the log its
-//! output went to. It is read once a turn of its session that began after the end — or was told of it — finished. Until
-//! then the session's line says so; when no message has reached the session after `GRACE_LOOKS`, the brain wakes it, once.
+//! `scripts/detach-job.sh`, `scripts/heavy.sh`, a bare `systemd-run` with the id). It has one owner, the session its
+//! `JOB_ENV` names (`owned`). Every half minute the brain looks which ones run. One that is gone is on record as ended,
+//! with its result where systemd's journal has it and the log its output went to. It is read once a turn of its session
+//! that began after the end — or was told of it — finished. Until then the session's line says so; when
+//! no message has reached the session after `GRACE_LOOKS`, the brain wakes it, once.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -84,14 +85,56 @@ fn unit_of(cgroup: &str, mine: &str) -> Option<String> {
     (!shared && !mine.ends_with(unit)).then(|| unit.to_string())
 }
 
+/// A live process that carries a session's id (`tree::background_jobs`).
+#[derive(Default)]
+pub(crate) struct Marked {
+    pub pid: u32,
+    pub comm: String,
+    /// the ids it carries (`SESSION_ENV`, `JOB_ENV`)
+    pub sids: Vec<String>,
+    /// whose job it says it is (`JOB_ENV`)
+    pub claim: Option<String>,
+    /// its start, in ticks since the boot
+    pub started: u64,
+    /// the job's unit it runs in; none = the brain's own unit, a login's scope
+    pub unit: Option<String>,
+}
+
+/// The brain's own cgroup, and the unit of a process when that is a job's.
+pub(crate) fn own_cgroup() -> String {
+    std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default().lines().find_map(|l| l.strip_prefix("0::").map(String::from)).unwrap_or_default()
+}
+pub(crate) fn unit_of_pid(pid: u32, mine: &str) -> Option<String> {
+    unit_of(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?, mine)
+}
+
+/// Leaves each process only the ids whose job it is. A unit has one owner: the session its `JOB_ENV` names, by the oldest
+/// process that has one ("none" = nobody). Any other id in there belongs to what the job works on: 12-31 a replay ran
+/// copies of real sessions in a brain of its own, and each copy that came and went read as a job of the real session that
+/// ended; five were woken for a job that was not theirs. Such a copy need not carry a `JOB_ENV` (`YGG_*` is stripped from a
+/// harness), so the unit decides, not the process. A unit without the marker is a job of every id in it, and a process
+/// in no job's unit is its session's own shell. `known` = the owners of the last look: while a unit winds down, what is
+/// left of it may not say whose it was.
+pub(crate) fn owned(found: &mut [Marked], known: &mut BTreeMap<String, String>) {
+    known.retain(|unit, _| found.iter().any(|p| p.unit.as_ref() == Some(unit)));
+    let mut claims: Vec<(u64, u32, String, String)> = found.iter().filter_map(|p| Some((p.started, p.pid, p.unit.clone()?, p.claim.clone()?))).collect();
+    // the oldest last: it has the word
+    claims.sort_by(|a, b| b.cmp(a));
+    known.extend(claims.into_iter().map(|(_, _, unit, sid)| (unit, sid)));
+    for p in found {
+        if let Some(owner) = p.unit.as_ref().and_then(|u| known.get(u)) {
+            p.sids.retain(|s| s == owner);
+        }
+    }
+}
+
 /// The jobs that run now, as (session, unit, log).
 fn running() -> Vec<(String, String, Option<String>)> {
-    let read = |pid: &str| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-    let mine = read("self").lines().find_map(|l| l.strip_prefix("0::").map(String::from)).unwrap_or_default();
+    let mine = own_cgroup();
     let mut out: Vec<(String, String, Option<String>)> = Vec::new();
     for (sid, procs) in crate::tree::background_jobs(true) {
         for (pid, _) in procs {
-            let Some(unit) = unit_of(&read(&pid.to_string()), &mine) else { continue };
+            let Some(unit) = unit_of_pid(pid, &mine) else { continue };
             if out.iter().any(|(s, u, l)| *s == sid && *u == unit && l.is_some()) {
                 continue;
             }
@@ -132,6 +175,15 @@ fn look(st: &AppState, book: &mut Book, now_running: &[(String, String, Option<S
         }
     }
     let runs = |j: &Job| now_running.iter().any(|(s, u, _)| *s == j.session && *u == j.unit);
+    // the unit still runs, as the job of a session that had it while this one was seen in it: this one was a guest (the
+    // brain before `owned` booked those), and nothing of its own ended. A name used again is no such case: the next
+    // session's `ygg-heavy.scope` begins after this one was last seen
+    let guests: Vec<String> = book
+        .iter()
+        .filter(|(_, j)| !runs(j) && now_running.iter().any(|(s, u, _)| *u == j.unit && book.get(&format!("{s} {u}")).is_some_and(|holder| holder.since <= j.seen)))
+        .map(|(key, _)| key.clone())
+        .collect();
+    book.retain(|key, _| !guests.contains(key));
     for j in book.values_mut().filter(|j| j.ended.is_none()) {
         if !runs(j) {
             j.ended = Some(now);

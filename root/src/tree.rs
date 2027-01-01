@@ -2292,7 +2292,8 @@ fn status_word(s: &Session, running: bool) -> String {
 /// the session's own background job — a ladder, a deploy, the self-wake that will start its next turn.
 /// 12-22 #8486: trunk-ap1's turn had ended while its ladder ran under a self-wake; it read "done" and
 /// MAIN closed it. R1228-3: `YGG_JOB_SESSION` counts the same (`holds::JOB_ENV`): the tests of a release run with the
-/// session id unset, and only say whose they are. One scan of /proc (≈20 ms) for all sessions; a view reuses it for 3 s, a close
+/// session id unset, and only say whose they are. R1229-29: a job in a unit of its own is one session's, whatever other ids
+/// run in it (`jobs::owned`). One scan of /proc (≈20 ms) for all sessions; a view reuses it for 3 s, a close
 /// (`fresh`) scans again.
 pub(crate) fn background_jobs(fresh: bool) -> HashMap<String, Vec<(u32, String)>> {
     static CACHE: std::sync::Mutex<Option<(std::time::Instant, HashMap<String, Vec<(u32, String)>>)>> = std::sync::Mutex::new(None);
@@ -2302,15 +2303,19 @@ pub(crate) fn background_jobs(fresh: bool) -> HashMap<String, Vec<(u32, String)>
         }
     }
     let me = std::process::id();
+    static KNOWN: std::sync::Mutex<std::collections::BTreeMap<String, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
     let keys = [format!("{}=", crate::holds::SESSION_ENV), format!("{}=", crate::holds::JOB_ENV)];
-    let mut out: HashMap<String, Vec<(u32, String)>> = HashMap::new();
+    let mine = crate::jobs::own_cgroup();
+    let mut found: Vec<crate::jobs::Marked> = Vec::new();
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
         if pid == me {
             continue;
         }
         let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };
-        let mut sids: Vec<String> = env.split(|b| *b == 0).filter_map(|v| std::str::from_utf8(v).ok()).filter_map(|v| keys.iter().find_map(|k| v.strip_prefix(k.as_str()))).filter(|s| !s.is_empty()).map(String::from).collect();
+        let says = |key: &str| env.split(|b| *b == 0).filter_map(|v| std::str::from_utf8(v).ok()).find_map(|v| v.strip_prefix(key)).filter(|s| !s.is_empty()).map(String::from);
+        let claim = says(&keys[1]);
+        let mut sids: Vec<String> = says(&keys[0]).into_iter().chain(claim.clone()).collect();
         sids.sort();
         sids.dedup();
         if sids.is_empty() {
@@ -2318,12 +2323,17 @@ pub(crate) fn background_jobs(fresh: bool) -> HashMap<String, Vec<(u32, String)>
         }
         // a zombie is no job
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        if stat.rsplit_once(") ").is_none_or(|(_, rest)| rest.starts_with('Z')) {
-            continue;
-        }
+        let Some((_, rest)) = stat.rsplit_once(") ").filter(|(_, rest)| !rest.starts_with('Z')) else { continue };
+        // field 22 of proc_pid_stat(5), `rest` begins at field 3
+        let started = rest.split(' ').nth(19).and_then(|t| t.parse().ok()).unwrap_or(u64::MAX);
         let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|c| c.trim().to_string()).unwrap_or_default();
-        for sid in sids {
-            out.entry(sid).or_default().push((pid, comm.clone()));
+        found.push(crate::jobs::Marked { pid, comm, sids, claim, started, unit: crate::jobs::unit_of_pid(pid, &mine) });
+    }
+    crate::jobs::owned(&mut found, &mut KNOWN.lock().unwrap());
+    let mut out: HashMap<String, Vec<(u32, String)>> = HashMap::new();
+    for p in found {
+        for sid in p.sids {
+            out.entry(sid).or_default().push((p.pid, p.comm.clone()));
         }
     }
     *CACHE.lock().unwrap() = Some((std::time::Instant::now(), out.clone()));

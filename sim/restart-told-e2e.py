@@ -6,11 +6,14 @@
   stop   a stop somebody meant (SIGTERM) files nothing
   job    a background job of a session ends with "exit 7" and tells nobody: the session is woken once, with the unit,
          the exit and the log; a job that wakes its session itself is not told a second time
+  guest  a job runs something that carries another session's id, as a replay of real sessions does: that session
+         waits for nothing and is told nothing, neither when the process goes nor while the unit winds down; the job's
+         own session is told of its end
 
-    restart-told-e2e.py [--bin PATH] [--port-base N]     exit 0 = all green, about 40 s
-A brain from before these two is red on kill and job. Needs systemd (a user manager).
+    restart-told-e2e.py [--bin PATH] [--port-base N]     exit 0 = all green, about 70 s
+A brain from before these is red on kill and job, or on guest. Needs systemd (a user manager).
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, uuid
+import argparse, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YGG = os.path.join(HERE, "..", "root")
@@ -133,6 +136,32 @@ def leg_job(b, main_id):
     check("job: one that told its session (self-wake.sh) is not told again", any("the job is done" in text(m) for m in b.msgs(told)) and not notes(told), notes(told))
 
 
+def leg_guest(b, main_id):
+    owner, guest, late = (b.session(t, parentID=main_id, agent="build") for t in ("Replay lead", "Copied session", "Copied late"))
+    for sid in (owner, guest, late):
+        turn = b.send(sid, "Reply with exactly: STARTED")
+        wait(lambda: b.answered(sid, turn), 10)
+    # a copy as a rig starts it: another session's id, no YGG_JOB_SESSION. The first goes while the job runs; the second
+    # outlives the job's own process, it ignores the stop for a few seconds
+    copy = lambda sid, cmd: f"env -i PATH=$PATH YGGDRASIL_SESSION_ID={sid} bash -c '{cmd}'"
+    unit, _ = job(b, owner, "rig-replay", f"{copy(guest, 'sleep 5; true')}; sleep 9; {copy(late, 'trap : TERM; for i in 1 2 3 4 5 6 7 8; do sleep 0.5; done')} & sleep 1; exit 7")
+    notes = lambda sid: [text(m) for m in b.msgs(sid) if m["info"]["role"] == "user" and "[brain note]" in text(m)]
+    time.sleep(1.5)
+    # what the coordinator sees of the two while both ids run in the unit
+    turn = b.send(main_id, "tool:" + json.dumps([[["session_read", {"id": owner}], ["session_read", {"id": guest}]]]))
+    wait(lambda: b.answered(main_id, turn), 10)
+    seen = [str(p["state"].get("output")) for m in b.msgs(main_id) if m["info"].get("parentID") == turn for p in m["parts"] if p["type"] == "tool"]
+    waits = ["its own background job runs" in s for s in seen]
+    check("guest: the job's own session waits for it, the copied one does not", waits == [True, False], seen)
+    time.sleep(10)
+    check("guest: the job still runs", ctl("is-active", unit).stdout.strip() == "active", unit)
+    check("guest: a session whose id was in there for a moment is told nothing", not notes(guest), notes(guest))
+    got = wait(lambda: notes(owner), 30) or [""]
+    check("guest: the job's own session is told of its end", unit in got[0] and "FAILED (exit 7)" in got[0], got)
+    time.sleep(8)
+    check("guest: …and nobody else, also when a copy outlived the job's own process", not notes(guest) and not notes(late), (notes(guest), notes(late)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
@@ -142,9 +171,12 @@ def main():
     mock = subprocess.Popen(["python3", os.path.join(YGG, "mock", "mock_upstream.py"), str(a.port_base)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     b = Brain(os.path.abspath(a.bin), a.port_base + 1, a.port_base, tmp)
     try:
+        # a brain that is up first has its first request refused: no reply is being written when the kill comes
+        if not wait(lambda: socket.create_connection(("127.0.0.1", a.port_base), 1).close() or True, 20):
+            sys.exit("the mock did not come up")
         b.start()
         main_id = b.session("[MAIN]")
-        for leg in (leg_restart, leg_job):
+        for leg in (leg_restart, leg_job, leg_guest):
             try:
                 leg(b, main_id)
             except Exception as e:
