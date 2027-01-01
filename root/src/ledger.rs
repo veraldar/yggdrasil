@@ -215,6 +215,11 @@ impl Item {
             // one with no words to tell ("tell the owner") can only be skipped
             && !content_words(&self.tell_words()).is_empty()
     }
+    /// An item whose job is a fact in the librarian: "remember: …", "correct #568: … — librarian_supersede".
+    fn asks_fact(&self) -> bool {
+        let first = self.text.trim_start().to_ascii_lowercase();
+        self.kind == "MAIN itself" && !self.asks_send() && (first.starts_with("remember") || format!("{first} {}", self.target).contains("librarian_"))
+    }
     /// What a tell-the-owner item says, without the "tell the owner:" around it.
     fn tell_words(&self) -> String {
         let mut t = self.text.trim().to_string();
@@ -2196,6 +2201,9 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
             // R1230-11: filed as done once its pitch was handed to a review; the owner's yes makes it work nobody has
             _ if i.awaits_builder() => owed.push(format!("{}{}, waiting for a builder: nobody has begun it", label(i), i.yes_note())),
             ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
+            // R0101-17: what MAIN had to say or to keep is no work, and its words are of the day it was written ("the fix is
+            // not started"): a roll-up read them as the state of things. They stand on the `ROUTE open:` line, every turn
+            ("open", _) if i.asks_tell() || i.asks_fact() => {}
             ("open", _) => owed.push(label(i)),
             _ if i.in_work() => owed.push(format!("{} — in work with {}, not live yet", label(i), i.sessions.join(", "))),
             (_, Some(c)) if i.is_asked() => waiting.push(format!("{} — {}", label(i), asked_note(c.at))),

@@ -261,12 +261,47 @@ pub fn cutoff_label(ms: u64) -> String {
     t.get(5..).unwrap_or(&t).to_string()
 }
 
+/// How every stored roll-up opens, and what the brain's facts under it do.
+pub const HEADING: &str = "[This roll-up covers the conversation up to ";
+pub const FACTS: &str = "[Facts known now";
+
+/// Heads the owner's numbered answers under a roll-up (`answers_block`).
+pub const ANSWERS: &str = "[The owner's numbered answers of the last week, word for word, written by the brain:]";
+
+/// R0101-20 (01-01 00:56): his 19 answers of 12-31 23:07 were in the lines of a roll-up, and it kept none of them. Like
+/// the releases they are the brain's to write, whole, each time anew from the stored messages: `said` = `(when, text)`,
+/// oldest first. What does not fit in `ANSWERS_CHARS` is left out message by message, the oldest first.
+pub fn answers_block(said: &[(String, String)]) -> String {
+    const ANSWERS_CHARS: usize = 8_000;
+    let mut left = ANSWERS_CHARS;
+    let mut lines: Vec<String> = Vec::new();
+    for (when, text) in said.iter().rev() {
+        let n = text.chars().count();
+        if n > left {
+            break;
+        }
+        left -= n;
+        lines.push(format!("{when} OWNER: {text}"));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!("\n\n{ANSWERS}\n{}", lines.join("\n"))
+}
+
+/// A stored roll-up without what the brain wrote under it: the answers, the releases.
+fn summary_alone(stored: &str) -> &str {
+    let s = crate::shipped::without_kept(stored);
+    s.split_once(ANSWERS).map_or(s, |(s, _)| s.trim_end())
+}
+
 /// The stored summary: its cutoff first, so the reader knows where it stops.
 pub fn stamped(cutoff: &str, summary: &str) -> String {
     if cutoff.is_empty() {
         summary.to_string()
     } else {
-        format!("[This roll-up covers the conversation up to {cutoff}; what came after it, and is not in the lines below, is not here.]\n{}", summary.trim_start())
+        format!("{HEADING}{cutoff}; what came after it, and is not in the lines below, is not here.]\n{}", summary.trim_start())
     }
 }
 
@@ -278,7 +313,7 @@ pub fn stamped(cutoff: &str, summary: &str) -> String {
 /// roll-up itself (`summary`) lists in the same words is not said twice.
 pub fn facts_line(engine: &str, model: &str, release: &str, shipped: &crate::shipped::Shipped, summary: &str) -> String {
     let rel = if release.is_empty() { String::new() } else { format!("; the live release is {release}") } + &shipped.facts(summary);
-    format!("[Facts known now — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
+    format!("{FACTS} — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
 }
 
 /// Puts `line(summary)` at the end of the roll-up summary in `convo` (the assistant message right after the
@@ -341,8 +376,8 @@ pub fn entries(convo: &[Value]) -> Vec<String> {
                 out.push(user_line(m, c));
                 continue;
             }
-            // (the releases under an earlier roll-up are the brain's lines: written anew, never summarized)
-            let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else if summary { crate::shipped::without_kept(c).to_string() } else { c.to_string() };
+            // (the releases and answers under an earlier roll-up are the brain's lines: written anew, never summarized)
+            let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else if summary { summary_alone(c).to_string() } else { c.to_string() };
             let label = if summary { "EARLIER ROLL-UP".to_string() } else { role.to_uppercase() };
             out.push(format!("{label}: {c}\n\n"));
         }

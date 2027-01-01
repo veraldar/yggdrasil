@@ -32,6 +32,13 @@ pub(crate) const AUTO: &str = "auto";
 const LOW: u64 = 300;
 const MEDIUM: u64 = 1_024;
 
+/// What a roll-up thinks at (R0101-14); no level of the pickers. MAIN's real roll-ups: with no thinking 6 of 6 stored
+/// ones came out under 6,000 characters (and 2 of 5 on a replay), with thinking 1 of 56. On the same lines `medium` kept
+/// fewer of the route ids and once made up the owner's answers. No limit at all kept as much as this one, but may think
+/// until nothing of `ROLLUP_MAX_TOKENS` is left to write with; mostly it thinks under 2,000 tokens.
+pub(crate) const ROLLUP: &str = "roll-up";
+const ROLLUP_TOKENS: u64 = 4_096;
+
 pub(crate) fn is_level(v: &str) -> bool {
     LEVELS.contains(&v)
 }
@@ -41,6 +48,7 @@ pub(crate) fn budget(level: &str) -> Option<u64> {
     match level {
         "low" => Some(LOW),
         "medium" => Some(MEDIUM),
+        ROLLUP => Some(ROLLUP_TOKENS),
         _ => None,
     }
 }
