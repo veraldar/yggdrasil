@@ -40,6 +40,8 @@ const TARGET_RE = /^[A-Za-z0-9_-]{1,60}$/;
 
 /** the box for the page as a whole; no page can mark a point with it */
 export const WHOLE = 'page';
+/** the words of a message that is files alone */
+export const FILES_ONLY = '(files attached)';
 /** the session that made a page */
 export type Maker = { session: string; title: string };
 /** where a page lies when not here: another root, and the session there that gave its link */
