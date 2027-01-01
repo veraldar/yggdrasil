@@ -105,13 +105,14 @@ fn r1229_23_a_report_is_read_up_to_2500_characters() {
     assert!(crate::wake_reports(&wake).contains("END-OF-IT"));
 }
 
-/// The roll-up and every digest go out with thinking off on the wire the Mac speaks. BASE: the field is not sent.
+/// Every digest goes out with thinking off on the wire the Mac speaks. BASE: the field is not sent. (The roll-up did
+/// too until R0101-14: it thinks within a budget, rollup_memory_tests.rs.)
 #[tokio::test]
-async fn r1229_25_a_roll_up_does_not_think() {
+async fn r1229_25_a_digest_does_not_think() {
     for (levels, effort) in [(crate::think_tests::omlx_levels(), json!("off")), (None, Value::Null)] {
         let (url, seen) = crate::think_tests::server(levels, &["a summary"]).await;
         let (st, dir) = crate::fallback_tests::fb_app(url, crate::profiles::Profiles::load(None), vec!["m".into()]);
-        let text = crate::side_call(&st, "m", &[json!({ "role": "user", "content": "sum it up" })], Some(700)).await.unwrap();
+        let text = crate::side_call(&st, "m", &[json!({ "role": "user", "content": "sum it up" })], Some(700), "off").await.unwrap();
         assert_eq!(text, "a summary");
         // a server that names no level is sent none: elsewhere an unknown field is a 400
         assert_eq!(seen.lock().unwrap()[0]["reasoning_effort"], effort);
