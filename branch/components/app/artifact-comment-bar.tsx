@@ -1,8 +1,8 @@
 'use client';
 
 /** The comment field for a whole artifact and "send back" to the session that made it (MAIN when nobody
- *  knows which one did). It stands under every artifact the app shows on its own: the page view
- *  (components/app/artifact-comment-whole) and the artifacts page's viewer. */
+ *  knows which one did; for another root's page, that root's MAIN). It stands under every artifact the app
+ *  shows on its own: the page view (components/app/artifact-comment-whole) and the artifacts page's viewer. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CommentFoot, FIELD_MAX_PX } from '@/components/app/comment-foot';
 import {
@@ -15,6 +15,7 @@ import {
   type Where,
   addressOf,
   commentsMessage,
+  goalOf,
   mergeStores,
   parseStore,
   storeWithin,
@@ -127,8 +128,8 @@ export function ArtifactCommentBar({
     return () => clearTimeout(t);
   }, [text, keep, save]);
 
-  const goal = to ?? maker?.session ?? DEFAULT_TARGET;
-  const label = targetLabel(goal, maker);
+  const goal = goalOf(at, to, maker);
+  const label = goal ? targetLabel(goal, maker) : "that computer's MAIN";
   const words = text.trim();
   const ready =
     (!!words || files.files.length > 0) && files.ready && !sending && maker !== undefined;
@@ -137,20 +138,37 @@ export function ArtifactCommentBar({
     if (!ready) return;
     setSending(true);
     setSaid(null);
+    // another root's MAIN was not found when the page opened (the brain was slow, the line was down): once more
+    let target = goal;
+    let where = label;
+    if (!target) {
+      const { maker: now } = await loadCopy(name, at);
+      target = goalOf(at, to, now);
+      if (!target) {
+        setSaid({
+          tone: 'bad',
+          text: `not sent: ${label} is not known here now. Your words are kept — tap again.`,
+        });
+        setSending(false);
+        return;
+      }
+      setMaker(now);
+      where = targetLabel(target, now);
+    }
     const address = addressOf(name, at);
     const { refs } = files;
     const items = [{ id: WHOLE, text: words || FILES_ONLY, changed: false }];
-    let where = label;
-    const go = async (target: string, gone?: string) => {
+    const go = async (who: string, gone?: string) => {
       const message = commentsMessage(address, items, gone);
-      const r = await post(target, message, sendKey(address, target, message, refs), refs);
-      if (r.ok) dropKey(address, target);
+      const r = await post(who, message, sendKey(address, who, message, refs), refs);
+      if (r.ok) dropKey(address, who);
       return r;
     };
-    let r = await go(goal);
-    if (r.gone && goal !== DEFAULT_TARGET) {
+    let r = await go(target);
+    // home's MAIN takes over for a session of home's only
+    if (r.gone && !at.root && target !== DEFAULT_TARGET) {
       where = targetLabel(DEFAULT_TARGET);
-      r = await go(DEFAULT_TARGET, goal);
+      r = await go(DEFAULT_TARGET, target);
     }
     if (r.ok) {
       // the field is empty for the next one; words typed while it went stay
