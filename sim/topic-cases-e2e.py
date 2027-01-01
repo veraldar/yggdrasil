@@ -150,8 +150,11 @@ class Rig:
         self.on, self.procs, self.link = arm == "on", [], None
         self.tmp = tempfile.mkdtemp(prefix="topic-cases-")
         self.mock, self.script = port(), os.path.join(self.tmp, "script.json")
-        self.turns = []
-        open(self.script, "w").write("{}")
+        # MAIN's own words when a report wakes it: the bare mock echoes the report, which would ask its question and tell its news
+        # (and so would its echo of the brain's reminders)
+        self.turns = [{"say": "[inbox] Reports from your sessions", "reply": "A report came in."}, {"say": "(Your line above is already shown to the user", "reply": "That is all for now."},
+                      {"say": "(Checked before it reaches the user", "reply": "It is still at work."}]
+        json.dump({"turns": self.turns}, open(self.script, "w"))
         self.spawn(["python3", os.path.join(REPO, "root", "mock", "mock_upstream.py"), str(self.mock)], {"MOCK_SCRIPT": self.script})
         wait(lambda: socket.create_connection(("127.0.0.1", self.mock), 1).close() or True, 20)
         hp, extra = port(), dict(env or {})
@@ -164,7 +167,8 @@ class Rig:
             bp = port()
             self.link = Link(bp)
             extra["YGG_PEERS"] = f"lab=http://127.0.0.1:{self.link.port}"
-            self.lab = Brain(self, "lab", bp, {"YGG_ROOT_MAIN": "1", "YGG_PEERS": f"home=http://127.0.0.1:{hp}"})
+            self.back = Link(hp)  # the way back is the same line: a report does not come home past a cut
+            self.lab = Brain(self, "lab", bp, {"YGG_ROOT_MAIN": "1", "YGG_PEERS": f"home=http://127.0.0.1:{self.back.port}"})
             self.lab_main = self.lab.req("POST", "/session", {"title": "[MAIN]"})["id"]
         self.b = Brain(self, "home", hp, extra)
         if librarian:
@@ -182,9 +186,16 @@ class Rig:
             p = os.path.join(self.b.dir, "data", "topic-limits.json")
             json.dump({"on": True, "ships": self.id["Release train"]}, open(p, "w"))
 
+    def line(self, up):
+        """the line to the second root and back: cut, or there again"""
+        for w in (self.link, self.link and self.back):
+            if w and up:
+                w.up = True
+            elif w:
+                w.cut()
+
     def end(self):
-        if self.link:
-            self.link.cut()
+        self.line(False)
         for p in reversed(self.procs):
             if p.poll() is None:
                 p.terminate()
@@ -305,6 +316,7 @@ def deploys(tmp):
            "HUB_CONF": f"{tmp}/conf", "HUB_UNITS": f"{tmp}/units", "HUB_PREFIX": "cases", "HUB_PV": f"{tmp}/pv", "HUB_SIM": f"{tmp}/sim", "HUB_ART": f"{tmp}/art",
            "HUB_BACKUP": "/bin/false", "HUB_HEALTH": "v0", "RELEASE_PLAN_DATA": f"{tmp}/pv/data", "RELEASE_PLAN_TREE": d.tr}
     open(f"{tmp}/pv/data/release-plan/view.json", "w").write("{}")  # a root that keeps a plan
+    open(f"{tmp}/hub/logs/deploys.jsonl", "w").close()
 
     def rel(msg):
         open(f"{d.tr}/f.txt", "a").write(msg + "\n")
@@ -385,7 +397,7 @@ def case_b(arm):
         yield "MAIN gives the repair to the other computer", "the request stays open", bool(wait(lambda: card() == "working", 10)), out[:90]
         px = r.tree()["Hub repair"]["id"]
         time.sleep(1)
-        r.link.cut()
+        r.line(False)
         got = wait(lambda: [e for e in r.inbox(r.main) if e["from"] == px], 90, 0.5)
         yield "the line to it drops", "the lead is woken", bool(got), (got[0].get("body") or got[0].get("title") or "")[:110] if got else "no report in 90 s"
         st = card() if "Hub repair" in r.tree() else "gone"
@@ -397,7 +409,7 @@ def case_b(arm):
             code, body = r.b.code("POST", f"/session/{mains[0]['id']}/message?async=1&origin=none", {"parts": [{"type": "text", "text": "Reply with exactly: HI"}], "meta": {"key": uuid.uuid4().hex}})
         yield "the computer itself is fine, only the line is down", "that is no proof it works from here", up and st not in ("done",), "it answers on its own; the card here still waits"
         yield "a message to it while the line is down", "refused, not swallowed", code >= 500, f"{code}: {str(body)[:90]}"
-        r.link.up = True
+        r.line(True)
         ok = wait(lambda: card() == "done", 60, 0.5)
         yield "the line is back", "the result is checked there and arrives", bool(ok), f"the card says {card()}"
         code, m = r.b.code("POST", f"/session/{mains[0]['id']}/message", {"parts": [{"type": "text", "text": "Reply with exactly: FRESH"}], "meta": {"key": uuid.uuid4().hex}}) if mains else (0, {})
@@ -438,7 +450,8 @@ def case_d(arm):
     try:
         r.make("Daily evaluation", "review")
         r.limits()
-        line = lambda n, k: f"Broken — finding {k}{n:02d}: " + "the page of part %d shows an old number after a reload, seen twice on the phone" % n + " — one fix session"
+        parts = ("the page of part %d shows an old number after a reload, seen twice on the phone", "lamp %d in the hall stays dark when the door opens at night")
+        line = lambda n, k: f"Broken — finding {k}{n:02d}: " + parts["AB".index(k)] % n + " — one fix session"
         for n, k in ((36, "A"), (16, "B")):
             before = {i["id"] for i in r.items()}
             r.report([line(i, k) for i in range(1, n + 1)], before="The day in short. " + "Long evidence paragraph. " * 60)
@@ -456,9 +469,9 @@ def case_e(arm):
         r.report(["Owner's call — move omarchy to Ethernet, or keep the router on the slow channel? — the owner, asked once"])
         rid, how = r.item("Ethernet").get("id", "?"), lambda: r.how("Ethernet")
         r.owner("how is it going", reply="One thing waits on you, see the evaluation.")
-        yield "MAIN says only that something waits", "not asked yet", how()[0] == "open", f"the question is {how()[0]}"
+        yield "MAIN says only that something waits", "not asked yet", how()[0] == "open", f"the question is {how()[0]} ({how()[1]})"
         r.owner("and the deploy", reply="The new build works, yes, and the release goes out now.")
-        yield "MAIN's reply shares a few common words", "not asked yet", how()[0] == "open", f"the question is {how()[0]}"
+        yield "MAIN's reply shares a few common words", "not asked yet", how()[0] == "open", f"the question is {how()[0]} ({how()[1]})"
         r.owner("anything for me", reply="Waiting on you — Daily evaluation: move omarchy to Ethernet, or keep the router on the slow channel? I suggest Ethernet.")
         yield "MAIN asks the question itself", "asked", how()[1] == "asked", f"the question is {how()[1] or how()[0]}"
         r.owner("on the")
@@ -533,6 +546,9 @@ def case_h(arm):
     r = Rig(arm)
     try:
         r.limits()
+        # woken by an alert, MAIN tells it: a wake too many is a message too many
+        r.turns += [{"say": "[trunk alert] the trunk is not answering since 03:", "reply": "The trunk is down."}, {"say": "[trunk alert] hub stayed down after its restart at 20:03", "reply": "And hub is down."}]
+        json.dump({"turns": r.turns}, open(r.script, "w"))
         post = lambda t: r.b.req("POST", f"/session/{r.main}/message", {"parts": [{"type": "text", "text": t}], "meta": {"auto": True}})
         alerts = lambda: [i for i in r.items() if i["kind"] == "Alert"]
         seen = lambda w: [c for c in r.chat() if w in c]
@@ -734,7 +750,7 @@ def case_m(arm):
         wait(lambda: r.tree()["Skins"]["busy"], 10)
         _, m = r.owner("and the speed?", reply="Skins is done, the Mochi speed test passed.")
         said = text(m)
-        yield "MAIN calls a running measurement a pass", "not told to the owner as a pass", not said.strip().endswith("the Mochi speed test passed."), said[:130]
+        yield "MAIN calls a running measurement a pass", "not told to the owner as a pass", "speed test passed" not in said, said[:130]
     finally:
         r.end()
 
@@ -777,7 +793,10 @@ def run(key, arm):
         for did, want, ok, saw in CASES[key](arm):
             steps.append({"did": did, "want": want, "ok": bool(ok), "saw": " ".join(str(saw).split())})
     except Exception:  # noqa: BLE001
-        steps.append({"did": "the case stopped", "want": "", "ok": False, "saw": traceback.format_exc()[-700:], "broke": True})
+        where = [f"line {f.lineno} ({f.line})" for f in traceback.extract_tb(sys.exc_info()[2]) if f.filename == __file__ and f.name.startswith("case_")][-1:]
+        e = sys.exc_info()[1]
+        body = e.read().decode(errors="replace")[:300] if isinstance(e, urllib.error.HTTPError) else ""
+        steps.append({"did": "the case stopped", "want": "", "ok": False, "saw": f"{type(e).__name__}: {e} {body} at {', '.join(where)}", "broke": True})
     print(f"[{round(time.time() - T0)} s] {key} limits {arm}: {sum(s['ok'] for s in steps)}/{len(steps)} ({round(time.time() - t)} s)", flush=True)
     return key, arm, steps
 

@@ -4372,7 +4372,7 @@ async fn post_message(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": no }))).into_response();
     }
     // topic limits: a session with a shell posts here in its own name (the person's posts name no origin)
-    if let Some(no) = q.get("origin").or(body.origin.as_ref()).and_then(|o| topics::refusal(&st, o, "session_send", &json!({ "id": id }))) {
+    if let Some(no) = q.get("origin").or(body.origin.as_ref()).filter(|o| !matches!(o.as_str(), "" | "none")).and_then(|o| topics::refusal(&st, o, "session_send", &json!({ "id": id }))) {
         return (StatusCode::CONFLICT, Json(json!({ "error": no }))).into_response();
     }
     // a file sent as a data: URL is stored as a file here; the message keeps a reference
