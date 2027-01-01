@@ -41,6 +41,31 @@ fn r1231_21_a_start_said_in_the_plain_past_or_without_a_subject_is_a_claim() {
     assert!(dispatch_claim_at(line, false, AtWork { titles: &titles, turn: "" }).is_none());
 }
 
+/// A lead at work excuses what is said of it, not the hand-off said beside it.
+#[test]
+fn r1231_21_a_session_at_work_excuses_its_own_statement_only() {
+    let titles = ["UX lead".to_string()];
+    let busy = || AtWork { titles: &titles, turn: "" };
+    for weak in [false, true] {
+        for mixed in [
+            "the UX lead has it, and I gave the brief to the architect",
+            "The UX lead has it, and I sent the brief to the architect.",
+            "The UX lead is on it; I gave the architect the brief.",
+            "I sent the brief to the UX lead, and I sent the order to the architect.",
+        ] {
+            assert!(dispatch_claim_at(mixed, weak, busy()).is_some(), "weak={weak}: {mixed}");
+        }
+        for true_of_it in ["the UX lead has it", "The UX lead is on it.", "I sent the brief to the UX lead.", "I gave the brief to the UX lead.", "I gave the UX lead the brief, and it is working."] {
+            assert!(dispatch_claim_at(true_of_it, weak, busy()).is_none(), "weak={weak}: {true_of_it}");
+        }
+        for other in ["I gave the order of the list some thought.", "I gave you the order of the steps.", "I gave the build instructions in the page.", "I gave the brief to the architect yesterday."] {
+            assert!(dispatch_claim_at(other, weak, AtWork::default()).is_none(), "weak={weak}: {other}");
+        }
+    }
+    // with nobody at work the same status line is a claim: the excuse is what clears it above
+    assert!(dispatch_claim_at("The UX lead is on it.", true, AtWork::default()).is_some());
+}
+
 #[test]
 fn r1231_22_a_relayed_score_is_no_hand_off() {
     for score in ["→ Thinking levels: orders handed over 24/24 against 21/24, first word 14 s.", "→ Map lead: pages opened 12 of 12, no red.", "→ Voice lead — rooms started 5/5."] {

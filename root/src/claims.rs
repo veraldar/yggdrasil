@@ -134,8 +134,8 @@ const NOT_A_REPORT: &[&str] = &["is", "was", "are", "were", "would", "could", "s
 
 /// The hand-off a sentence says in the plain past ("I started the build", "Done, and I sent it on") or with no subject
 /// ("Starting it now", "Sending a fix session:"). Word index of the verb. Of an earlier time ("I sent it at 08:10") it
-/// is a report of then.
-fn plain_claim(sent: &str) -> Option<usize> {
+/// is a report of then. `excused`: a claim at this word is a status line, so the next one is looked at.
+fn plain_claim(sent: &str, excused: impl Fn(&[String], usize) -> bool) -> Option<usize> {
     const THEN: &[&str] = &["yesterday", "earlier", "ago", "before", "last", "morning", "already"];
     let (w, _, clause) = words_with_asides(sent);
     let digits = |x: &str| x.len() == 2 && x.bytes().all(|b| b.is_ascii_digit());
@@ -148,7 +148,10 @@ fn plain_claim(sent: &str) -> Option<usize> {
         let j = if matches!(at(&w, i + 1), "just" | "also" | "now") { i + 2 } else { i + 1 };
         let v = at(&w, j);
         // "I opened it myself" is a look; "I passed the test on" is none of ours
-        if (DONE_VERBS.contains(&v) && v != "opened") || (v == "kicked" && at(&w, j + 1) == "off") || (v == "passed" && matches!(at(&w, j + 1), "it" | "this" | "that" | "them") && at(&w, j + 2) == "on") {
+        if (DONE_VERBS.contains(&v) && v != "opened") || (v == "kicked" && at(&w, j + 1) == "off") || (v == "passed" && matches!(at(&w, j + 1), "it" | "this" | "that" | "them") && at(&w, j + 2) == "on") || gave_brief_at(&w, j) {
+            if excused(&w, j) {
+                continue;
+            }
             return Some(j);
         }
     }
@@ -156,7 +159,19 @@ fn plain_claim(sent: &str) -> Option<usize> {
     let head = sent.split([':', ',', '—', '–']).next().unwrap_or_default();
     let h = words(head);
     let announces = h.iter().any(|x| x == "now") || sent[head.len()..].starts_with(':');
-    (NOW_VERBS.contains(&at(&h, 0)) && announces && !h.iter().any(|x| NOT_A_REPORT.contains(&x.as_str()))).then_some(0)
+    (NOW_VERBS.contains(&at(&h, 0)) && announces && !h.iter().any(|x| NOT_A_REPORT.contains(&x.as_str())) && !excused(&w, 0)).then_some(0)
+}
+
+/// "I gave the brief to the architect", "I gave the map lead the order". Not "I gave the order of the list some thought".
+fn gave_brief_at(w: &[String], j: usize) -> bool {
+    const BRIEFS: &[&str] = &["brief", "order", "task", "instruction", "instructions", "handoff", "hand-off"];
+    at(w, j) == "gave"
+        && (j + 2..(j + 7).min(w.len())).any(|k| BRIEFS.contains(&at(w, k)) && (at(w, k + 1) == "to" || (matches!(at(w, k - 1), "the" | "a") && HANDOFF_SUBJECTS.contains(&at(w, k - 2)))))
+}
+
+/// The words of a sentence, each with the number of the piece (between commas, colons and dashes) it stands in.
+fn pieces(sent: &str) -> Vec<usize> {
+    sent.split([',', ';', ':', '—', '–']).enumerate().flat_map(|(n, p)| words(p).into_iter().map(move |_| n)).collect()
 }
 
 /// R1231-22: is the hand-off word at `i` a score of a test, "orders handed over 24/24", "started 5 of 5"?
@@ -215,8 +230,7 @@ impl AtWork<'_> {
     /// The first status-like hand-off of `sent` that is not about a session at work. Each is judged by its own clause:
     /// in "the UX lead is on it, and the architect has the brief" only the first half is about a session at work.
     fn unexcused(&self, sent: &str, w: &[String], aside: &[bool], commas: &[usize]) -> Option<usize> {
-        // (the same words as `w`, each with the number of the piece it stands in)
-        let piece: Vec<usize> = sent.split([',', ';', ':', '—', '–']).enumerate().flat_map(|(n, p)| words(p).into_iter().map(move |_| n)).collect();
+        let piece = pieces(sent);
         let mut from = 0;
         while let Some(i) = passive_in_words(w, aside, commas, true, from) {
             let (a, b) = self.clause_at(w, &piece, i);
@@ -226,6 +240,15 @@ impl AtWork<'_> {
             from = i + 1;
         }
         None
+    }
+
+    /// R1231-21: does the plain-past claim at word `i` speak of a session at work? Judged by its own statement, from its
+    /// "I" to where that clause ends: in "the UX lead has it, and I gave the brief to the architect" the lead at work
+    /// excuses nothing.
+    fn excuses_mine(&self, sent: &str, w: &[String], i: usize) -> bool {
+        let (_, b) = self.clause_at(w, &pieces(sent), i);
+        let a = (0..=i).rev().find(|&k| at(w, k) == "i").unwrap_or(0);
+        self.names(&w[a..b], i - a)
     }
 
     /// The clause that word `i` stands in, as a range of `w`: its piece of the sentence, cut at an "and" too where
@@ -497,7 +520,7 @@ pub fn dispatch_claim_at(text: &str, weak: bool, at_work: AtWork) -> Option<Stri
             }
             let (w, aside, clause) = words_with_asides(sent);
             // (of a session that is at work it is a status: it was started in an earlier turn)
-            let strong = plain_claim(sent).filter(|&i| !at_work.names(&w, i)).or_else(|| passive_in_words(&w, &aside, &clause, false, 0));
+            let strong = plain_claim(sent, |w, i| at_work.excuses_mine(sent, w, i)).or_else(|| passive_in_words(&w, &aside, &clause, false, 0));
             if let Some(i) = strong.or_else(|| if weak { at_work.unexcused(sent, &w, &aside, &clause) } else { None }) {
                 // a long sentence: the stretch around the claim, not its first words
                 let low = sent.to_lowercase().replace('’', "'");
