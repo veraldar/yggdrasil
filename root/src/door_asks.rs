@@ -175,6 +175,11 @@ fn ask_words(e: &Value) -> Vec<String> {
     if crate::asks::question_in(body).is_some_and(|q| crate::tree::one_line(q, 300) == needs) {
         return crate::asks::questions_of(body);
     }
+    parts_of(needs)
+}
+
+/// The questions in a card's `needs`, one by one.
+pub(crate) fn parts_of(needs: &str) -> Vec<String> {
     needs.split("QUESTION:").map(|q| q.trim_matches(|c: char| c.is_whitespace() || c == '*').to_string()).filter(|q| !q.is_empty()).collect()
 }
 
@@ -309,7 +314,8 @@ pub fn carried_unsaid(messages: &[Value], o: &Value) -> bool {
     let Some(i) = messages.iter().position(|m| m["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.contains(&o["id"]))) else { return false };
     let done = |m: &&Value| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number();
     messages[i..].iter().any(|m| done(&m) && m["info"]["parentID"] == messages[i]["info"]["id"])
-        && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && asks_it(&message_text(m), q))
+        // (a roll-up that names the question is the brain's own note: he did not see it)
+        && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && m["info"]["summary"] != true && asks_it(&message_text(m), q))
 }
 
 /// When the owner was given the question of report `o`: the first visible reply since the turn that carried it that asks
@@ -447,6 +453,12 @@ pub(crate) fn pages(t: &str) -> HashSet<String> {
         .collect()
 }
 
+/// Are these the pages a question names? One it names by its file name alone ("old-menu.html") is the address that ends in
+/// it; whether there is but one such address, `tree::two_addresses` says.
+pub(crate) fn same_pages(his: &HashSet<String>, asked: &HashSet<String>) -> bool {
+    his == asked || (his.len() == 1 && asked.len() == 1 && asked.iter().all(|a| !a.contains('/') && his.iter().all(|h| h.ends_with(&format!("/{a}")))))
+}
+
 /// Does `span`, his words with a page in them, answer `question`: it asks whether that very page, and no other, goes or
 /// stays, and he says which ("<page> can go", "yes delete <page>")? A remark on the page is no answer, nor is any word
 /// on it to a question that only names it.
@@ -462,8 +474,8 @@ pub(crate) fn page_answer(span: &str, question: &str) -> bool {
     let rest = words(span);
     let asks = words(&asking(question));
     his.len() == 1
-        && his == asked
-        && pages(&asking(question)) == his
+        && same_pages(&his, &asked)
+        && same_pages(&his, &pages(&asking(question)))
         && asks.iter().any(|w| matches!(w.as_str(), "off" | "down" | "away" | "remove" | "delete" | "keep" | "drop" | "unpublish" | "stay" | "go"))
         && rest.iter().any(|w| SAYS.contains(&w.as_str()))
         && rest.iter().all(|w| SAYS.contains(&w.as_str()) || ROUND.contains(&w.as_str()))
