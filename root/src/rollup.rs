@@ -246,6 +246,19 @@ An ask, a \"waiting on you\" or an open item in the lines that is not in this le
     )
 }
 
+/// R0101-17: what the agent has yet to tell the owner or to store (`ledger::still_to_say`), by id alone: its words are of
+/// the day it was filed ("the fix is not started"), and a roll-up read them as the state of things.
+pub fn to_say_note(ids: &[String]) -> String {
+    if ids.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nStill to tell or store — lines the agent has yet to say to the owner or to put in the librarian; no work and not waiting on the \
+owner. Keep them as one line of their own, \"Still to tell or store: <ids>\", with these ids and no words about them: {}.",
+        ids.join(", ")
+    )
+}
+
 /// R1227-27 (12-26 18:18: a roll-up that covered up to 17:08 listed as open a question its session had withdrawn at
 /// 17:09): the questions their sessions took back, whatever the lines below say of them.
 pub fn withdrawn_note(withdrawn: &[String]) -> String {
@@ -261,12 +274,51 @@ pub fn cutoff_label(ms: u64) -> String {
     t.get(5..).unwrap_or(&t).to_string()
 }
 
+/// How every stored roll-up opens, and what the brain's facts under it do.
+pub const HEADING: &str = "[This roll-up covers the conversation up to ";
+pub const FACTS: &str = "[Facts known now";
+
+/// Heads the owner's numbered answers under a roll-up (`answers_block`).
+pub const ANSWERS: &str = "[The owner's numbered answers of the last week, word for word, written by the brain:]";
+
+/// R0101-20 (01-01 00:56): his 19 answers of 12-31 23:07 were in the lines of a roll-up, and it kept none of them. Like
+/// the releases they are the brain's to write, whole, each time anew from the stored messages: `said` = `(when, text)`,
+/// oldest first. The newest go in first, `ANSWERS_CHARS` in all; one with no room left for it
+/// is named in a line with its date and page, so that an older answer does not stand there as his last word.
+pub fn answers_block(said: &[(String, String)]) -> String {
+    const ANSWERS_CHARS: usize = 8_000;
+    let mut left = ANSWERS_CHARS;
+    let mut lines: Vec<String> = Vec::new();
+    for (when, text) in said.iter().rev() {
+        let n = text.chars().count();
+        if n > left {
+            let page = text.trim_start().strip_prefix("Comments on ").and_then(|r| r.split_whitespace().next());
+            let what = page.map_or("a numbered message".to_string(), |p| format!("his comments on {p}"));
+            lines.push(format!("{when} OWNER: [{what}, {n} characters, too long to show here: it may change an older answer above, read it in the conversation]"));
+            continue;
+        }
+        left -= n;
+        lines.push(format!("{when} OWNER: {text}"));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!("\n\n{ANSWERS}\n{}", lines.join("\n"))
+}
+
+/// A stored roll-up without what the brain wrote under it: the answers, the releases.
+pub fn summary_alone(stored: &str) -> &str {
+    let s = crate::shipped::without_kept(stored);
+    s.split_once(ANSWERS).map_or(s, |(s, _)| s.trim_end())
+}
+
 /// The stored summary: its cutoff first, so the reader knows where it stops.
 pub fn stamped(cutoff: &str, summary: &str) -> String {
     if cutoff.is_empty() {
         summary.to_string()
     } else {
-        format!("[This roll-up covers the conversation up to {cutoff}; what came after it, and is not in the lines below, is not here.]\n{}", summary.trim_start())
+        format!("{HEADING}{cutoff}; what came after it, and is not in the lines below, is not here.]\n{}", summary.trim_start())
     }
 }
 
@@ -278,7 +330,7 @@ pub fn stamped(cutoff: &str, summary: &str) -> String {
 /// roll-up itself (`summary`) lists in the same words is not said twice.
 pub fn facts_line(engine: &str, model: &str, release: &str, shipped: &crate::shipped::Shipped, summary: &str) -> String {
     let rel = if release.is_empty() { String::new() } else { format!("; the live release is {release}") } + &shipped.facts(summary);
-    format!("[Facts known now — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
+    format!("{FACTS} — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
 }
 
 /// Puts `line(summary)` at the end of the roll-up summary in `convo` (the assistant message right after the
@@ -341,8 +393,8 @@ pub fn entries(convo: &[Value]) -> Vec<String> {
                 out.push(user_line(m, c));
                 continue;
             }
-            // (the releases under an earlier roll-up are the brain's lines: written anew, never summarized)
-            let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else if summary { crate::shipped::without_kept(c).to_string() } else { c.to_string() };
+            // (the releases and answers under an earlier roll-up are the brain's lines: written anew, never summarized)
+            let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else if summary { summary_alone(c).to_string() } else { c.to_string() };
             let label = if summary { "EARLIER ROLL-UP".to_string() } else { role.to_uppercase() };
             out.push(format!("{label}: {c}\n\n"));
         }

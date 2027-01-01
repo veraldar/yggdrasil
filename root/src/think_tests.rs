@@ -35,6 +35,7 @@ pub(super) async fn server(levels: Option<Value>, replies: &'static [&'static st
     }
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", l.local_addr().unwrap());
+    think::forget(&url);
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     (url, seen)
 }
@@ -129,16 +130,17 @@ async fn a_sub_session_keeps_its_own_level() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A step that comes back empty is asked once more "with thinking off" — on this wire that was only a log line.
+/// A step that comes back empty is asked once more with little thinking: a budget on the wire, not only a log line. (It
+/// was `off` until R0101-15: the model then thought in the reply itself.)
 #[tokio::test]
-async fn the_retry_of_an_empty_step_does_not_think() {
+async fn the_retry_of_an_empty_step_thinks_little() {
     let (url, seen) = server(omlx_levels(), &["", "here it is"]).await;
     let (st, dir) = fb_app(url, profiles::Profiles::load(None), vec!["m".into()]);
     let main = main_of(&st);
     set(&st, json!({ "variant": "high" })).await;
     ask(&st, &main, "where is it at?").await;
-    let efforts: Vec<Value> = seen.lock().unwrap().iter().map(|b| b["reasoning_effort"].clone()).collect();
-    assert_eq!(efforts[..2], [Value::Null, json!("off")]);
+    let levels: Vec<(Value, Value)> = seen.lock().unwrap().iter().map(|b| (b["thinking_budget"].clone(), b["reasoning_effort"].clone())).collect();
+    assert_eq!(levels[..2], [(Value::Null, Value::Null), (json!(300), Value::Null)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

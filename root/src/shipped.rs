@@ -130,7 +130,7 @@ const DAY_MS: u64 = 24 * 3600 * 1000;
 const OLD_PIECES: usize = 2;
 
 /// Opens the releases the brain writes under MAIN's stored roll-up (`Shipped::kept`).
-const KEPT: &str = "[Releases, written by the brain from the deploy log, oldest first; each with what it merged:]";
+pub(crate) const KEPT: &str = "[Releases, written by the brain from the deploy log, oldest first; each with what it merged:]";
 
 /// A stored roll-up without the releases under it.
 pub fn without_kept(summary: &str) -> &str {

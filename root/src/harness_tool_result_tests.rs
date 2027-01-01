@@ -27,7 +27,7 @@ fn rig(tag: &str) -> (AppState, std::path::PathBuf, String, Run) {
         session: sid.clone(),
         queue_ms: 0,
         think: 0,
-        think_off: false, heard: Default::default(),
+        think_less: false, retry_held: false, heard: Default::default(),
         vision: false,
     };
     (st, dir, sid, run)
