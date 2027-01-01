@@ -10,10 +10,10 @@ use super::review_0101_tests::{HOUR, LOCK, MIN, SHOP, asked, card, settles, to_k
 use super::tests::sess;
 use super::*;
 
-const PAGE: &str = "Comments on /api/artifact/shop.html\n\n";
+pub(super) const PAGE: &str = "Comments on /api/artifact/shop.html\n\n";
 
 /// What the refusal tells MAIN to send, as it stands.
-fn told_to_send(output: &str) -> Option<String> {
+pub(super) fn told_to_send(output: &str) -> Option<String> {
     output.split_once("they go through just like this: ").map(|(_, q)| if q.starts_with('"') { q.split('"').nth(1).map(|w| format!("\"{w}\"")).unwrap() } else { q.lines().next().unwrap().to_string() })
 }
 
