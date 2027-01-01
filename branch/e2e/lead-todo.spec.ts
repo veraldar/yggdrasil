@@ -18,6 +18,7 @@ type State = {
   oldBase?: string;
   ids: Record<string, string>;
   skins: Record<'soft' | 'edge', { id: string; sha256: string }>;
+  far: { app: string; home: string; lab: string };
 };
 const st = JSON.parse(readFileSync(process.env.LT_STATE!, 'utf8')) as State;
 
@@ -255,6 +256,43 @@ test('a name that is no session is text', async ({ browser }) => {
   await key(page).click();
   await expect(items(page).nth(1).getByTestId('todo-name')).toHaveText('the designer');
   await expect(items(page).nth(1).getByRole('link')).toHaveCount(0);
+  await ctx.close();
+});
+
+test('a lead on a joined machine: count and list at home, and the change arrives', async ({
+  browser,
+}) => {
+  const lab = (status: string) =>
+    set('labfar', [
+      { content: 'Recipes open without a line', status: 'completed', session: '@labfix' },
+      { content: 'Their pictures too', status, session: '@labnew' },
+    ]);
+  const { ctx, page, errors } = await phone(browser, st.far.app);
+  await page.goto(`${st.far.app}/home`);
+  await expect(row(page, 'Offline recipes').getByTestId('todo-count')).toHaveText('1 of 2');
+  await page.goto(`${st.far.app}/session/offline-recipes?id=${st.ids.far}`);
+  await key(page).click();
+  await expect(items(page)).toHaveCount(2);
+  // the worker home has a copy of: its role, and the tap opens that copy
+  await expect(items(page).nth(0).getByTestId('todo-who').locator('span')).toHaveText('fix');
+  await expect(items(page).nth(0).getByTestId('todo-who')).toHaveAttribute(
+    'href',
+    new RegExp(`id=${st.ids.farfix}$`)
+  );
+  // the one with no copy here: what the list says of it, and no link
+  await expect(items(page).nth(1).getByTestId('todo-name')).toHaveText(
+    /^(pictures offline|build)$/
+  );
+  await expect(items(page).nth(1).getByRole('link')).toHaveCount(0);
+  try {
+    lab('completed');
+    await expect(key(page)).toContainText('2 of 2');
+    await expect(items(page).nth(1)).toHaveAttribute('data-status', 'done');
+  } finally {
+    lab('in_progress');
+  }
+  await expect(key(page)).toContainText('1 of 2');
+  expect(errors).toEqual([]);
   await ctx.close();
 });
 

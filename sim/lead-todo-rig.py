@@ -3,7 +3,7 @@
 (branch/lib/todo.ts). Own folder, own ports, mock model, fake `claude`; the lists are written by the brain's real
 `todowrite` (a hidden test turn), not into its files. Nothing of the live brain is read or called.
 
-    lead-todo-rig.py up    [--port 18870] [--bin B] [--app DIR] [--dev]   seed, print the addresses, run until ^C / TERM
+    lead-todo-rig.py up    [--port 18870] [--bin B] [--app DIR] [--dev] [--joined]   seed, print the addresses, run until ^C / TERM
     lead-todo-rig.py set   STATE NAME JSON      change a lead's list while the page is open (NAME: photos, sharing, …)
     lead-todo-rig.py rm    STATE NAME           delete a session (an item's worker is gone)
     lead-todo-rig.py test  [--bin B] [--app DIR] [--old-bin B] [--base-app DIR] [-- playwright args]
@@ -36,6 +36,12 @@ SESSIONS = {
     "index": ("search index", "build", "search", 140),
     "notes": ("Release notes", "lead", "main", 120),
 }
+# a lead another machine runs: home's copy of it and of one of its two workers, and the machine's own sessions
+FAR = {"far": ("Offline recipes", "lead", None, 90), "farfix": ("sync after a day offline", "fix", "far", 80)}
+LAB = {"labfar": ("Offline recipes", "lead", None, 90), "labfix": ("sync after a day offline", "fix", "labfar", 80),
+       "labnew": ("pictures offline", "build", "labfar", 70)}
+LAB_LIST = [{"content": "Recipes open without a line", "status": "completed", "session": "@labfix"},
+            {"content": "Their pictures too", "status": "in_progress", "session": "@labnew"}]
 TALK = {
     "photos": [("Photos for the recipe app: pick a photo, it shows on the recipe. The profile picture has to keep working.",
                 "Started. The upload is built and checked on a slow line. The profile picture broke on the way; a fixer has it."),
@@ -79,7 +85,7 @@ def slug(title):
 
 
 def ids():
-    return {k: "ses_" + uuid.uuid5(uuid.NAMESPACE_URL, "lead-todo/" + k).hex for k in SESSIONS}
+    return {k: "ses_" + uuid.uuid5(uuid.NAMESPACE_URL, "lead-todo/" + k).hex for k in {**SESSIONS, **FAR, **LAB}}
 
 
 def skin_pack(folder, ui):
@@ -100,8 +106,9 @@ def skin_pack(folder, ui):
     open(os.path.join(folder, "PACK.sha256"), "w").write("".join(f"{hashlib.sha256(open(os.path.join(pack, n), 'rb').read()).hexdigest()}  {n}\n" for n in names))
 
 
-def seed(data, sid, old=False, kept=None):
-    """the sessions as the brain's files. `kept`: key → the file the brain wrote, whose list goes along"""
+def seed(data, sid, old=False, kept=None, sessions=SESSIONS, extra=None):
+    """the sessions as the brain's files. `kept`: key → the file the brain wrote, whose list goes along. `extra`:
+    key → more of its record (the link to its copy on the other machine)"""
     shutil.rmtree(os.path.join(data, "session"), ignore_errors=True)
     os.makedirs(os.path.join(data, "session"))
     n = 0
@@ -115,14 +122,14 @@ def seed(data, sid, old=False, kept=None):
             info["time"]["completed"] = at + 5000
         return {"info": info, "parts": [{"id": f"prt_{n:032x}", "messageID": m, "sessionID": sid[key], "type": "text", "text": text}]}
 
-    for key, (title, role, parent, ago) in SESSIONS.items():
+    for key, (title, role, parent, ago) in sessions.items():
         at = NOW - ago * 60_000
         turns = TALK.get(key) or ([(f"{title}: see the brief.", "On it.")] if parent else [])
         messages = []
         for i, (said, answer) in enumerate(turns):
             asked = msg(key, "user", at + i * 60_000, said)
             if parent:
-                asked["info"]["meta"] = {"from": {"session": sid[parent], "title": SESSIONS[parent][0]}}
+                asked["info"]["meta"] = {"from": {"session": sid[parent], "title": sessions[parent][0]}}
             messages += [asked, msg(key, "assistant", at + i * 60_000 + 20_000, answer)]
         last = turns[-1][1] if turns else ""
         info = {"id": sid[key], "title": title, "agent": role, "engine": "claude", "model": {"id": "opus", "providerID": "claude"},
@@ -130,6 +137,7 @@ def seed(data, sid, old=False, kept=None):
                 "card": {"status": "done", "headline": last, "summary": last, "updated": at + 90_000, "brief": title, "by": sid.get(parent), "created": at}}
         if parent:
             info["parentID"] = sid[parent]
+        info.update((extra or {}).get(key, {}))
         s = {"info": info, "messages": messages}
         # a brain without the lead tools keeps a list too (its own engine's `todowrite`), and says nothing of it on the row
         if old and key in LISTS:
@@ -167,9 +175,9 @@ def wait(fn, secs=60, step=0.2):
 def set_list(state, name, items):
     """the lead's real `todowrite`: one hidden test turn of that session, through the brain's MCP server"""
     sid = state["ids"]
+    brain, title = (state["far"]["lab"], LAB[name][0]) if name in LAB else (state["brain"], SESSIONS[name][0])
     items = [{**t, "session": sid[t["session"][1:]]} if str(t.get("session", "")).startswith("@") else t for t in items]
-    text = f"PARENT-TITLE:{SESSIONS[name][0]}\ntool:" + json.dumps([[["todowrite", {"todos": items}]]])
-    brain = state["brain"]
+    text = f"PARENT-TITLE:{title}\ntool:" + json.dumps([[["todowrite", {"todos": items}]]])
     want = [t["content"] for t in items]
     req(f"{brain}/session/{sid[name]}/message?async=1&origin=none", "POST", {"parts": [{"type": "text", "text": text}]}, {"x-ygg-test": "1"})
     got = wait(lambda: [t["content"] for t in req(f"{brain}/session/{sid[name]}/todo")] == want, 60)
@@ -200,9 +208,9 @@ class Rig:
     def log(self, name):
         return open(os.path.join(self.tmp, name + ".log")).read()[-1500:]
 
-    def brain(self, name, binary, mock, old=False, port=None, kept=None):
+    def brain(self, name, binary, mock, old=False, port=None, env=None, **seeding):
         port, data = port or self.port(), os.path.join(self.tmp, "data-" + name)
-        seed(data, self.state["ids"], old, kept)
+        seed(data, self.state["ids"], old, **seeding)
         art = os.path.join(self.tmp, "art-" + name)
         os.makedirs(art, exist_ok=True)
         if not old:
@@ -213,7 +221,8 @@ class Rig:
             "YGG_UPSTREAM_BASE_URL": mock, "YGG_UPSTREAM_STYLE": "anthropic", "YGG_UPSTREAM_API_KEY": "mock", "YGG_UPSTREAM_MODEL": "mock",
             "YGG_LISTEN": f"127.0.0.1:{port}", "YGG_BRAIN_URL": url, "YGG_DATA_DIR": data, "YGG_PROJECT_DIR": os.path.join(self.tmp, "work"),
             "YGG_PROFILES": os.path.join(self.tmp, "agents.json"), "YGG_ROOT_NAME": "home", "YGG_DOOR_TOKEN": DOOR, "YGG_ARTIFACTS_DIR": art,
-            "YGG_SKIN_ALLOW_DIR": "1", "YGG_WAKE_DEBOUNCE_MS": "86400000", "YGG_TRUNK_URL": "http://127.0.0.1:9", "E2E_BRAIN_API": url}, name)
+            "YGG_SKIN_ALLOW_DIR": "1", "YGG_WAKE_DEBOUNCE_MS": "86400000", "YGG_TRUNK_URL": "http://127.0.0.1:9", "E2E_BRAIN_API": url,
+            **(env or {})}, name)
         if not wait(lambda: req(url + "/root")):
             raise RuntimeError(f"{name} did not come up: {self.log(name)}")
         return url
@@ -244,6 +253,22 @@ class Rig:
             raise RuntimeError(f"{name} did not come up: {self.log(name)}")
         return url
 
+    def far(self, mock):
+        """two more brains that know each other, home and the machine that runs a lead, and an app on that home"""
+        sid = self.state["ids"]
+        home, lab = self.port(), self.port()
+        peers = lambda name, other, port: {"YGG_ROOT_NAME": name, "YGG_PEERS": f"{other}=http://127.0.0.1:{port}", "YGG_PEER_TOKEN": "sim-peer"}
+        link = lambda root, key: {"remote": {"root": root, "id": sid[key]}}
+        st = self.state["far"] = {}
+        st["home"] = self.brain("farhome", self.a.bin, mock, port=home, env=peers("home", "lab", lab), sessions=FAR,
+                                extra={"far": link("lab", "labfar"), "farfix": link("lab", "labfix")})
+        st["lab"] = self.brain("lab", self.a.bin, mock, port=lab, env={**peers("lab", "home", home), "YGG_HOME_ROOT": "home"}, sessions=LAB,
+                               extra={"labfar": {"report_to": {"root": "home", "session": sid["far"]}}})
+        set_list(self.state, "labfar", LAB_LIST)
+        if not wait(lambda: len(req(f"{st['home']}/session/{sid['far']}/todo")) == 2, 30):
+            raise RuntimeError("home has no copy of the list: " + self.log("lab"))
+        st["app"] = self.app("farapp", self.a.app, st["home"])
+
     def up(self):
         a = self.a
         for d in ("work", "home"):
@@ -267,6 +292,8 @@ class Rig:
             got = req(st["brain"] + "/skins/install", "POST", {"dir": folder}, {"x-ygg-door": DOOR})
             st["skins"][ui] = got
         st["app"] = self.app("app", a.app, st["brain"])
+        if a.joined or a.cmd == "test":
+            self.far(mock)
         if a.base_app:
             st["base"] = self.app("base", a.base_app, st["brain"])
         if a.old_bin:
@@ -300,6 +327,7 @@ def main():
     ap.add_argument("--app", default=os.path.join(REPO, "branch"))
     ap.add_argument("--old-bin")
     ap.add_argument("--base-app")
+    ap.add_argument("--joined", action="store_true", help="also a lead on a second machine (`test` always does)")
     ap.add_argument("--dev", action="store_true")
     ap.add_argument("--keep", action="store_true", help="keep the folder (logs) after")
     argv = sys.argv[1:]
