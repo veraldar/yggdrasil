@@ -154,7 +154,7 @@ def main():
         check("it is given the brain's MCP server", bool(config), args)
         check("nothing is taken from it", "--tools" not in args and "--strict-mcp-config" not in args, args)
         system = after(args, "--append-system-prompt")
-        check("the delegating instructions", "Every change goes to one" in system and "Do small parts yourself" not in system, system[-400:])
+        check("the delegating instructions", "First weigh the whole order" in system and "Do small parts yourself" not in system, system[-400:])
         check("the names Claude Code lists", "mcp__tree__session_start" in system, system[-400:])
         want = {"session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close"}
         check("exactly the six tools", want == {w.split(";")[0] for w in reply.split() if w.startswith(("session", "switch", "route"))} & (want | {"switch_root", "route_skip", "route_answered"}), reply)

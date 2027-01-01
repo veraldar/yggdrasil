@@ -219,6 +219,11 @@ fn a_built_in_lead_reads_the_delegating_text_when_on_and_an_owners_text_stays() 
     for kept in ["RESULT:", "QUESTION:", "I suggest", "scripts/detach-job.sh", "scripts/self-wake.sh", "never post into MAIN", "sim/acceptance/twin-up.sh", "x-ygg-test: 1", "arms can differ", "stalled"] {
         assert!(LEAD_TOOLS_PROMPT.contains(kept), "{kept}");
     }
+    // size first, then sessions; side by side in worktrees; proof in proportion
+    for rule in ["about five minutes in all, you do yourself", "Anything longer goes to sub-sessions", "git worktree", "one test per behaviour", "only where timing or chance is really involved"] {
+        assert!(LEAD_TOOLS_PROMPT.contains(rule), "{rule}");
+    }
+    assert!(!LEAD_TOOLS_PROMPT.contains("Every change goes to one") && !LEAD_TOOLS_LITE.contains("a small one too"), "small work is no longer handed off");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
