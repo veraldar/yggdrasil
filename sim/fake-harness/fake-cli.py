@@ -64,9 +64,52 @@ def lead_id(text):
     return None
 
 
+class Limited:
+    """`--tools A,B --mcp-config JSON`, as Claude Code takes them (root/src/topics.rs): no other tool of its own exists
+    in this turn, a PreToolUse hook of `--settings` can refuse a write, and the brain's session tools come from the MCP
+    server named there, which is started and spoken to for real."""
+
+    def __init__(self):
+        self.tools = (flag("--tools") or "").split(",")
+        self.hooks = [(h["matcher"], h["hooks"][0]["command"]) for h in json.loads(flag("--settings") or "{}").get("hooks", {}).get("PreToolUse", [])]
+        srv = json.loads(flag("--mcp-config"))["mcpServers"]["sessions"]
+        self.p = subprocess.Popen([srv["command"], *srv["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.n = 0
+        self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake", "version": "1"}})
+        self.given = {t["name"] for t in self.rpc("tools/list", {})["tools"]}
+
+    def rpc(self, method, params):
+        self.n += 1
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())["result"]
+
+    def run(self, name, args):
+        own = {"bash": "Bash", "write": "Write"}.get(name)
+        if own is None:
+            return self.rpc("tools/call", {"name": name, "arguments": args})["content"][0]["text"] if name in self.given else f"{name}: no such tool"
+        if own not in self.tools:
+            return f"{own}: no such tool"
+        if own == "Write":
+            for m, cmd in self.hooks:
+                if re.fullmatch(m, own):
+                    r = subprocess.run(["bash", "-c", cmd], input=json.dumps({"tool_name": own, "tool_input": {"file_path": args["filePath"]}}), capture_output=True, text=True)
+                    if r.returncode == 2:
+                        return r.stderr.strip()
+            os.makedirs(os.path.dirname(args["filePath"]), exist_ok=True)
+            with open(args["filePath"], "w") as f:
+                f.write(args["content"])
+        else:
+            subprocess.run(["bash", "-c", args["command"]], check=False)
+        return f"{own}: ran"
+
+
 def run_script(text):
     spec = text[re.search(r"(^|\n)tool:", text).end():].strip()
     steps = json.loads(spec)
+    if flag("--mcp-config"):
+        lim = Limited()
+        return "; ".join(lim.run(name, args) for step in steps for name, args in step)
     me = lead_id(text)
     out = []
     for step in steps:
@@ -76,6 +119,10 @@ def run_script(text):
                 with open(args["filePath"], "w") as f:
                     f.write(args["content"])
                 out.append(f"wrote {args['filePath']}")
+                continue
+            if name == "bash":
+                subprocess.run(["bash", "-c", args["command"]], check=False)
+                out.append("ran")
                 continue
             if name != "session_start":
                 out.append(f"{name}: unsupported in the fake lead")

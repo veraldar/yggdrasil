@@ -358,6 +358,10 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
     if let Some(no) = crate::ask_turn::refusal(st, caller, name, input) {
         return err(no);
     }
+    // topic limits: who starts and messages whom
+    if let Some(no) = crate::topics::refusal(st, caller, name, input) {
+        return err(no);
+    }
     if let Some(o) = run_terminal(st, caller, name, input).await {
         return o;
     }

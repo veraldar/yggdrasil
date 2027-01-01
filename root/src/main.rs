@@ -223,6 +223,7 @@ mod think_tests;
 #[cfg(test)]
 mod first_pass_tests;
 mod tools;
+mod topics;
 mod transcript_pull;
 mod tree;
 mod usage;
@@ -783,6 +784,7 @@ pub(crate) fn profile_of(st: &AppState, info: &Value) -> profiles::Profile {
         p.prompt_lite = None;
         p.sessions = false;
     }
+    topics::trim(st, &mut p);
     p
 }
 
@@ -1900,6 +1902,9 @@ async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Op
     let mut ignored = Vec::new();
     if let Some(parent) = body["parentID"].as_str().filter(|p| !p.is_empty()) {
         let role = agent_asked.map(profiles::Profiles::resolve).unwrap_or("build");
+        if let Some(no) = topics::refusal(&st, parent, "session_start", &json!({ "agent": role })) {
+            return (StatusCode::CONFLICT, Json(json!({ "error": no }))).into_response();
+        }
         ignored = caller_engine_picks(parent, role, engine, model, agent_asked);
         (engine, model, agent_asked) = (None, None, agent_asked.map(profiles::Profiles::resolve));
         // ask_turn: a lead on a harness starts its children here — none on a question turn
@@ -3848,6 +3853,9 @@ pub(crate) fn may_not_use(st: &AppState, role: &str, engine: Option<&str>) -> Op
     }
     let asked = engine.filter(|e| profiles::engine_name(e).is_some());
     let (kind, _) = start_pick(st, &prof.name, Some(&prof), asked, None, asked.is_some(), false);
+    if let Some(no) = kind.and_then(|k| topics::harness_refusal(st, &prof.name, k)) {
+        return Some(no);
+    }
     let k = kind.filter(|k| engine_off(st, k.name()))?;
     Some(format!("{} may not use {} (its settings)", st.config.peers.me, engine_label(k.name())))
 }
@@ -4362,6 +4370,10 @@ async fn post_message(
     // posts work to any other session here (a root before this rule names no `by` when it opens one)
     if let Some(no) = peer_main_drive_refusal(&st, &id, body.meta.as_ref(), &headers) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": no }))).into_response();
+    }
+    // topic limits: a session with a shell posts here in its own name (the person's posts name no origin)
+    if let Some(no) = q.get("origin").or(body.origin.as_ref()).and_then(|o| topics::refusal(&st, o, "session_send", &json!({ "id": id }))) {
+        return (StatusCode::CONFLICT, Json(json!({ "error": no }))).into_response();
     }
     // a file sent as a data: URL is stored as a file here; the message keeps a reference
     let mut parts = body.parts;
@@ -6072,7 +6084,7 @@ fn effective_chain(st: &AppState, prof: &profiles::Profile, from: &Target) -> Ve
         }
     }
     // settings v2 "may use": a harness this root may not use is never a place to move a turn to
-    chain.retain(|t| t.engine.is_none_or(|k| !engine_off(st, k.name())));
+    chain.retain(|t| t.engine.is_none_or(|k| !engine_off(st, k.name()) && topics::runs_on(st, &prof.name, k)));
     // 12-19: nor one whose program is not on this root (simulator `model-failures.sim`: an out-of-balance key on a
     // fresh root moved the turn to Antigravity, which is not installed, and the person read "antigravity not
     // runnable" instead of why the first engine stopped)
@@ -6163,6 +6175,11 @@ async fn get_holds(State(st): State<AppState>, axum::extract::Query(q): axum::ex
     let mut out = holds::describe(&st.data_dir, &sessions, sid);
     // a session answering a question of the owner releases and deploys nothing (ask_turn)
     if let Some(no) = sid.filter(|_| out["held"] != true).and_then(|s| ask_turn::held(&sessions, s)) {
+        out["held"] = json!(true);
+        out["message"] = json!(no);
+    }
+    // topic limits: only the release lead's integrator releases
+    if let Some(no) = sid.filter(|_| out["held"] != true).and_then(|s| topics::ship_refusal(&st, &sessions, s)) {
         out["held"] = json!(true);
         out["message"] = json!(no);
     }
@@ -7551,7 +7568,16 @@ async fn harness_loop(
     }
     let system = Some(sys);
     // G1: a harness turn's context is the prompt + the system we hand it + its argv (secrets masked)
-    let (argv, _) = kind.argv(model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach);
+    // topic limits: a lead or a review is held to its role's tools, or does not run here
+    let role = session_profile(st, id).name;
+    if let Some(no) = topics::harness_refusal(st, &role, kind) {
+        return Err(no);
+    }
+    let bind = topics::bind(st, id, &role);
+    let (mut argv, _) = kind.argv(model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach);
+    if let Some(b) = &bind {
+        b.apply(&mut argv);
+    }
     context::capture_harness(st, id, run.upstream_calls as usize + 1, &prompt, system.as_deref().unwrap_or_default(), &argv);
     // a harness turn says it is alive once a minute — while it waits for a slot, and inside one
     // long quiet command — so whoever watches the event stream never takes it for a hung run
@@ -7589,7 +7615,7 @@ async fn harness_loop(
             }
         }
     };
-    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, id, wrap_up, move |ev| {
+    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, bind.as_ref(), id, wrap_up, move |ev| {
         let _ = etx.send(ev.clone());
     });
     tokio::pin!(fut);
@@ -9933,6 +9959,12 @@ async fn main() {
     if argv.get(1).map(String::as_str) == Some("hook") && argv.get(2).map(String::as_str) == Some("kill-guard") {
         std::process::exit(killguard::hook_cli());
     }
+    // the topic limits' two helpers (topics.rs): a review's write hook, a lead's session tools
+    match argv[1..].iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["hook", "write-only", dir] => std::process::exit(topics::write_hook(dir)),
+        ["mcp", api, session] => std::process::exit(topics::mcp(api, session).await),
+        _ => {}
+    }
     // RN (eval 12-06): `--version` booted a whole brain — on the live data folder from a session's
     // shell (release.sh's smoke). A flag answers and exits before any env is read; anything else
     // the brain does not know stops it.
@@ -10328,6 +10360,7 @@ async fn main() {
         .route("/session/{id}", get(get_session).patch(patch_session).delete(delete_session))
         .route("/session/{id}/message", get(list_messages).post(post_message))
         .route("/session/{id}/abort", post(abort_session))
+        .route("/session/{id}/tool", get(topics::list_tools).post(topics::call_tool))
         .route("/session/{id}/todo", get(get_todo))
         .route("/session/{id}/switch-line", post(switch::switch_line))
         .route("/api/session/{id}/model", post(switch_model))

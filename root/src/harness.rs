@@ -943,11 +943,15 @@ pub async fn run<W: Future<Output = ()>>(
     prompt: &str,
     system: Option<&str>,
     attach: Attach,
+    bind: Option<&crate::topics::Bind>,
     session: &str,
     wrap_up: impl FnMut() -> W,
     on: impl FnMut(&Ev),
 ) -> Result<Outcome, String> {
-    let (argv, stdin_prompt) = kind.argv(model, resume, cwd, prompt, system, attach);
+    let (mut argv, stdin_prompt) = kind.argv(model, resume, cwd, prompt, system, attach);
+    if let Some(b) = bind {
+        b.apply(&mut argv);
+    }
     #[cfg(test)]
     only_a_stand_in(&argv[0])?;
     let mut cmd = tokio::process::Command::new(&argv[0]);
