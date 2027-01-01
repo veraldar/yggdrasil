@@ -69,41 +69,29 @@ html[data-skin-wait='pic2'] .oz-wd[data-wait='pic'] .p1, html[data-skin-wait='pi
 @keyframes oz-wait-horizon { 0%, 100% { transform: scaleX(.5); } 50% { transform: none; } }
 @keyframes oz-wait-spark { 0%, 100% { transform: scale(0) rotate(0); } 50% { transform: scale(1) rotate(45deg); } }
 
-/* vanta: cyberpunk. Her violet (the theme's), torn into cyan and magenta */
-.oz-wd[data-wait='vanta'] { --d: 2.4s; --cy: #19e6ff; --mg: #ff2bd6; width: 168px; height: 168px; }
-.oz-wd[data-wait='vanta'] .rg { inset: 14px; border-radius: 50%; background: repeating-conic-gradient(var(--oz-info) 0 3deg, transparent 3deg 9deg); -webkit-mask: radial-gradient(closest-side, transparent 91%, #000 92%); mask: radial-gradient(closest-side, transparent 91%, #000 92%); opacity: .75; animation: oz-wait-turn 9s linear infinite; }
-.oz-wd[data-wait='vanta'] .rg.b { inset: 4px; background: conic-gradient(var(--cy) 0 62deg, transparent 62deg 120deg, var(--mg) 120deg 150deg, transparent 150deg 240deg, var(--cy) 240deg 262deg, transparent 262deg); -webkit-mask: radial-gradient(closest-side, transparent 96%, #000 97%); mask: radial-gradient(closest-side, transparent 96%, #000 97%); opacity: 1; animation: oz-wait-back 3.2s cubic-bezier(.6, 0, .3, 1) infinite; }
-.oz-wd[data-wait='vanta'] .br { inset: 0; --b: linear-gradient(var(--oz-text), var(--oz-text)); background: var(--b) 0 0 / 14px 2px, var(--b) 0 0 / 2px 14px, var(--b) 100% 0 / 14px 2px, var(--b) 100% 0 / 2px 14px, var(--b) 0 100% / 14px 2px, var(--b) 0 100% / 2px 14px, var(--b) 100% 100% / 14px 2px, var(--b) 100% 100% / 2px 14px; background-repeat: no-repeat; animation: oz-wait-lock var(--d) ease-out infinite; }
-.oz-wd[data-wait='vanta'] .gh { left: 36px; top: 57px; width: 96px; height: 56px; mix-blend-mode: screen; }
-.oz-wd[data-wait='vanta'] .gh.c { --e: var(--cy); --i: var(--cy); animation: oz-wait-tear-c var(--d) step-end infinite; }
-.oz-wd[data-wait='vanta'] .gh.m { --e: var(--mg); --i: var(--mg); animation: oz-wait-tear-m var(--d) step-end infinite; }
-.oz-wd[data-wait='vanta'] .gh.w { --e: var(--oz-text); --i: var(--oz-info); mix-blend-mode: normal; animation: oz-wait-tear-w var(--d) step-end infinite; }
-.oz-wd[data-wait='vanta'] .lid { inset: 0; background: var(--e); clip-path: path('M0 36C16 16 40 3 64 6C77 7 87 13 96 15C92 31 75 49 49 49C27 49 11 43 0 36Z'); animation: oz-wait-lid var(--d) cubic-bezier(.2, .9, .3, 1) infinite; }
-.oz-wd[data-wait='vanta'] .ir { left: 29px; top: 7px; width: 40px; height: 40px; border-radius: 50%; background: radial-gradient(circle at 36% 34%, #fff 0 9%, transparent 10%), radial-gradient(closest-side, var(--oz-bg) 30%, var(--i) 34% 50%, var(--oz-bg) 53% 57%, var(--i) 60% 84%, var(--oz-bg) 88%); animation: oz-wait-look var(--d) steps(3, jump-none) infinite; }
-.oz-wd[data-wait='vanta'] .sl { left: 22px; width: 124px; height: 5px; top: 74px; background: linear-gradient(90deg, transparent, var(--cy) 20% 70%, transparent); opacity: 0; animation: oz-wait-slice-a var(--d) step-end infinite; }
-.oz-wd[data-wait='vanta'] .sl.b { top: 94px; height: 3px; background: linear-gradient(90deg, transparent, var(--mg) 30% 84%, transparent); animation-name: oz-wait-slice-b; }
-.oz-wd[data-wait='vanta'] .sc { left: 10px; right: 10px; top: 82px; height: 2px; background: var(--cy); box-shadow: 0 0 10px 2px var(--cy); animation: oz-wait-scan var(--d) ease-in-out infinite; }
-.oz-wd[data-wait='vanta'] .da { bottom: 8px; width: 26px; height: 12px; background: repeating-linear-gradient(var(--mg) 0 2px, transparent 2px 5px); transform-origin: 0 50%; animation: oz-wait-data .8s steps(4) infinite; }
-.oz-wd[data-wait='vanta'] .da.l { left: 8px; }
-.oz-wd[data-wait='vanta'] .da.r { right: 8px; top: 8px; bottom: auto; transform-origin: 100% 50%; background: repeating-linear-gradient(var(--cy) 0 2px, transparent 2px 5px); animation-delay: -.5s; }
-@keyframes oz-wait-turn { to { transform: rotate(360deg); } }
-@keyframes oz-wait-back { 0% { transform: none; } 50% { transform: rotate(-220deg); } 100% { transform: rotate(-360deg); } }
-@keyframes oz-wait-lock { 0% { transform: scale(1.12); opacity: 0; } 14%, 90% { transform: none; opacity: .9; } 100% { transform: none; opacity: 0; } }
-@keyframes oz-wait-lid { 0% { transform: scaleY(0); } 16%, 88% { transform: none; } 96%, 100% { transform: scaleY(0); } }
-@keyframes oz-wait-look { 0% { transform: none; } 34% { transform: translateX(-12px); } 64% { transform: translateX(11px); } 100% { transform: none; } }
-@keyframes oz-wait-tear-c { 0% { transform: translateX(-7px); } 10% { transform: translate(-3px, 1px); } 16% { transform: translateX(-2px); } 46% { transform: translate(-11px, -2px); } 50% { transform: translate(6px, 1px); } 54% { transform: translateX(-2px); } 80% { transform: translate(-8px, 2px); } 84% { transform: translateX(-2px); } }
-@keyframes oz-wait-tear-m { 0% { transform: translateX(7px); } 10% { transform: translate(3px, -1px); } 16% { transform: translateX(2px); } 46% { transform: translate(10px, 2px); } 50% { transform: translate(-7px, -1px); } 54% { transform: translateX(2px); } 80% { transform: translate(9px, -2px); } 84% { transform: translateX(2px); } }
-@keyframes oz-wait-tear-w { 0% { transform: none; opacity: 1; } 46% { transform: translateX(3px); opacity: .55; } 50% { transform: translateX(-3px); opacity: .8; } 54% { transform: none; opacity: 1; } 80% { transform: none; opacity: .5; } 84% { transform: none; opacity: 1; } }
-@keyframes oz-wait-slice-a { 0% { opacity: 0; } 46% { opacity: .9; transform: translateX(-10px); } 50% { opacity: .7; transform: translateX(12px); } 54% { opacity: 0; } 80% { opacity: .8; transform: translate(6px, 22px); } 84% { opacity: 0; } }
-@keyframes oz-wait-slice-b { 0% { opacity: 0; } 48% { opacity: .9; transform: translateX(9px); } 54% { opacity: 0; } 80% { opacity: .9; transform: translate(-8px, -30px); } 84% { opacity: 0; } }
-@keyframes oz-wait-scan { 0% { transform: translateY(-66px); opacity: 0; } 10% { opacity: .9; } 50% { transform: translateY(66px); opacity: .9; } 90% { opacity: .9; } 100% { transform: translateY(-66px); opacity: 0; } }
-@keyframes oz-wait-data { 0% { transform: scaleX(.3); } 50% { transform: none; } 100% { transform: scaleX(.3); } }
+/* vanta: simple cyberpunk. A sharp V in her violet (the theme's), torn into cyan and magenta for a moment, and a line that loads */
+.oz-wd[data-wait='vanta'] { --d: 2.4s; --cy: #19e6ff; --mg: #ff2bd6; width: 128px; height: 136px; }
+.oz-wd[data-wait='vanta'] .v { left: 8px; top: 4px; width: 112px; height: 100px; clip-path: path('M0 0H27L70 78 58 100H53ZM112 0H85L66 36 75 53H83Z'); }
+.oz-wd[data-wait='vanta'] .v.c { background: var(--cy); animation: oz-wait-tear-c var(--d) step-end infinite; }
+.oz-wd[data-wait='vanta'] .v.m { background: var(--mg); animation: oz-wait-tear-m var(--d) step-end infinite; }
+.oz-wd[data-wait='vanta'] .v.w { background: var(--oz-info); animation: oz-wait-tear-w var(--d) step-end infinite; }
+/* the cut: a band of the ground that jumps across the V while it tears */
+.oz-wd[data-wait='vanta'] .sl { left: 0; width: 128px; height: 6px; top: 40px; background: var(--oz-bg); opacity: 0; animation: oz-wait-cut var(--d) step-end infinite; }
+.oz-wd[data-wait='vanta'] .tr { left: 8px; top: 122px; width: 112px; height: 3px; overflow: hidden; }
+.oz-wd[data-wait='vanta'] .tr::before { content: ''; position: absolute; inset: 0; background: var(--oz-info); opacity: .25; }
+.oz-wd[data-wait='vanta'] .ru { inset: 0; background: linear-gradient(90deg, var(--mg), var(--cy)); transform-origin: 0 50%; animation: oz-wait-run var(--d) cubic-bezier(.6, 0, .2, 1) infinite; }
+@keyframes oz-wait-tear-c { 0% { transform: translateX(-3px); } 30% { transform: translate(-11px, -2px); } 34% { transform: translate(6px, 2px); } 38% { transform: translateX(-3px); } 72% { transform: translate(-8px, 2px); } 75% { transform: translate(-14px, 0); } 78% { transform: translateX(-3px); } }
+@keyframes oz-wait-tear-m { 0% { transform: translateX(3px); } 30% { transform: translate(10px, 2px); } 34% { transform: translate(-7px, -2px); } 38% { transform: translateX(3px); } 72% { transform: translate(9px, -2px); } 75% { transform: translate(13px, 1px); } 78% { transform: translateX(3px); } }
+@keyframes oz-wait-tear-w { 0% { transform: none; opacity: 1; } 30% { transform: translateX(3px); opacity: .75; } 34% { transform: translateX(-3px); } 38% { transform: none; opacity: 1; } 72% { opacity: .6; } 75% { transform: translateX(4px); opacity: .85; } 78% { transform: none; opacity: 1; } }
+@keyframes oz-wait-cut { 0% { opacity: 0; } 30% { transform: translateY(-14px); opacity: 1; } 34% { transform: translateY(22px); opacity: 1; } 38% { opacity: 0; } 72% { transform: translateY(6px); opacity: 1; } 75% { transform: translateY(-24px); opacity: 1; } 78% { opacity: 0; } }
+@keyframes oz-wait-run { 0% { transform: scaleX(0); opacity: 1; } 70%, 84% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
 
 /* less motion: the finished drawing stands still and only breathes */
 @media (prefers-reduced-motion: reduce) {
   .oz-pagewait .oz-wd i { animation: none !important; }
   .oz-pagewait .oz-wd { animation: oz-wait-breathe 2.4s ease-in-out infinite; }
-  .oz-wd[data-wait='vanta'] .sl, .oz-wd[data-wait='vanta'] .sc { opacity: 0; }
+  .oz-wd[data-wait='vanta'] .v.c { transform: translateX(-3px); }
+  .oz-wd[data-wait='vanta'] .v.m { transform: translateX(3px); }
   .oz-wd[data-wait='pic'] .p2 { opacity: 0; }
 }
 @keyframes oz-wait-breathe { 50% { opacity: .55; } }

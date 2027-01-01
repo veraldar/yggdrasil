@@ -29,24 +29,16 @@ const DRAWINGS: Record<WaitLook, React.ReactNode> = {
       <i className="sp b2" />
     </>
   ),
-  // Vanta: a cyber eye comes online — a targeting ring, brackets, a scan line, and the picture tears in cyan and magenta
+  // Vanta: simple cyberpunk — a neon V whose picture tears in cyan and magenta, over a line that loads
   vanta: (
     <>
-      <i className="rg a" />
-      <i className="rg b" />
-      <i className="br" />
-      {['c', 'm', 'w'].map((k) => (
-        <i key={k} className={`gh ${k}`}>
-          <i className="lid">
-            <i className="ir" />
-          </i>
-        </i>
-      ))}
-      <i className="sl a" />
-      <i className="sl b" />
-      <i className="sc" />
-      <i className="da l" />
-      <i className="da r" />
+      <i className="v c" />
+      <i className="v m" />
+      <i className="v w" />
+      <i className="sl" />
+      <i className="tr">
+        <i className="ru" />
+      </i>
     </>
   ),
 };
