@@ -163,6 +163,12 @@ today's PCM (the Mac cuts its own sentence pieces only).
   bubble, the session list preview, the roots voice line and the speech (`chatText`, `buildSpeechRequest`);
   the full log keeps it. Legacy inline `[mood]` tags are cues at their exact word (never moved, never merged)
   when there is no plan. Cues carry `charStart` on the SPOKEN (cleaned) text.
+- **A spoken reply is one speech** (R1231-24…27): every text of a coordinator's voice turn is read out in a row. Once it
+  has said a line, text written beside further tool calls is held — not streamed, not in the reply, kept in
+  `info.meta.held` — and the last text closes it (`Run::hold`). The word cap (`YGG_VOICE_MAX_WORDS`, 300) counts the whole
+  turn; a spent cap leaves room for one closing sentence, and what the brain adds (a start that was refused, as one
+  plain sentence: `claims::say_not_started`) is never cut. On the phone, an early reply that was said to its end no
+  longer blocks the next one when the "run over" event is lost: the poll stands in for it, or the next turn's first sentence.
 - **Cue timing**: each cue at the sample where its word is said — the piece's voice onset when a piece
   starts at its word (exact; the reply's first piece: its first sample, so the card opens with the planned
   feeling), else the marks' estimate inside the piece. They feed the `moodQueue` (media clock)

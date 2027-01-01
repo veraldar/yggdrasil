@@ -925,6 +925,45 @@ pub fn mark_not_started(text: &str, owed: &[OwedStart]) -> String {
     out.trim_start().to_string()
 }
 
+/// R1231-26: why a start was refused, as a person says it. The refusal itself is written for the model ("Error: not
+/// started: R1228-27 is an idea (a New route item) the user has not ordered — no b"), and a spoken reply read that
+/// out. None: no plain reason is known, and none is made up.
+fn plain_reason(refusal: &str) -> Option<String> {
+    let low = refusal.to_lowercase();
+    if low.contains("session limit reached") {
+        let cap = low.split("(limit ").nth(1).and_then(|r| r.split(')').next()).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        return Some(cap.map_or("all session slots are taken".into(), |n| format!("all {n} session slots are taken")));
+    }
+    let known = [
+        ("is an idea", "it is still an idea you have not ordered"),
+        ("are each an idea", "they are still ideas you have not ordered"),
+        ("asked or wondered", "I read your message as a question, not as an order"),
+        ("related work first", "another session already works on this"),
+        ("failed at the start of", "its engine fails at the start right now"),
+    ];
+    known.iter().find(|(k, _)| low.contains(k)).map(|(_, why)| why.to_string())
+}
+
+/// `mark_not_started` for a spoken reply: one plain sentence, no brackets and no error text.
+pub fn say_not_started(owed: &[OwedStart]) -> String {
+    let mut by_why: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    for o in owed {
+        let (why, title) = (plain_reason(&o.refusal), format!("\"{}\"", o.title.replace('"', "")));
+        match by_why.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, ts)) => ts.push(title),
+            None => by_why.push((why, vec![title])),
+        }
+    }
+    let said: Vec<String> = by_why.into_iter().map(|(why, ts)| {
+        let names = match ts.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last} have", rest.join(", ")),
+            _ => format!("{} has", ts.concat()),
+        };
+        format!("{names} not started{}", why.map_or(String::new(), |w| format!(", because {w}")))
+    }).collect();
+    if said.is_empty() { String::new() } else { format!("{}.", said.join("; ")) }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1158,6 +1197,18 @@ pub(crate) mod tests {
         assert!(m.starts_with("All routed and running.\n\n(not started: \"Owner rules pitch\" — session cap of 24 full)"), "{m}");
         assert!(m.contains("(not started: \"Fix\" — never pass on"), "{m}");
         assert_eq!(mark_not_started("", &[OwedStart { title: "T".into(), refusal: "x".into() }]), "(not started: \"T\" — x)");
+    }
+
+    /// R1231-26: the refusals a start can get, said aloud: one sentence, and no reason made up for one it does not know.
+    #[test]
+    fn a_refused_start_said_aloud_is_one_plain_sentence() {
+        let o = |t: &str, r: &str| OwedStart { title: t.into(), refusal: r.into() };
+        let idea = "Error: not started: R1228-27 is an idea (a New route item) the user has not ordered — no building brief carries it.";
+        let cap = "NOT STARTED: \"Flag\" — session limit reached: 26 open sessions directly under you (limit 24). Only…";
+        assert_eq!(say_not_started(&[o("Models page", idea)]), "\"Models page\" has not started, because it is still an idea you have not ordered.");
+        assert_eq!(say_not_started(&[o("Flag", cap), o("Pitch", cap)]), "\"Flag\" and \"Pitch\" have not started, because all 24 session slots are taken.");
+        assert_eq!(say_not_started(&[o("Flag", cap), o("Fix", "never pass on the user's approval")]), "\"Flag\" has not started, because all 24 session slots are taken; \"Fix\" has not started.");
+        assert_eq!(say_not_started(&[]), "");
     }
 
     #[test]
