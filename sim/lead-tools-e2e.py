@@ -186,13 +186,11 @@ def main():
         check("hold and lift", out(parts, 1).startswith("HELD") and "lifted" in out(parts, 2), (out(parts, 1), out(parts, 2)))
         check("close only suggests", out(parts, 3).startswith("NOT closed") and not r.tree()["Pin fix"]["archived"], out(parts, 3))
         r.idle()
-        # the same repair asked again is pointed at the session that did it (a plain post had no such check)
-        brief = "The pin is lost: fix it on branch fix/skin-pin, from commit 6a877a4a. Reply with exactly: FIXED"
-        _, parts, _ = r.script(start("Pin runtime", brief))
+        # two parts of one order name the same spec and commit: a lead's start is not held as related work
+        brief = "Your part of skin-pin-spec.md, from commit 6a877a4a. Reply with exactly: DONE"
+        _, parts, _ = r.script(start("Pin runtime", brief), start("Pin tests", brief))
+        check("a lead's parts on one spec and commit both start", all(out(parts, n).startswith("STARTED") for n in (0, 1)), (out(parts, 0), out(parts, 1)))
         r.idle()
-        _, parts, _ = r.script(start("Pin runtime again", brief))
-        check("the same repair is not started twice", out(parts).startswith("not started") or "related" in out(parts).lower(), out(parts))
-        check("no second session", "Pin runtime again" not in r.tree(), sorted(r.tree()))
 
         print("nobody else calls")
         for token in ("", "run-nobody", r.lead):

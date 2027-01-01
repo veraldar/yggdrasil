@@ -2780,10 +2780,11 @@ pub(crate) fn related_sessions(sessions: &HashMap<String, Session>, caller: &str
     out
 }
 
-/// `session_start`'s check: the refusal, or `None` (nothing related, or the caller said
-/// `related_ok: true` after a refusal).
+/// `session_start`'s check: the refusal, or `None` (nothing related, the caller said
+/// `related_ok: true` after a refusal, or the caller is a lead). A lead splits one order into parts that share its spec
+/// and commit: replayed over 14 days of leads' real starts, the rule hit many of them and not one was a duplicate.
 fn related_check(sessions: &HashMap<String, Session>, caller: &str, role: &str, input: &Value, brief: &str) -> Option<String> {
-    if input["related_ok"] == true {
+    if input["related_ok"] == true || sessions.get(caller).is_some_and(|s| s.info["agent"] == "lead") {
         return None;
     }
     let rel = related_sessions(sessions, caller, role, brief, now_ms());
@@ -8085,6 +8086,35 @@ pub(crate) mod tests {
         assert!(related_check(&sessions, "main", "fix", &json!({ "related_ok": true }), brief).is_none());
         assert!(related_check(&sessions, "main", "fix", &json!({}), brief).is_some());
         drop(sessions);
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// A lead splits one order into parts that name the same spec and commit: both start, no `related_ok` needed. MAIN's
+    /// second start on the same anchors is still refused once. (No CLI runs: nothing here is awaited.)
+    #[tokio::test]
+    async fn a_leads_parallel_parts_are_not_held_as_related_work() {
+        let st = tree_state("rr-lead-parts");
+        {
+            let mut m = st.sessions.lock().unwrap();
+            for (id, title, parent, role) in [("main", "[MAIN]", None, "coordinator"), ("lead", "Skins", Some("main"), "lead")] {
+                let (k, mut s) = sess(id, title, parent, json!({}));
+                s.info["agent"] = json!(role);
+                m.insert(k, s);
+            }
+        }
+        let part = |title: &str| json!({ "title": title, "agent": "build", "brief": format!("{title}: the part of kit-spec.md for it, from commit e9538593.") });
+        let first = start(&st, "lead", &part("Arguments"));
+        assert!(first.ok, "{}", first.output);
+        let second = start(&st, "lead", &part("Config"));
+        assert!(second.ok && second.output.starts_with("STARTED"), "a lead's second part: {}", second.output);
+        let first = start(&st, "main", &part("Widths"));
+        assert!(first.ok, "{}", first.output);
+        let second = start(&st, "main", &part("Dates"));
+        assert!(!second.ok && second.output.starts_with("NOT STARTED — related work first"), "MAIN's second: {}", second.output);
+        let mut again = part("Dates");
+        again["related_ok"] = json!(true);
+        let third = start(&st, "main", &again);
+        assert!(third.ok, "refused once only: {}", third.output);
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
