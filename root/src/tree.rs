@@ -854,6 +854,17 @@ fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, qu
     if cited_msg_ids(&text).iter().any(|id| door_messages.iter().any(|x| x["info"]["role"] == "assistant" && x["info"]["id"].as_str().is_some_and(|y| y.starts_with(id)) && puts_it(x))) {
         return true;
     }
+    // R1231-14 (12-30 14:36 #10671: a link and "can go", to "May I take <that page> off the site?": without its link the
+    // quote was about nothing): his words answer about the page the question names. Only an
+    // answer does ("can go", "yes delete it"): a remark on that page, or an order for it, is none.
+    const ALLOWS: &[&str] = &["can", "may", "be", "stay", "remain", "leave", "remove", "removed", "delete", "deleted", "gone", "away", "off"];
+    if crate::door_asks::same_page(span, question) {
+        let rest = plain_words(&span.split_whitespace().filter(|w| !crate::door_asks::same_page(w, question)).collect::<Vec<_>>().join(" "));
+        let rest: Vec<&str> = rest.split_whitespace().collect();
+        if !rest.is_empty() && rest.iter().all(|w| BARE_ANSWER.contains(w) || ANSWER_FILLER.contains(w) || ALLOWS.contains(w)) {
+            return true;
+        }
+    }
     // R0101-21: a point of a page, named in the quote ("Point A1: yes"; a message with one point is no numbered answer)
     let words: Vec<&str> = quoted.split_whitespace().collect();
     if words.windows(2).filter(|w| w[0] == "point").any(|w| crate::points::text(m, w[1]).is_some_and(|t| item_asks(&t.to_lowercase(), question, title, target))) {
@@ -1329,6 +1340,14 @@ fn owner_attributed_spans(message: &str) -> Vec<String> {
 
 /// The same, for spans of `min` words and more.
 fn owner_attributed_spans_of(message: &str, min: usize) -> Vec<String> {
+    // R1231-15: a question quoted back to the session that asked it is that session's, when the owner's answer stands beside it
+    match without_their_question(message).filter(|m| !attributed_in(m, 1).is_empty()) {
+        Some(m) => attributed_in(&m, min),
+        None => attributed_in(message, min),
+    }
+}
+
+fn attributed_in(message: &str, min: usize) -> Vec<String> {
     let owned = |ctx: &str| {
         let c = ctx.to_lowercase().replace('’', "'");
         OWNER_WORDS.iter().any(|w| c.contains(w)) && SPOKE_WORDS.iter().any(|w| c.split(|ch: char| !ch.is_alphanumeric()).any(|x| x == *w))
@@ -1361,6 +1380,40 @@ fn owner_attributed_spans_of(message: &str, min: usize) -> Vec<String> {
         }
     }
     out
+}
+
+/// R1231-15 (12-30 #10679 `word for word: "yes" — to your question "Put the new control live …?"`, #10825 `The owner's answer
+/// to your question ("When …, should …?"), word for word: "…"`: the session's own question was taken for words put on the
+/// owner, and the send refused): `message` without the questions it quotes back to the session that asked them, each
+/// named as its question and ending in "?". `None` when it quotes none. (Alone, `his answer to your question: "why not
+/// both?"` are words put on him: the caller looks for the answer beside it.)
+fn without_their_question(message: &str) -> Option<String> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
+        let mut from = 0;
+        while let Some(start) = message[from..].find(open).map(|i| from + i) {
+            let after = start + open.len_utf8();
+            let Some(end) = message[after..].find(close).map(|j| after + j) else { break };
+            let before = message[..start].trim_end_matches(|c: char| c.is_whitespace() || "(:,—–-*_".contains(c)).to_lowercase();
+            let last: Vec<&str> = before.rsplit(char::is_whitespace).take(4).collect();
+            let theirs = matches!(last.first(), Some(&("question" | "questions"))) && last.contains(&"your") && message[after..end].trim_end().ends_with('?');
+            from = end + close.len_utf8();
+            if theirs {
+                spans.push((start, from));
+            }
+        }
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    let mut out = message.to_string();
+    spans.sort_by_key(|s| std::cmp::Reverse(s.0));
+    for (a, b) in spans {
+        // a new sentence after it is no more about his answer
+        let ends = out[b..].trim_start().starts_with(char::is_uppercase);
+        out.replace_range(a..b, if ends { "." } else { "" });
+    }
+    Some(out)
 }
 
 /// R1220-15 (12-19 #7824: "the owner's standing verdict (\"best Vanta so far; teeth and one more remain\")" — no
@@ -4529,7 +4582,9 @@ const WITHDRAWN_KEPT: usize = 8;
 /// is the one the card holds, else the last one that was put to the user; never the one this same report asks.
 fn take_back_question(st: &AppState, sid: &str, ev: &mut Value) {
     let text = |k: &str| ev[k].as_str().unwrap_or_default().to_string();
-    if ev["withdrew"] != true && !crate::asks::withdraws(&text("body")) && !crate::asks::withdraws(&text("body_tail")) {
+    let withdrew = ev["withdrew"] == true || crate::asks::withdraws(&text("body")) || crate::asks::withdraws(&text("body_tail"));
+    // R1231-17: settled, it is over too; the report says so itself, and nobody is told that it is off
+    if !withdrew && ev["settled_own"] != true && !crate::asks::settles_own(&text("body")) && !crate::asks::settles_own(&text("body_tail")) {
         return;
     }
     let asks_now = text("needs");
@@ -4562,8 +4617,10 @@ fn take_back_question(st: &AppState, sid: &str, ev: &mut Value) {
     })
     .flatten();
     if let Some(t) = taken {
-        eprintln!("TREE {sid} withdrew its question: {}", one_line(t["needs"].as_str().unwrap_or_default(), 120));
-        ev["withdrawn"] = t;
+        eprintln!("TREE {sid} {} its question: {}", if withdrew { "withdrew" } else { "settled" }, one_line(t["needs"].as_str().unwrap_or_default(), 120));
+        if withdrew {
+            ev["withdrawn"] = t;
+        }
     }
 }
 
@@ -4992,6 +5049,8 @@ pub fn on_turn_end_to(st: &AppState, sid: &str, targets: Vec<Target>, forced: bo
         // (the whole reply: the report's body may be cut)
         if f.outcome == "ok" && crate::asks::withdraws(&f.reply) {
             ev["withdrew"] = json!(true);
+        } else if f.outcome == "ok" && crate::asks::settles_own(&f.reply) {
+            ev["settled_own"] = json!(true);
         }
         take_back_question(&st, &sid, &mut ev);
         keep_owner_question(&st, &sid, &mut ev);
@@ -6491,13 +6550,18 @@ pub(crate) fn inbox_line(e: &Value) -> String {
     // the headline is a model's: the news rides in the session's own words
     let headline = e["headline"].as_str().unwrap_or_default();
     let news = e["news"].as_str().filter(|n| new_news(e) && !plain_words(headline).contains(&plain_words(n)));
+    // R1231-20 (12-30 21:04: "tell the owner first: please don't swipe …" stood in the report; his next message took it as one
+    // line, its headline, and he was never told): this line is all MAIN gets of the report, so it says where it stands
+    let state = e["summary"].as_str().filter(|s| e["told_before"] != true && !s.is_empty() && !plain_words(headline).contains(&plain_words(s)));
+    let news = news.filter(|n| !state.is_some_and(|s| plain_words(s).contains(&plain_words(n))));
     format!(
-        "\"{}\" ({}, {}): {}{}{}{}{}",
+        "\"{}\" ({}, {}): {}{}{}{}{}{}",
         e["title"].as_str().unwrap_or("?"),
         status_shown(e),
         e["relevance"].as_str().unwrap_or("?"),
         as_read(e, headline),
         news.map(|n| format!(" — result: {}", as_read(e, n))).unwrap_or_default(),
+        state.map(|s| format!(" — state: {}", as_read(e, s))).unwrap_or_default(),
         match (e["withdrawn"]["needs"].as_str(), e["needs"].as_str().filter(|n| !n.is_empty() && e["ask_withdrawn"] != true)) {
             (_, Some(n)) if ask_with_user(e) => format!(" — asked, already put to the user: {n}"),
             (_, Some(n)) => format!(" — asks: {n}"),
@@ -7034,6 +7098,10 @@ mod tells_1228_tests;
 #[cfg(test)]
 #[path = "owner_answers_0101_tests.rs"]
 mod owner_answers_0101_tests;
+
+#[cfg(test)]
+#[path = "questions_1231_tests.rs"]
+mod questions_1231_tests;
 
 #[cfg(test)]
 #[path = "ask_turn_tests.rs"]
