@@ -307,6 +307,7 @@ pub(crate) fn may_read(st: &AppState, sessions: &HashMap<String, Session>, reade
 fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> {
     // what the caller may see (perms.rs: an incognito root's sessions are not there)
     let view = crate::perms::View::now(st);
+    crate::shipped::learn_cards(st);
     let sessions = st.sessions.lock().unwrap();
     let key = input["id"].as_str().unwrap_or_default();
     let t = resolve(&sessions, key).filter(|t| sessions.get(t).is_some_and(|s| view.session(&s.info))).ok_or_else(|| err(no_such_session(st, &sessions, &view, caller, key)))?;
@@ -2472,6 +2473,7 @@ fn find(st: &AppState, caller: &str, input: &Value) -> Out {
     let archived = input["archived"].as_bool().unwrap_or(true);
     let mut left_out = 0;
     let view = crate::perms::View::now(st);
+    crate::shipped::learn_cards(st);
     let sessions = st.sessions.lock().unwrap();
     let pool: Vec<String> = if sees_whole_tree(st, &sessions, caller) {
         sessions.keys().filter(|k| k.as_str() != caller).cloned().collect()
@@ -3408,6 +3410,7 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         Err(o) => return o,
     };
     let view = crate::perms::View::now(st);
+    crate::shipped::learn_cards(st);
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(&t) else { return err("gone".into()) };
     let busy = st.running.lock().unwrap().contains_key(&t);
@@ -3862,6 +3865,7 @@ const TREE_LINES: usize = 40;
 /// exactly the idle ones to close.)
 pub fn snapshot(st: &AppState, caller: &str) -> String {
     let view = crate::perms::View::now(st);
+    crate::shipped::learn_cards(st);
     let sessions = st.sessions.lock().unwrap();
     let door = crate::profile_name_of(st, sessions.get(caller).map(|s| &s.info).unwrap_or(&Value::Null)) == "coordinator";
     let kids = children_map(&sessions);
@@ -4204,6 +4208,16 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         },
         Some(Ok(Err(e))) => eprintln!("digest {sid}: {e}; deterministic card"),
         Some(Err(_)) => eprintln!("digest {sid}: timeout; deterministic card"),
+    }
+    // R0101-34: "live" and "green" are the report's words or nobody's; a line that adds one gives way to the report itself
+    if carded {
+        let runs = st.sessions.lock().unwrap().get(sid).and_then(|s| crate::shipped::note(st, s)).is_some_and(|n| n.starts_with("LIVE since"));
+        for (line, own) in [(&mut headline, one_line(first, 140)), (&mut summary, one_line(&f.reply, 450))] {
+            if let Some(word) = crate::live_claims::unsaid(line, &f.reply, runs) {
+                eprintln!("digest {sid}: its card said {word:?}, its report does not: the report's own words stand ({:?})", one_line(line, 160));
+                *line = own;
+            }
+        }
     }
     // R1223-12 (eval 12-23): the 12-22 integrator's 08:58 report ended "If all is green I deploy
     // hub-brain, hub-app and hub-app-tailnet." The digest got no JSON, the facts said `done`, and
@@ -7570,6 +7584,39 @@ pub(crate) mod tests {
         let ev = digest(&st, "s1", &facts("Link minted. Checked as a phone and as a computer: open it on the Debian computer, as you decided.", "ok", 0)).await;
         assert_eq!((ev["status"].as_str(), ev["needs"].as_str(), ev["relevance"].as_str()), (Some("blocked"), Some(""), Some("worth_knowing")), "{ev}");
         assert!(!door_wake_text(&[ev.clone()]).contains("QUESTION for the user") && !door_wake_text(&[ev]).contains(OUTCOME_ASK));
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// R0101-34 (12-31 19:13 #11404): the report said "ready at home, tap update", the card "is live on the home root", and
+    /// MAIN told the owner it was live.
+    #[tokio::test]
+    async fn r0101_34_a_card_says_live_or_green_only_where_its_report_does() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({})));
+        let st = tree_state_at("r0101-34", &digest_mock(card.clone()).await);
+        let filed = async |headline: &str, summary: &str, report: &str| {
+            *card.lock().unwrap() = json!({"status": "done", "headline": headline, "summary": summary, "needs": "", "relevance": "worth_knowing"});
+            let ev = digest(&st, "s1", &facts(report, "ok", 0)).await;
+            (ev["headline"].as_str().unwrap().to_string(), ev["summary"].as_str().unwrap().to_string())
+        };
+        let report = "RESULT: The schedule app 0.2.0 is ready at home. Tap \"update\" on its card to turn it on.\n\nThe lab root still has 0.1.0. I'll offer it there once that root has the new release.";
+        let (h, s) = filed("Schedule app 0.2.0 built and served at home", "Schedule app 0.2.0 is live on the home root. Lab root is still on 0.1.0.", report).await;
+        assert_eq!(h, "Schedule app 0.2.0 built and served at home", "a line that adds nothing stays");
+        assert!(s.starts_with("RESULT: The schedule app 0.2.0 is ready at home.") && !s.contains("live"), "{s}");
+        let (h, _) = filed("Hub fix live at home", "s", "Pushed fix/x 1a2b3c4d, based on the live release. It isn't live: the train goes tonight.").await;
+        assert!(h.starts_with("Pushed fix/x 1a2b3c4d"), "{h}");
+        let (_, s) = filed("h", "All gates green, fix merged.", "Merged. The tests start at 03:00; if they are green it goes live.").await;
+        assert!(s.starts_with("Merged. The tests start"), "{s}");
+        // the report says it, in these or other words: the card's line stays
+        for (line, report) in [
+            ("Train 43 live on home.", "**What's live:** train 43 went live around 22:30 for the brain."),
+            ("Release live: 797938c6.", "The live release is `797938c6`. I have no work left."),
+            ("All gates green.", "cargo test: 998 passed, 0 failed."),
+            ("Fix deployed at 12:26.", "Deployed 20261222-0907-7908808a at 12:26; health answered."),
+            ("Fix pushed, not live yet.", "Pushed 1a2b3c4d."),
+            ("Based on the live release, merges on green.", "Pushed 1a2b3c4d."),
+        ] {
+            assert_eq!(filed(line, line, report).await, (line.to_string(), line.to_string()), "{report}");
+        }
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 

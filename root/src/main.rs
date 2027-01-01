@@ -219,6 +219,9 @@ mod shipped;
 mod shipped_1227_tests;
 #[cfg(test)]
 mod linked_1227_tests;
+mod live_claims;
+#[cfg(test)]
+mod status_truth_0101_tests;
 mod switch;
 mod think;
 #[cfg(test)]
@@ -2317,12 +2320,20 @@ pub(crate) const USER_MESSAGE_LINE: &str = "[the user's message]";
 /// A woken manager's "nothing worth saying" reply.
 fn is_quiet(text: &str) -> bool {
     let t = text.trim().trim_matches(|c: char| c == '.' || c == '*');
-    if t.eq_ignore_ascii_case("(quiet)") {
+    // R0101-35 (12-31: "Quiet" and "Quiet." reached the owner as replies, #11233 #11571; "(q quiet)" under one, #11211):
+    // the bare word is the marker too, and so is one the model began twice
+    if t.eq_ignore_ascii_case("quiet") || marker(t) {
         return true;
     }
     // eval 12-18 B6: a mistyped marker ("(qiuet)", #7692) is the marker: one parenthesised word
     // within one edit or transposition of "quiet". The app's `isQuietReply` is the same rule.
     t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|w| near_quiet(&w.to_lowercase()))
+}
+
+/// "(quiet)", or with a first try at the word in front: "(q quiet)", "(qu quiet)".
+fn marker(t: &str) -> bool {
+    let Some(w) = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).map(str::to_ascii_lowercase) else { return false };
+    w.strip_suffix("quiet").is_some_and(|tried| tried.is_empty() || (tried.ends_with(' ') && "quiet".starts_with(tried.trim_end())))
 }
 
 /// Is `w` one insertion, deletion, substitution or adjacent swap away from "quiet"?
@@ -2390,17 +2401,21 @@ fn strip_quiet_marker(text: &str) -> String {
     if is_quiet(text) {
         return text.to_string();
     }
-    let mut out: Vec<&str> = text.lines().filter(|l| !is_quiet(l)).collect();
+    // (the bare word only where a marker stands, first or last: between other lines it can be a heading)
+    let all: Vec<&str> = text.lines().collect();
+    let said = |l: &&str| !l.trim().is_empty();
+    let ends = [all.iter().position(|l| said(&l)), all.iter().rposition(|l| said(&l))];
+    let bare = |l: &str| !l.contains('(');
+    let mut out: Vec<&str> = all.iter().enumerate().filter(|(i, l)| !is_quiet(l) || (bare(l) && !ends.contains(&Some(*i)))).map(|(_, l)| *l).collect();
     if let Some(last) = out.last_mut() {
         let t = last.trim_end();
-        // a byte cut 7 from the end may fall inside a character ("…– hello": 10 panics on the live
-        // brain.log, 11-2x → 12-02); "(quiet)" is ASCII, so a tail that is not on a boundary is not it
-        if t.len() > 7 && t.is_char_boundary(t.len() - 7) && t[t.len() - 7..].eq_ignore_ascii_case("(quiet)") {
-            *last = t[..t.len() - 7].trim_end();
+        // (cut at the bracket itself: a byte count from the end may fall inside a character, 10 panics 11-2x → 12-02)
+        if let Some(at) = t.rfind('(').filter(|&at| at > 0 && marker(&t[at..])) {
+            *last = t[..at].trim_end();
         }
     }
     let joined = out.join("\n");
-    if joined.trim().is_empty() { text.to_string() } else if joined.len() == text.len() { text.to_string() } else { joined.trim_end().to_string() }
+    if joined.trim().is_empty() { text.to_string() } else if joined.len() == text.len() { text.to_string() } else { joined.trim_start_matches('\n').trim_end().to_string() }
 }
 
 /// R1228-10 (12-27 22:19, #10145): `BRAIN_SAID_MARK` is for the model's eyes, on the lines the brain wrote into the
@@ -7922,22 +7937,28 @@ async fn agent_loop(
             let claim = if sent_this_turn {
                 claims::unsent_arrow_claim(&run.text, &sent_titles, &open.iter().map(|o| o.0.clone()).collect::<Vec<_>>())
             } else {
-                claims::dispatch_claim_with(&run.text, refused_this_turn || ledger::has_open_work(st, id))
+                // R0101-36: "the lead is on it" is a status line while that lead is at work, unless a send was refused
+                let busy: Vec<String> = if refused_this_turn { Vec::new() } else { open.iter().filter(|o| claims::at_work(&o.1)).map(|o| o.0.clone()).collect() };
+                let asked = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).map(message_text).unwrap_or_default();
+                claims::dispatch_claim_at(&run.text, refused_this_turn || ledger::has_open_work(st, id), claims::AtWork { titles: &busy, turn: &asked })
             };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             let unreported = claims::done_claim(&run.text, &open);
+            // R0101-32: "live", "shipped", "gone" about work no release holds, whatever its session reported
+            let not_live = live_claims::check(st, id, &run.text);
             // 12-17 (#7608): "closed" about a session that is open
             let still_open = claims::closed_claim(&run.text, &open);
             // R1228-12: "I'll build 4 after 2" beside sends that went through; the turn's earlier lines count too,
             // once (they are shown already: after the retry only the new text is read)
             let promise = claims::unbacked_promise(&run.text, &handed).or_else(|| (!claim_nudged).then(|| claims::unbacked_promise(&said_before(run), &handed)).flatten());
-            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() || promise.is_some() {
+            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() || promise.is_some() || not_live.is_some() {
                 if !claim_nudged && !run.voice_note {
                     claim_nudged = true;
                     eprintln!(
-                        "TREE claim-without-call session={id} claim={:?} missing={missing:?} unreported={:?} promise={promise:?} — retrying once",
+                        "TREE claim-without-call session={id} claim={:?} missing={missing:?} unreported={:?} promise={promise:?} not_live={:?} — retrying once",
                         claim.as_deref().unwrap_or(""),
-                        unreported.as_ref().map(|u| &u.1)
+                        unreported.as_ref().map(|u| &u.1),
+                        not_live.as_ref().map(|c| (&c.name, &c.commit))
                     );
                     let said = std::mem::take(&mut run.text);
                     convo.push(json!({ "role": "assistant", "content": said }));
@@ -7952,6 +7973,10 @@ async fn agent_loop(
                     }
                     if let Some((sent, title, status)) = &still_open {
                         ask = if claim.is_some() || !missing.is_empty() || unreported.is_some() || promise.is_some() { format!("{ask} {}", claims::closed_retry_text(sent, title, status)) } else { claims::closed_retry_text(sent, title, status) };
+                    }
+                    if let Some(c) = &not_live {
+                        let other = claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() || promise.is_some();
+                        ask = if other { format!("{ask} {}", live_claims::retry_text(c)) } else { live_claims::retry_text(c) };
                     }
                     convo.push(json!({ "role": "user", "content": ask }));
                     continue;
@@ -7968,6 +7993,9 @@ async fn agent_loop(
                 }
                 if let Some((_, title, status)) = &still_open {
                     run.text = claims::mark_still_open(&run.text, title, status);
+                }
+                if let Some(c) = &not_live {
+                    run.text = live_claims::mark(&run.text, c);
                 }
             }
         }

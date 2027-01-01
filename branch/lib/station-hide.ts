@@ -34,7 +34,8 @@ export function hideNarration(text: string, answersOwner = false): boolean {
  *  (12-08 14:00/14:01: two "(quiet)" bubbles on MAIN, answers to forwarded reports) carry no flag. */
 export function isQuietReply(text: string): boolean {
   const t = text.trim().replace(/^[.*]+|[.*]+$/g, '').toLowerCase();
-  if (t === '(quiet)') return true;
+  // R0101-35 (12-31): the bare word, and a marker the model began twice ("(q quiet)")
+  if (t === 'quiet' || /^\((?:q|qu|qui|quie|quiet)? ?quiet\)$/.test(t)) return true;
   // eval 12-18 B6: a mistyped marker ("(qiuet)", glm-5.3-flash 12-17 #7692) is the marker: one
   // parenthesised word within one edit or adjacent swap of "quiet" — the brain's `near_quiet`
   const m = /^\(([a-z]+)\)$/.exec(t);
