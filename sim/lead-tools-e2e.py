@@ -155,10 +155,10 @@ def main():
         check("it is given the brain's MCP server", bool(config), args)
         check("nothing is taken from it", "--tools" not in args and "--strict-mcp-config" not in args, args)
         system = after(args, "--append-system-prompt")
-        check("the delegating instructions", "Weigh the whole order" in system and "Do small parts yourself" not in system, system[-400:])
-        check("the names Claude Code lists", "mcp__tree__session_start" in system, system[-400:])
-        want = {"session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close", "session_rename", "todowrite"}
-        check("exactly the eight tools", want == {w.split(";")[0] for w in reply.split() if w.startswith(("session", "switch", "route", "todo"))} & (want | {"switch_root", "route_skip", "route_answered"}), reply)
+        check("the delegating instructions", "You lead a topic" in system and "Do small parts yourself" not in system, system[-400:])
+        check("beside them only the title: the tools speak for themselves", system.rstrip().endswith('This session is titled "Skins".') and "mcp__tree__" not in system, system[-400:])
+        want = {"session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close", "session_rename", "todowrite", "ask_user", "report_result"}
+        check("exactly the ten tools", want == {w.split(";")[0] for w in reply.split() if w.startswith(("session", "switch", "route", "todo", "ask", "report"))} & (want | {"switch_root", "route_skip", "route_answered"}), reply)
         check("stored under the names every engine uses", [p["tool"] for p in parts] == ["session_start"], [p.get("tool") for p in parts])
         kid = wait(lambda: r.tree().get("Pin fix"), 15) or {}
         check("a session under the lead", kid.get("parentID") == r.lead, (out(parts), kid))
@@ -240,6 +240,13 @@ def main():
         check("the middle one reports done, the worker's question open", any(e["status"] == "done" for e in reports) and (colour.get("card") or {}).get("needs"), (reports, colour.get("card")))
         check("its parent gets the question word for word, with the asker's name and id", f'"Colour part" (id={colour.get("id")}) asks QUESTION: which accent colour? I suggest blue' in up, up or reports)
         check("and so does MAIN, one level further", wait(lambda: told(r.main), 30), [text(m)[-300:] for m in r.msgs(r.main) if m["info"]["role"] == "user"][-2:])
+        r.idle()
+
+        print("a question and a result by tool, not by a written line")
+        reply, _, _ = r.script(["ask_user", {"question": "Which accent colour?", "recommendation": "blue"}], ["report_result", {"result": "the export works on main"}])
+        check("the reply ends on the two lines the brain reads", "RESULT: the export works on main" in reply and "QUESTION: Which accent colour? I suggest blue" in reply, reply[-300:])
+        up = wait(lambda: next((e for e in r.req("GET", f"/session/{r.main}/inbox") if e["from"] == r.lead and "accent colour" in (e.get("needs") or "")), None), 30) or {}
+        check("MAIN gets the question and the result", up.get("status") == "blocked" and "export works" in (up.get("news") or ""), up)
         r.idle()
 
         print("nobody else calls")

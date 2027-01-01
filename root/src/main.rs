@@ -7592,8 +7592,9 @@ async fn harness_loop(
         lead_tools::role_text(&st.data_dir, &mut prof);
     }
     let mut sys = harness_system(&shared_prompt_for(st, Some(&kind)), &prof);
-    if run_tools.is_some() {
-        sys = format!("{sys}\n\n{}", lead_tools::Run::note(st, id));
+    let note = run_tools.as_ref().map(|_| lead_tools::Run::note(st, id)).filter(|n| !n.is_empty());
+    if let Some(note) = note {
+        sys = format!("{sys}\n\n{note}");
     }
     let extra = run_tools.as_ref().map(lead_tools::Run::args).unwrap_or_default();
     let mut prompt = prompt;
@@ -7704,6 +7705,9 @@ async fn harness_loop(
         with_session(st, id, |s| s.info["harness"] = next);
     }
     run.text = out.text;
+    if run_tools.is_some() {
+        lead_tools::add_said(id, &mut run.text);
+    }
     run.flush_text(None);
     Ok(())
 }

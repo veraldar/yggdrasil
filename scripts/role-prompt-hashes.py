@@ -48,5 +48,10 @@ for src in sources:
         if m.group(1) in ROLE:
             h = hashlib.sha256(key(runtime(m.group(2))).encode()).hexdigest()[:16]
             seen.setdefault((*ROLE[m.group(1)], h), True)
+    # a text that is another one by name (`X_LITE: &str = X_PROMPT;`)
+    for m in re.finditer(r'pub const ([A-Z_]+): &str = ([A-Z_]+);\n', src):
+        of = re.search(rf'pub const {m.group(2)}: &str = "(.*?)";\n', src, re.S)
+        if m.group(1) in ROLE and of:
+            seen.setdefault((*ROLE[m.group(1)], hashlib.sha256(key(runtime(of.group(1))).encode()).hexdigest()[:16]), True)
 for role, k, h in sorted(seen):
     print(f'    ("{role}", "{k}", "{h}"),')

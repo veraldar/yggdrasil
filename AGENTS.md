@@ -20,6 +20,11 @@ This box runs everything. Mac Studio serves speech models (MLX Qwen3-ASR/TTS) on
 - live stack: `python3 scripts/gate.py` (is live healthy?) · ship: `scripts/promote.sh <commit> --label vX` · versions: `scripts/promote.sh --list` / `--switch <label>` · undo: `scripts/promote.sh --rollback` (again = redo)
 - live diag: `tail branch/.diag/$(date +%F).log`
 
+## Live checks, long jobs, releases
+- A check of live behaviour never posts a turn into MAIN or an owner session: run it on a twin (`sim/acceptance/twin-up.sh`) or the rigs in `sim/`, or send it to a throwaway session with the `x-ygg-test: 1` header.
+- A job that outlasts your turn: `scripts/detach-job.sh -o <log> <unit> -- <command>` keeps it alive through a deploy; its last step, after a failure too, is `scripts/self-wake.sh "<what ended, where the log is>"`.
+- Merging onward, releasing and deploying belong to the release session the coordinator names: report your branch and commit instead. It is never a question for the user.
+
 ## Production boundary (10-06 — full contract: docs/STABLE.md)
 Live (`lk-pwa` :8080 + `lk-agent`) runs a FROZEN release from `~/.local/share/bifrost/live`
 (code + build + its own `env/`), never from this worktree. Building or restarting here changes nothing live.

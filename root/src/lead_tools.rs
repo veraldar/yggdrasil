@@ -22,9 +22,12 @@ const SERVER: &str = "tree";
 const PREFIX: &str = "mcp__tree__";
 const HEADER: &str = "x-ygg-run";
 const TOKEN_ENV: &str = "YGG_RUN_TOKEN";
-/// `session_close` only suggests here; `switch_root` and the route ledger are MAIN's. `session_rename` (a lead's own
-/// title) and `todowrite` (the kept list) are the run's own, not MAIN's tree tools.
-const TOOLS: [&str; 8] = ["session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close", "session_rename", "todowrite"];
+/// `session_close` only suggests here; `switch_root` and the route ledger are MAIN's. The last four are the run's own,
+/// not MAIN's tree tools: a lead's title, the kept list, and the two lines a report is read by (`QUESTION:`, `RESULT:`).
+const TOOLS: [&str; 10] = ["session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close", "session_rename", "todowrite", "ask_user", "report_result"];
+
+/// session → what `report_result` and `ask_user` put on its reply when the turn ends: (results, questions)
+static SAID: LazyLock<Mutex<HashMap<String, (Vec<String>, Vec<(String, String)>)>>> = LazyLock::new(Default::default);
 
 /// token → the session whose run holds it
 static RUNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
@@ -119,29 +122,39 @@ impl Run {
         vec!["--mcp-config".into(), self.config.to_string_lossy().into_owned()]
     }
 
-    /// What the turn is told beside its role: the names Claude Code lists the tools under; a lead also its own title,
-    /// and whether a lead started it (one extra level is the most: said, not blocked).
+    /// What the turn is told beside its role: a lead, its own title (what it renames when the topic outgrows it).
+    /// Everything else is said by the tools themselves.
     pub fn note(st: &AppState, id: &str) -> String {
-        let p = crate::session_profile(st, id);
-        let names: Vec<String> = given(st, &p).iter().filter_map(|t| t["function"]["name"].as_str()).map(|t| format!("`{PREFIX}{t}`")).collect();
-        let mut note = format!(
-            "Your session tools are listed here as {} (`{PREFIX}session_close` only suggests). Start and message sessions with them, never by posting to the brain yourself.",
-            names.join(", ")
-        );
-        if p.name != "lead" {
-            return note;
+        if crate::session_profile(st, id).name != "lead" {
+            return String::new();
         }
         let sessions = st.sessions.lock().unwrap();
-        let Some(s) = sessions.get(id) else { return note };
-        note.push_str(&format!("\nThis session is titled \"{}\".", tree::title_of(s)));
-        if s.info["nameByUser"] == true {
-            note.push_str(" The user named it: keep that name.");
+        sessions.get(id).map(|s| format!("This session is titled \"{}\".", tree::title_of(s))).unwrap_or_default()
+    }
+}
+
+/// The turn of `id` ended with `reply`: what its two report tools were given becomes the lines the brain reads a report
+/// by, so the question goes up the tree and the result is passed on exactly as a written line would. The question last:
+/// it runs to the end of a report.
+pub fn add_said(id: &str, reply: &mut String) {
+    let Some((results, asks)) = SAID.lock().unwrap().remove(id) else { return };
+    let mut lines = Vec::new();
+    if !results.is_empty() {
+        lines.push(format!("RESULT: {}", results.join("; ")));
+    }
+    let written = crate::asks::questions_of(reply);
+    for (q, r) in asks {
+        if !written.iter().any(|w| w.starts_with(&q) || tree::same_question(w, &q)) {
+            let low = r.to_lowercase();
+            let lead = if low.starts_with("i suggest") || low.starts_with("i recommend") { "" } else { "I suggest " };
+            lines.push(format!("QUESTION: {q} {lead}{r}"));
         }
-        let parent = s.info["parentID"].as_str().and_then(|p| sessions.get(p));
-        if parent.is_some_and(|p| crate::profile_name_of(st, &p.info) == "lead") {
-            note.push_str(" A lead started you, so you are a sub-lead: start no further lead.");
+    }
+    for l in lines {
+        if !reply.is_empty() {
+            reply.push_str("\n\n");
         }
-        note
+        reply.push_str(&l);
     }
 }
 
@@ -154,10 +167,10 @@ pub fn bare(name: String) -> String {
     }
 }
 
-/// The two tools that are the run's own.
-fn own_schemas() -> [Value; 2] {
-    let tool = |name: &str, description: &str, properties: Value, required: &str| {
-        json!({ "type": "function", "function": { "name": name, "description": description, "parameters": { "type": "object", "properties": properties, "required": [required] } } })
+/// The tools that are the run's own.
+fn own_schemas() -> [Value; 4] {
+    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
+        json!({ "type": "function", "function": { "name": name, "description": description, "parameters": { "type": "object", "properties": properties, "required": required } } })
     };
     let s = |d: &str| json!({ "type": "string", "description": d });
     [
@@ -165,7 +178,7 @@ fn own_schemas() -> [Value; 2] {
             "session_rename",
             "Give this session (your own, no other) a new title when its topic has outgrown the old one: the topic word first, then the scope. The old title still finds it. Refused for a title the user gave.",
             json!({ "title": s("the new title, 2-6 words") }),
-            "title",
+            &["title"],
         ),
         tool(
             "todowrite",
@@ -175,7 +188,19 @@ fn own_schemas() -> [Value; 2] {
                 "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"], "description": "completed = you checked it" },
                 "session": s("id or title of the session doing it; leave out when it is you"),
                 "waiting_on": s("what it waits for, when it waits") }, "required": ["content", "status"] } } }),
-            "todos",
+            &["todos"],
+        ),
+        tool(
+            "ask_user",
+            "Ask for what only the user can decide. It goes up the tree when your turn ends.",
+            json!({ "question": s("one question"), "recommendation": s("the answer you recommend") }),
+            &["question", "recommendation"],
+        ),
+        tool(
+            "report_result",
+            "Report something that can be used now while other work goes on. It goes up when your turn ends.",
+            json!({ "result": s("what can be used, one sentence") }),
+            &["result"],
         ),
     ]
 }
@@ -220,7 +245,12 @@ fn keep_list(st: &AppState, id: &str, input: &Value) -> (bool, String) {
 }
 
 /// The tools as this session gets them: the brain's own schemas, less what a lead has no use for, and the run's own.
-fn given(st: &AppState, p: &profiles::Profile) -> Vec<Value> {
+fn given(st: &AppState, id: &str, p: &profiles::Profile) -> Vec<Value> {
+    let sub_lead = {
+        let sessions = st.sessions.lock().unwrap();
+        let above = sessions.get(id).and_then(|s| s.info["parentID"].as_str()).and_then(|p| sessions.get(p));
+        p.name == "lead" && above.is_some_and(|a| crate::profile_name_of(st, &a.info) == "lead")
+    };
     let mut list = tree::schemas(&st.config.profiles.read().unwrap());
     list.extend(own_schemas());
     list.retain(|t| {
@@ -235,6 +265,16 @@ fn given(st: &AppState, p: &profiles::Profile) -> Vec<Value> {
         }
         if let Some(req) = f["parameters"]["required"].as_array_mut() {
             req.retain(|r| r != "feel");
+        }
+        // what a lead's instructions leave to the tool, said where it acts
+        if f["name"] == "session_start" {
+            let mut d = format!("{} The user sees these sessions, unlike private subagents; never call the brain directly. Start independent parts together.", f["description"].as_str().unwrap_or_default());
+            if sub_lead {
+                d.push_str(" You are a sub-lead: start no `lead`.");
+            }
+            f["description"] = json!(d);
+            let brief = &mut f["parameters"]["properties"]["brief"]["description"];
+            *brief = json!(format!("{}; builders working side by side each need their own git worktree and branch", brief.as_str().unwrap_or_default()));
         }
         if f["name"] == "session_close" {
             f["description"] = json!("Suggest that one of your sessions be closed: it is marked on the user's sessions page with your reason, and their swipe there closes or keeps it. Nothing is closed now.");
@@ -254,7 +294,7 @@ const NO_RUN: &str = "permission denied: no running turn holds this token";
 
 /// `GET /run-tools` (header `x-ygg-run`) — the run's tools.
 pub async fn list(State(st): State<AppState>, headers: HeaderMap) -> Json<Value> {
-    let tools = caller(&headers).and_then(|id| manager(&st, &id)).map(|p| given(&st, &p)).unwrap_or_default();
+    let tools = caller(&headers).and_then(|id| manager(&st, &id).map(|p| given(&st, &id, &p))).unwrap_or_default();
     Json(Value::Array(tools))
 }
 
@@ -268,7 +308,7 @@ pub async fn call(State(st): State<AppState>, headers: HeaderMap, Json(body): Js
 }
 
 async fn run_call(st: &AppState, id: &str, name: &str, mut input: Value) -> (bool, String) {
-    let Some(p) = manager(st, id).filter(|p| given(st, p).iter().any(|t| t["function"]["name"] == name)) else {
+    let Some(p) = manager(st, id).filter(|p| given(st, id, p).iter().any(|t| t["function"]["name"] == name)) else {
         return (false, format!("permission denied: this session has no tool {name:?}"));
     };
     if !input.is_object() {
@@ -279,6 +319,17 @@ async fn run_call(st: &AppState, id: &str, name: &str, mut input: Value) -> (boo
     }
     if name == "todowrite" {
         return keep_list(st, id, &input);
+    }
+    let text = |k: &str| input[k].as_str().map(|v| tree::one_line(v, 600)).filter(|v| !v.is_empty());
+    if name == "ask_user" {
+        let (Some(q), Some(r)) = (text("question"), text("recommendation")) else { return (false, "both a question and your recommendation are required".into()) };
+        SAID.lock().unwrap().entry(id.to_string()).or_default().1.push((q, r));
+        return (true, "noted: it goes up the tree when this turn ends. Carry on with what does not depend on the answer.".into());
+    }
+    if name == "report_result" {
+        let Some(said) = text("result") else { return (false, "result required".into()) };
+        SAID.lock().unwrap().entry(id.to_string()).or_default().0.push(said);
+        return (true, "noted: it goes up when this turn ends.".into());
     }
     if name == "session_rename" {
         return match tree::rename(st, id, input["title"].as_str().unwrap_or_default()) {
@@ -294,7 +345,10 @@ async fn run_call(st: &AppState, id: &str, name: &str, mut input: Value) -> (boo
             return (false, no);
         }
     }
-    let out = tree::run(st, id, name, &input).await;
+    let mut out = tree::run(st, id, name, &input).await;
+    if out.ok && matches!(name, "session_start" | "session_send") {
+        out.output.push_str(" Do not wait or poll: its report wakes you.");
+    }
     (out.ok, out.output)
 }
 

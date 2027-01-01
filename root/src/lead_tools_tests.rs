@@ -86,7 +86,7 @@ async fn the_config_carries_the_token_to_the_server_alone_and_goes_with_the_run(
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&run.config).unwrap().permissions().mode() & 0o777, 0o600);
     }
-    assert_eq!(tools(&url, &token).await.len(), 8);
+    assert_eq!(tools(&url, &token).await.len(), 10);
     let path = run.config.clone();
     drop(run);
     assert!(!path.exists());
@@ -212,18 +212,12 @@ fn a_built_in_lead_reads_the_delegating_text_when_on_and_an_owners_text_stays() 
     }
     // both texts count as built-in: a saved copy never pins the role to one of them
     assert!(profiles::is_builtin_text("lead", "prompt", LEAD_TOOLS_PROMPT) && profiles::is_builtin_text("lead", "prompt_lite", LEAD_TOOLS_LITE));
-    // what the contradiction was made of is gone, what faults taught stays
-    for gone in ["Do small parts yourself", "doing each yourself", "run the tests yourself"] {
-        assert!(LEAD_PROMPT.contains(gone) && !LEAD_TOOLS_PROMPT.contains(gone), "{gone}");
+    // one text for both: about how a lead acts, with no time, path, command or tool in it
+    assert_eq!(LEAD_TOOLS_PROMPT, LEAD_TOOLS_LITE);
+    assert!(LEAD_TOOLS_PROMPT.split_whitespace().count() <= 183, "a third of the text it replaces");
+    for specific in ["minute", "scripts/", "sim/", "x-ygg", "session_", "todowrite", "RESULT:", "QUESTION:", "`"] {
+        assert!(!LEAD_TOOLS_PROMPT.contains(specific), "{specific}");
     }
-    for kept in ["RESULT:", "QUESTION:", "I suggest", "scripts/detach-job.sh", "scripts/self-wake.sh", "never post into MAIN", "sim/acceptance/twin-up.sh", "x-ygg-test: 1", "arms can differ", "stalled"] {
-        assert!(LEAD_TOOLS_PROMPT.contains(kept), "{kept}");
-    }
-    // size first, then sessions; side by side in worktrees; proof in proportion
-    for rule in ["in about five minutes, do so", "including when unsure, delegate", "git worktree", "one discriminating check per behaviour", "Repeat only for timing or chance", "`todowrite`", "`session_rename`: the topic word first", "A name the user set stays", "Only a top-level lead may appoint a sub-lead", "goes on your own QUESTION: line", "never the user's question"] {
-        assert!(LEAD_TOOLS_PROMPT.contains(rule), "{rule}");
-    }
-    assert!(!LEAD_TOOLS_PROMPT.contains("Every change goes to one") && !LEAD_TOOLS_LITE.contains("a small one too"), "small work is no longer handed off");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -315,16 +309,50 @@ async fn a_lead_renames_itself_and_is_still_found_by_the_old_name() {
     let (ok, out) = does(&url, &token, "session_rename", json!({ "title": "Skins and more" })).await;
     assert!(!ok && out.contains("the user named this session"), "{out}");
     assert_eq!(info(&st, &lead)["title"], "Skins");
-    assert!(Run::note(&st, &lead).contains("keep that name"));
+    assert!(!Run::note(&st, &lead).contains("keep that name"), "the tool refuses: not said twice");
 }
 
 #[tokio::test]
 async fn a_lead_started_by_a_lead_is_told_to_start_no_further_one() {
-    let (st, _, _, lead) = home("lt-sub").await;
+    let (st, url, _, lead) = home("lt-sub").await;
     let sub = make(&st, "Theme", "lead", Some(&lead));
     switch(&st, true);
-    assert!(Run::note(&st, &sub).contains("you are a sub-lead"));
-    assert!(!Run::note(&st, &lead).contains("sub-lead"));
+    for (id, told) in [(&sub, true), (&lead, false)] {
+        let run = open(&st, id, Kind::Claude).unwrap();
+        let start = tools(&url, &token_of(&run)).await.into_iter().find(|t| t["function"]["name"] == "session_start").unwrap();
+        let said = start["function"]["description"].as_str().unwrap();
+        assert_eq!(said.contains("You are a sub-lead"), told, "{said}");
+        for at_the_tool in ["private subagents", "Start independent parts together"] {
+            assert!(said.contains(at_the_tool), "{at_the_tool}");
+        }
+        assert!(start["function"]["parameters"]["properties"]["brief"]["description"].as_str().unwrap().contains("own git worktree"));
+    }
+}
+
+#[tokio::test]
+async fn the_two_report_tools_end_the_reply_with_the_lines_the_brain_reads() {
+    let (st, url, _, lead) = home("lt-lines").await;
+    switch(&st, true);
+    let run = open(&st, &lead, Kind::Claude).unwrap();
+    let token = token_of(&run);
+    let unsaid = |reply: &str| {
+        let mut r = reply.to_string();
+        add_said(&lead, &mut r);
+        r
+    };
+    assert_eq!(unsaid("Two parts are out."), "Two parts are out.", "nothing called: nothing added");
+    assert!(!does(&url, &token, "ask_user", json!({ "question": "which colour?" })).await.0, "no recommendation, no question");
+    assert!(!does(&url, &token, "ask_user", json!({ "question": " ", "recommendation": "blue" })).await.0);
+    assert!(does(&url, &token, "ask_user", json!({ "question": "Which accent colour?", "recommendation": "blue" })).await.0);
+    assert!(does(&url, &token, "report_result", json!({ "result": "the export command works on main" })).await.0);
+    let said = unsaid("Two parts are out.");
+    assert_eq!(said, "Two parts are out.\n\nRESULT: the export command works on main\n\nQUESTION: Which accent colour? I suggest blue");
+    assert_eq!(crate::asks::questions_of(&said), ["Which accent colour? I suggest blue"]);
+    assert_eq!(crate::news::news_in(&said).as_deref(), Some("the export command works on main"));
+    assert_eq!(unsaid("Done."), "Done.", "given once");
+    // written by hand as well: asked once, and the written line keeps working
+    assert!(does(&url, &token, "ask_user", json!({ "question": "Which accent colour?", "recommendation": "I suggest blue" })).await.0);
+    assert_eq!(unsaid("QUESTION: Which accent colour? I suggest blue"), "QUESTION: Which accent colour? I suggest blue");
 }
 
 async fn reports_to(st: &AppState, from: &str, to: &str, reply: &str) -> Value {
