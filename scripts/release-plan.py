@@ -19,7 +19,8 @@ The rule: repairs and security fixes go out as soon as they are green, day or ni
 night, and the joined roots follow the same night. The owner moves a line in the app (now, tonight, hold): the brain keeps
 that in choices.json (root/src/releases.rs). “Run everything now” moves all that waits to now and starts one train for it
 at once (run.json, by the brain): one run of the checks, at the front of the line of heavy jobs. Nothing ships with a red check, whatever was chosen, and what still waits for
-the owner's yes is never handed over.
+the owner's yes is never handed over. A branch is finished when its session is: not while that waits for a job of its own,
+or a sub-session of it still works. The night's message names those, so that none is forgotten.
 
 Files, in <data>/release-plan/: records.json (the commands here), choices.json and run.json (the brain), view.json (the scan).
 """
@@ -201,7 +202,7 @@ def machine(rec, at):
         holder = next((re.search(r"(\d+) \w+:\w+:", x)[1] for x in rows if "->" not in x), "")
         was, last = rec.get("cpu") or {}, rec.get("cpu") or {}
         if not (20 <= at - was.get("at", 0) <= 300 and total > was.get("total", total)):
-            time.sleep(0.5)  # no look a minute ago to compare with
+            time.sleep(0.5 if PROC == "/proc" else 0)  # no look a minute ago to compare with (a test's numbers do not move)
             was = {"total": total, "idle": idle}
             total, idle = cpu_now()
         if total <= was["total"]:
@@ -333,19 +334,63 @@ def words_of(card):
     return json.dumps(card or {}, ensure_ascii=False)
 
 
-def session_of(name, head, sessions):
+def names(name, head, s):
+    """Does a session's card or title name a branch, or its last commit?"""
+    text = f"{s.get('title') or ''} {words_of(s.get('card'))}"
+    return bool(re.search(rf"(?<![\w/-]){re.escape(name)}(?![\w/-])", text)) or head[:8] in text
+
+
+def born(s):
+    return (s.get("time") or {}).get("created", 0) / 1000
+
+
+def builds(s, ships):
+    """May a session be the one that built a branch? `ships` = the integrator: its card names every branch it merges."""
+    return not (s.get("agent") in ("coordinator", "review", "research", "integrator") or "integrator" in str(s.get("title", "")).lower() or s["id"] == ships or s.get("remote") or s.get("test"))
+
+
+def session_of(name, head, made, sessions, ships=None):
     """The session that built a branch: the newest working one whose card names the branch or its last commit. A lead's
     card repeats what its sub-session said (12-31: a fix stood under its lead's title and an old pause of that lead), so
-    where both match it is the sub-session."""
-    hits, named = [], re.compile(rf"(?<![\w/-]){re.escape(name)}(?![\w/-])")
+    where both match it is the sub-session. One that began after the last commit (`made`) did not build it: it tests or
+    reads what its lead built (01-01: such a sub-session ended its turn, and the branch its lead was still at was told as
+    ready)."""
+    hits, by = [s for s in sessions if builds(s, ships) and names(name, head, s)], {s["id"]: s for s in sessions}
+    there = [s for s in hits if born(s) <= made]
+    if not there:
+        there = [next((by[p] for p in above(s, sessions) if p in by and builds(by[p], ships) and born(by[p]) <= made), s) for s in hits]
+    over = {p for s in there for p in above(s, sessions)}
+    return next((s for s in there if s["id"] not in over), None)
+
+
+def at_work(sessions, busy, at):
+    """{session: what it is still at}. A turn that ended is not the end of the work when a job of its own runs, or has just
+    ended and its result is not read yet: the job wakes the session. The brain keeps the list (root/src/jobs.rs)."""
+    jobs, out = {}, {}
+    for j in read(os.path.join(DATA, "jobs.json"), {}).values():
+        if at * 1000 - max(j.get("seen") or 0, j.get("ended") or 0) < SETTLED_S * 1000:
+            jobs[j.get("session")] = str(j.get("unit")).rsplit(".", 1)[0]
     for s in sessions:
-        if s.get("agent") in ("coordinator", "review", "research", "integrator") or "integrator" in str(s.get("title", "")).lower() or s.get("remote") or s.get("test"):
-            continue
-        text = words_of(s.get("card"))
-        if named.search(text) or head[:8] in text:
-            hits.append(s)
-    over = {p for s in hits for p in above(s, sessions)}
-    return next((s for s in hits if s["id"] not in over), None)
+        if s["id"] in busy or (s.get("card") or {}).get("status") == "working":
+            out[s["id"]] = "is still at work on it"
+        elif s["id"] in jobs and not s.get("archived"):
+            out[s["id"]] = f"waits for its own job {jobs[s['id']]}"
+    return out
+
+
+def waits_for(name, head, s, newest, sessions, active, heads, ships):
+    """Why a branch is not finished though the turn of its session is over, or "": its job, a sub-session of it that is not
+    on another branch (`heads`: [(name, head)]), or the lead whose branch a sub-session only joined."""
+    if s["id"] in active:
+        return f"its session {active[s['id']]}"
+    for x in sessions:
+        if x["id"] in active and not x.get("remote") and s["id"] in above(x, sessions):
+            if names(name, head, x) or not any(names(n, h, x) for n, h in heads if n != name):
+                return f"a sub-session of its session, “{x.get('title')}”, {active[x['id']]}"
+    leads = [x for x in sessions if x["id"] in active and x["id"] in above(s, sessions) and builds(x, ships) and names(name, head, x)]
+    if leads and born(s) > begun(name, newest):
+        return f"the lead of its session, “{leads[0].get('title')}”, {active[leads[0]['id']]}"
+    return ""
 
 
 def above(s, sessions):
@@ -390,8 +435,11 @@ def title_of(name, session, newest):
 
 
 def work(rec, choices, newest, sessions, busy, at, m=None):
-    out, all_holds = [], read(os.path.join(DATA, "holds.json"), {}).get("holds", [])
-    for name, head, made in branches(rec, at):
+    """(the lines of the plan, [what is not in it yet although the turn of its session is over: (name, head, why)])"""
+    out, later, all_holds = [], [], read(os.path.join(DATA, "holds.json"), {}).get("holds", [])
+    found, active, ships = branches(rec, at), at_work(sessions, busy, at), integrator(rec, sessions)
+    heads = [(name, head) for name, head, _ in found]
+    for name, head, made in found:
         r = rec["items"].get(name, {})
         if r.get("dropped"):
             rec.get("told", {}).pop(name, None)
@@ -401,21 +449,27 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
             rec["seen"].pop(name, None)
             rec.get("titles", {}).pop(name, None)
             continue
-        s = session_of(name, head, sessions) if not r.get("session") else next((x for x in sessions if x.get("id") == r["session"]), None)
+        s = session_of(name, head, made, sessions, ships) if not r.get("session") else next((x for x in sessions if x.get("id") == r["session"]), None)
         card = (s or {}).get("card") or {}
+        train = next((t for t in sorted(rec["trains"], key=lambda t: -rec["trains"][t]["at"]) if holds(t, head)), None)
         working = bool(s) and (s["id"] in busy or card.get("status") == "working")
-        if working and name not in rec["items"]:
+        # in a train it was handed over: only its own session's turn takes it back out of the list
+        waits = "its session is still at work on it" if working else waits_for(name, head, s, newest, sessions, active, heads, ships) if s and not train else ""
+        rec["seen"].setdefault(name, int(at))  # also while it waits: it must not grow too old to be noticed
+        if waits and not working:
+            later.append((name, head, waits))
+        if waits and name not in rec["items"]:
             continue  # not finished yet
-        rec["seen"].setdefault(name, int(at))
         ask = r.get("ask")
         if ask is None:
             asks = card.get("ask") or []
             ask = (asks[0] if isinstance(asks, list) and asks else asks if isinstance(asks, str) else "") if (s or {}).get("archived") is not True else ""
-        kind = r.get("kind") or ("repair" if name.startswith("fix/") or (s or {}).get("agent") == "fix" else "batch")
+        # a branch says itself when it is new work, whoever worked on it (01-01: a `fix` session had tested a feat/ branch)
+        new = name.startswith(("feat/", "feature/"))
+        kind = r.get("kind") or ("repair" if not new and (name.startswith("fix/") or (s or {}).get("agent") == "fix") else "batch")
         known = bool(r) or kind != "batch"
         choice = (choices.get(name) or {}).get("choice")
         goes = choice or ("now" if kind in ("repair", "security") else "tonight")
-        train = next((t for t in sorted(rec["trains"], key=lambda t: -rec["trains"][t]["at"]) if holds(t, head)), None)
         checks = checks_of(rec, train, at) if train else checks_of(rec, head, at)
         item = {"id": name, "title": rec.get("titles", {}).get(name) or r.get("title") or title_of(name, s, newest), "kind": kind, "head": head[:8], "ready_at": made * 1000, "session": (s or {}).get("id"), "choice": choice, "goes": goes, "checks": {k: checks[k] for k in ("state", "line")}, "done": checks["green"], "note": r.get("note") or ""}
         stop, beside = stopped(name, s, all_holds, sessions, newest)
@@ -431,8 +485,8 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
             item["group"], item["waits"] = "hold", "stays back until you let it go"
         elif ask and (r.get("ask") or kind == "batch"):
             item["group"], item["waits"] = "yes", str(ask)[:400]
-        elif working:
-            item["group"], item["waits"] = "building", "its session is still at work on it"
+        elif waits:
+            item["group"], item["waits"] = "building", waits[:400]
         elif not known and not choice and not train:
             item["group"], item["waits"] = "found", "finished, and nobody has passed it on"
             item["held"] = "nobody"
@@ -449,7 +503,7 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
             }[checks["state"]]
         item["full"], item["train"] = head, (train or "")[:8] or None
         out.append(item)
-    return out
+    return out, later
 
 
 # ── what shipped, and the roots ──────────────────────────────────────────────
@@ -648,8 +702,9 @@ def due_run(rec, items, to):
         rec["told"].update({i["id"]: f"{i['full']} {i['goes']}" for i in go})
 
 
-def due(rec, items, rows, to, at):
-    """Hands over what is due: a repair when it is finished, a line the owner moved, the batch when the night begins."""
+def due(rec, items, rows, to, at, later=()):
+    """Hands over what is due: a repair when it is finished, a line the owner moved, the batch when the night begins. What
+    only waits (`later`) is named then too: a lead always has some job, and its finished branch must not wait unheard."""
     # what was told is kept while a line is away: its session at work again hides it for a while (12-31: the same commit
     # was told twice). work() forgets it once the branch is live or dropped
     told, fresh = rec["told"], []
@@ -678,13 +733,15 @@ def due(rec, items, rows, to, at):
         batch = [i for i in items if i["group"] in ("tonight", "now")]
         found = [i for i in items if i["group"] == "found"]
         late = [r for r in rows if r["state"] in ("behind", "off")]
-        if not batch and not found and not late:
+        if not batch and not found and not late and not later:
             rec["night"] = {"date": today, "at": int(at * 1000), "to": None, "items": []}
         elif to:
             text = "[release plan] The night begins: one train, one gate run, one deploy, then the joined roots the same night."
             text += "\nTonight's batch:\n" + "\n".join(map(line, batch)) if batch else "\nNothing is in the batch."
             if found:
                 text += "\nFinished, and in nobody's queue. Do not ship these without the owner's yes for new work; find out what each is, then `add` or `drop` it:\n" + "\n".join(map(line, found))
+            if later:
+                text += "\nNot handed over, their sessions still wait for something. Do not ship these; ask the session where one looks finished:\n" + "\n".join(f"- {name} at {head[:8]}: {why}" for name, head, why in later)
             if late:
                 text += "\nJoined roots that miss something: " + ", ".join(f"{r['name']} ({'off' if r['state'] == 'off' else str(len(r['missing'])) + ' missing'})" for r in late)
             if wake(to, f"{text}\n{HOW}"):
@@ -779,7 +836,7 @@ def scan():
         rec["checks"] = {k: c for k, c in rec["checks"].items() if at - max(x["at"] for x in c.values()) < KEEP_DAYS * DAY}
         choices = read(os.path.join(DIR, "choices.json"), {})
         box = machine(rec, at)
-        items = work(rec, choices, newest, sessions, busy, at, box)
+        items, later = work(rec, choices, newest, sessions, busy, at, box)
         ships = shipped(done, at)
         rows = roots(me, ships, read(view_path, {}).get("roots", []), at)
         reach(ships, rows)
@@ -788,7 +845,7 @@ def scan():
         due_run(rec, items, to)
         if run:
             run["handed"] = bool(rec["run"].get("told"))
-        due(rec, items, rows, to, at)
+        due(rec, items, rows, to, at, later)
         took = gate_took(rec)
         night = night_view(rec, items, to, at)
     said = moments(items, ships, rows, at)

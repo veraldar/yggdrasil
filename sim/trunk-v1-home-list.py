@@ -35,9 +35,10 @@ spec.loader.exec_module(v1auth)
 FAILS, PASSES = [], []
 
 
-def check(name, ok, detail=""):
+def check(name, ok, detail="", end=False):
+    """end: the detail is a program's error output, whose last lines say what happened."""
     (PASSES if ok else FAILS).append(name)
-    print(("  PASS  " if ok else "  FAIL  ") + name + ("" if ok else "   %s" % (str(detail)[:400],)), flush=True)
+    print(("  PASS  " if ok else "  FAIL  ") + name + ("" if ok else "   %s" % (str(detail)[-1500:] if end else str(detail)[:400],)), flush=True)
     return ok
 
 
@@ -207,7 +208,7 @@ def main():
             rows = [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
             for row in rows:
                 check("browser: " + row["name"], row["ok"], row.get("detail", ""))
-            check("browser: the walk went to its end", r.returncode == 0 and len(rows) > 0, r.stderr[-1500:])
+            check("browser: the walk went to its end", r.returncode == 0 and len(rows) > 0, r.stderr[-1500:], end=True)
             check("browser: it brought its key by itself", entry().get("by") == "start" and bool(entry().get("key")), entry())
             seen = [json.loads(l) for f in os.listdir(os.path.join(d, "obs")) if f.startswith("bridge-events-") for l in open(os.path.join(d, "obs", f))]
             through = {e.get("device") for e in seen if e.get("via") == "tunnel" and e.get("st") == 200}

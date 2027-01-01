@@ -42,14 +42,16 @@ A home root from before these rules does not mark the owner's calls, so to a joi
 
 ### Who says yes to a new device or root
 
-A v1 trunk signs the devices' access tokens and the list of roots, on a rented server. So that a server somebody took over cannot add a device or a root of its own, home keeps its own list (`trunk home-list on`, then a restart of the bridge; the file is `home-list.json` beside its `state_file`; `trunk/src/v1/home.rs`).
+A v1 trunk signs the devices' access tokens and the list of roots, on a rented server. Home can keep its own list beside it, so that a token or a directory the server signs is not enough by itself (`trunk home-list on`, then a restart of the bridge; the file is `home-list.json` beside its `state_file`; `trunk/src/v1/home.rs`).
 
-- **A device** has a P-256 key its browser made and cannot export. Home's bridge, the one way in from outside, lets a device through to `/api`, `/layer`, voice and the pinned channel's `/offer` only when it is on the list and has proved that key in the last 15 minutes. The trunk's own checks stay as they are, in front of this one.
+**It is off, and switching it on is not advised yet.** A review on 2027-01-01 found that a server somebody took over can still get a lasting way in once you open the app through it. What the list does stop is a server that only signs itself a token while you stay away.
+
+- **A device** has a P-256 key its browser made and cannot export. Home's bridge, the one way in from outside, lets a device through to `/api`, `/layer`, voice and the pinned channel's `/offer` only when it is on the list and has proved that key in the last 15 minutes. That proof is asked when a channel opens, not again while it lives. The trunk's own checks stay as they are, in front of this one.
 - **A root** that is not on the list, or that comes back with another WireGuard key, is no peer of home's node, whatever the directory says.
-- **A yes** (and a removal) is signed with the key of an admin device already on the list. The trunk can carry it, not make it. At the computer itself: `trunk home-list`, then `trunk home-list yes <code>`; this is also the way back in when every phone is lost.
-- **At the start** the list takes over the roots of the directory it holds and the devices that passed its gate in the last 14 days (as long as its meter keeps its lines); each of these brings its key at its next visit, within 14 days. A list with no device takes the first one that comes. So a server that was already taken over on that day is not found out by this.
+- **A yes** (and a removal) is signed with the key of an admin device already on the list; which device is an admin is the trunk's word. At the computer itself: `trunk home-list`, then `trunk home-list yes <code>`; this is also the way back in when every phone is lost.
+- **At the start** the list takes over the roots of the directory it holds and the devices that passed its gate in the last 14 days (as long as its meter keeps its lines); each of these brings its key at its next visit, within 14 days. A list with no device takes the first one that comes. Until a device has brought its key, the trunk's word is enough for it. So a server that was taken over by that day, or while a device has not brought its key, is not found out by this.
 
-What it does not stop: the trunk still delivers the app's pages and carries the 15-minute pass, so a server that was taken over can act beside you while you use the app through it. Joined roots that are opened directly keep no list yet and still take the trunk's word.
+What it does not stop: the trunk still delivers the app's pages and the new device's waiting page, and carries the 15-minute pass. So a server that was taken over can use your device's key while the app is open, show you a number of its own, and that way get a device or a root of its own onto the list, for good. It can also keep a channel open that it opened with your pass. Joined roots that are opened directly keep no list yet and still take the trunk's word.
 
 ### What the VPS can see
 - **The web app shell:** HTML, JS, CSS, and the service worker are served through the VPS's TLS endpoint.

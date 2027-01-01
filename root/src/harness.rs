@@ -1338,10 +1338,13 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let empty = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"cc-1"}'"#;
         let tool = r#"echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"true"}}]}}'"#;
         let reply = r#"echo '{"type":"assistant","message":{"content":[{"type":"text","text":"REPLY"}]}}'; echo '{"type":"result","subtype":"success","is_error":false,"result":"REPLY"}'"#;
+        // stays alive as claude does beside a background task, in short sleeps: a SIGTERM that lands before one long
+        // `sleep` has started is only acted on when that sleep ends, and the stop then takes the whole grace time
+        let stay = "i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done";
         for (script, want, bound) in [
-            (format!("{empty}; sleep 0.5; {reply}; sleep 60"), "REPLY", 5),
+            (format!("{empty}; sleep 0.5; {reply}; {stay}"), "REPLY", 5),
             // work done, no closing word, its own background task still running: stopped, and no error either
-            (format!("{tool}; {empty}; sleep 60"), "", 5),
+            (format!("{tool}; {empty}; {stay}"), "", 5),
         ] {
             let mut cmd = tokio::process::Command::new("sh");
             cmd.arg("-c").arg(format!("cat >/dev/null; trap 'exit 143' TERM; {script}")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

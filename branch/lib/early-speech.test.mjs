@@ -178,6 +178,20 @@ test('C7 a new turn while the last reply is still being said waits; once it is o
   assert.deepEqual(deck.spoken, ['Old reply.', 'New reply.']);
 });
 
+test('C10 a reply said to its end whose finished text was never matched does not block the next turn (R1231-27)', () => {
+  const { er, deck, end } = rig();
+  er.feed('a', 1, 'They did not take.', false);
+  er.feed('a', 2, 'The rule asks for a name.', false);
+  er.feed('a', 3, '', true);
+  assert.equal(er.feed('b', 1, 'Two of them are leads.', false), false, 'still being said: the next turn waits');
+  end();
+  assert.equal(er.feed('b', 1, 'Two of them are leads.', false), false, 'its second unit is on the deck');
+  end(); // all of it was said; finish() never came (the page missed the end of the run)
+  assert.equal(er.finished, false);
+  assert.equal(er.feed('b', 1, 'Two of them are leads.', false), true);
+  assert.deepEqual(deck.spoken, ['They did not take.', 'The rule asks for a name.', 'Two of them are leads.']);
+});
+
 test('C8 a unit with nothing to say (a bare tag) is skipped, not left playing', () => {
   const { er, deck } = rig();
   er.feed('t', 1, '[calm]', false);

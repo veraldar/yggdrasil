@@ -4,10 +4,11 @@
  *  knows which one did). It stands under every artifact the app shows on its own: the page view
  *  (components/app/artifact-comment-whole) and the artifacts page's viewer. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CommentFoot } from '@/components/app/comment-foot';
+import { CommentFoot, FIELD_MAX_PX } from '@/components/app/comment-foot';
 import {
   COMMENT_MAX,
   DEFAULT_TARGET,
+  FILES_ONLY,
   type Maker,
   type Store,
   WHOLE,
@@ -29,11 +30,10 @@ import {
   sendKey,
   storeKey,
 } from '@/lib/artifact-comments-send';
+import { useFiles } from '@/lib/use-files';
 
 /** the copy on the box: written once the typing has paused this long */
 const SAVE_QUIET_MS = 800;
-/** the field grows with the words up to this, then scrolls */
-const FIELD_MAX_PX = 160;
 
 /** what was in the field that stood here before this one, and whether it was being typed in */
 export type Typed = { words: string; focus: boolean };
@@ -63,6 +63,7 @@ export function ArtifactCommentBar({
   const [maker, setMaker] = useState<Maker | null | undefined>();
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<Said>(null);
+  const files = useFiles(storeKey(name, at), (text) => setSaid({ tone: 'bad', text }));
 
   const keep = useCallback(
     (words: string, sent?: string) => {
@@ -129,18 +130,20 @@ export function ArtifactCommentBar({
   const goal = to ?? maker?.session ?? DEFAULT_TARGET;
   const label = targetLabel(goal, maker);
   const words = text.trim();
-  const ready = !!words && !sending && maker !== undefined;
+  const ready =
+    (!!words || files.files.length > 0) && files.ready && !sending && maker !== undefined;
 
   async function send() {
     if (!ready) return;
     setSending(true);
     setSaid(null);
     const address = addressOf(name, at);
-    const items = [{ id: WHOLE, text: words, changed: false }];
+    const { refs } = files;
+    const items = [{ id: WHOLE, text: words || FILES_ONLY, changed: false }];
     let where = label;
     const go = async (target: string, gone?: string) => {
       const message = commentsMessage(address, items, gone);
-      const r = await post(target, message, sendKey(address, target, message));
+      const r = await post(target, message, sendKey(address, target, message, refs), refs);
       if (r.ok) dropKey(address, target);
       return r;
     };
@@ -153,6 +156,7 @@ export function ArtifactCommentBar({
       // the field is empty for the next one; words typed while it went stay
       const left =
         (field.current?.value ?? '').trim() === words ? '' : (field.current?.value ?? '');
+      files.sent(refs);
       keep(left, words);
       setText(left);
       save();
@@ -170,6 +174,7 @@ export function ArtifactCommentBar({
     <div data-testid="comment-bar">
       <CommentFoot
         id="comments"
+        files={files}
         to={label}
         ready={ready}
         sending={sending}
@@ -178,6 +183,7 @@ export function ArtifactCommentBar({
       >
         <textarea
           ref={field}
+          className="oz-ta"
           value={text}
           onChange={(e) => {
             setText(e.target.value);

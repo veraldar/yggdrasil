@@ -1644,3 +1644,53 @@ test('DX-29m measure: first sound of a unit, and the silence before the next one
   console.log(`  [DX-29m] unit 1: first sound ${d.plays[0].t - d.asked[0]} ms after its ask · unit 2: ${next.t - d.asked[1]} ms after its ask, silence after unit 1 = ${next.t - d.ended[0].t} ms · silence inside unit 2 = ${d.plays.length > 2 ? d.plays[2].t - d.ended[1].t : 0} ms`);
   brain.endTurn(run, [SENT[0], ...two].join(' '));
 });
+
+// DX-30 (R1231-27, 12-30 19:01): the "run over" event of a spoken reply never reached the phone. The reply had been said
+// to its end, but the page went on waiting for it: the next turn's sentences were all refused, and its reply stayed silent.
+for (const [arm, pauseMs] of [['a: the next turn comes a while later', 9_000], ['b: the next turn comes at once', 0]] as const)
+  test(`DX-30${arm} — the reply before it is over, the new one speaks from its first sentence`, async ({ page }) => {
+    test.setTimeout(150_000);
+    const said = await recordSpeech(page, 1, 200);
+    await page.addInitScript(() => {
+      const w = window as unknown as { __lostIdle: number; EventSource: typeof EventSource };
+      w.__lostIdle = 0;
+      w.EventSource = class extends EventSource {
+        set onmessage(f: ((ev: MessageEvent) => void) | null) {
+          super.onmessage = f && ((ev: MessageEvent) => (this.url.includes('/api/run-events') && ev.data === 'idle' ? void w.__lostIdle++ : f(ev)));
+        }
+      } as typeof EventSource;
+    });
+    await enterHandsFree(page);
+    await allHeard(page);
+    brain.ask(`DX-30${arm[0]} owner turn one`);
+    await agent!.freeState('processing');
+    await agent!.pushTurn(false);
+    const run1 = brain.startTurn('');
+    await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+    const one = ['DX-30 they did not take.', 'The rule asks for a name.'];
+    for (const [i, t] of one.entries()) expect(await agent!.early(`T30${arm[0]}1`, i + 1, t)).toBe('ok');
+    await agent!.early(`T30${arm[0]}1`, 3, '', true);
+    await expect.poll(() => said.filter((t) => t.includes('asks for a name')).length, { timeout: 10_000 }).toBe(1);
+    brain.endTurn(run1, `${one.join(' ')} The list has not started.`); // the brain's own last line never came as a sentence
+    await expect(speaking(page)).toHaveCount(0, { timeout: 15_000 });
+    await page.waitForTimeout(pauseMs);
+    if (pauseMs) expect(said.filter((t) => t.includes('list has not started')), 'the rest of reply 1 is said without waiting for a next turn').toHaveLength(1);
+
+    brain.ask(`DX-30${arm[0]} owner turn two`);
+    await agent!.freeState('processing');
+    await agent!.pushTurn(false);
+    const run2 = brain.startTurn('');
+    await page.waitForTimeout(3_000); // the model thinks; the page has polled
+    const took = [await agent!.early(`T30${arm[0]}2`, 1, 'DX-30 two of them are leads.')];
+    await page.waitForTimeout(2_500);
+    if (pauseMs) {
+      expect(took[0], 'the new turn is not refused').toBe('ok');
+      expect(said.filter((t) => t.includes('two of them are leads')), 'and speaks while it is still being written').toHaveLength(1);
+    }
+    brain.endTurn(run2, 'DX-30 two of them are leads. Only you can close them.');
+    await expect.poll(() => said.join(' '), { timeout: 20_000, message: 'reply 2 is said to its end' }).toContain('Only you can close them');
+    await page.waitForTimeout(3_000);
+    for (const t of [...one, 'list has not started', 'two of them are leads', 'Only you can close them'])
+      expect(said.filter((x) => x.includes(t.replace('DX-30 ', ''))), `once: ${t}`).toHaveLength(1);
+    expect(await page.evaluate(() => (window as unknown as { __lostIdle: number }).__lostIdle), 'the rig did lose the event').toBeGreaterThan(0);
+  });

@@ -85,14 +85,13 @@ import {
   type FileChip,
   type FileRef,
   fileUrl,
-  fmtProgress,
-  fmtSize,
   isImageMime,
   refViews,
-  uploadPercent,
   urlHash,
 } from '@/lib/file-ref';
 import { uploadFile } from '@/lib/file-upload';
+import { readied } from '@/lib/downscale';
+import { type Attach, AttachChips, AttachKey, filesOf } from '@/components/app/attach';
 import { insertMarkers, removeMarker, withoutMarkers } from '@/lib/paste-marker';
 import { withoutResent } from '@/lib/plain-marks';
 import { newKey, patientFetch } from '@/lib/wire';
@@ -286,22 +285,6 @@ const FT = {
     ok: 'ok',
   },
 } as const;
-/** a picked file: uploading until the brain gives its REF */
-type Attach = {
-  key: number;
-  name: string;
-  mime: string;
-  preview?: string; // an image's thumbnail (object URL)
-  ref?: FileRef;
-  /** the bytes, kept until the brain has them: a failed upload is one tap from a retry */
-  blob?: Blob;
-  /** the upload gave up: the chip stays, a tap sends it again (owner 11-29: never vanish) */
-  failed?: boolean;
-  /** bytes the brain has so far, while it uploads */
-  have?: number;
-  /** ends the upload: the chip was removed */
-  stop?: AbortController;
-};
 
 const ATTACH_ONLY = '(📎 attachment)';
 
@@ -423,30 +406,6 @@ function MicBars({ active, roomRef }: { active: boolean; roomRef: RefObject<Room
       ))}
     </span>
   );
-}
-
-/** Downscale to max 1568px and re-encode JPEG unless it's already small (what the model is
- *  shown); null = keep the file as it is. */
-async function downscaleImage(f: File): Promise<Blob | null> {
-  const MAX = 1568;
-  try {
-    const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' });
-    const scale = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
-    if (scale === 1 && f.size < 300_000) {
-      bmp.close?.();
-      return null;
-    }
-    const w = Math.max(1, Math.round(bmp.width * scale));
-    const h = Math.max(1, Math.round(bmp.height * scale));
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    c.getContext('2d')!.drawImage(bmp, 0, 0, w, h);
-    bmp.close?.();
-    return await new Promise<Blob | null>((ok) => c.toBlob(ok, 'image/jpeg', 0.85));
-  } catch {
-    return null;
-  }
 }
 
 /** A user message in the transcript is the one an echo stands for: same words — or, for a
@@ -767,6 +726,7 @@ export default function SessionView({
   // early-start speech: the reply is said in several units — the agent strips the echo of ALL of them (a unit's
   // recognition comes back when later ones are already playing), so it is told the words said so far
   const earlyEchoRef = useRef<() => string>(() => '');
+  const earlyUnfinishedRef = useRef<() => boolean>(() => false); // an early reply still waits for its finished text
   const deckText = deckSpeaking ? earlyEchoRef.current() || lastSpoken().text : '';
   useEffect(() => tellDeckState(roomRef.current, deckSpeaking, deckText), [deckSpeaking, deckText]);
   const modeRef = useRef<Mode>('text');
@@ -855,7 +815,6 @@ export default function SessionView({
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
   const unmountedRef = useRef(false);
-  const photoInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // the keyboard's clipboard chip (and a drop the browser reports as input) arrives as a
   // `beforeinput` that carries files, not as a `paste`: it takes the same road (owner 12-17)
@@ -1837,13 +1796,19 @@ export default function SessionView({
         if (
           modeRef.current === 'free' &&
           freeCycleRef.current === 'processing' &&
-          (arrivedBusyRef.current || quietClear) &&
-          !freeSpokeMsgRef.current &&
+          // R1231-27: a reply said early counts as spoken from its first sentence, but it is not over before its
+          // finished text is matched — with the idle lost it stayed "being said" and the next reply was refused
+          (earlyUnfinishedRef.current() || ((arrivedBusyRef.current || quietClear) && !freeSpokeMsgRef.current)) &&
           !runIdleRef.current
         ) {
+          diagEvent('voice', 'the run is over (seen by the poll, its idle event did not come)');
           arrivedBusyRef.current = false;
-          freeWaitSinceRef.current = 0;
-          speakFloorRef.current = openPlayedRef.current;
+          // an early reply keeps this turn's own floor: what was "played" last is stamped with its first sound, later
+          // than the message it is matched with
+          if (!earlyUnfinishedRef.current()) {
+            freeWaitSinceRef.current = 0;
+            speakFloorRef.current = openPlayedRef.current;
+          }
           runIdleRef.current = true;
           setIdleTick((t) => t + 1);
           armFreeEscape(15_000, 'arrival busy-clear: no speech started in 15s');
@@ -3042,6 +3007,7 @@ export default function SessionView({
       log: (m) => diagEvent('voice', m),
     });
   }
+  earlyUnfinishedRef.current = () => !!earlyRef.current?.active() && !earlyRef.current.finished;
   earlyEchoRef.current = () => (earlyRef.current?.busy() ? earlyRef.current.echoText() : '');
   earlyPortRef.current = {
     speak: (u) => {
@@ -3203,6 +3169,22 @@ export default function SessionView({
     talkedOverRef.current = earlyOverRef.current = null;
     diagEvent('voice', `early speech: ${why} — the new reply goes first`);
   }
+  /** the early reply's finished text: what it holds beyond the sentences said follows, and the once-only guards
+   *  know this message as spoken */
+  function finishEarly(m: Msg) {
+    earlyRef.current!.finish(m.text, m.time);
+    // a reply that finished BEFORE this one but was not in the transcript when its first sentence came (a
+    // second run queued right behind the first): it is not lost — it waits for "catch up", counted aloud
+    const older = planBacklog(speakMsgs, Math.max(lastHeard(slug), speakFloorRef.current)).say.filter((x) => x.time < m.time);
+    if (older.length) {
+      diagEvent('voice', `early speech: ${older.length} older repl${older.length === 1 ? 'y' : 'ies'} landed behind this one — kept for "catch up"`);
+      noteSkipped(older);
+    }
+    freeSpokeMsgRef.current = m.time;
+    markHeard(slug, m.time);
+    openPlayedRef.current = Math.max(openPlayedRef.current, m.time);
+    sayRef.current = null;
+  }
   earlyRpcRef.current = (turn, seq, text, done) => {
     // only while a hands-free turn is being answered (after "over", the cycle is processing)
     if (modeRef.current !== 'free' || freeCycleRef.current !== 'processing') {
@@ -3213,6 +3195,19 @@ export default function SessionView({
       if (localStorage.getItem('oz-early-speech') === '0') return false;
     } catch {
       /* private mode: the default (on) */
+    }
+    // R1231-27: the last reply has said all that came of it and its end was never seen: match it to its finished
+    // text now. What that holds beyond (a line of the brain's) is said first, and this turn waits for it; a text
+    // that is not in the transcript yet is asked for, and this turn is taken with its full text
+    const last = earlyRef.current!;
+    if (last.turn && last.turn !== turn && last.saidOut() && !earlyTalkedOver()) {
+      const own = replyOfEarly(msgsRef.current, { asked: earlyAskedRef.current, heard: earlyHeardRef.current, upTo: Infinity, said: last.said });
+      if (!own) {
+        void loadMsgsRef.current({ follow: true });
+        if (seq === 1) diagEvent('voice', `early speech: the last reply's end is not here yet — turn ${turn} waits for its full text`);
+        return false;
+      }
+      finishEarly(own);
     }
     // something else is on the deck: the answer takes it only when he talked over that (rule of 12-25); else the deck
     // plays it to its end and this reply takes the full-text path. Decided at the first sentence
@@ -3593,18 +3588,7 @@ export default function SessionView({
           setEarlyTick((t) => t + 1);
           return;
         }
-        early.finish(la.text, la.time);
-        // a reply that finished BEFORE this one but was not in the transcript when its first sentence came (a
-        // second run queued right behind the first): it is not lost — it waits for "catch up", counted aloud
-        const older = planBacklog(speakMsgs, Math.max(lastHeard(slug), speakFloorRef.current)).say.filter((m) => m.time < la.time);
-        if (older.length) {
-          diagEvent('voice', `early speech: ${older.length} older repl${older.length === 1 ? 'y' : 'ies'} landed behind this one — kept for "catch up"`);
-          noteSkipped(older);
-        }
-        freeSpokeMsgRef.current = la.time;
-        markHeard(slug, la.time);
-        openPlayedRef.current = Math.max(openPlayedRef.current, la.time);
-        sayRef.current = null;
+        finishEarly(la);
         return;
       }
     }
@@ -4738,17 +4722,7 @@ export default function SessionView({
   }
 
   async function addOne(f: File, at: string) {
-    let blob: Blob = f;
-    let name = f.name || 'file';
-    let mime = f.type || 'application/octet-stream';
-    if (isImageMime(mime) && mime !== 'image/gif' && mime !== 'image/svg+xml') {
-      const small = await downscaleImage(f);
-      if (small) {
-        blob = small;
-        mime = 'image/jpeg';
-        name = name.replace(/\.[^.]*$/, '') + '.jpg';
-      }
-    }
+    const { blob, name, mime } = await readied(f);
     if (chipsSlugRef.current !== at) return; // left that session while it was resized
     const key = ++attachKeyRef.current;
     const preview = isImageMime(mime) ? URL.createObjectURL(blob) : undefined;
@@ -4759,7 +4733,10 @@ export default function SessionView({
 
   /** A pasted picture goes the picked files' way, and leaves `📷 image N` in the draft where the
    *  caret was (owner 12-16), so the agent reads where each picture belongs. N = the picture's
-   *  place among the message's images (the Nth image ref). No caret from the browser → the end. */
+   *  place among the message's images (the Nth image ref). No caret from the browser → the end.
+   *  Every way a picture reaches the composer ends here: long-press paste, the keyboard's clipboard
+   *  chip (a `beforeinput` carrying files, or a paste whose files sit in `items`), a drop, and the
+   *  paper-clip picker (caret = where the draft's caret last was). */
   function pasteFiles(el: HTMLTextAreaElement | null, pasted: File[]) {
     const room =
       FILES_PER_MESSAGE - attachmentsRef.current.length - pendingAttachRef.current.length;
@@ -4784,22 +4761,6 @@ export default function SessionView({
       });
     }
     void addAttachments(pasted);
-  }
-
-  /** every way a picture reaches the composer ends in pasteFiles: long-press paste, the
-   *  keyboard's clipboard chip (a `beforeinput` carrying files, or a paste whose files sit in
-   *  `items`), a drop, and the paper-clip picker (caret = where the draft's caret last was). */
-  function filesOf(dt: DataTransfer | null | undefined): File[] {
-    if (!dt) return [];
-    const out = Array.from(dt.files || []);
-    for (const it of Array.from(dt.items || [])) {
-      if (it.kind !== 'file') continue;
-      const f = it.getAsFile();
-      if (f && !out.some((x) => x.name === f.name && x.size === f.size && x.type === f.type)) {
-        out.push(f);
-      }
-    }
-    return out;
   }
 
   /** one chip's bytes to the brain (lib/file-upload: it waits out a channel that is down). A
@@ -5868,67 +5829,7 @@ export default function SessionView({
         </div>
       )}
 
-      {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-1 pb-1">
-          {attachments.map((a) => (
-            <span
-              key={a.key}
-              data-testid="attachment"
-              data-state={a.ref ? 'ready' : a.failed ? 'failed' : 'sending'}
-              className="oz-box relative flex items-center gap-1.5 overflow-hidden px-2 py-1 text-xs"
-              style={a.failed ? { borderColor: 'var(--oz-danger)' } : undefined}
-            >
-              {a.preview && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={a.preview} alt="" className="h-6 w-6 object-cover" />
-              )}
-              <span className="max-w-28 truncate text-[var(--oz-dim)]">{a.name}</span>
-              {a.ref ? (
-                <span
-                  data-testid="upload-done"
-                  className="flex items-center gap-1 whitespace-nowrap text-[var(--oz-success)]"
-                >
-                  <LineIcon name="check" size={10} /> {fmtSize(a.ref.size)}
-                </span>
-              ) : (
-                !a.failed &&
-                a.blob && (
-                  <span
-                    role="progressbar"
-                    aria-label={`uploading ${a.name}`}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={uploadPercent(a.have || 0, a.blob.size)}
-                    className="whitespace-nowrap tabular-nums"
-                  >
-                    {fmtProgress(a.have || 0, a.blob.size)}
-                    <i
-                      className="oz-breathe absolute bottom-0 left-0 h-0.5 bg-[var(--oz-active)] transition-[width] duration-300"
-                      style={{ width: `${uploadPercent(a.have || 0, a.blob.size)}%` }}
-                    />
-                  </span>
-                )
-              )}
-              {a.failed && (
-                <button
-                  aria-label={`retry ${a.name}`}
-                  onClick={() => retryAttachment(a.key)}
-                  className="text-[var(--oz-danger)] hover:text-[var(--oz-text)]"
-                >
-                  <LineIcon name="refresh" size={10} />
-                </button>
-              )}
-              <button
-                aria-label={`remove ${a.name}`}
-                onClick={() => dropAttachment(a.key)}
-                className="text-[var(--oz-dim)] hover:text-[var(--oz-text)]"
-              >
-                <LineIcon name="close" size={10} />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+      <AttachChips files={attachments} onRetry={retryAttachment} onDrop={dropAttachment} />
 
       {voiceNaNote && first === 'off' && (
         <VoiceOffNote
@@ -6310,27 +6211,10 @@ export default function SessionView({
               pasteFiles(inputRef.current, dropped);
             }}
           >
-            {/* single paper-clip key — opens the phone's picker: any file, a photo,
-                the camera (package 2: files are files) */}
-            <button
-              aria-label="attach"
-              onClick={() => {
-                if (Date.now() < freeGhostGuardRef.current) return; // the tap that left hands-free — see freeGhostGuardRef
-                photoInputRef.current?.click();
-              }}
-              className="oz-k"
-            >
-              <LineIcon name="attach" size={16} />
-            </button>
-            <input
-              ref={photoInputRef}
-              type="file"
-              multiple
-              hidden
-              onChange={(e) => {
-                pasteFiles(inputRef.current, Array.from(e.target.files || []));
-                e.currentTarget.value = '';
-              }}
+            <AttachKey
+              // the tap that left hands-free — see freeGhostGuardRef
+              ghost={() => Date.now() < freeGhostGuardRef.current}
+              onFiles={(picked) => pasteFiles(inputRef.current, picked)}
             />
             {holding ? (
               <div

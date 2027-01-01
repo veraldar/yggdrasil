@@ -64,8 +64,12 @@ const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ser
     await rm.click();
     await rm.click();
     await a.locator('[data-testid^=home-forget-]').waitFor({ state: 'detached', timeout: 10000 });
-    await b.goto(`${BASE}/settings`);
-    await b.getByText('This device is new').waitFor({ timeout: 20000 });
+    // the removed phone's own open app leaves for the waiting page by itself, at its first refused call. When that
+    // comes after our load has started it interrupts it: its own way there counts too
+    const gone = b.getByText('This device is new');
+    await b.goto(`${BASE}/settings`).catch(() => {});
+    await gone.waitFor({ timeout: 10000 }).catch(() => b.goto(`${BASE}/settings`));
+    await gone.waitFor({ timeout: 20000 });
     say('a removed phone is out and has to ask again', true);
     await a.getByTestId('home-ask-no').click({ timeout: 20000 });
     await b.getByText('Not let in').waitFor({ timeout: 10000 });

@@ -20,6 +20,9 @@ registerHooks({
       return next(new URL(`./${spec.slice(6)}.ts`, import.meta.url).href, ctx);
     }
     if (spec === 'next/server') return next('next/server.js', ctx);
+    // lib's own files name each other without an ending
+    if (/^\.\/[\w-]+$/.test(spec) && /\/branch\/lib\//.test(ctx.parentURL ?? ''))
+      return next(`${spec}.ts`, ctx);
     return next(spec, ctx);
   },
   load(url, ctx, next) {
@@ -285,6 +288,12 @@ test('the view: the artifact, the field and the button, for every kind', () => {
     assert.match(
       html,
       /<button[^>]*aria-label="send to [^"]+"[^>]*data-testid="comments-send"[^>]*><svg/,
+      name
+    );
+    // the paper clip stands first, as in a session's footer (owner 01-01)
+    assert.match(
+      html,
+      /class="oz-dock[^"]*"><button[^>]*aria-label="attach"[^>]*class="oz-k"[^>]*>[\s\S]*?<input[^>]*type="file"[\s\S]*?<textarea[^>]*class="oz-ta"[\s\S]*?<button[^>]*class="oz-k ok"/,
       name
     );
   }
