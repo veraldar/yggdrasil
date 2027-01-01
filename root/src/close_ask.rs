@@ -40,6 +40,17 @@ const STOP: &[&str] = &[
 /// A yes and the words around it: what a short "okay, go do it" is made of.
 const ASSENT: &[&str] = &["ok", "okay", "sure", "y", "go", "ahead", "do", "it", "that", "them", "those", "these", "this", "all", "both", "the", "thanks", "thank", "you"];
 const COUNTS: &[&str] = &["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+/// Words that narrow a yes, put it off or take it back. They are looked for in his whole message: in doubt it is no yes,
+/// and MAIN asks once more (a question too many costs less than a closed session).
+const HEDGES: &[&str] = &[
+    "except", "excepting", "excluding", "besides", "apart", "minus", "but", "only", "stay", "stays", "staying", "remain", "remains", "keep", "keeps", "leave", "wait", "hold", "stop", "later", "tomorrow", "tonight", "soon", "yet", "still", "instead",
+    "mean", "meant", "actually", "sorry", "oops", "nope", "nah", "perhaps", "probably", "guess", "think", "suppose", "unsure", "first", "last", "second", "third", "rest", "others", "some", "any", "one", "ones", "either", "half", "most", "part", "forget",
+    "nevermind", "scratch", "undo", "needed", "useful", "again", "next", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "morning", "afternoon", "evening", "night", "week", "weekend", "month", "minute", "minutes", "hour",
+    "hours", "moment", "hang", "look", "check", "see", "verify", "careful", "almost", "nearly", "different", "wrong",
+];
+const EXCEPT: &[&str] = &["except", "excepting", "excluding", "besides", "without", "minus"];
+/// MAIN says of a session it names that it goes on.
+const STAYS: &[&str] = &["stay", "stays", "staying", "keep", "keeps", "remain", "remains", "continue", "continues", "runs", "works", "waits", "needs", "unfinished", "yet", "not", "isnt", "hasnt", "doesnt", "never", "cant", "cannot", "shouldnt", "dont"];
 /// The close only his word gives (`tree::close_refusal` says it, `refused_before` reads it back).
 pub(crate) const OWNER_ONLY: &str = "It closes only when the user's message in this turn asks for that close";
 
@@ -52,12 +63,16 @@ fn close_verb(w: &str) -> bool {
     is(w, CLOSE) || (w.len() >= 5 && !is(w, NO_TYPO) && ["close", "cancel", "delete", "archive", "remove"].iter().any(|v| one_edit(w, v)))
 }
 
-/// How many he (or MAIN) speaks of: "all four", "the 3", "four sessions" — not "close 4", which is a line of a list.
+fn number(w: &str) -> Option<usize> {
+    COUNTS.iter().position(|x| *x == w).map(|i| i + 2).or_else(|| w.parse().ok().filter(|n| (1..=20).contains(n)))
+}
+
+/// How many he (or MAIN) speaks of: "all four", "the three", "these 3" — not "close 4" or "close the 4", which may be
+/// a line of a list.
 fn count(c: &[String]) -> Option<usize> {
-    let n = |w: &String| COUNTS.iter().position(|x| x == w).map(|i| i + 2).or_else(|| w.parse().ok().filter(|n| (2..=20).contains(n)));
-    let mut all = c.iter().filter_map(n);
+    let mut all = c.iter().filter(|w| number(w).is_some_and(|n| n > 1));
     let one = all.next().filter(|_| all.next().is_none())?;
-    c.iter().any(|w| matches!(w.as_str(), "all" | "the" | "these" | "those" | "them" | "leads" | "sessions")).then_some(one)
+    c.iter().any(|w| matches!(w.as_str(), "all" | "these" | "those" | "them" | "leads" | "sessions") || (w == "the" && is(one, COUNTS))).then(|| number(one)).flatten()
 }
 
 /// The same for a question of MAIN's and for closes just refused, where "both" is two.
@@ -92,6 +107,41 @@ fn himself(s: &str) -> bool {
     })
 }
 
+/// Is his message, whose sentence `from` says yes or "close them", free of doubt? `group`: how many sessions it is
+/// about (`None`: one that the question names). `names` = a sentence speaks of one of them by its name.
+fn plain(parts: &[(String, bool)], from: usize, group: Option<usize>, names: impl Fn(&str) -> bool) -> bool {
+    parts.iter().enumerate().all(|(i, (s, asks))| {
+        let mut w = words(s);
+        // "… and tell me when it is done" puts nothing off
+        if let Some(k) = w.windows(2).position(|p| (p[0] == "tell" && p[1] == "me") || (p[0] == "let" && p[1] == "me")).filter(|&k| w[k] == "tell" || w.get(k + 2).is_some_and(|x| x == "know")) {
+            w.truncate(k);
+        }
+        if w.starts_with(&["i".to_string(), "think".to_string()]) && i == from {
+            w.drain(..2);
+        }
+        let at = |i: usize| w.get(i).map(String::as_str).unwrap_or_default();
+        // what he said before it ("No. Should we do that? We should close them.")
+        if i < from && (*asks || w.iter().all(|x| is(x, FILLERS))) {
+            return true;
+        }
+        !(i > from && *asks && group.is_some())
+            && !himself(s)
+            && !(group.is_some() && names(s))
+            && !(0..w.len()).any(|k| {
+                let x = at(k);
+                is(x, HEDGES)
+                    || is(x, NOT)
+                    || is(x, IF)
+                    || (x == "no" && !matches!(at(k + 1), "need" | "rush" | "hurry" | "problem" | "worries"))
+                    || (x == "let" && at(k + 1) == "me")
+                    // "just the first two", not "just be brief"
+                    || (x == "just" && matches!(at(k + 1), "the" | "this" | "that" | "these" | "those" | "it" | "them"))
+                    || (group.is_some() && number(x).is_some_and(|n| Some(n) != group))
+                    || (x == "both" && group.is_some_and(|n| n != 2))
+            })
+    })
+}
+
 /// A session as his words may name it.
 struct Named<'a> {
     id: &'a str,
@@ -100,6 +150,8 @@ struct Named<'a> {
     all: Vec<String>,
     /// the ones that tell it from other sessions
     own: Vec<String>,
+    /// the titles of the sessions under it: they close with it, and a count counts them
+    subs: Vec<String>,
 }
 
 impl<'a> Named<'a> {
@@ -107,7 +159,7 @@ impl<'a> Named<'a> {
         let all = words(title);
         let mixed = |w: &str| w.chars().any(|c| c.is_ascii_digit()) && w.chars().any(char::is_alphabetic);
         let own = all.iter().filter(|w| !is(w, crate::claims::GENERIC_TITLE_WORDS) && !is(w, STOP)).filter(|w| mixed(w) || (w.chars().count() >= 3 && !w.chars().all(|c| c.is_ascii_digit()))).cloned().collect();
-        Named { id, title: title.to_lowercase(), all, own }
+        Named { id, title: title.to_lowercase(), all, own, subs: Vec::new() }
     }
     fn hit(list: &[String], w: &str) -> bool {
         list.iter().any(|t| t == w || (t.len() >= 5 && w.len() >= 5 && one_edit(t, w)))
@@ -119,23 +171,21 @@ impl<'a> Named<'a> {
     fn hits(&self, c: &[String]) -> Vec<String> {
         c.iter().filter(|w| (!is(w, STOP) || matches!(w.as_str(), "lead" | "session")) && (Self::hit(&self.all, w) || self.by_id(w))).cloned().collect()
     }
-    /// The text gives its whole title (a title of one word: in quotes or bold, as MAIN writes it) or its id. Not when
-    /// the words are a piece of another session's longer title.
-    fn in_full(&self, text: &str, others: &[Named]) -> bool {
-        if text.contains(self.id) {
-            return true;
+    /// The text has the title as MAIN writes one it names, in quotes or bold (in plain words "the release train is green"
+    /// names no session), and no sentence with it says that it goes on.
+    fn quoted(title: &str, text: &str) -> bool {
+        let mut found = false;
+        for (s, _) in sentences(text) {
+            let low = s.to_lowercase();
+            if [("\"", "\""), ("“", "”"), ("**", "**"), ("`", "`")].iter().any(|(a, b)| low.contains(&format!("{a}{title}{b}"))) {
+                let w = words(&low.replace(title, " "));
+                if w.iter().any(|x| is(x, STAYS)) || w.windows(2).any(|p| (p[0] == "goes" && p[1] == "on") || (p[0] == "still" && matches!(p[1].as_str(), "has" | "open" | "busy" | "running" | "working"))) {
+                    return false;
+                }
+                found = true;
+            }
         }
-        if self.all.len() < 2 {
-            let low = text.to_lowercase();
-            return !self.title.is_empty() && [("\"", "\""), ("“", "”"), ("**", "**")].iter().any(|(a, b)| low.contains(&format!("{a}{}{b}", self.title)));
-        }
-        let w = words(text);
-        let spots = |t: &[String]| -> Vec<(usize, usize)> { w.windows(t.len().max(1)).enumerate().filter(|(_, x)| *x == t).map(|(i, _)| (i, i + t.len())).collect() };
-        let mine = spots(&self.all);
-        !mine.is_empty() && {
-            let longer: Vec<(usize, usize)> = others.iter().filter(|o| o.all.len() > self.all.len()).flat_map(|o| spots(&o.all)).collect();
-            mine.iter().any(|m| !longer.iter().any(|l| l.0 <= m.0 && m.1 <= l.1))
-        }
+        found && !title.trim().is_empty()
     }
     /// A longer text is about it: its id, its whole title, or two of its own words in one sentence (one when it has one).
     fn in_text(&self, text: &str) -> bool {
@@ -150,6 +200,14 @@ impl<'a> Named<'a> {
                 (self.title.chars().count() >= 5 && s.to_lowercase().contains(&self.title)) || (n > 0 && n >= need)
             })
     }
+}
+
+/// How many sessions the reply names as it asks to close them, `target` among them.
+fn listed(reply: &str, target: &Named, others: &[Named]) -> Option<usize> {
+    let mut all: Vec<&str> = others.iter().map(|o| o.title.as_str()).chain(target.subs.iter().map(String::as_str)).filter(|t| *t != target.title && Named::quoted(t, reply)).collect();
+    all.sort_unstable();
+    all.dedup();
+    Named::quoted(&target.title, reply).then_some(all.len() + 1)
 }
 
 /// Who a clause that closes (or keeps) is about.
@@ -169,17 +227,22 @@ fn about(c: &[String], target: &Named, others: &[Named]) -> About {
     let c = if c.starts_with(&["i".to_string(), "think".to_string()]) { &c[2..] } else { c };
     let rest: Vec<&String> = c.iter().filter(|w| !is(w, STOP) && !is(w, FILLERS) && !close_verb(w) && !is(w, CLOSED)).collect();
     // (R1231-9: the "four" of "close all four" is no other subject)
-    if n.is_some() && rest.len() == 1 && (is(rest[0], COUNTS) || rest[0].parse::<usize>().is_ok()) {
+    if n.is_some() && rest.len() == 1 && number(rest[0]).is_some() {
         return About::Pronoun(true);
     }
     if rest.is_empty() {
-        if c.iter().any(|w| matches!(w.as_str(), "all" | "every" | "everything")) {
+        // ("close all of them" is no more than "close them")
+        if c.iter().any(|w| matches!(w.as_str(), "all" | "every" | "everything")) && !c.iter().any(|w| matches!(w.as_str(), "them" | "these" | "those" | "they")) {
             return About::All;
         }
         return About::Pronoun(c.iter().any(|w| matches!(w.as_str(), "them" | "they" | "both" | "these" | "those" | "leads" | "sessions")));
     }
     let named = rest.iter().any(|w| Named::hit(&target.own, w) || target.by_id(w)) || rest.iter().all(|w| Named::hit(&target.all, w));
     if !named || rest.iter().any(|w| is(w, OTHER) && !(Named::hit(&target.all, w) && rest.len() > 1)) {
+        return About::Else;
+    }
+    // "close all four except the iot lead" closes anything but that one
+    if let Some(k) = c.iter().position(|w| is(w, EXCEPT)) && c[k..].iter().any(|w| Named::hit(&target.own, w)) {
         return About::Else;
     }
     // "close the vanta clips lead" is not about "Vanta 3D build"
@@ -251,56 +314,60 @@ fn decides(c: &[String], asks: bool, question: bool) -> Option<bool> {
 }
 
 /// Is a reply that ends in his "yes" a yes: "yes", "ok", "yes please, close it" — not "yes, but wait". R1231-10: the
-/// first sentence is the answer ("Okay, go do it. And keep it short."); what follows can only take it back.
-fn agrees(text: &str) -> bool {
+/// first sentence is the answer ("Okay, go do it. And be brief."), when nothing in the message doubts it (`plain`).
+/// `sole`: MAIN asked one thing only, so a longer "go ahead. …" answers that.
+fn agrees(text: &str, group: Option<usize>, sole: bool, names: impl Fn(&str) -> bool) -> bool {
     let all = sentences(&bare(text));
     let Some((s, asks)) = all.first() else { return false };
-    let w = words(s);
+    let mut w = words(s);
+    if let Some(k) = w.windows(2).position(|p| p[0] == "tell" && p[1] == "me") {
+        w.truncate(k);
+    }
     let n: usize = all.iter().map(|(s, _)| words(s).len()).sum();
     let at = |i: usize| w.get(i).map(String::as_str).unwrap_or_default();
     // in a longer message a first sentence of other words is an order of its own ("Please check the rig. …"), and a
     // bare "Okay." only opens it (7 of 8 in MAIN's record went on with something else)
     let acts = || w.iter().any(|x| matches!(x.as_str(), "go" | "do") || close_verb(x));
-    let short = n <= 5 || (w.len() <= 5 && acts() && w.iter().all(|x| is(x, ASSENT) || is(x, FILLERS) || is(x, COUNTS) || close_verb(x)));
-    let yes = matches!(at(0), "yes" | "yep" | "yeah" | "yup" | "approved") || (short && (matches!(at(0), "ok" | "okay" | "sure" | "please" | "go" | "y") || (at(0) == "do" && matches!(at(1), "it" | "that"))));
-    yes && !asks && !w.iter().any(|x| is(x, NOT) || is(x, IF) || matches!(x.as_str(), "but" | "wait" | "keep" | "hold" | "no")) && !all.iter().any(|(s, _)| himself(s)) && !all[1..].iter().any(|(s, _)| takes_back(s))
+    let long = || sole && w.len() <= 5 && acts() && !all.iter().any(|(_, q)| *q) && w.iter().all(|x| is(x, ASSENT) || is(x, FILLERS) || is(x, COUNTS) || close_verb(x));
+    let yes = matches!(at(0), "yes" | "yep" | "yeah" | "yup" | "approved") || ((n <= 5 || long()) && (matches!(at(0), "ok" | "okay" | "sure" | "please" | "go" | "y") || (at(0) == "do" && matches!(at(1), "it" | "that"))));
+    yes && !asks && plain(&all, 0, group, names)
 }
 
-/// A sentence after his yes that takes it back or puts it off: "No, wait.", "Not yet.", "Only the first.", "After the card is flashed."
+/// A sentence that takes back what he said before it: "No, wait.", "Hmm, not yet.", "I mean the tabs."
 fn takes_back(s: &str) -> bool {
     let w = words(s);
     let at = |i: usize| w.get(i).map(String::as_str).unwrap_or_default();
-    let Some(first) = w.iter().position(|x| x == "no" || !is(x, FILLERS)) else { return false };
+    let Some(first) = w.iter().position(|x| x == "no" || !(is(x, FILLERS) || matches!(x.as_str(), "actually" | "hm" | "hmm" | "oh" | "ah" | "sorry"))) else { return false };
     match at(first) {
-        "no" => !matches!(at(first + 1), "need" | "rush" | "hurry" | "problem" | "worries" | "more" | "other"),
-        "wait" | "hold" | "not" | "never" | "only" | "except" | "stop" => true,
+        "no" => !matches!(at(first + 1), "need" | "rush" | "hurry" | "problem" | "worries"),
+        "wait" | "hold" | "not" | "never" | "only" | "except" | "stop" | "nope" | "nah" => true,
+        "i" => matches!(at(first + 1), "mean" | "meant"),
         x => is(x, IF) && clauses(s).len() == 1,
     }
 }
 
-/// Is `target` one of exactly `n` sessions the text names in full?
-fn one_of(text: &str, n: usize, target: &Named, others: &[Named]) -> bool {
-    target.in_full(text, others) && {
-        let mut titles: Vec<&str> = others.iter().filter(|o| o.in_full(text, others)).map(|o| o.title.as_str()).filter(|t| *t != target.title).collect();
-        titles.sort_unstable();
-        titles.dedup();
-        titles.len() + 1 == n
-    }
-}
-
 /// MAIN's reply asks him whether to close `target` ("Close Iot lead r2? I suggest yes."), by its title, or as one of
-/// those the reply names in full ("Close all four?": four titles, no more and no less).
-fn asked_him(reply: &str, target: &Named, others: &[Named]) -> bool {
-    sentences(reply).iter().any(|(s, asks)| {
+/// those the reply names ("Close all four?": four titles, no more and no less) — and his `text` is a yes to that.
+fn answers_yes(text: &str, reply: &str, target: &Named, others: &[Named]) -> bool {
+    let all = sentences(reply);
+    let sole = all.iter().filter(|(_, q)| *q).count() == 1;
+    let names = |s: &str| {
+        let w = words(s);
+        [target].into_iter().chain(others).any(|o| (o.title == target.title || Named::quoted(&o.title, reply)) && o.own.iter().any(|t| Named::hit(&w, t)))
+    };
+    all.iter().any(|(s, asks)| {
         *asks
             && clauses(s).iter().any(|c| {
+                // several: how many they are. A second question in the reply, and his yes may be to that one
+                let group = |n: Option<usize>| sole && listed(reply, target, others).is_some_and(|k| n.is_none_or(|n| n == k) && agrees(text, Some(k), sole, names));
                 c.iter().any(|w| close_verb(w))
                     && match about(c, target, others) {
-                        About::Target => true,
-                        About::All => target.in_full(reply, others),
+                        About::Target => agrees(text, None, sole, names),
+                        About::All => group(None),
                         About::Pronoun(_) => match how_many(c) {
-                            Some(n) => one_of(reply, n, target, others),
-                            None => target.in_text(reply) && !others.iter().any(|o| o.in_text(reply)),
+                            None if c.iter().any(|w| w == "all") => group(None),
+                            None => target.in_text(reply) && !others.iter().any(|o| o.in_text(reply)) && agrees(text, None, sole, names),
+                            n => group(n),
                         },
                         About::Else => false,
                     }
@@ -322,33 +389,43 @@ fn says(text: &str, replies: &[String], refused: &[String], target: &Named, othe
         }) == Some(true)
     };
     let named_here = target.in_text(text) || others.iter().any(|o| o.in_text(text));
-    let here = || [text].into_iter().chain(replies.iter().map(String::as_str));
     // R1231-11: "we should close them" under a reply that could not
-    let just_refused = |c: &[String], many: bool| {
+    let just_refused = |c: &[String], many: bool, n: usize| {
         !named_here
+            && plain(&parts, n, Some(refused.len()), |_| false)
             && refused.iter().any(|r| r == target.id)
             && how_many(c).is_none_or(|n| n == refused.len())
             && (many || (refused.len() == 1 && !replies.first().is_some_and(|r| others.iter().any(|o| o.in_text(r)))))
             // (the tool's own verbs: "stop it" and "drop it" speak of the trying, "remove the" of anything)
             && c.iter().any(|w| matches!(w.as_str(), "close" | "archive" | "closed" | "archived") || (close_verb(w) && (one_edit(w, "close") || one_edit(w, "archive"))))
             && c.iter().any(|w| matches!(w.as_str(), "it" | "them" | "they" | "these" | "those" | "both" | "all"))
-            && !parts.iter().any(|(s, _)| himself(s))
     };
     for (n, (s, q)) in parts.iter().enumerate() {
         let asks = *q && !crate::tree::ends_in_tag_question(&format!("{s}?"));
         let conditional = words(s).iter().any(|w| is(w, IF));
         // "close the iot lead, the voice lab and vanta": the names after it are closed too
+        // (not "close them, all but the iot lead", nor "close the iot lead, not the voice lab")
+        let bars = words(s).iter().any(|w| matches!(w.as_str(), "but" | "only" | "apart") || is(w, EXCEPT));
         let mut carried = None;
         for c in clauses(s) {
-            let names_only = !c.iter().any(|w| close_verb(w)) && matches!(about(&c, target, others), About::Target | About::All) && c.iter().all(|w| is(w, STOP) || Named::hit(&target.all, w));
+            let names_only = !bars && !c.iter().any(|w| close_verb(w) || is(w, NOT)) && matches!(about(&c, target, others), About::Target | About::All) && c.iter().all(|w| is(w, STOP) || Named::hit(&target.all, w));
             let Some(d) = decides(&c, asks, question).or(carried.filter(|_| names_only)) else { continue };
             carried = Some(d);
             if d && (conditional || himself(s)) {
                 continue;
             }
+            // "close them. No, wait." closes nothing; of several, any doubt is enough
+            let kept = |several: bool| d && (several && (bars || words(s).iter().any(|w| matches!(w.as_str(), "tomorrow" | "tonight" | "later" | "soon"))) || parts[n + 1..].iter().any(|(s, q)| takes_back(s) || (several && (*q || !plain(&[(s.clone(), false)], 0, None, |_| false)))));
             let hit = match about(&c, target, others) {
-                About::Target | About::All => true,
-                About::Pronoun(many) => just_refused(&c, many) || count(&c).map_or_else(|| it(many, n), |k| here().any(|t| one_of(t, k, target, others))),
+                About::Target => true,
+                About::All => !kept(true),
+                About::Pronoun(many) => match count(&c) {
+                    _ if !d => just_refused(&c, many, n) || it(many, n),
+                    _ if just_refused(&c, many, n) => true,
+                    // "close all four": those of the reply that names four
+                    Some(k) => !named_here && plain(&parts, n, Some(k), |_| false) && replies.iter().any(|t| listed(t, target, others) == Some(k)),
+                    None => !(many && c.iter().any(|w| matches!(w.as_str(), "one" | "any" | "some"))) && !kept(many) && it(many, n),
+                },
                 About::Else => false,
             };
             if hit {
@@ -356,7 +433,7 @@ fn says(text: &str, replies: &[String], refused: &[String], target: &Named, othe
             }
         }
     }
-    said.or_else(|| (agrees(text) && replies.iter().find(|r| r.contains('?')).is_some_and(|r| asked_him(r, target, others))).then_some(true))
+    said.or_else(|| replies.iter().find(|r| r.contains('?')).is_some_and(|r| answers_yes(text, r, target, others)).then_some(true))
 }
 
 /// `s` is under `top` (it closes with it, so its name is no other session's).
@@ -379,15 +456,16 @@ pub(crate) fn asked(sessions: &HashMap<String, Session>, caller: &str, target: &
     let (Some(s), Some(t)) = (sessions.get(caller), sessions.get(target)) else { return false };
     let Some(turn) = s.messages.iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_null()).and_then(|m| m["info"]["parentID"].as_str()) else { return false };
     let Some(n) = s.messages.iter().position(|m| m["info"]["id"] == turn) else { return false };
-    let target_name = Named::new(target, &title_of(t));
-    // (one that this very turn closed still counts: the second of "all four" is read like the first)
-    let since = s.messages[n]["info"]["time"]["created"].as_u64().unwrap_or(u64::MAX);
+    let mut target_name = Named::new(target, &title_of(t));
+    // one closed since MAIN's reply still counts: the second of "all four" is read like the first
+    let since = s.messages[..n].iter().rev().find(|m| m["info"]["role"] == "assistant" && m["info"]["error"].is_null() && m["info"]["meta"]["internal"] != true && !message_text(m).trim().is_empty()).and_then(|m| m["info"]["time"]["completed"].as_u64()).unwrap_or(u64::MAX);
     let open = |o: &Session| !is_archived(o) || o.info["time"]["archived"].as_u64().is_some_and(|at| at >= since);
     let others: Vec<Named> = sessions
         .iter()
         .filter(|(id, o)| id.as_str() != caller && id.as_str() != target && open(o) && !crate::is_main_title(&title_of(o)) && !under(sessions, o, target))
         .map(|(id, o)| Named::new(id, &title_of(o)))
         .collect();
+    target_name.subs = sessions.values().filter(|o| open(o) && under(sessions, o, target)).map(|o| title_of(o).to_lowercase()).collect();
     let answered = |m: &Value| {
         s.messages.iter().any(|r| r["info"]["role"] == "assistant" && r["info"]["parentID"] == m["info"]["id"] && r["info"]["time"]["completed"].is_number() && r["info"]["error"].is_null() && !message_text(r).trim().is_empty())
     };
@@ -400,6 +478,10 @@ pub(crate) fn asked(sessions: &HashMap<String, Session>, caller: &str, target: &
         let text = message_text(original);
         if let Some(asks) = says(&text, &replies_before(&s.messages[..i], &text), &refused_before(&s.messages[..i], &text), &target_name, &others, question) {
             return asks;
+        }
+        // "close them", and before any answer a second message: "no, wait"
+        if sentences(&bare(&text)).iter().any(|(s, _)| takes_back(s)) {
+            return false;
         }
     }
     false
