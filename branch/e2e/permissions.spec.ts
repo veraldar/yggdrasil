@@ -509,9 +509,11 @@ for (const ui of ['plain', 'soft', 'edge'] as const) {
     await byId(page, 'incognito-sign').click();
     await page.waitForTimeout(500);
     expect(await changes()).toEqual([]);
-    // the tap went through the tile into the root, whose page reads the tree again: a test that ends
-    // under that read takes the answer away from the handler in `wear`, which then fails the test
-    await page.unrouteAll({ behavior: 'wait' });
+    // the tap went through the tile into the root, whose page reads the tree again, and every check is
+    // done: what the handlers in `wear` still say is no finding. Waiting for them is not enough: when
+    // the skin's route ends during the wait, Playwright stops intercepting, the browser answers the
+    // tree's read itself, and the handler's late fulfill fails the test
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 }
 
@@ -734,7 +736,7 @@ test.describe('screenshots', () => {
         await byId(page, 'file-delete-yes').click();
         await expect(byId(page, 'file-lost')).toBeVisible();
         await shot('19-lost');
-        await page.unrouteAll({ behavior: 'wait' });
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
         await context.close();
       });
     }

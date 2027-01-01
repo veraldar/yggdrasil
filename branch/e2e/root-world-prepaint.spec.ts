@@ -475,6 +475,10 @@ test("4. the brain does not answer: the phone's last word paints from the first 
   process.kill(pid, 'SIGSTOP');
   try {
     for (const path of [LAB_MAIN, '/roots/lab']) {
+      // start from a blank page. Coming straight from the page before, /roots/lab was sent 1.3 s after
+      // the clock started, and 0-2 ms after it from a blank one. A blank page does not rule out every
+      // such wait: one run from it also took 1.2 s before the request was sent
+      await page.goto('about:blank');
       const t0 = Date.now();
       const resp = await page.goto(path, { waitUntil: 'commit' });
       expect(resp?.status()).toBe(200);
