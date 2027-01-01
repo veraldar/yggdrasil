@@ -52,7 +52,7 @@ test('every drawing has its parts, is shown by its own mark and by no other, and
     }
   }
   assert.ok(css.includes("html[data-skin-wait^='pic'] .oz-wd[data-wait='pic']") && tsx.includes('data-wait="pic"'));
-  for (const m of css.matchAll(/html\[data-skin-wait='(\w+)'\] \.oz-wd\[data-wait='(\w+)'\]/g)) assert.equal(m[1], m[2]);
+  for (const m of css.matchAll(/html\[data-skin-wait='(\w+)'\] \.oz-wd\[data-wait='(\w+)'\]/g)) assert.equal(m[1].replace(/^pic[123]$/, 'pic'), m[2]);
 });
 test('only transform and opacity move, and nothing is loaded', () => {
   for (const m of css.matchAll(/@keyframes [^{]+\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g))
