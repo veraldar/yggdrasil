@@ -1412,9 +1412,9 @@ fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, na
         OnPage::NoLink | OnPage::Unknown => asked_last(door_messages, at, q.question, nod),
         OnPage::Other | OnPage::Elsewhere | OnPage::Two(_) | OnPage::Either(..) => false,
     };
-    // "yes, tonight", "yes. Not today.": a yes to the one question just put, and quoted whole the session reads what goes with it
+    // "yes, tonight", "yes. Not today.": a yes to the one question just put, with nothing of his between, and quoted whole the session reads what goes with it
     let whole = same_text(&told(&strip_links(span)), &told(&strip_links(&text)));
-    if !named && whole && opens_yes && matches!(on, OnPage::NoLink | OnPage::This) && asked_last(door_messages, at, q.question, true) {
+    if !named && whole && opens_yes && matches!(on, OnPage::NoLink | OnPage::This) && just_put(door_messages, at, q.question) {
         return true;
     }
     // (a remark on a page that no question is about, "yes but the door should be wider", is no answer for one word it shares)

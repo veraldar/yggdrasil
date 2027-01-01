@@ -140,14 +140,18 @@ async fn third_review_d_a_condition_is_not_left_out() {
         refused(&st, "yes", &[], true);
         done(st);
     }
+    // not when he wrote something else first: then it may be a yes to anything
+    let st = world("rvc-d8", asked(LOCK), &[("main", LOCK), ("his", "what is the lamp for?"), ("his", "yes, tonight")], &[]);
+    assert!(!settles(&st, "yes, tonight"));
+    done(st);
     // what is left out holds none of them
     for more in ["The sign is nice.", "And, uh, then tell me how the oven is doing."] {
         let st = world("rvc-d3", asked(LOCK), &[("main", LOCK), ("his", &format!("yes, turn on the night lock. {more}"))], &[]);
         assert!(settles(&st, "yes, turn on the night lock."), "{more}");
         done(st);
     }
-    let st = world("rvc-d7", asked(LOCK), &[("main", LOCK), ("his", "Yes, absolutely. And how is the oven today?")], &[]);
-    assert!(settles(&st, "Yes, absolutely."));
+    let st = world("rvc-d7", asked(LOCK), &[("main", LOCK), ("his", "Yes, I think so. And how is the oven today?")], &[]);
+    assert!(settles(&st, "Yes, I think so."));
     done(st);
     // each number, and each point of a page, is an answer of its own
     let st = world("rvc-d4", asked(LOCK), &[("main", "1. Label every drawer?\n2. Turn on the night lock at the flour store?"), ("his", "1 not today 2 yes")], &[]);
