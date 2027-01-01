@@ -57,7 +57,7 @@ async fn the_decision_sets_the_note_and_the_level_is_medium() {
 /// The brain's rule is the better judge of an order and of a question: the model does not overrule it.
 #[tokio::test]
 async fn the_rule_wins_where_it_is_sure() {
-    for (said, text, note) in [(LONG, "where is it at?", "orders no work"), (CLEAR, "fix the invoice page", "orders work")] {
+    for (said, text, note) in [(LONG, "where is it at?", "orders no work"), (LONG, "fix the invoice page", "orders work")] {
         let replies: &'static [&'static str] = Box::leak(vec![said, "done"].into_boxed_slice());
         let (st, main, seen, dir) = auto(replies, omlx_levels()).await;
         owner(&st, &main, text).await;
@@ -167,4 +167,30 @@ async fn it_sees_what_the_two_said_to_each_other() {
     assert!(told.contains("Owner: show me the page") && told.contains("The page is ready.") && told.contains("Blue or green?"), "{told}");
     assert!(!told.contains("report 4") && !told.contains("quiet") && told.len() < 1200, "{told}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The word rule takes "ask to build or use it" for an order. Said as a fact that started work on a question (01-01
+/// replay), so an order is a fact only when the model sees one too.
+#[tokio::test]
+async fn an_order_is_a_fact_when_both_see_one() {
+    for (said, note) in [(r#"{"context":"clear","next":"answer","think":"short"}"#, "looks like a question"), (r#"{"context":"clear","next":"delegate","think":"short"}"#, "the owner orders work")] {
+        let replies: &'static [&'static str] = Box::leak(vec![said, "done"].into_boxed_slice());
+        let (st, main, seen, dir) = auto(replies, omlx_levels()).await;
+        owner(&st, &main, "fix the invoice page").await;
+        let told = newest(&split(&seen).0[0]);
+        assert!(told.contains(note), "{said}: {told}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// 12-31: an answer that named the session's own subject was refused on its way there. A bare pointer still is.
+#[test]
+fn a_message_that_names_a_session_points_at_something() {
+    let titles: Vec<String> = ["Invoice page lead", "Second export build", "Map of the other roots"].map(String::from).into();
+    for named in ["I think I prefer the last invoice layout", "and the export?"] {
+        assert!(first_pass::names_one(named, &titles), "{named}");
+    }
+    for bare in ["yes the second one", "do the same for the other one", "change it back", "why did it stop?", "is it done?", "go", "yes, that page"] {
+        assert!(!first_pass::names_one(bare, &titles), "{bare}");
+    }
 }

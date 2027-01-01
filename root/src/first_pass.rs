@@ -4,8 +4,9 @@
 //! - **context**: does the message, or the talk just before it, show what it is about? If not, MAIN looks once and asks;
 //!   the brain refuses every hand-off of that turn (`refusal`). A note alone did not hold: in the 12-28 replay a bare
 //!   "yes the second one" was seen as missing, and MAIN still started a session that restarts services.
-//! - **next**: answer or hand over. `ask_turn::kind` decides wherever it is sure (it is the better judge: 38 of 42 fresh
-//!   messages against 36); the model decides only what that rule leaves open.
+//! - **next**: answer or hand over. `ask_turn::kind` decides a question (it is the better judge: 38 of 42 fresh messages
+//!   against 36); an order is said as a fact only when the model sees one too (of 180 labelled messages the two
+//!   disagreed on five, and none of the five was an order); the model decides what that rule leaves open.
 //!
 //! It also says short or long thinking, and that is only kept, not used: with short = 300 tokens the blind quality of 30
 //! replayed messages fell twice (-0.33 and -0.22 of 5 against no limit, 0.2 is allowed), so the turn runs at `medium`.
@@ -93,6 +94,16 @@ fn ends(t: &str) -> String {
     format!("{} … {}", t.chars().take(200).collect::<String>(), t.chars().skip(n - 400).collect::<String>())
 }
 
+/// Does the message name what an open session is about ("akari …" beside "Akari skin lead")? Then it does not point at
+/// nothing, whatever the model says (12-31: such an answer was refused on its way to the session it was for).
+pub(crate) fn names_one(text: &str, titles: &[String]) -> bool {
+    // words that point or that any title carries: they name nothing
+    const BARE: &[&str] = &["other", "second", "first", "third", "last", "next", "same", "back", "change", "done", "stop", "stopped", "that", "this", "these", "those", "with", "from", "have", "what", "when", "where", "which", "session", "lead", "build", "review", "test", "tests", "page", "release", "root", "roots", "fix", "fixes", "work", "make", "more", "again", "then", "want", "like", "think", "good", "yes", "please", "should", "could", "would", "there", "about", "your", "they", "them", "does", "into", "just", "only", "also", "some", "open", "close", "start", "live", "main"];
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3 && !BARE.contains(w)).map(String::from).collect::<Vec<_>>();
+    let said = words(text);
+    titles.iter().any(|t| words(t).iter().any(|w| said.contains(w)))
+}
+
 /// Decides for the message `turn` of session `id`, once, and stores it there and in `messages`.
 pub(crate) async fn run(st: &AppState, id: &str, messages: &mut [Value], turn: &str) {
     let Some(at) = messages.iter().position(|m| m["info"]["id"] == turn) else { return };
@@ -112,9 +123,15 @@ pub(crate) async fn run(st: &AppState, id: &str, messages: &mut [Value], turn: &
     if m["parts"].as_array().is_some_and(|p| p.iter().any(|p| p["type"] == "file")) {
         f.missing = false;
     }
+    if f.missing {
+        let sessions = st.sessions.lock().unwrap();
+        let titles: Vec<String> = sessions.iter().filter(|(k, s)| k.as_str() != id && s.info["time"]["archived"].is_null()).filter_map(|(_, s)| s.info["title"].as_str().map(String::from)).collect();
+        f.missing = !names_one(&text, &titles);
+    }
     let by = match ask_turn::kind(&text) {
         _ if f.missing => "model",
-        ask_turn::Kind::Order => { f.delegate = true; "rule" }
+        ask_turn::Kind::Order if f.delegate => "rule",
+        ask_turn::Kind::Order => "model",
         ask_turn::Kind::Question => { f.delegate = false; "rule" }
         ask_turn::Kind::Statement => "model",
     };
@@ -160,7 +177,7 @@ pub(crate) fn note(m: &Value) -> Option<&'static str> {
         First { missing: true, .. } => "[First pass: what this message points at is not in view. Look for it once in the sessions and their cards. If that does not settle it, ask one short question that names the likeliest meanings. Start no work, and pass nothing on as the owner's word.]",
         First { delegate: true, sure: true, .. } => "[First pass: the owner orders work. Hand it to a session in this turn.]",
         // 12-30 replay: said as a fact, a wrong guess here started a session on a plain question, twice of twice.
-        First { delegate: true, .. } => "[First pass: this may ask for work or report something broken. If it does, hand it to a session in this turn. If it is a question, a remark or a correction, answer it and start nothing.]",
+        First { delegate: true, .. } => "[First pass: this may ask for work, say yes or go to something, or report something broken. If it does, hand it to a session in this turn. If it is a question, a remark or a correction, answer it and start nothing.]",
         First { sure: false, .. } => "[First pass: this looks like a question, a remark or a correction. Then answer it from what you see and start nothing; a fact you do not have: send a session to look, or ask the session that knows. If it does ask for work, or says yes or go to something, hand it to a session in this turn.]",
         _ => "[First pass: the owner wants to know something and orders no work. Answer from what you see. A fact you do not have: send a session to look, or ask the session that knows. Start no work and send no session an order.]",
     })
