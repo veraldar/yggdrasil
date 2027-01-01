@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ArtifactCommentBar, type Typed } from '@/components/app/artifact-comment-bar';
 import { type Where, addressOf } from '@/lib/artifact-comments';
+import { framedPage } from '@/lib/artifact-comments-frame';
 import { kindOf } from '@/lib/artifact-kind';
 
 function srcOf(name: string, at: Where, flag: string): string {
@@ -84,19 +85,12 @@ function Shown({
   // the place in the page the link named (#…)
   const [hash] = useState(() => (typeof location === 'undefined' ? '' : location.hash));
 
-  /** an answer in json is the server's refusal: every file comes as a page. And a link in the page leaves
-   *  this view: inside the frame it would open over a field that still belongs to the page before it */
+  /** an answer in json is the server's refusal: every file comes as a page. A live page's envelope holds its own
+   *  links (lib/live-artifact) */
   const onLoad = (e: React.SyntheticEvent<HTMLIFrameElement>) => {
-    const doc = e.currentTarget.contentDocument;
-    if (doc?.contentType === 'application/json') return onFail();
-    if (live) return;
-    doc?.addEventListener('click', (ev) => {
-      const a = (ev.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null;
-      if (!a || a.getAttribute('href')?.startsWith('#') || !/^https?:$/.test(a.protocol)) return;
-      ev.preventDefault();
-      if (a.target === '_blank') window.open(a.href, '_blank', 'noopener');
-      else location.assign(a.href);
-    });
+    const frame = e.currentTarget;
+    if (frame.contentDocument?.contentType === 'application/json') return onFail();
+    if (!live) framedPage(frame);
   };
 
   if (kind === 'image')
