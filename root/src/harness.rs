@@ -977,6 +977,19 @@ pub async fn run<W: Future<Output = ()>>(
     drive(kind, cmd, stdin, resume, wrap_up, on).await
 }
 
+/// The harness processes this brain started: when a job is made to wait (load.rs), these stay and what they run moves.
+static STARTED: std::sync::Mutex<std::collections::BTreeSet<u32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn note_started(pid: Option<u32>) {
+    let mut set = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    set.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
+    set.extend(pid);
+}
+
+pub(crate) fn started() -> std::collections::HashSet<u32> {
+    STARTED.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect()
+}
+
 /// The harness process. Dropping it (an aborted turn) stops it the way `drive` does: SIGTERM, and
 /// SIGKILL only after `STOP_GRACE`. A SIGKILL alone left claude's background shells running,
 /// orphaned in the brain's cgroup (12-02: its "wait for the owner" loops outlived two aborts).
@@ -1083,6 +1096,7 @@ async fn drive<W: Future<Output = ()>>(
     cmd.process_group(0);
     let mut child = Proc(Some(cmd.spawn().map_err(|e| format!("{} not runnable: {e}", kind.name()))?));
     crate::oom::first_to_go(child.child().id());
+    note_started(child.child().id());
     if let Some(input) = stdin {
         let mut sin = child.child().stdin.take().ok_or("no stdin")?;
         sin.write_all(input.as_bytes()).await.map_err(|e| e.to_string())?;

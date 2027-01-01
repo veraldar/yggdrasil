@@ -91,6 +91,8 @@ pub struct Peers {
     /// root id → the name the owner sees and types (the trunk directory's `name`, read from
     /// YGG_PEERS_FROM); only roots whose name differs from their id. The id stays the key everywhere.
     pub labels: Mutex<HashMap<String, String>>,
+    /// this brain's look at its machine, and how long each root has not answered (load.rs)
+    pub load: crate::load::Watch,
     /// (root, sha256): stored files a call of ours named to that root — it may fetch them however
     /// closed this root is (a report's attachments still arrive: perms.rs)
     /// Oldest first, at most SENT_KEPT; kept in `sent_path` over a restart.
@@ -253,6 +255,7 @@ impl Peers {
             artifacts_mark: Default::default(),
             root_tokens: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
+            load: Default::default(),
             sent: Default::default(),
             sent_path: Default::default(),
             refused: Default::default(),
@@ -800,7 +803,7 @@ pub async fn call_ms(st: &AppState, root: &str, method: &str, path: &str, body: 
 }
 
 /// This computer's memory in GB (0 = unknown). A Mac has no /proc: it read 0 there (hub and thor, 12-27).
-fn mem_gb() -> u64 {
+pub(crate) fn mem_gb() -> u64 {
     if cfg!(target_os = "macos") {
         static MAC: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
         return *MAC.get_or_init(|| {
@@ -833,6 +836,13 @@ pub fn build_info() -> Value {
 pub const BUILD_ID: &str = env!("YGG_STAMP_ID");
 
 pub fn describe(st: &AppState) -> Value {
+    let mut d = describe_bare(st);
+    // `load.top`, and at home the tiles' `why`
+    crate::load::annotate(st, &mut d);
+    d
+}
+
+fn describe_bare(st: &AppState) -> Value {
     let running = st.running.lock().unwrap().len();
     let sessions = st.sessions.lock().unwrap().len();
     let models: Vec<Value> = crate::root_models_listed(st).iter().map(|m| json!({ "id": m, "tier": crate::model_tier(st, m) })).collect();
@@ -850,7 +860,7 @@ pub fn describe(st: &AppState) -> Value {
         "counts": crate::run_lines::main_counts(st),
         "build": build_info(),
         "hardware": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-            "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), "mem_gb": mem_gb() },
+            "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), "mem_gb": mem_gb(), "machine": crate::load::machine_id() },
         "load": { "running": running, "sessions": sessions },
         "peers": st.config.peers.names(),
         // the whole tree (p3): this root's own MAIN, the home root, each peer's health
@@ -981,10 +991,15 @@ fn view(me: &str, peers: &[(String, String)], seen: &HashMap<String, (u64, Value
     out
 }
 
+/// How often a root that answered once is asked (`YGG_PEERS_POLL_MS`: a rig asks more often).
+pub(crate) fn poll_ms() -> u64 {
+    std::env::var("YGG_PEERS_POLL_MS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(30_000)
+}
+
 /// When a peer's `/root` is read next: 30 s after it answered (or once it has ever answered: the
 /// phone's roots sheet says "off" within that), 15 s while it never has.
 fn next_poll(now: u64, answered: bool, ever_seen: bool) -> u64 {
-    now + if answered || ever_seen { 30_000 } else { 15_000 }
+    now + if answered || ever_seen { poll_ms() } else { poll_ms().min(15_000) }
 }
 
 /// Polls every peer's `/root` — every 15 s until it has answered, then once a minute (the view
@@ -1020,17 +1035,20 @@ pub fn spawn_watch(st: &AppState) {
                         crate::roots::record_peer_root(&st, &name, now_ms(), &v);
                         // its MAIN gets one proxy here (roots.rs): MAIN can talk to it, the phone open it
                         crate::roots::ensure_main_proxy(&st, &name, main.as_deref());
+                        crate::load::answered(&st, &name);
                         true
                     }
                     Err(e) => {
                         eprintln!("peer {e}");
+                        crate::load::missed(&st, &name);
                         false
                     }
                 };
                 let ever = p.seen.lock().unwrap().contains_key(&name);
                 due.insert(name, next_poll(now_ms(), answered, ever));
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            crate::load::tunnels(&st).await;
+            tokio::time::sleep(Duration::from_millis(poll_ms().min(5_000))).await;
         }
     });
 }
