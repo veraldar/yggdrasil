@@ -118,9 +118,10 @@ async fn review_1_the_opposite_of_his_answer_is_not_his() {
             done(st);
         }
     }
-    // a typo of his may be fixed
+    // a typo of his that MAIN fixed is no longer his word (ruling of 01-01: word for word, no list of pairs); as he wrote it, it is
     let st = world("rv-1b", asked(LOCK), &[("his", "Comments on /api/artifact/shop.html\n\nPoint 1: no\n\nPoint 3: yes turn it on tommorrow")], SHOP);
-    assert!(settles(&st, "Point 3: yes turn it on tomorrow"));
+    assert!(!settles(&st, "Point 3: yes turn it on tomorrow"));
+    assert!(settles(&st, "Point 3: yes turn it on tommorrow"));
     done(st);
 }
 
