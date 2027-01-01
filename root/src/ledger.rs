@@ -1159,11 +1159,9 @@ fn verdict(said: &str) -> Option<bool> {
 
 /// The route ids in the section of a pitch page that stands under point `n` (`data-comment="n"`).
 fn point_ids(page: &str, n: &str) -> Vec<String> {
-    let mark = format!("data-comment=\"{n}\"");
-    let Some(from) = page.find(&mark).map(|i| i + mark.len()) else { return Vec::new() };
-    let to = ["data-comment=", "</section>"].iter().filter_map(|e| page[from..].find(e)).min().map_or(page.len(), |i| from + i);
+    let Some(part) = crate::points::section(page, n) else { return Vec::new() };
     let mut ids: Vec<String> = Vec::new();
-    for w in page[from..to].split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+    for w in part.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
         if w.strip_prefix('R').and_then(|r| r.split_once('-')).is_some_and(|(d, k)| d.len() == 4 && !k.is_empty() && d.bytes().chain(k.bytes()).all(|b| b.is_ascii_digit())) {
             ids.push(w.to_string());
         }
@@ -1179,20 +1177,8 @@ fn point_ids(page: &str, n: &str) -> Vec<String> {
 ///   ("yes to R1229-26 and R1229-29").
 fn verdicts(said: &str, page: impl Fn(&str) -> Option<String>, is_new: impl Fn(&str) -> bool) -> Vec<(String, bool, String)> {
     let mut out: Vec<(String, bool, String)> = Vec::new();
-    if let Some(name) = said.trim_start().strip_prefix("Comments on ").and_then(|r| r.split_whitespace().next()).and_then(|l| l.rsplit('/').next()) {
+    if let Some((name, points)) = crate::points::comments(said) {
         let html = page(name).unwrap_or_default();
-        let mut points: Vec<(String, String)> = Vec::new();
-        for l in said.lines().skip(1) {
-            let head = l.strip_prefix("Point ").and_then(|r| r.split_once(':')).map(|(n, t)| (n.trim_end_matches(" (changed)").trim(), t));
-            match head {
-                Some((n, t)) if !n.contains(' ') => points.push((n.to_string(), t.trim().to_string())),
-                _ => {
-                    if let Some(p) = points.last_mut() {
-                        p.1 = format!("{} {}", p.1, l.trim()).trim().to_string();
-                    }
-                }
-            }
-        }
         for (n, words) in points {
             if let (Some(yes), Some(id)) = (verdict(&words), point_ids(&html, &n).into_iter().rfind(|i| is_new(i))) {
                 out.push((id, yes, words));
@@ -1280,7 +1266,7 @@ fn his_answer_to(messages: &[Value], quote: &str, i: &Item) -> Option<u64> {
 }
 
 /// A page of the owner's artifacts, by its name.
-fn page_text(st: &AppState, door: &str, name: &str) -> Option<String> {
+pub(crate) fn page_text(st: &AppState, door: &str, name: &str) -> Option<String> {
     if !crate::files::safe_artifact_name(name) {
         return None;
     }
