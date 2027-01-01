@@ -150,6 +150,9 @@ mod route_r1225_tests;
 #[path = "route_live_1226_tests.rs"]
 mod route_live_1226_tests;
 #[cfg(test)]
+#[path = "route_0101_tests.rs"]
+mod route_0101_tests;
+#[cfg(test)]
 #[path = "tell_items_1227_tests.rs"]
 mod tell_items_1227_tests;
 #[cfg(test)]
@@ -8055,7 +8058,18 @@ async fn agent_loop(
         if voice {
             add_voice_tool_note(&mut convo);
         }
-        if let Some(stuck) = repeats.stuck().or_else(|| lookups.as_ref().and_then(|b| b.stuck())) {
+        let repeating = repeats.stuck();
+        // R0101-28 (12-31 #10985): the stop skipped the check every other end of a door turn has, so a route's "tell
+        // the owner" lines were never asked for. The turn hears once what it still owes, and may do it.
+        if let Some(b) = lookups.as_mut().filter(|b| repeating.is_none() && b.stuck().is_some() && !run.voice_note) {
+            let room = max.is_none_or(|m| step < m);
+            if let Some(nudge) = owed_route_nudge(st, id, run, &route_turn, (&mut route_extra, &mut route_cap, &mut route_last), room, true, "as the lookup budget ends the turn") {
+                b.one_more_step();
+                convo.push(json!({ "role": "user", "content": format!("(This turn has no more lookups: the next one ends it.) {nudge}") }));
+                continue;
+            }
+        }
+        if let Some(stuck) = repeating.or_else(|| lookups.as_ref().and_then(|b| b.stuck())) {
             eprintln!("LOOP-STUCK session={id} {stuck}");
             note_stop(st, id, tx, run, &stuck).await;
             return Err(stuck);

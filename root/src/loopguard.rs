@@ -116,9 +116,9 @@ pub const LOOKUPS_PER_TURN: usize = 12;
 /// Refused lookups after which the turn ends (never silent: the stop text says why).
 pub const LOOKUP_STUCK_AFTER: usize = 8;
 
-/// A librarian call that only looks something up (remember/forget change the store).
+/// A librarian call that only looks something up (remember, forget and supersede change the store: R0101-27).
 fn is_librarian_lookup(tool: &str) -> bool {
-    tool.starts_with("librarian_") && !matches!(tool, "librarian_remember" | "librarian_forget")
+    tool.starts_with("librarian_") && !matches!(tool, "librarian_remember" | "librarian_forget" | "librarian_supersede")
 }
 
 /// The calls that look for a fact instead of doing or asking. `session_read` is not one: reading
@@ -134,12 +134,14 @@ pub struct LookupBudget {
     librarian: usize,
     lookups: usize,
     refused: usize,
+    /// the refusals that end the turn (`one_more_step` raises it)
+    stop_at: usize,
 }
 
 impl LookupBudget {
     /// The budget with explicit caps (0 = that cap is off).
     pub fn new(librarian_cap: usize, lookup_cap: usize) -> Self {
-        LookupBudget { librarian_cap, lookup_cap, librarian: 0, lookups: 0, refused: 0 }
+        LookupBudget { librarian_cap, lookup_cap, librarian: 0, lookups: 0, refused: 0, stop_at: LOOKUP_STUCK_AFTER }
     }
 
     /// The door's budget: the defaults above, or the box's `YGG_COORD_LIBRARIAN_CAP` / `YGG_COORD_LOOKUP_CAP`.
@@ -179,9 +181,14 @@ impl LookupBudget {
         ))
     }
 
+    /// R0101-28: the turn goes on to do what it still owes; the next refused lookup ends it.
+    pub fn one_more_step(&mut self) {
+        self.stop_at = self.refused + 1;
+    }
+
     /// The report that ends the turn once lookups were refused too often.
     pub fn stuck(&self) -> Option<String> {
-        (self.refused >= LOOKUP_STUCK_AFTER).then(|| {
+        (self.refused >= self.stop_at).then(|| {
             format!(
                 "stuck: lookup budget spent — {} more lookups were refused in this turn; send it a message, \
                  or ask the session that runs the thing",
