@@ -97,3 +97,10 @@ fn a_cited_roll_up_did_not_put_the_question_to_him() {
     };
     assert_eq!((read(true), read(false)), (false, true));
 }
+
+#[test]
+fn a_slip_a_roll_up_quotes_is_no_word_of_mains() {
+    // a roll-up holds his own answers word for word, slips included
+    let read = |summary| crate::tree::typed_right(&[reply("OWNER: ship it tonigth", summary, T, "")], 1, "ship it tonigth", "May I ship the page tonight?");
+    assert_eq!((read(true), read(false)), ("ship it tonight".to_string(), "ship it tonigth".to_string()));
+}

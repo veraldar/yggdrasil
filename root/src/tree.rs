@@ -1311,11 +1311,11 @@ const KNOWN_WORDS: usize = 300;
 /// Only where a whole quote of his is tied to the question: in `shared` it would let a word pass for another lead's. A word
 /// MAIN has used lately is a word, no slip ("right" is not "night", nor "built" "build"); its longer form is still the same
 /// one ("lamps").
-fn typed_right(door_messages: &[Value], at: usize, his: &str, question: &str) -> String {
+pub(crate) fn typed_right(door_messages: &[Value], at: usize, his: &str, question: &str) -> String {
     let of = topic(question);
     let used = std::cell::OnceCell::new();
     let real = |w: &str| {
-        used.get_or_init(|| door_messages[..at].iter().rev().take(KNOWN_WORDS).filter(|m| m["info"]["role"] == "assistant").flat_map(|m| plain_words(&message_text(m)).split_whitespace().map(String::from).collect::<Vec<_>>()).collect::<HashSet<String>>()).contains(w)
+        used.get_or_init(|| door_messages[..at].iter().rev().take(KNOWN_WORDS).filter(|m| m["info"]["role"] == "assistant" && m["info"]["summary"] != true).flat_map(|m| plain_words(&message_text(m)).split_whitespace().map(String::from).collect::<Vec<_>>()).collect::<HashSet<String>>()).contains(w)
     };
     let slipped = |a: &str, b: &str| a.chars().count().min(b.chars().count()) >= 5 && a.chars().count().abs_diff(b.chars().count()) <= 1 && !a.chars().chain(b.chars()).any(|c| c.is_ascii_digit()) && alike(a, b) && (a.starts_with(b) || b.starts_with(a) || !real(a));
     plain_words(&strip_links(his)).split_whitespace().map(|h| if of.contains(h) { h } else { of.iter().find(|w| slipped(h, w)).map_or(h, |w| w.as_str()) }).collect::<Vec<_>>().join(" ")
