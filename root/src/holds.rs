@@ -26,6 +26,8 @@ pub struct Hold {
     pub id: String,
     /// who held it, as a label ("MAIN" for the coordinator)
     pub by: String,
+    /// the session that held it: what "whose hold" is decided by, so a rename changes nothing (`None`: an older record)
+    pub by_id: Option<String>,
     pub at: u64,
     pub reason: String,
 }
@@ -37,7 +39,11 @@ impl Hold {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({ "id": self.id, "by": self.by, "at": self.at, "reason": self.reason })
+        let mut v = json!({ "id": self.id, "by": self.by, "at": self.at, "reason": self.reason });
+        if let Some(b) = &self.by_id {
+            v["by_id"] = json!(b);
+        }
+        v
     }
 }
 
@@ -60,6 +66,7 @@ pub fn list(dir: &Path) -> Vec<Hold> {
             Some(Hold {
                 id: h["id"].as_str()?.to_string(),
                 by: h["by"].as_str().unwrap_or("MAIN").to_string(),
+                by_id: h["by_id"].as_str().map(String::from),
                 at: h["at"].as_u64().unwrap_or(0),
                 reason: h["reason"].as_str().unwrap_or_default().to_string(),
             })

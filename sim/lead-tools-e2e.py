@@ -7,7 +7,7 @@ first lead turn is today's (no tools), then cold and resumed turns with them.
 
     lead-tools-e2e.py [--bin PATH]      exit 0 = every check ok. A brain without lead_tools.rs fails the "on" checks.
 """
-import argparse, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request, uuid
+import argparse, base64, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -225,6 +225,22 @@ def main():
         check("a name typed into the app is the user's", named("Holiday photos", DOOR), "not marked")
         check("the app's stand-in name is not", not named("session 1/1/2027, 9:00:00 PM", DOOR), "marked")
         check("a script's name is not", not named("From a script"), "marked")
+
+        print("three levels: a question the middle one does not repeat")
+        ask = "Colour part done except one thing.\nQUESTION: which accent colour? I suggest blue"
+        sub = [[start("Colour part", "reply b64: " + base64.b64encode(ask.encode()).decode(), "build")]]
+        r.script(start("Theme lead", "PARENT-TITLE:Theme lead\ntool:" + json.dumps(sub), "lead"))
+        theme = wait(lambda: r.tree().get("Theme lead"), 20) or {}
+
+        def told(sid, needle="which accent colour"):
+            return next((text(m) for m in r.msgs(sid) if m["info"]["role"] == "user" and "Still unanswered under it" in text(m) and needle in text(m)), "")
+        up = wait(lambda: told(r.lead), 30) or ""
+        reports = [e for e in r.req("GET", f"/session/{r.lead}/inbox") if e["from"] == theme.get("id")]
+        colour = r.tree().get("Colour part", {})
+        check("the middle one reports done, the worker's question open", any(e["status"] == "done" for e in reports) and (colour.get("card") or {}).get("needs"), (reports, colour.get("card")))
+        check("its parent gets the question word for word, with the asker's name and id", f'"Colour part" (id={colour.get("id")}) asks QUESTION: which accent colour? I suggest blue' in up, up or reports)
+        check("and so does MAIN, one level further", wait(lambda: told(r.main), 30), [text(m)[-300:] for m in r.msgs(r.main) if m["info"]["role"] == "user"][-2:])
+        r.idle()
 
         print("nobody else calls")
         for token in ("", "run-nobody", r.lead):

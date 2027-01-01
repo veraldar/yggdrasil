@@ -3616,7 +3616,7 @@ fn hold(st: &AppState, caller: &str, input: &Value) -> Out {
         return ok(format!("hold lifted on \"{title}\"{family} (id={target}); {}", if sent { "the note is queued" } else { "no note sent" }));
     }
     let reason = input["reason"].as_str().filter(|r| !r.trim().is_empty()).unwrap_or("the user did not order this");
-    let hold = crate::holds::Hold { id: target.clone(), by: by.clone(), at: now_ms(), reason: clip(reason, 300) };
+    let hold = crate::holds::Hold { id: target.clone(), by: by.clone(), by_id: Some(caller.to_string()), at: now_ms(), reason: clip(reason, 300) };
     if let Err(e) = crate::holds::add(&st.data_dir, hold) {
         return err(format!("could not write holds.json: {e}"));
     }
@@ -4081,6 +4081,8 @@ The summary says only what THIS session itself did or has: never what its manage
 /// Facts for one digest, gathered under the lock.
 struct Facts {
     title: String,
+    /// names the session had (a proxy of it on another root follows its rename by them)
+    former: Vec<String>,
     profile: String,
     brief: String,
     prev: String,
@@ -4130,6 +4132,7 @@ fn gather(st: &AppState, sid: &str, result: &Result<Value, String>) -> Option<Fa
     let asked = s.messages.iter().rev().find(|m| m["info"]["role"] == "user").map(message_text).unwrap_or_default();
     Some(Facts {
         title: title_of(s),
+        former: former_titles(s).map(String::from).collect(),
         profile: crate::profile_name_of(st, &s.info),
         brief: s.info["card"]["brief"].as_str().unwrap_or_default().to_string(),
         prev: s.info["card"]["summary"].as_str().unwrap_or_default().to_string(),
@@ -4364,6 +4367,9 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         ev["ask"] = json!(crate::asks::questions_of(&f.reply));
     }
     ev["running_kids"] = json!(f.running_kids);
+    if !f.former.is_empty() {
+        ev["former"] = json!(f.former);
+    }
     if let Some(e) = served_engine {
         ev["engine"] = json!(e);
     }
@@ -4610,6 +4616,7 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
     };
     // home holds a copy of this work (placed between two other roots): it gets the report too
     crate::roots::forward_home(st, proxy, &ev);
+    let title = follow_rename(st, proxy, &ev).unwrap_or(title);
     settle_peer_event(&mut ev, crate::peers::remote_of(st, proxy));
     ev["from"] = json!(proxy);
     ev["title"] = json!(title);
@@ -4632,6 +4639,32 @@ pub fn accept_report(st: &AppState, proxy: &str, mut ev: Value) -> bool {
         }
     }
     true
+}
+
+/// The session behind `proxy` renamed itself over there: its report says its new name and the ones it had, and the
+/// proxy's is one of those. The proxy takes the new name and keeps the old. `None`: no rename, or the user named the proxy.
+fn follow_rename(st: &AppState, proxy: &str, ev: &Value) -> Option<String> {
+    let new = one_line(ev["title"].as_str()?, 80);
+    let was: Vec<String> = ev["former"].as_array()?.iter().filter_map(|t| t.as_str().map(crate::slug)).collect();
+    let (title, info) = {
+        let mut sessions = st.sessions.lock().unwrap();
+        let s = sessions.get(proxy)?;
+        // (a proxy's name may carry a number of its own: "Skins 2" for the "Skins" over there)
+        let here = title_of(s);
+        let bare = here.rsplit_once(' ').filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(here.as_str(), |(b, _)| b);
+        if s.info["nameByUser"] == true || new.is_empty() || crate::is_main_title(&here) || crate::is_main_title(&new) || !(was.contains(&crate::slug(&here)) || was.contains(&crate::slug(bare))) {
+            return None;
+        }
+        let title = free_title(&sessions, proxy, new);
+        let s = sessions.get_mut(proxy)?;
+        retitle(&mut s.info, &title);
+        if s.info["card"].is_object() {
+            s.info["card"]["topic"] = json!(title);
+        }
+        (title, s.info.clone())
+    };
+    publish(st, "session.updated", json!({ "info": info }));
+    Some(title)
 }
 
 /// R1222-49 (eval 12-22): the link to the root behind `proxy` dropped while its turn ran. That root
@@ -4855,6 +4888,44 @@ fn settle_peer_event(ev: &mut Value, remote: Option<(String, String)>) {
     ev["links"] = json!(links);
 }
 
+/// The questions still open under `sid`: every session below it that asked and is not at work since, with its questions
+/// word for word. A question climbs one level only (its asker's parent is the one woken), so a manager that answers
+/// without repeating it would report done over a blocked worker and nobody above would ever hear. `own`: what this
+/// report asks itself, which needs no second copy.
+fn open_below(st: &AppState, sid: &str, own: &[String]) -> Vec<Value> {
+    let sessions = st.sessions.lock().unwrap();
+    let running = st.running.lock().unwrap();
+    descendants(&sessions, sid)
+        .iter()
+        .filter_map(|d| {
+            let s = sessions.get(d)?;
+            let card = &s.info["card"];
+            if is_archived(s) || running.contains_key(d) || !holds_question(s) || question_settled(card) {
+                return None;
+            }
+            let mut asks: Vec<&str> = card["ask"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if asks.is_empty() {
+                asks.extend(card["needs"].as_str());
+            }
+            asks.retain(|a| !own.iter().any(|o| same_question(o, a)));
+            (!asks.is_empty()).then(|| json!({ "id": d, "title": title_of(s), "asks": asks }))
+        })
+        .collect()
+}
+
+/// `open_below` as its parent reads it (never a line of its own that begins with `QUESTION:`: it is not the parent's ask
+/// until the parent says it).
+fn open_below_lines(e: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for q in e["open_below"].as_array().into_iter().flatten() {
+        let (title, id) = (q["title"].as_str().unwrap_or("?"), q["id"].as_str().unwrap_or("?"));
+        for a in q["asks"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            out.push(format!("Still unanswered under it: \"{title}\" (id={id}) asks QUESTION: {a}"));
+        }
+    }
+    out
+}
+
 /// A turn of `sid` ended: digest it, card it, file the event with `parent`, wake per policy.
 pub fn on_turn_end(st: &AppState, sid: &str, target: Target, result: Result<Value, String>) {
     on_turn_end_to(st, sid, vec![target], false, result)
@@ -4899,6 +4970,14 @@ pub fn on_turn_end_to(st: &AppState, sid: &str, targets: Vec<Target>, forced: bo
         take_back_question(&st, &sid, &mut ev);
         keep_owner_question(&st, &sid, &mut ev);
         write_card(&st, &sid, &ev);
+        // information, never a block; with the lead tools off nothing changes
+        if ev["status"] != "working" && crate::lead_tools::on(&st.data_dir) {
+            let own: Vec<String> = ev["ask"].as_array().into_iter().flatten().chain([&ev["needs"]]).filter_map(|q| q.as_str().filter(|q| !q.is_empty()).map(String::from)).collect();
+            let below = open_below(&st, &sid, &own);
+            if !below.is_empty() {
+                ev["open_below"] = json!(below);
+            }
+        }
         // R1228-3 (12-27, #9889, #9982, #10134: "(stalled)" while its release tests ran, and MAIN pushed it each time): it
         // stopped to wait for its own job. The card keeps its word: a job that ends without a wake leaves it stalled
         if ev["status"] == "stalled" {
@@ -6276,6 +6355,9 @@ fn wake_lines(events: &[&Value]) -> String {
             let links: Vec<&str> = links.iter().filter_map(Value::as_str).collect();
             t.push_str(&format!("  links: {}\n", links.join(" ")));
         }
+        for line in open_below_lines(e) {
+            t.push_str(&format!("  {line}\n"));
+        }
     }
     t
 }
@@ -6359,6 +6441,10 @@ fn lead_wake_text(events: &[Value]) -> String {
             e["from"].as_str().unwrap_or("?"),
             e["body"].as_str().unwrap_or_default()
         ));
+        for line in open_below_lines(e) {
+            t.push_str(&line);
+            t.push('\n');
+        }
         let older: Vec<&Value> = match &sender {
             Some(f) => events[..i].iter().filter(|o| from(o).as_ref() == Some(f)).collect(),
             None => Vec::new(),
@@ -6385,8 +6471,9 @@ pub(crate) fn inbox_line(e: &Value) -> String {
     // the headline is a model's: the news rides in the session's own words
     let headline = e["headline"].as_str().unwrap_or_default();
     let news = e["news"].as_str().filter(|n| new_news(e) && !plain_words(headline).contains(&plain_words(n)));
+    let below: String = open_below_lines(e).iter().map(|l| format!(" — {l}")).collect();
     format!(
-        "\"{}\" ({}, {}): {}{}{}{}{}",
+        "\"{}\" ({}, {}): {}{}{}{}{}{below}",
         e["title"].as_str().unwrap_or("?"),
         status_shown(e),
         e["relevance"].as_str().unwrap_or("?"),
@@ -6453,6 +6540,7 @@ pub fn external_report(st: &AppState, door: &str, text: &str) {
     let (st, door, text) = (st.clone(), door.to_string(), text.to_string());
     tokio::spawn(async move {
         let f = Facts {
+            former: Vec::new(),
             title: "automation".into(),
             profile: "external".into(),
             brief: "lanes, loops and watchers outside the tree report here".into(),
@@ -7201,6 +7289,7 @@ pub(crate) mod tests {
     fn turn_facts(reply: &str) -> Facts {
         Facts {
             title: "t".into(),
+            former: Vec::new(),
             profile: "review".into(),
             brief: String::new(),
             prev: String::new(),
@@ -7580,6 +7669,7 @@ pub(crate) mod tests {
     fn facts(reply: &str, outcome: &'static str, running_kids: usize) -> Facts {
         Facts {
             title: "Coordinator evaluation".into(),
+            former: Vec::new(),
             profile: "review".into(),
             brief: "evaluate MAIN".into(),
             prev: String::new(),

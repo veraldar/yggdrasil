@@ -149,7 +149,7 @@ async fn close_only_suggests_and_another_ones_hold_stays() {
     assert!(ok, "{out}");
     assert!(crate::holds::list(&st.data_dir).is_empty());
     // MAIN's: neither lifted nor written over
-    crate::holds::add(&st.data_dir, crate::holds::Hold { id: kid.clone(), by: "MAIN".into(), at: 1, reason: "a question only".into() }).unwrap();
+    crate::holds::add(&st.data_dir, crate::holds::Hold { id: kid.clone(), by: "MAIN".into(), by_id: None, at: 1, reason: "a question only".into() }).unwrap();
     for input in [json!({ "id": kid, "release": true }), json!({ "id": "Pin fix", "reason": "mine now" })] {
         let (ok, out) = does(&url, &token, "session_hold", input).await;
         assert!(!ok && out.contains("MAIN holds"), "{out}");
@@ -325,4 +325,74 @@ async fn a_lead_started_by_a_lead_is_told_to_start_no_further_one() {
     switch(&st, true);
     assert!(Run::note(&st, &sub).contains("you are a sub-lead"));
     assert!(!Run::note(&st, &lead).contains("sub-lead"));
+}
+
+async fn reports_to(st: &AppState, from: &str, to: &str, reply: &str) -> Value {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = format!("msg_{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let had = st.sessions.lock().unwrap()[to].inbox.len();
+    let m = json!({ "info": { "id": id, "role": "assistant", "time": { "created": 1, "completed": 2 } }, "parts": [{ "type": "text", "text": reply }] });
+    tree::on_turn_end(st, from, tree::Target::Local(to.into()), Ok(m));
+    for _ in 0..1000 {
+        if let Some(e) = st.sessions.lock().unwrap()[to].inbox.get(had) {
+            return e.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no report");
+}
+
+#[tokio::test]
+async fn a_question_two_levels_down_rides_the_report_above_it() {
+    let (st, _, _, lead) = home("lt-open").await;
+    let sub = make(&st, "Theme", "lead", Some(&lead));
+    let worker = make(&st, "Colour", "build", Some(&sub));
+    let asked = "which accent colour? I suggest blue";
+    crate::with_session(&st, &worker, |s| s.info["card"] = json!({ "status": "blocked", "needs": asked, "ask": [asked] }));
+
+    assert!(reports_to(&st, &sub, &lead, "All done.").await["open_below"].is_null(), "off: as today");
+    switch(&st, true);
+    let e = reports_to(&st, &sub, &lead, "All done, really.").await;
+    assert_eq!(e["status"], "done");
+    assert_eq!(e["open_below"], json!([{ "id": worker, "title": "Colour", "asks": [asked] }]));
+    assert!(e["needs"].as_str().unwrap().is_empty(), "information, not the sender's own question: {e}");
+    let line = format!("Still unanswered under it: \"Colour\" (id={worker}) asks QUESTION: {asked}");
+    assert!(tree::inbox_line(&e).contains(&line), "{}", tree::inbox_line(&e));
+    assert!(tree::door_wake_text(std::slice::from_ref(&e)).contains(&line));
+    // said again by the sender itself: once is enough
+    let e = reports_to(&st, &sub, &lead, &format!("One thing is open.\nQUESTION: {asked}")).await;
+    assert!(e["open_below"].is_null(), "{e}");
+    // answered: the asker is at work again, and its card asks nothing
+    crate::with_session(&st, &worker, |s| s.info["card"]["needs"] = json!(""));
+    assert!(reports_to(&st, &sub, &lead, "Finished.").await["open_below"].is_null());
+}
+
+#[tokio::test]
+async fn the_home_copy_of_another_roots_session_follows_its_rename() {
+    let (st, _, _, lead) = home("lt-proxy").await;
+    let proxy = make(&st, "Skins", "lead", Some(&lead));
+    crate::with_session(&st, &proxy, |s| s.info["remote"] = json!({ "root": "lab", "id": "ses_there" }));
+    let report = |title: &str, former: Value| json!({ "id": "evt_x", "title": title, "former": former, "status": "done", "relevance": "worth_knowing", "headline": "ok", "summary": "ok", "needs": "", "body": "ok" });
+    let title = |st: &AppState| st.sessions.lock().unwrap()[&proxy].info["title"].as_str().unwrap().to_string();
+
+    assert!(tree::accept_report(&st, &proxy, report("Something", json!(["Another name"]))));
+    assert_eq!(title(&st), "Skins", "not a name of this one");
+    assert!(tree::accept_report(&st, &proxy, report("Skins everywhere", json!(["Skins"]))));
+    assert_eq!(title(&st), "Skins everywhere");
+    assert_eq!(st.sessions.lock().unwrap()[&proxy].info["formerTitles"], json!(["Skins"]));
+    crate::with_session(&st, &proxy, |s| s.info["nameByUser"] = json!(true));
+    assert!(tree::accept_report(&st, &proxy, report("Skins 9", json!(["Skins everywhere"]))));
+    assert_eq!(title(&st), "Skins everywhere", "the user's name for it stays");
+}
+
+#[tokio::test]
+async fn a_hold_is_the_session_that_placed_it_whatever_it_is_called() {
+    let (st, url, _, lead) = home("lt-holdid").await;
+    let worker = make(&st, "Pin fix", "fix", Some(&lead));
+    switch(&st, true);
+    let run = open(&st, &lead, Kind::Claude).unwrap();
+    crate::holds::add(&st.data_dir, crate::holds::Hold { id: worker.clone(), by: "Skins".into(), by_id: Some("ses_other".into()), at: 1, reason: "not mine".into() }).unwrap();
+    let (ok, out) = does(&url, &token_of(&run), "session_hold", json!({ "id": worker, "release": true })).await;
+    assert!(!ok && out.contains("holds that session"), "the same name, another session: {out}");
+    assert_eq!(crate::holds::list(&st.data_dir).len(), 1);
 }

@@ -22,7 +22,7 @@ fn the_hold_store_adds_replaces_releases_and_covers_the_family() {
     let st = world("hold-store");
     let dir = st.data_dir.as_path();
     assert!(crate::holds::list(dir).is_empty() && crate::holds::covering(dir, &st.sessions.lock().unwrap(), "kid").is_none());
-    let h = |id: &str, why: &str| crate::holds::Hold { id: id.into(), by: "MAIN".into(), at: now_ms(), reason: why.into() };
+    let h = |id: &str, why: &str| crate::holds::Hold { id: id.into(), by: "MAIN".into(), by_id: None, at: now_ms(), reason: why.into() };
     crate::holds::add(dir, h("lead", "first")).unwrap();
     crate::holds::add(dir, h("lead", "second")).unwrap();
     assert_eq!(crate::holds::list(dir).len(), 1, "one hold per session");

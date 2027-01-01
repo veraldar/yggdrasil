@@ -301,14 +301,14 @@ async fn run_call(st: &AppState, id: &str, name: &str, mut input: Value) -> (boo
 /// A hold another session placed is not this one's to lift or to overwrite (a new hold replaces the old one, and its
 /// writer may lift it).
 fn others_hold(st: &AppState, id: &str, input: &Value) -> Option<String> {
-    // a hold names its writer by title: a renamed lead's own holds keep their old name
+    // a hold says which session wrote it; an older record names it by title, so a renamed lead's old names count too
     let (target, me) = {
         let sessions = st.sessions.lock().unwrap();
         let target = tree::resolve(&sessions, input["id"].as_str().unwrap_or_default())?;
         let me: Vec<String> = sessions.get(id).into_iter().flat_map(|s| std::iter::once(tree::title_of(s)).chain(tree::former_titles(s).map(String::from))).collect();
         (target, me)
     };
-    let hold = crate::holds::list(&st.data_dir).into_iter().find(|h| h.id == target && !me.contains(&h.by))?;
+    let hold = crate::holds::list(&st.data_dir).into_iter().find(|h| h.id == target && h.by_id.as_deref().map_or_else(|| !me.contains(&h.by), |by| by != id))?;
     Some(format!("not changed: {} holds that session, and only they or the user lift it", hold.by))
 }
 
