@@ -272,6 +272,8 @@ class Rig:
         if a.old_bin:
             st["oldBrain"] = self.brain("oldbrain", a.old_bin, mock, old=True)
             st["old"] = self.app("old", a.app, st["oldBrain"])
+            if a.base_app:
+                st["oldBase"] = self.app("oldbase", a.base_app, st["oldBrain"])
         json.dump(st, open(st["state"], "w"), indent=1)
 
     def down(self):
