@@ -39,6 +39,11 @@
 #   m  no terminal: plain re-run and --rejoin -y stop with exit 64 before changing anything (saying no key + exact
 #      line to run); openrouter/anthropic/openai stop too; "other" (local URL) is left alone; --upstream-env FILE
 #      and --model-provider + env both heal it
+# The model set from home (R1231-49): the brain saves it into $YGG_ENV_FILE, so run-brain must name brain.env.
+#   o  the brain is started with YGG_ENV_FILE=<dir>/brain.env; a model saved there as the brain saves it is what it
+#      runs on after a re-run (the update), one line per key; the tokens and the owner's lines stay; an older
+#      ~/.config/yggdrasil/yggdrasil.env is neither read nor touched; a model then typed at the installer wins, and
+#      the old server's model lists go with the old server
 #   t  with a pty (piped stdin + /dev/tty, as under `curl … | bash`): asks only `Z AI API key (not shown): `, keeps
 #      the existing model, writes brain.env (600), restarts the brain with the key, never echoes it
 #   u  --update re-exec: v1.1.1 root.sh (keyless install) `--update` re-execs into the new release's root.sh under
@@ -61,7 +66,7 @@ if [ -z "${RPU_IN_NS:-}" ]; then
   if [ -n "${V111_ROOT_SH:-}" ]; then cp "$V111_ROOT_SH" "$W/root-v111.sh"
   else git -C "$ROOT" show v1.1.1:root/install/root.sh >"$W/root-v111.sh" 2>/dev/null || rm -f "$W/root-v111.sh"; fi
   fail=0
-  for c in ${RPU_CASES:-f h r b l s n v k e z j m t u w q y}; do
+  for c in ${RPU_CASES:-f h r b l s n v k e z j o m t u w q y}; do
     RPU_IN_NS=1 RPU_W=$W RPU_ROOT=$ROOT unshare -rn bash "$0" "$c"; rc=$?
     [ $rc = 0 ] || fail=$((fail + rc))
   done
@@ -399,6 +404,54 @@ case $CASE in
         bad "run $n on a join.sh brain.env: lost or doubled:$miss — $(grep -c . "$C/d1/brain.env") lines"
     done
     key_where "$KEY" "$C/d1" "$C/j2.log" "a join.sh brain.env, re-run with no model given"
+    ;;
+  o)
+    d=$C/d1; E=$d/brain.env
+    # what an earlier save from home left behind, before this fix: a file no piece of this root reads
+    mkdir -p "$C/home/.config/yggdrasil"; stale=$C/home/.config/yggdrasil/yggdrasil.env
+    printf 'YGG_UPSTREAM_MODEL=never-applied\n' >"$stale"
+    brain_has() { # KEY=VALUE — the running brain's environment holds exactly this
+      local p
+      for _ in $(seq 40); do
+        for p in $(grep -l -a -F "$d/bin/yggdrasil" /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3); do
+          { tr '\0' '\n' <"/proc/$p/environ"; } 2>/dev/null | grep -qx -- "$1" && return 0
+        done
+        sleep 0.25
+      done
+      return 1
+    }
+    one_of() { local l miss=''; for l in "$@"; do [ "$(grep -cx -- "$l" "$E")" = 1 ] && [ "$(grep -c "^${l%%=*}=" "$E")" = 1 ] || miss="$miss ${l%%=*}"; done; echo "$miss"; }
+    run new "$d" >"$C/o1.log" 2>&1 || bad "the first install failed: $(tail -3 "$C/o1.log" | tr '\n' ' ')"
+    brain_has "YGG_ENV_FILE=$E" && ok "the brain is told that its model file is brain.env" ||
+      bad "the brain has no YGG_ENV_FILE=<dir>/brain.env: a model set from home goes to a file nothing reads"
+    # the brain's own save (roots.rs write_model_env): its model keys out, the new lines at the end of the file
+    sed -i '/^YGG_UPSTREAM_\|^YGG_MODELS=\|^YGG_VISION_MODELS=/d' "$E"
+    printf '%s\n' YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9 YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_MODEL=from-home \
+      YGG_UPSTREAM_API_KEY=home-key YGG_MODELS=from-home,from-home-big YGG_VISION_MODELS=from-home >>"$E"
+    sed -i '0,/^$/s//YGG_ROOT_NOTE=kept\n/' "$E"
+    tok=$(grep '^YGG_PEER_TOKEN=' "$E")
+    stop_sup "$d"
+    RPU_MODEL_FILE='' run new "$d" >"$C/o2.log" 2>&1; rc=$?
+    miss=$(one_of YGG_UPSTREAM_MODEL=from-home YGG_UPSTREAM_API_KEY=home-key YGG_MODELS=from-home,from-home-big \
+      YGG_VISION_MODELS=from-home YGG_ROOT_NOTE=kept "$tok")
+    [ $rc = 0 ] && [ -z "$miss" ] && brain_has YGG_UPSTREAM_MODEL=from-home &&
+      ok "the update keeps the model set from home, once, and the brain runs on it" ||
+      bad "after the update (rc $rc): missing or doubled:$miss — brain on from-home: $(brain_has YGG_UPSTREAM_MODEL=from-home && echo yes || echo no)"
+    [ "$(cat "$stale")" = YGG_UPSTREAM_MODEL=never-applied ] && ! grep -q never-applied "$E" &&
+      ok "the older ~/.config/yggdrasil/yggdrasil.env is left alone" || bad "the old file was read or changed"
+    # a model typed at the installer, same server: it wins; the lists stay
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9\nYGG_UPSTREAM_MODEL=typed\n' >"$C/typed.env"
+    RPU_MODEL_FILE="$C/typed.env" run new "$d" >"$C/o3.log" 2>&1; rc=$?
+    miss=$(one_of YGG_UPSTREAM_MODEL=typed YGG_UPSTREAM_API_KEY=home-key YGG_MODELS=from-home,from-home-big "$tok")
+    [ $rc = 0 ] && [ -z "$miss" ] && brain_has YGG_UPSTREAM_MODEL=typed && ok "a model typed at the installer wins over home's" ||
+      bad "typed model, same server (rc $rc): missing or doubled:$miss"
+    # another server typed: home's model lists name the old server's models
+    printf 'YGG_UPSTREAM_BASE_URL=http://127.0.0.1:11\nYGG_UPSTREAM_MODEL=elsewhere\nYGG_UPSTREAM_API_KEY=other-key\n' >"$C/elsewhere.env"
+    RPU_MODEL_FILE="$C/elsewhere.env" run new "$d" >"$C/o4.log" 2>&1; rc=$?
+    miss=$(one_of YGG_UPSTREAM_BASE_URL=http://127.0.0.1:11 YGG_UPSTREAM_MODEL=elsewhere YGG_UPSTREAM_API_KEY=other-key "$tok")
+    [ $rc = 0 ] && [ -z "$miss" ] && ! grep -q '^YGG_MODELS=\|^YGG_VISION_MODELS=' "$E" && brain_has YGG_UPSTREAM_MODEL=elsewhere &&
+      ok "another server typed: its model wins and the old model lists are gone" ||
+      bad "typed model, another server (rc $rc): missing or doubled:$miss; $(grep -c '^YGG_MODELS=\|^YGG_VISION_MODELS=' "$E") old list lines"
     ;;
   m)
     # break #10b, no terminal: keyless brain.env with a keyed provider must stop (64) before changing anything

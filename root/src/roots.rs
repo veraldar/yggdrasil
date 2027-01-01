@@ -1183,25 +1183,48 @@ fn write_model_env(path: &std::path::Path, upd: &ModelUpdate) -> Result<(), Stri
         "YGG_MODELS=",
         "YGG_VISION_MODELS=",
     ];
+    // on a joined computer this is brain.env, with its tokens: a file that is there but cannot be
+    // read is left as it is, never replaced by the model lines alone
+    let existing = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("read env: {e}")),
+    };
+    let server = |url: &str| url.trim().trim_matches(['"', '\'']).trim_end_matches('/').to_string();
+    let (mut old_server, mut old_key, mut old_vision) = (None, None, None);
     let mut kept: Vec<String> = Vec::new();
-    if let Ok(existing) = std::fs::read_to_string(path) {
-        for line in existing.lines() {
-            let trimmed = line.trim_start().strip_prefix("export ").unwrap_or(line.trim_start());
-            if managed.iter().any(|p| trimmed.starts_with(p)) {
-                continue;
+    for line in existing.lines() {
+        let trimmed = line.trim_start().strip_prefix("export ").unwrap_or(line.trim_start());
+        if managed.iter().any(|p| trimmed.starts_with(p)) {
+            if let Some(url) = trimmed.strip_prefix("YGG_UPSTREAM_BASE_URL=") {
+                old_server = Some(server(url));
             }
-            kept.push(line.to_string());
+            if trimmed.starts_with("YGG_UPSTREAM_API_KEY=") {
+                old_key = Some(line.to_string());
+            }
+            if trimmed.starts_with("YGG_VISION_MODELS=") {
+                old_vision = Some(line.to_string());
+            }
+            continue;
         }
+        kept.push(line.to_string());
     }
     kept.push(format!("YGG_UPSTREAM_BASE_URL={}", upd.base_url));
     kept.push(format!("YGG_UPSTREAM_STYLE={}", upd.style));
     kept.push(format!("YGG_UPSTREAM_MODEL={}", upd.model));
     if !upd.api_key.is_empty() {
         kept.push(format!("YGG_UPSTREAM_API_KEY={}", upd.api_key));
+    } else if old_server.as_deref() == Some(server(&upd.base_url).as_str()) {
+        // no key typed, the same server (the form's key field starts empty): the key stays
+        kept.extend(old_key);
     }
     kept.push(format!("YGG_MODELS={}", upd.models));
     if !upd.vision.is_empty() {
         kept.push(format!("YGG_VISION_MODELS={}", upd.vision));
+    }
+    if upd.vision.is_empty() && old_server.as_deref() == Some(server(&upd.base_url).as_str()) {
+        // the form has no field for it: on the same server the models that see images stay
+        kept.extend(old_vision);
     }
     let content = format!("{}\n", kept.join("\n"));
     let tmp = path.with_extension(format!("env.tmp.{}", std::process::id()));
@@ -2832,6 +2855,72 @@ pub(crate) mod tests {
         assert!(text.contains("YGG_MODELS=glm-5.3-flash,glm-5.3"));
         assert!(!text.contains("old-key"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R1231-49: on a joined computer the model from home is written into brain.env, the file that
+    /// also holds its tokens and its place in the tree.
+    #[cfg(unix)]
+    #[test]
+    fn model_env_on_brain_env_keeps_every_other_line_and_the_key_of_the_same_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ygg-model-brain-env-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("brain.env");
+        let others = [
+            "# yggdrasil-root brain — written by root.sh.",
+            "YGG_MAX_TOKENS=4096",
+            "YGG_ROOT_NOTE=the owner's own line",
+            "",
+            "YGG_LISTEN=127.0.0.1:4180",
+            "YGG_ROOT_NAME=rt_made_up",
+            "YGG_ROOT_MAIN=1",
+            "YGG_PEER_TOKEN=made-up-token",
+            "YGG_PEERS_FROM=http://127.0.0.1:4193/_wg/_roots",
+        ];
+        let model = ["YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9/v1/", "YGG_UPSTREAM_MODEL=old", "YGG_UPSTREAM_API_KEY=made-up-key", "YGG_MODELS=old,older", "YGG_VISION_MODELS=sees"];
+        let start = [&others[..1], &model[..], &others[1..]].concat().join("\n") + "\n";
+        std::fs::write(&path, &start).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let set = |url: &str, model: &str| parse_model_update(&json!({ "base_url": url, "style": "openai", "model": model })).unwrap();
+        let read = || std::fs::read_to_string(&path).unwrap();
+        let rest = |text: &str| -> Vec<String> {
+            text.lines().filter(|l| !l.starts_with("YGG_UPSTREAM_") && !l.starts_with("YGG_MODELS=") && !l.starts_with("YGG_VISION_MODELS=")).map(String::from).collect()
+        };
+
+        // stopped before the file is in place: brain.env is as it was
+        let tmp = path.with_extension(format!("env.tmp.{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(write_model_env(&path, &set("http://127.0.0.1:9/v1", "new")).is_err());
+        assert_eq!(read(), start);
+        std::fs::remove_dir(&tmp).unwrap();
+
+        // no key typed, the same server: the key stays, and so does every other line, in its place
+        write_model_env(&path, &set("http://127.0.0.1:9/v1", "new")).unwrap();
+        let text = read();
+        assert_eq!(rest(&text), others);
+        assert!(text.contains("YGG_UPSTREAM_MODEL=new\n") && text.contains("YGG_MODELS=new\n") && !text.contains("old"), "{text}");
+        assert_eq!(text.matches("YGG_UPSTREAM_API_KEY=made-up-key\n").count(), 1, "{text}");
+        assert_eq!(text.matches("YGG_VISION_MODELS=sees\n").count(), 1, "{text}");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!tmp.exists());
+
+        // another server: neither the key nor the old server's models go with it
+        write_model_env(&path, &set("http://127.0.0.1:10/v1", "new")).unwrap();
+        assert!(!read().contains("YGG_UPSTREAM_API_KEY=") && !read().contains("YGG_VISION_MODELS="), "{}", read());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R1231-49: a brain.env that cannot be read as text is not replaced by the model lines alone.
+    #[test]
+    fn model_env_that_cannot_be_read_is_left_as_it_is() {
+        let path = std::env::temp_dir().join(format!("ygg-model-unread-test-{}.env", std::process::id()));
+        let latin1 = b"# caf\xe9\nYGG_PEER_TOKEN=made-up-token\n";
+        std::fs::write(&path, latin1).unwrap();
+        let upd = parse_model_update(&json!({ "base_url": "http://127.0.0.1:9/v1", "model": "new" })).unwrap();
+        assert!(write_model_env(&path, &upd).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), latin1);
+        let _ = std::fs::remove_file(&path);
     }
 
     // ---- Switch roots by voice: C3 through home's stand-in, C4 ----
