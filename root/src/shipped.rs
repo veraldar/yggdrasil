@@ -65,18 +65,33 @@ fn made() -> &'static Mutex<Made> {
     MADE.get_or_init(Mutex::default)
 }
 
-/// What git prints for `args` in `repo`, with `input` on its stdin; `None` when it fails.
+/// How long git may take for one answer. A turn waits for it: a repository on a disk that hangs answers nothing, and
+/// nothing is said of its commits then.
+const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What git prints for `args` in `repo`, with `input` on its stdin; `None` when it fails or takes too long.
 fn git(repo: &str, args: &[&str], input: &str) -> Option<Vec<u8>> {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     let mut c = Command::new("git").arg("--git-dir").arg(repo).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut stdin = c.stdin.take()?;
+    let (mut stdin, mut stdout) = (c.stdin.take()?, c.stdout.take()?);
     // (written beside the read: a long list would fill both pipes)
     let text = input.to_string();
-    let feed = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
-    let out = c.wait_with_output().ok()?;
-    let _ = feed.join();
-    out.status.success().then_some(out.stdout)
+    std::thread::spawn(move || stdin.write_all(text.as_bytes()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let read = stdout.read_to_end(&mut out);
+        let _ = tx.send(read.map(|_| out));
+    });
+    let Ok(out) = rx.recv_timeout(GIT_LIMIT) else {
+        eprintln!("shipped: git {} gave no answer in {} s: stopped", args[0], GIT_LIMIT.as_secs());
+        let _ = c.kill();
+        // (one stuck on its disk ends only when the disk answers: not waited for here)
+        std::thread::spawn(move || c.wait());
+        return None;
+    };
+    out.ok().filter(|_| c.wait().is_ok_and(|s| s.success()))
 }
 
 #[derive(Deserialize, Default)]
@@ -147,6 +162,15 @@ pub(crate) fn reads_as_commit(w: &str) -> bool {
     w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
+/// The head of a release id ("20261231-2230-f4d93592" → "f4d93592"), `None` for any other word.
+pub(crate) fn release_head(word: &str) -> Option<&str> {
+    let digits = |x: &str, n: usize| x.len() == n && x.bytes().all(|b| b.is_ascii_digit());
+    match word.split('-').collect::<Vec<_>>()[..] {
+        [day, time, head] if digits(day, 8) && digits(time, 4) && commit_words(head) == [head] => Some(head),
+        _ => None,
+    }
+}
+
 impl Shipped {
     /// Asks the repository once which of the commit words in `texts` are its own, and when each was made: one git call
     /// for all that are not known yet (30 ms for 270 words), none when all are. Never call it with the sessions locked.
@@ -190,8 +214,31 @@ impl Shipped {
         !self.git.is_empty()
     }
 
-    /// Where the commit `word` stands. Reads only what `learn` asked before.
+    /// Where a release stands, by its full id: a unit runs exactly that one, or none does (never deployed, or replaced
+    /// in every unit). Unknown where the log names no units, or the id's commit is not of this repository.
+    fn release(&self, id: &str, head: &str) -> Stand {
+        if self.git.is_empty() || self.units.is_empty() {
+            return Stand::Unknown;
+        }
+        let since = self.deploys.iter().filter(|(_, r)| *r == id).filter_map(|(at, _)| at.parse().ok()).max();
+        if self.units.values().any(|r| r == id) {
+            let since = since.unwrap_or(self.at);
+            return Stand::Live { since, made: since };
+        }
+        let asked = || made().lock().unwrap().get(&(self.git.clone(), head.to_string())).and_then(|(m, _)| *m);
+        since.or_else(|| self.commit(head).map(|c| c.1)).or_else(asked).map_or(Stand::Unknown, |made| Stand::NotLive { made })
+    }
+
+    /// Did the release `id` go live here in the last week, whatever runs now?
+    pub(crate) fn was_deployed(&self, id: &str) -> bool {
+        self.deploys.values().any(|r| r == id)
+    }
+
+    /// Where the commit or the release `word` stands. Reads only what `learn` asked before.
     pub(crate) fn stand(&self, word: &str) -> Stand {
+        if let Some(head) = release_head(word) {
+            return self.release(word, head);
+        }
         if let Some((since, made)) = self.commit(word) {
             return Stand::Live { since, made };
         }

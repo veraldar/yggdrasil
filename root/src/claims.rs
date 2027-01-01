@@ -187,11 +187,14 @@ fn sent_nothing_at(w: &[String], i: usize) -> bool {
     w[from..i].iter().rposition(|x| x == "nothing").is_some_and(|n| w[from + n + 1..i].iter().all(|x| matches!(x.as_str(), "new" | "more" | "is" | "was" | "has" | "been" | "being" | "got")))
 }
 
-/// Does the reply say in plain words that this turn sent nothing? Then its status lines are status lines.
+/// Does the reply say in plain words that this turn sent nothing? Then its status lines are status lines. Only where
+/// the sentence ends there or goes on with "(in) this turn": "nothing was sent to sigyn" and "nothing was sent twice"
+/// say that something was.
 fn says_nothing_sent(text: &str) -> bool {
-    text.lines().any(|l| {
-        let w = words(l);
-        (0..w.len()).any(|i| matches!(at(&w, i), "sent" | "started" | "dispatched" | "handed" | "forwarded") && sent_nothing_at(&w, i))
+    text.lines().flat_map(claim_sentences).any(|sent| {
+        let w = words(sent);
+        let ends = |k: usize| k == w.len() || phrase_at(&w, k + usize::from(at(&w, k) == "in"), &["this", "turn"]);
+        (0..w.len()).any(|i| matches!(at(&w, i), "sent" | "started" | "dispatched" | "handed" | "forwarded") && sent_nothing_at(&w, i) && ends(i + 1))
     })
 }
 
@@ -209,6 +212,37 @@ pub fn at_work(status: &str) -> bool {
 }
 
 impl AtWork<'_> {
+    /// The first status-like hand-off of `sent` that is not about a session at work. Each is judged by its own clause:
+    /// in "the UX lead is on it, and the architect has the brief" only the first half is about a session at work.
+    fn unexcused(&self, sent: &str, w: &[String], aside: &[bool], commas: &[usize]) -> Option<usize> {
+        // (the same words as `w`, each with the number of the piece it stands in)
+        let piece: Vec<usize> = sent.split([',', ';', ':', '—', '–']).enumerate().flat_map(|(n, p)| words(p).into_iter().map(move |_| n)).collect();
+        let mut from = 0;
+        while let Some(i) = passive_in_words(w, aside, commas, true, from) {
+            let (a, b) = self.clause_at(w, &piece, i);
+            if !self.names(&w[a..b], i - a) {
+                return Some(i);
+            }
+            from = i + 1;
+        }
+        None
+    }
+
+    /// The clause that word `i` stands in, as a range of `w`: its piece of the sentence, cut at an "and" too where
+    /// that begins a statement of its own. One without a subject ("…, and is on it") takes what stands before it along.
+    fn clause_at(&self, w: &[String], piece: &[usize], i: usize) -> (usize, usize) {
+        let subject = |x: &String| HANDOFF_SUBJECTS.contains(&x.as_str()) || matches!(x.as_str(), "it's" | "that's" | "they're");
+        // ("Fix: tells and roll-ups": the "and" of a title joins)
+        let joins = |k: usize| k > 0 && k + 1 < w.len() && self.titles.iter().any(|t| words(t).windows(3).any(|x| x == &w[k - 1..k + 2]));
+        let cut = |k: usize| matches!(at(w, k), "and" | "but" | "while") && !joins(k);
+        let b = (i + 1..w.len()).find(|&k| piece[k] != piece[i] || cut(k)).unwrap_or(w.len());
+        let begins = |a: usize| a == 0 || piece[a] != piece[a - 1] || cut(a - 1);
+        // (only "it's with the skin lead" and "on the way with …" name it after the claim)
+        let upto = if at(w, i) == "with" || at(w, i + 1) == "the" { b } else { i };
+        let a = (0..=i).rev().find(|&a| begins(a) && w[a..upto].iter().any(subject)).unwrap_or(0);
+        (a, b)
+    }
+
     /// Does the status line in the words `w`, whose claim stands at `i`, speak of a session that is at work? By its
     /// title (whole, or two words of it), by the word before its role ("the news lead"), by a role only it has ("the integrator"), or as the one
     /// this turn's message reports of ("the lead").
@@ -329,9 +363,9 @@ fn claim_sentences(line: &str) -> Vec<&str> {
 /// start behind it went out unmarked; 12-14 "a short pitch deck … is being written for you"). The
 /// strong forms are measured on MAIN's whole record (3770 replies): 2 hits without a start, both
 /// real claims. The weak form ("is being written / fixed / drafted") is also said of work a session
-/// really does, so it counts only while the route ledger has something open (`weak`).
-fn passive_in_words(w: &[String], aside: &[bool], clause: &[usize], weak: bool) -> Option<usize> {
-    for i in 0..w.len() {
+/// really does, so it counts only while the route ledger has something open (`weak`). Looks from word `from` on.
+fn passive_in_words(w: &[String], aside: &[bool], clause: &[usize], weak: bool, from: usize) -> Option<usize> {
+    for i in from..w.len() {
         if weak && on_the_way_at(w, i) && !passive_hedged(w, aside, clause, i, true) {
             return Some(i);
         }
@@ -463,9 +497,8 @@ pub fn dispatch_claim_at(text: &str, weak: bool, at_work: AtWork) -> Option<Stri
             }
             let (w, aside, clause) = words_with_asides(sent);
             // (of a session that is at work it is a status: it was started in an earlier turn)
-            let strong = plain_claim(sent).filter(|&i| !at_work.names(&w, i)).or_else(|| passive_in_words(&w, &aside, &clause, false));
-            let status = || passive_in_words(&w, &aside, &clause, true).filter(|&i| !at_work.names(&w, i));
-            if let Some(i) = strong.or_else(|| if weak { status() } else { None }) {
+            let strong = plain_claim(sent).filter(|&i| !at_work.names(&w, i)).or_else(|| passive_in_words(&w, &aside, &clause, false, 0));
+            if let Some(i) = strong.or_else(|| if weak { at_work.unexcused(sent, &w, &aside, &clause) } else { None }) {
                 // a long sentence: the stretch around the claim, not its first words
                 let low = sent.to_lowercase().replace('’', "'");
                 let pos = low.find(&format!("{} {}", at(&w, i), at(&w, i + 1))).or_else(|| low.find(at(&w, i))).map(|b| low[..b].chars().count()).unwrap_or(0);
