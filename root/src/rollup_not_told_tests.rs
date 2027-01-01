@@ -8,7 +8,7 @@ const T: u64 = 1_798_000_000_000;
 const ASK: &str = "May I delete the old tile pages?";
 
 fn reply(text: &str, summary: bool, at: u64, parent: &str) -> Value {
-    json!({ "info": { "id": format!("msg_a{at}"), "role": "assistant", "parentID": parent, "summary": summary, "time": { "created": at, "completed": at } },
+    json!({ "info": { "id": format!("msg_a{at}"), "role": "assistant", "parentID": (!parent.is_empty()).then_some(parent), "summary": summary, "time": { "created": at, "completed": at } },
             "parts": [{ "type": "text", "text": text }] })
 }
 
@@ -66,5 +66,34 @@ fn an_idea_named_only_in_a_roll_up_was_not_put_to_him() {
 fn a_roll_up_answers_no_session() {
     let e = json!({ "from": "ses_a", "at": T + 10_000 });
     let read = |summary| crate::tree::direct_message_answered(&[user("a note", json!({ "from": { "session": "ses_a" } }), T), reply("Noted, I pass it on.", summary, T + 1000, "")], &e);
+    assert_eq!((read(true), read(false)), (false, true));
+}
+
+#[test]
+fn a_roll_up_is_not_the_reply_on_the_requests_board() {
+    let ask = format!("msg_u{T}");
+    let read = |summary| {
+        // a roll-up has no parent, as a reply of an older record has none
+        let messages = vec![user("is the build green?", json!({ "person": "owner" }), T), reply("The build is green.", false, T + 1000, &ask), reply("Open: nothing.", summary, T + 2000, "")];
+        let s = crate::Session { info: json!({ "parentID": null, "title": "t" }), messages, todo: vec![], inbox: vec![] };
+        crate::asks::collect(&std::collections::HashMap::from([("ses_a".to_string(), s)]), "home").remove(0).reply
+    };
+    assert_eq!((read(true).as_deref(), read(false).as_deref()), (Some("The build is green."), Some("Open: nothing.")));
+}
+
+#[test]
+fn a_cited_roll_up_makes_no_question_of_his_an_answer() {
+    let cites = format!("msg_a{T} which one do you mean?");
+    let read = |summary| crate::tree::owner_answers(&[reply("Red or blue for the door?", summary, T, "")], &cites);
+    assert_eq!((read(true), read(false)), (false, true));
+}
+
+#[test]
+fn a_cited_roll_up_did_not_put_the_question_to_him() {
+    let read = |summary| {
+        let msgs = [reply("The tile work is open.", summary, T, ""), user(&format!("msg_a{T} that one then"), json!({ "person": "owner" }), T + 1000)];
+        // `named`: a bare yes or no counts for nothing here, only what his words and the cited message say
+        crate::tree::plain_is_about(&msgs, 1, "that one then", 0, true, &crate::tree::Asks { question: ASK, title: "Tile pages", target: "ses_a" })
+    };
     assert_eq!((read(true), read(false)), (false, true));
 }

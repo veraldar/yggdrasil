@@ -805,10 +805,10 @@ pub(crate) fn settles_question(door_messages: &[Value], message: &str, since: u6
 }
 
 /// The question an answer is for: its words, and the title and id of the session that asks it.
-struct Asks<'a> {
-    question: &'a str,
-    title: &'a str,
-    target: &'a str,
+pub(crate) struct Asks<'a> {
+    pub(crate) question: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) target: &'a str,
 }
 
 /// `settles_question`; `named`: only by a quote that names what was asked (a bare "yes" was to whatever he was asked then).
@@ -1186,7 +1186,7 @@ const NODS: &[&str] = &["ok", "okay", "k", "sure", "fine", "right", "correct", "
 /// yes / no / go / a number, or a word picked from the question itself ("mochi" to "Mochi or Vanta?") — and is
 /// nothing more, and MAIN had put no other question to him since, or it names one significant word of the question.
 /// "No, I'm speaking" is none of these. `named`: (d) does not count.
-fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, named: bool, q: &Asks) -> bool {
+pub(crate) fn plain_is_about(door_messages: &[Value], at: usize, span: &str, since: u64, named: bool, q: &Asks) -> bool {
     let Some(m) = door_messages.get(at) else { return false };
     let text = message_text(m);
     // R1225-10: the link and the msg_ id the app puts in front of his words are not his answer's head
