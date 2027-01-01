@@ -123,7 +123,7 @@ async fn r0101_32_a_commit_or_a_branch_is_looked_up_itself() {
         format!("The fix (`{fix}`) is live at home."),
         format!("The repair is pushed as `{fix}`; it is live now."),
         "`fix/removal-before-sync` is shipped.".to_string(),
-        "Train 42 is live and the slow removal before sync is gone.".to_string(),
+        "Train 42 is live and the removal sync fix is shipped.".to_string(),
     ] {
         let (_, n) = s.turn(&[&claim, "It waits for the next train."]).await;
         assert_eq!(n, 2, "one retry: {claim}");
