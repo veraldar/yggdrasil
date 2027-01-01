@@ -698,7 +698,8 @@ test('screenshots', async ({ browser }) => {
       // a save whose answer is lost: the mark and the key are not sure
       await ctl({ roots: { loki: { rules: { incognito: true }, save: 'dropped' } } });
       await open(page, '/session/probe-run');
-      await bar(page);
+      // a tap before the root's rules are read only reads them: nothing is saved
+      await expect(await bar(page)).toHaveAttribute('data-state', 'on');
       await byId(page, 'incognito-key').click();
       await expect(byId(page, 'incognito-mark')).toHaveAttribute('data-state', 'unsure');
       await shot('17-unsure');
