@@ -55,6 +55,7 @@ import { addDeviceRoot, allowlistedRoots, listDevices } from '@/lib/devices';
 import { OC, doorHeaders } from '@/lib/oc';
 import { clientKey } from '@/lib/region';
 import { resolveRoot } from '@/lib/root-names';
+import { type RootWhy, readRootWhy } from '@/lib/root-why';
 import { readStateText } from '@/lib/trunk-state-file';
 import {
   type RootCaps,
@@ -1017,6 +1018,8 @@ export type HomeRoot = {
   incognito?: boolean;
   /** its own [MAIN] id (null: none yet) */
   main: string | null;
+  /** why its tile says slow or stale (lib/root-why); null: all is well, or an older brain */
+  why?: RootWhy | null;
 };
 
 /** the brain's word on one other root (GET /root → roots[]) */
@@ -1044,6 +1047,8 @@ export type RootLive = {
   build?: RootBuild | null;
   /** it runs another build than the hub brain (no build = an older brain = true; null: never answered) */
   behind?: boolean | null;
+  /** why its tile says slow or stale (lib/root-why); null: all is well, or an older brain */
+  why?: RootWhy | null;
 };
 
 /** a brain's build stamp (GET /root `build`, root/src/build_id.rs) */
@@ -1105,6 +1110,7 @@ function brainRoot(v: unknown): BrainRoot | null {
     main: strN(o.main),
     main_proxy: strN(o.main_proxy),
     ...(o.incognito === true ? { incognito: true } : {}),
+    why: readRootWhy(o.why),
     build: rootBuild(o.build),
     behind: typeof o.behind === 'boolean' ? o.behind : null,
   };
@@ -1142,6 +1148,7 @@ export async function brainTree(): Promise<{ home: HomeRoot | null; roots: Brain
         counts: readCounts(d.counts),
         main: strN(d.main),
         ...(d.incognito === true ? { incognito: true } : {}),
+        why: readRootWhy(d.why),
       },
       roots: (Array.isArray(d.roots) ? d.roots : [])
         .map(brainRoot)
@@ -1166,6 +1173,7 @@ const OFF_LINE: RootLive = {
   theme_rev: 0,
   main: null,
   main_proxy: null,
+  why: null,
 };
 
 /** Registry metadata for one joined root (`joined_at`, `host`, etc.), or null. */
@@ -1205,6 +1213,7 @@ export async function rootsOverview() {
     mem_gb: b.mem_gb,
     build: b.build,
     behind: b.behind,
+    why: b.why,
   });
   const roots: Array<Record<string, unknown> & { id: string; name: string }> = (
     await listRoots()

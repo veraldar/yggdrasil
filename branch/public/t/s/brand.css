@@ -1221,6 +1221,32 @@ html[data-ui='edge'] [data-testid='roots-title'] { font-size: 13px; font-weight:
 .oz-sq[data-tile-ui='edge'] .oz-tile-count i { display: block; font-style: normal; font-size: 8.5px; letter-spacing: .18em; text-transform: uppercase; color: var(--oz-dim); margin-top: 5px; }
 .oz-sq[data-tile-ui='edge'] .oz-tile-count b { font-weight: 400; }
 
+/* why a root is slow or stale (a pill that appears by itself and goes by itself): a sibling of the tile's button. Only then is
+   the <li> no fixed square: it is one column, the tile keeps its square as a minimum height, the pill lies over the tile's foot
+   (44 px to touch, 32 px drawn) and the tapped line stands under the tile. The stale tile fades, its pill does not. */
+.oz-tiles > li[data-why] { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; aspect-ratio: auto; }
+.oz-tiles > li[data-why] > .oz-row.oz-sq { grid-area: 1 / 1; height: auto; min-height: 100cqw; padding-bottom: 46px; }
+.oz-why {
+  grid-area: 1 / 1; align-self: end; justify-self: start; z-index: 1; display: flex; align-items: center; min-height: 44px;
+  margin: 0 0 2px 8px; padding: 0 4px; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.oz-why > span {
+  display: flex; align-items: center; min-height: 32px; padding: 0 12px; border-radius: 999px; white-space: nowrap;
+  background: #d97706; color: #fff; font-size: 13px; font-weight: 700; animation: oz-why-pop .35s ease-out;
+}
+.oz-why[data-kind='stale'] > span { background: #6b7280; }
+.oz-why:focus-visible { outline: none; }
+.oz-why:focus-visible > span { outline: 2px solid var(--oz-text); outline-offset: 2px; }
+.oz-tiles > li[data-why] > [data-tile-ui='soft'] ~ .oz-why { justify-self: center; margin-left: 0; }
+.oz-tiles > li[data-why] > [data-tile-ui='edge'] > .oz-tile-mist { bottom: 48px; }
+.oz-why-line {
+  grid-area: 2 / 1; margin: 6px 0 0; padding: 8px 10px; border-radius: 10px; font-size: 13px; line-height: 1.35;
+  overflow-wrap: anywhere; color: var(--oz-text); background: color-mix(in srgb, #d97706 10%, var(--oz-surface));
+}
+.oz-tiles > li[data-why='stale'] > .oz-why-line { background: color-mix(in srgb, #6b7280 12%, var(--oz-surface)); }
+@keyframes oz-why-pop { from { transform: scale(.6); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .oz-why > span { animation: none; } }
+
 /* ── the session list ── */
 /* its header is the session header (owner 12-25: "should have same css as main session page"): no height, type or rule of its own;
    the counts stand in the band under it (.oz-listband) */
