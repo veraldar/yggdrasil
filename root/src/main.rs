@@ -1616,7 +1616,7 @@ fn load_sessions(dir: &std::path::Path) -> HashMap<String, Session> {
                 Some(id) => {
                     // a session saved on Gemini CLI (gone 11-14) continues on Antigravity; a card
                     // question its session never asked leaves (RH, eval 12-05)
-                    if harness::migrate_session(&mut s.info) | tree::drop_invented_needs(&mut s) {
+                    if harness::migrate_session(&mut s.info) | tree::drop_invented_needs(&mut s) | tree::drop_old_close_time(&mut s.info) {
                         persist(dir, &id, &s);
                     }
                     out.insert(id, s);

@@ -3217,6 +3217,7 @@ pub(crate) fn reopen_family(st: &AppState, target: &str) -> bool {
     for sid in ids {
         with_session(st, &sid, |s| {
             s.info["archived"] = json!(false);
+            drop_old_close_time(&mut s.info);
             if let Some(o) = s.info.as_object_mut() {
                 o.remove("closed_with");
                 o.remove("close_suggested");
@@ -3232,6 +3233,12 @@ pub(crate) fn reopen_family(st: &AppState, target: &str) -> bool {
         });
     }
     true
+}
+
+/// R1231-13: `time.archived` is when a CLOSED session closed; one opened again kept it, and whoever read it (an
+/// evaluation of MAIN's record did) took the session for closed. `true` = it had one (a load clears the old ones).
+pub(crate) fn drop_old_close_time(info: &mut Value) -> bool {
+    info["archived"] != true && info["time"].as_object_mut().is_some_and(|t| t.remove("archived").is_some())
 }
 
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
@@ -3583,7 +3590,8 @@ fn close_refusal(st: &AppState, caller: &str, target: &str) -> Option<String> {
     let title = sessions.get(target).map(title_of).unwrap_or_default();
     let who = if pid == target { format!("\"{title}\"") } else { format!("\"{}\" under it", sessions.get(&pid).map(title_of).unwrap_or_default()) };
     Some(format!(
-        "not closed: {who} — {why}. It closes only when the user's message in this turn asks for that close, cancel=true or not; never close a lead, a pinned session or one waiting on the owner to free a slot. If it should go, ask them in one line (\"Close {title}?\"): their yes closes it. Or propose it without asking now: suggest=true marks it on their sessions page."
+        "not closed: {who} — {why}. {}, cancel=true or not; never close a lead, a pinned session or one waiting on the owner to free a slot. If it should go, ask them in one line (\"Close {title}?\"): their yes closes it. Or propose it without asking now: suggest=true marks it on their sessions page.",
+        crate::close_ask::OWNER_ONLY
     ))
 }
 
@@ -6839,6 +6847,10 @@ mod word_guards_1225_tests;
 #[cfg(test)]
 #[path = "guards_1226_tests.rs"]
 mod guards_1226_tests;
+
+#[cfg(test)]
+#[path = "close_answers_1231_tests.rs"]
+mod close_answers_1231_tests;
 
 #[cfg(test)]
 #[path = "tells_1228_tests.rs"]
