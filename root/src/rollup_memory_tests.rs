@@ -223,6 +223,18 @@ fn r0101_18_an_answer_under_a_copied_heading_stays() {
     assert_eq!(spoken::without_roll_up(&format!("{whole}\n{whole}\n{whole}")), spoken::NO_ANSWER);
 }
 
+/// The facts block has several lines once there are releases: none of them is the answer. BASE (3428dc79): they were shown.
+#[test]
+fn r0101_18_the_releases_in_a_copied_roll_up_are_no_answer() {
+    let head = rollup::stamped("01-01 05:06 CET", "");
+    let facts = "[Facts known now — they override any engine, model or release the roll-up above names: you run on root · m; the live release is r2; the last day's releases and what each merged, all live unless a later one took it back:\n01-01 07:14 CET r2 (brain): feat/oven · fix/bell\n01-01 08:20 CET r3 (app): feat/door\n.]";
+    let whole = format!("{}\n\nThe bakery has two ovens.\n\n{facts}", head.trim());
+    assert_eq!(spoken::without_roll_up(&whole), spoken::NO_ANSWER);
+    assert_eq!(spoken::without_roll_up(&format!("{whole}\n\nThe door is mended.\n\nSunday waits on you.")), "The door is mended.\n\nSunday waits on you.");
+    // one that was cut inside the block has no answer under it
+    assert_eq!(spoken::without_roll_up(whole.split("\n01-01 08:20").next().unwrap()), spoken::NO_ANSWER);
+}
+
 /// … and that is what is stored.
 #[tokio::test]
 async fn r0101_18_the_stored_reply_has_no_roll_up_in_it() {
@@ -352,14 +364,59 @@ fn damaged(st: &AppState) -> String {
     id
 }
 
-/// The list the brain holds: the damaged roll-ups of `damaged`, by id.
-fn listed(st: &AppState, id: &str) -> Vec<String> {
-    let bad = |m: &&Value| m["info"]["summary"] == true && ["Waiting.", "One line."].contains(&message_text(m).as_str());
-    messages(st, id).iter().filter(bad).map(|m| m["info"]["id"].as_str().unwrap().to_string()).collect()
+/// The first damaged roll-up of `damaged`, by id: all the brain is told.
+fn first_bad(st: &AppState, id: &str) -> String {
+    messages(st, id).iter().find(|m| m["info"]["summary"] == true && message_text(m) == "One line.").unwrap()["info"]["id"].as_str().unwrap().to_string()
 }
 
-async fn rebuild(st: &AppState, list: &[String]) {
-    rebuild_memory(st, &list.iter().map(String::as_str).collect::<Vec<_>>()).await
+async fn rebuild(st: &AppState, first: &str) {
+    rebuild_memory(st, first).await
+}
+
+/// Is the first damaged one still in the record?
+fn to_do(st: &AppState, id: &str, first: &str) -> bool {
+    messages(st, id).iter().any(|m| m["info"]["id"] == first)
+}
+
+/// The undo files of the rebuild, oldest first.
+fn undo_files(st: &AppState) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(st.data_dir.as_path()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("rebuilt-r0101-")).collect();
+    v.sort();
+    v
+}
+
+/// Until the model was asked `n` times.
+async fn asked(mock: &crate::switch::tests::Mock, n: usize) {
+    for _ in 0..400 {
+        if mock.seen.lock().unwrap().len() >= n { return }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the model was not asked {n} times");
+}
+
+/// The rebuild as the brain runs it, beside everything: started, its first try failed, and waiting.
+async fn failed_once(st: &AppState, first: &str) -> tokio::task::JoinHandle<()> {
+    let (st2, first) = (st.clone(), first.to_string());
+    let job = tokio::spawn(async move { rebuild(&st2, &first).await });
+    for _ in 0..400 {
+        if st.data_dir.join("rollup-backoff.json").exists() { break }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(60)).await; // some looks at its wait
+    job
+}
+
+/// A page he answered at too great length is named with its date, under the older answers it may change. BASE (3428dc79):
+/// nothing said so, and the older yes stood there as his last word.
+#[test]
+fn r0101_20_an_answer_too_long_to_show_is_named() {
+    let long = format!("Comments on /api/artifact/oven.html\n\nPoint 1: no, {}", "because ".repeat(1_200));
+    let said = [("2027-01-01 08:00 CET", "Comments on /api/artifact/oven.html\n\nPoint 1: yes"), ("2027-01-01 09:00 CET", &long)].map(|(w, t)| (w.to_string(), t.to_string()));
+    let block = rollup::answers_block(&said);
+    let last = block.lines().last().unwrap();
+    assert!(block.contains("Point 1: yes") && !block.contains("because"), "{block}");
+    assert!(last.starts_with("2027-01-01 09:00 CET OWNER: [") && last.contains("/api/artifact/oven.html") && last.contains("too long to show"), "{last}");
+    assert!(!rollup::answers_block(&said[..1]).contains("too long"));
 }
 
 /// A roll-up stored at the end of `id`, as MAIN's own are.
@@ -378,25 +435,25 @@ fn messages(st: &AppState, id: &str) -> Vec<Value> {
 /// message, runs once, and its record undoes it.
 #[tokio::test]
 async fn r0101_19_the_damaged_roll_ups_are_written_again_once() {
-    let (url, mock) = mock_upstream("The whole memory.").await;
+    let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
     let st = brain("roll-rebuild", "omarchy", &url);
     let id = damaged(&st);
     let before = messages(&st, &id);
-    let list = listed(&st, &id);
-    rebuild(&st, &list).await;
+    let first = first_bad(&st, &id);
+    rebuild(&st, &first).await;
     let s = summaries(&st, &id);
     assert_eq!(s.len(), 2, "{s:#?}");
-    assert!(s[0].starts_with("The good roll-up") && s[1].contains("The whole memory."), "{s:#?}");
+    assert!(s[0].starts_with("The good roll-up") && s[1].contains("The whole memory: two ovens."), "{s:#?}");
     let lines = mock.seen.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
     assert!(lines.contains("EARLIER ROLL-UP: The good roll-up") && lines.contains("item 20 =>") && !lines.contains("One line.") && !lines.contains("Waiting."), "{lines}");
     // the conversation itself is untouched
     let talk = |v: &[Value]| v.iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).map(|m| m["info"]["id"].clone()).collect::<Vec<_>>();
     assert_eq!(talk(&messages(&st, &id)), talk(&before));
     // once
-    rebuild(&st, &list).await;
+    rebuild(&st, &first).await;
     assert_eq!(mock.seen.lock().unwrap().len(), 1);
     // the record undoes it
-    let rec: Value = serde_json::from_slice(&std::fs::read(st.data_dir.join(format!("rebuilt-r0101-{id}.json"))).unwrap()).unwrap();
+    let rec: Value = serde_json::from_slice(&std::fs::read(&undo_files(&st)[0]).unwrap()).unwrap();
     let mut undone: Vec<Value> = messages(&st, &id).into_iter().filter(|m| !rec["added"].as_array().unwrap().contains(&m["info"]["id"])).collect();
     for r in rec["removed"].as_array().unwrap() {
         let at = undone.iter().position(|m| m["info"]["id"] == r["before"]).unwrap();
@@ -413,34 +470,35 @@ async fn r0101_19_a_model_that_fails_changes_nothing() {
     let st = brain("roll-rebuild-fail", "omarchy", &url);
     let id = damaged(&st);
     let before = messages(&st, &id);
-    let list = listed(&st, &id);
-    rebuild(&st, &list).await;
+    let first = first_bad(&st, &id);
+    let job = failed_once(&st, &first).await;
     assert_eq!(messages(&st, &id), before);
-    assert!(!migration_done(&st.data_dir, REBUILD_MARK));
+    assert!(to_do(&st, &id, &first) && undo_files(&st).is_empty());
     assert_eq!(mock.seen.lock().unwrap().len(), 1, "a failed roll-up waits before it is sent again");
+    job.abort();
     // the next start, its wait over
     std::fs::remove_file(st.data_dir.join("rollup-backoff.json")).unwrap();
-    *mock.line.lock().unwrap() = "The whole memory.".into();
-    rebuild(&st, &list).await;
-    assert!(migration_done(&st.data_dir, REBUILD_MARK) && summaries(&st, &id)[1].contains("The whole memory."));
+    *mock.line.lock().unwrap() = "The whole memory: two ovens.".into();
+    rebuild(&st, &first).await;
+    assert!(!to_do(&st, &id, &first) && summaries(&st, &id)[1].contains("The whole memory: two ovens."));
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
 /// His turn never waits for the rebuild: it holds no run slot, and asks the model nothing while his turn is on.
 #[tokio::test]
 async fn r0101_19_an_owner_turn_goes_first() {
-    let (url, mock) = mock_upstream("The whole memory.").await;
+    let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
     let st = brain("roll-rebuild-owner", "omarchy", &url);
     let id = damaged(&st);
     let his = st.rolls.owner_turn(&id);
-    let (st2, list) = (st.clone(), listed(&st, &id));
-    let job = tokio::spawn(async move { rebuild(&st2, &list).await });
+    let (st2, first) = (st.clone(), first_bad(&st, &id));
+    let job = tokio::spawn(async move { rebuild(&st2, &first).await });
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(mock.seen.lock().unwrap().is_empty(), "asked the model beside his turn");
     assert!(!st.run_locks.lock().unwrap().get(&id).is_some_and(|g| g.busy()), "holds MAIN's run slot");
     drop(his);
     job.await.unwrap();
-    assert!(summaries(&st, &id)[1].contains("The whole memory."));
+    assert!(summaries(&st, &id)[1].contains("The whole memory: two ovens."));
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
@@ -448,7 +506,7 @@ async fn r0101_19_an_owner_turn_goes_first() {
 /// second is dropped. BASE (28a0912a): it was stored last, so MAIN's memory started at it, and the rebuild was ticked off.
 #[tokio::test]
 async fn r0101_19_a_roll_up_begun_before_the_rebuild_is_dropped() {
-    let (url, mock) = mock_upstream("The whole memory.").await;
+    let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
     *mock.delay_ms.lock().unwrap() = 150;
     let st = brain("roll-rebuild-race", "omarchy", &url);
     let id = damaged(&st);
@@ -457,55 +515,148 @@ async fn r0101_19_a_roll_up_begun_before_the_rebuild_is_dropped() {
         m["info"]["meta"] = json!({ "key": format!("m{k}"), "digest": format!("[earlier turn] late {k} => answer") });
         m
     })));
-    let (st2, list) = (st.clone(), listed(&st, &id));
-    let job = tokio::spawn(async move { rebuild(&st2, &list).await });
-    let asked = || mock.seen.lock().unwrap().len();
-    for _ in 0..200 {
-        if asked() == 1 { break }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let (st2, first) = (st.clone(), first_bad(&st, &id));
+    let job = tokio::spawn(async move { rebuild(&st2, &first).await });
+    asked(&mock, 1).await;
     // its pause is over, and MAIN's own begins under the damaged one
     digest_rollup_uncool(&id);
     let (tx, _rx) = mpsc::channel::<Event>(64);
     rollup_after_reply(&st, &id, &tx).await;
     job.await.unwrap();
-    assert_eq!(asked(), 2, "both were written");
+    assert_eq!(mock.seen.lock().unwrap().len(), 2, "both were written");
     let second = mock.seen.lock().unwrap()[1]["messages"][1]["content"].as_str().unwrap().to_string();
     assert!(second.contains("EARLIER ROLL-UP: Waiting."), "the second read the damaged one: {second}");
     assert_eq!(summaries(&st, &id).len(), 2, "{:#?}", summaries(&st, &id));
-    assert!(migration_done(&st.data_dir, REBUILD_MARK));
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
-/// Only the home root, and only while the listed ones are the last of the session, all of them: otherwise nothing is
-/// written, asked or changed. BASE (28a0912a): every roll-up since 12-31 20:00 was replaced, on every root.
+/// Without the first damaged roll-up in the record, or on a joined root, nothing is written, asked or changed. BASE
+/// (28a0912a): every roll-up since 12-31 20:00 was replaced, on every root.
 #[tokio::test]
-async fn r0101_19_only_the_listed_roll_ups_of_the_home_root() {
-    let (url, mock) = mock_upstream("The whole memory.").await;
-    for case in ["a joined root", "a healthy one after them", "one of them gone", "none of them there"] {
-        let mut st = brain("roll-rebuild-list", "omarchy", &url);
+async fn r0101_19_a_record_without_the_first_damaged_one_is_untouched() {
+    let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
+    for case in ["a joined root", "not in the record"] {
+        let mut st = brain("roll-rebuild-none", "omarchy", &url);
         Arc::get_mut(&mut st.config).unwrap().peers.own_main = case == "a joined root";
         let id = damaged(&st);
-        let mut list = listed(&st, &id);
-        match case {
-            "a healthy one after them" => put_roll_up(&st, &id, "A whole new one."),
-            "one of them gone" => list.insert(1, "msg_gone".into()),
-            "none of them there" => list = vec!["msg_gone".into()],
-            _ => {}
-        }
+        let first = if case == "a joined root" { first_bad(&st, &id) } else { FIRST_DAMAGED.to_string() };
         let before = messages(&st, &id);
-        rebuild(&st, &list).await;
+        rebuild(&st, &first).await;
         assert!(messages(&st, &id) == before, "{case}: {:#?}", summaries(&st, &id));
         assert!(mock.seen.lock().unwrap().is_empty(), "{case}: asked the model");
-        assert!(!st.data_dir.join(format!("rebuilt-r0101-{id}.json")).exists(), "{case}");
+        assert!(undo_files(&st).is_empty(), "{case}");
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
+}
+
+/// Every roll-up after the first damaged one was built on it and goes too, whenever it was written: before the start,
+/// while the model writes, or between two tries. What was said after it stays. BASE (3428dc79, a list of ids): the
+/// rebuild did nothing at all.
+#[tokio::test]
+async fn r0101_19_a_roll_up_written_later_is_rebuilt_too() {
+    for when in ["before the start", "while the model writes", "between two tries"] {
+        let (url, mock) = mock_upstream(if when == "between two tries" { "" } else { "The whole memory: two ovens." }).await;
+        *mock.delay_ms.lock().unwrap() = 100;
+        let st = brain("roll-rebuild-later", "omarchy", &url);
+        let id = damaged(&st);
+        let first = first_bad(&st, &id);
+        let late = || {
+            put_roll_up(&st, &id, "Built on the damaged one.");
+            with_session(&st, &id, |s| s.messages.push(make_message(&id, "user", vec![text_part("said after it")])));
+        };
+        match when {
+            "before the start" => {
+                late();
+                rebuild(&st, &first).await;
+            }
+            "while the model writes" => {
+                let (st2, first) = (st.clone(), first.clone());
+                let job = tokio::spawn(async move { rebuild(&st2, &first).await });
+                asked(&mock, 1).await;
+                late();
+                job.await.unwrap();
+            }
+            _ => {
+                let job = failed_once(&st, &first).await;
+                late();
+                *mock.line.lock().unwrap() = "The whole memory: two ovens.".into();
+                std::fs::remove_file(st.data_dir.join("rollup-backoff.json")).unwrap(); // its wait is over
+                job.await.unwrap();
+            }
+        }
+        let s = summaries(&st, &id);
+        assert!(s.len() == 2 && s[0].starts_with("The good roll-up") && s[1].contains("The whole memory: two ovens."), "{when}: {s:#?}");
+        assert_eq!(message_text(messages(&st, &id).last().unwrap()), "said after it", "{when}");
+        let undo: Value = serde_json::from_slice(&std::fs::read(&undo_files(&st)[0]).unwrap()).unwrap();
+        assert_eq!(undo["removed"].as_array().unwrap().len(), 6, "{when}: the late one is kept too");
+        // a second start does nothing
+        let (after, calls) = (messages(&st, &id), mock.seen.lock().unwrap().len());
+        rebuild(&st, &first).await;
+        assert!(messages(&st, &id) == after && mock.seen.lock().unwrap().len() == calls, "{when}");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+}
+
+/// The tries are counted over restarts; after the last one it is given up for good. BASE (3428dc79): every start began anew.
+#[tokio::test]
+async fn r0101_19_the_rebuild_gives_up_after_its_last_try() {
+    let (url, mock) = mock_upstream("").await;
+    let st = brain("roll-rebuild-up", "omarchy", &url);
+    let id = damaged(&st);
+    let (first, before) = (first_bad(&st, &id), messages(&st, &id));
+    let waited = json!({ format!("{id}/rebuild"): { "fails": 9, "until": now_ms() - 1 } });
+    std::fs::write(st.data_dir.join("rollup-backoff.json"), waited.to_string()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), rebuild(&st, &first)).await.expect("it ends");
+    assert!(mock.seen.lock().unwrap().len() == 1 && messages(&st, &id) == before);
+    // not at the next start either, its wait long over
+    std::fs::write(st.data_dir.join("rollup-backoff.json"), json!({ format!("{id}/rebuild"): { "fails": 10, "until": now_ms() - 1 } }).to_string()).unwrap();
+    *mock.line.lock().unwrap() = "The whole memory: two ovens.".into();
+    rebuild(&st, &first).await;
+    assert!(mock.seen.lock().unwrap().len() == 1 && messages(&st, &id) == before);
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// Seven days after the first damaged one it is given up too. BASE (3428dc79): no end.
+#[tokio::test]
+async fn r0101_19_the_rebuild_has_an_end_date() {
+    let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
+    let st = brain("roll-rebuild-end", "omarchy", &url);
+    let id = damaged(&st);
+    let first = first_bad(&st, &id);
+    let at = messages(&st, &id).iter().position(|m| m["info"]["id"] == first.as_str()).unwrap();
+    with_session(&st, &id, |s| {
+        for m in &mut s.messages[at - 1..=at] {
+            m["info"]["time"]["created"] = json!(now_ms() - 7 * 24 * HOUR - HOUR);
+        }
+    });
+    let before = messages(&st, &id);
+    rebuild(&st, &first).await;
+    assert!(messages(&st, &id) == before && mock.seen.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// A rebuild that comes out short is a failed try: nothing is changed, and it is written again later. Short = under half
+/// of the whole roll-up before it. BASE (3428dc79): "Waiting." went in and was done for good.
+#[tokio::test]
+async fn r0101_19_a_poor_rebuild_is_tried_again() {
+    let (url, mock) = mock_upstream("Waiting.").await;
+    let st = brain("roll-rebuild-poor", "omarchy", &url);
+    let id = damaged(&st);
+    let (first, before) = (first_bad(&st, &id), messages(&st, &id));
+    let job = failed_once(&st, &first).await;
+    assert!(messages(&st, &id) == before && undo_files(&st).is_empty(), "{:#?}", summaries(&st, &id));
+    assert_eq!(mock.seen.lock().unwrap().len(), 1, "it waits");
+    *mock.line.lock().unwrap() = "The whole memory: two ovens.".into();
+    std::fs::remove_file(st.data_dir.join("rollup-backoff.json")).unwrap(); // its wait is over
+    job.await.unwrap();
+    assert!(summaries(&st, &id)[1].contains("The whole memory: two ovens."));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
 /// A range over the size limit is read in parts, whole. BASE (28a0912a): its middle was left out.
 #[tokio::test]
 async fn r0101_19_the_rebuild_leaves_nothing_out() {
-    let (url, mock) = mock_upstream("The whole memory.").await;
+    let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
     let mut st = brain("roll-rebuild-long", "omarchy", &url);
     Arc::get_mut(&mut st.config).unwrap().rollup_tokens = 10_000;
     let id = damaged(&st);
@@ -515,9 +666,9 @@ async fn r0101_19_the_rebuild_leaves_nothing_out() {
             m["info"]["meta"]["digest"] = json!(format!("{} {wide}", m["info"]["meta"]["digest"].as_str().unwrap()));
         }
     });
-    rebuild(&st, &listed(&st, &id)).await;
+    rebuild(&st, &first_bad(&st, &id)).await;
     let read: String = mock.seen.lock().unwrap().iter().map(|b| b["messages"][1]["content"].as_str().unwrap().to_string()).collect();
-    assert!(summaries(&st, &id)[1].contains("The whole memory.") && !read.contains("left out"));
+    assert!(summaries(&st, &id)[1].contains("The whole memory: two ovens.") && !read.contains("left out"));
     // everything between the good roll-up and the new one
     let all = messages(&st, &id);
     let at: Vec<usize> = (0..all.len()).filter(|&i| all[i]["info"]["summary"] == true).collect();
@@ -529,24 +680,24 @@ async fn r0101_19_the_rebuild_leaves_nothing_out() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
-/// Stopped after the swap and before the tick, then started again: the undo file still holds the damaged ones, and the
-/// session is not rebuilt a second time. BASE (28a0912a): rebuilt twice, and the file held only the first rebuild.
+/// A brain stopped after the undo file and before the record was saved starts again with the file AND the damaged ones:
+/// it rebuilds, under a new file, and the first file stays as it was. BASE (3428dc79): the file alone ticked it off.
 #[tokio::test]
-async fn r0101_19_the_undo_file_is_never_written_over() {
-    let (url, mock) = mock_upstream("The whole memory.").await;
-    let st = brain("roll-rebuild-undo", "omarchy", &url);
+async fn r0101_19_a_stop_before_the_record_is_saved_cancels_nothing() {
+    let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
+    let st = brain("roll-rebuild-stop", "omarchy", &url);
     let id = damaged(&st);
-    let (list, before) = (listed(&st, &id), messages(&st, &id));
-    rebuild(&st, &list).await;
-    let undo = st.data_dir.join(format!("rebuilt-r0101-{id}.json"));
-    let (kept, after) = (std::fs::read(&undo).unwrap(), messages(&st, &id));
-    std::fs::remove_file(st.data_dir.join(".migrations")).unwrap();
-    rebuild(&st, &list).await;
-    assert!(std::fs::read(&undo).unwrap() == kept && messages(&st, &id) == after && mock.seen.lock().unwrap().len() == 1);
-    // ... nor when the damaged ones are there again (undone by hand)
-    with_session(&st, &id, |s| s.messages = before.clone());
-    rebuild(&st, &list).await;
-    assert!(std::fs::read(&undo).unwrap() == kept && messages(&st, &id) == before && mock.seen.lock().unwrap().len() == 1);
+    let (first, before) = (first_bad(&st, &id), messages(&st, &id));
+    rebuild(&st, &first).await;
+    let old: Vec<(std::path::PathBuf, Vec<u8>)> = undo_files(&st).into_iter().map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+    assert_eq!(old.len(), 1);
+    with_session(&st, &id, |s| s.messages = before.clone()); // the record as the stop left it
+    let _ = std::fs::remove_file(st.data_dir.join(".migrations"));
+    tokio::time::sleep(Duration::from_millis(3)).await;
+    rebuild(&st, &first).await;
+    assert!(!to_do(&st, &id, &first) && mock.seen.lock().unwrap().len() == 2, "{:#?}", summaries(&st, &id));
+    assert_eq!(undo_files(&st).len(), 2);
+    assert!(std::fs::read(&old[0].0).unwrap() == old[0].1, "the first file was written over");
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
@@ -556,8 +707,10 @@ async fn r0101_19_a_rebuild_that_waits_holds_up_no_roll_up() {
     let (url, _mock) = mock_upstream("").await;
     let st = brain("roll-rebuild-wait", "omarchy", &url);
     let id = damaged(&st);
-    rebuild(&st, &listed(&st, &id)).await;
-    assert!(!migration_done(&st.data_dir, REBUILD_MARK) && digest_rollup_cooled(&id));
+    let first = first_bad(&st, &id);
+    let job = failed_once(&st, &first).await;
+    assert!(to_do(&st, &id, &first) && digest_rollup_cooled(&id));
+    job.abort();
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
@@ -583,15 +736,15 @@ async fn rebuild_a_copy_of_a_record() {
         all.insert(id.clone(), s);
     }
     let before = messages(&st, &id);
-    rebuild_memory(&st, &DAMAGED).await;
+    rebuild_memory(&st, FIRST_DAMAGED).await;
     let after = messages(&st, &id);
     let talk = |v: &[Value]| v.iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).cloned().collect::<Vec<_>>();
-    assert!(migration_done(&st.data_dir, REBUILD_MARK) && talk(&after) == talk(&before));
+    assert!(!to_do(&st, &id, FIRST_DAMAGED) && talk(&after) == talk(&before));
     let at = after.iter().rposition(|m| m["info"]["summary"] == true).unwrap();
     let out = json!({ "before": before.len(), "after": after.len(), "roll_ups": [summaries_of(&before), summaries_of(&after)], "at": at, "text": message_text(&after[at]),
         "context": rollup::est_tokens(&upstream_history(&after)), "context_before": rollup::est_tokens(&upstream_history(&before)) });
     std::fs::write(env("ROLL_OUT"), out.to_string()).unwrap();
-    std::fs::copy(st.data_dir.join(format!("rebuilt-r0101-{id}.json")), dir.join("rebuilt.json")).unwrap();
+    std::fs::copy(&undo_files(&st)[0], dir.join("rebuilt.json")).unwrap();
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
