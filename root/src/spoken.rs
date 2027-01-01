@@ -4,59 +4,48 @@
 /// What the owner reads when nothing of a reply was one.
 pub const NO_ANSWER: &str = "I could not finish this answer. Ask me again and I will give it.";
 
-/// "The owner asked …", "The user's question is …": who is spoken to is spoken of.
-fn speaks_of_the_owner(text: &str) -> bool {
-    let t = text.trim_start().to_lowercase();
+/// R0101-16: is the text of an empty step's retry the model talking to itself? It opens by telling what the owner asked,
+/// AND it plans its reply in so many words: 12-31 #11445 and #11451 (12,900 characters). Both, and only these words: a
+/// leak that gets through now and then is better than an answer taken away. Asked of that one step alone.
+pub fn talks_to_itself(text: &str) -> bool {
+    const PLANS: [&str; 10] = [
+        "my reply should", "the reply should be", "let me write the reply", "let me write my reply", "let me just answer the owner",
+        "let me just answer the user", "let me answer the owner", "let me answer the user", "keep the reply short", "keep my reply short",
+    ];
+    let t = text.trim_start().to_lowercase().replace('’', "'");
     let t = ["okay", "ok", "so", "right", "hmm"].iter().find_map(|w| t.strip_prefix(w).filter(|r| r.starts_with([',', '.', ' ']))).unwrap_or(&t);
     let t = t.trim_start_matches([',', '.', ' ']);
-    ["the owner", "the user", "he asked", "he says", "he said", "he wants"].iter().any(|p| t.strip_prefix(p).is_some_and(|r| !r.starts_with(char::is_alphanumeric)))
-}
-
-/// The reply is being planned, not given.
-fn plans_the_reply(text: &str) -> bool {
-    const MARKS: [&str; 16] = [
-        "my reply should", "my reply is", "my reply to", "the reply to the owner", "the reply to the user", "so the reply", "write the reply",
-        "write my reply", "keep the reply", "let me re-read", "let me reread", "let me answer the", "let me just", "let me reconsider",
-        "i should reply", "i should answer",
-    ];
-    let t = text.to_lowercase();
-    MARKS.iter().any(|m| t.contains(m))
-}
-
-/// R0101-16: the text of an empty step's retry without the model talking to itself. 12-31: #11445 and #11451 (12,900
-/// characters) were nothing else; #11495 opened with one such paragraph and answered under it. Only for that retry: on
-/// any other turn "The owner's word, verbatim: …" opens a message MAIN passes on.
-pub fn without_self_talk(text: &str) -> String {
-    if !speaks_of_the_owner(text) {
-        return text.to_string();
-    }
-    if plans_the_reply(text) {
-        return String::new();
-    }
-    text.trim_start().split_once("\n\n").map_or(String::new(), |(_, rest)| rest.trim_start().to_string())
+    let asked = ["the owner", "the user"].iter().find_map(|p| t.strip_prefix(p)).is_some_and(|r| {
+        [" asked", " asks", " is asking", " said", " says", " wants", "'s question", "'s message"].iter().any(|v| r.strip_prefix(v).is_some_and(|r| !r.starts_with(char::is_alphanumeric)))
+    });
+    asked && PLANS.iter().any(|m| t.contains(m))
 }
 
 /// R0101-18: a reply that opens with the brain's own heading of a roll-up. MAIN reads its roll-ups as messages of its
-/// own and writes one again: whole, with the list or the facts a roll-up ends in (12-22 #8344, 25,000 characters), or
-/// only the heading above a real answer, twice (01-01 #11695). The heading goes, and under a second one what was said
-/// already; of a whole roll-up nothing stays.
+/// own and writes one again: whole (12-22 #8344, 25,000 characters), or only the heading above a real answer, twice
+/// (01-01 #11695). The heading goes, and under a second one what was said already. What stands under the facts line, the
+/// last of a roll-up's own, is the answer; a whole roll-up with nothing under it leaves nothing. Whole = it ends in that
+/// line, or carries another block of the brain's, or the list of open items under the heading's own time ("Open as of
+/// 12-22 04:50 CET": what a roll-up is told to write). "Open as of this morning: …" is an answer.
 pub fn without_roll_up(text: &str) -> String {
     let heads = |l: &str| l.trim_start().starts_with(crate::rollup::HEADING);
     if !heads(text.trim_start()) {
         return text.to_string();
     }
-    let ends_as_one = |l: &str| {
-        let l = l.trim_start_matches(['*', '#', ' ']);
-        ["Open as of ", crate::rollup::FACTS, crate::rollup::ANSWERS, crate::shipped::KEPT].iter().any(|m| l.starts_with(m))
-    };
-    if text.lines().any(ends_as_one) {
+    let bare = |l: &str| l.trim_start_matches(['*', '#', ' ']).to_string();
+    let all: Vec<&str> = text.lines().collect();
+    let from = all.iter().rposition(|l| bare(l).starts_with(crate::rollup::FACTS)).map_or(0, |i| i + 1);
+    let lines = &all[from..];
+    let lists: Vec<String> = all.iter().filter(|l| heads(l)).filter_map(|l| l.trim_start()[crate::rollup::HEADING.len()..].split(';').next()).map(|t| format!("Open as of {t}")).collect();
+    let whole = |l: &&str| [crate::rollup::ANSWERS, crate::shipped::KEPT].iter().any(|m| bare(l).starts_with(m)) || lists.iter().any(|m| bare(l).starts_with(m.as_str()));
+    if lines.iter().any(whole) {
         return NO_ANSWER.to_string();
     }
     let (mut out, mut headings): (Vec<&str>, usize) = (Vec::new(), 0);
-    for l in text.lines() {
+    for l in lines {
         if heads(l) {
             headings += 1;
-        } else if headings < 2 || l.trim().is_empty() || !out.contains(&l) {
+        } else if headings < 2 || l.trim().is_empty() || !out.contains(l) {
             out.push(l);
         }
     }

@@ -217,10 +217,15 @@ impl Item {
             // one with no words to tell ("tell the owner") can only be skipped
             && !content_words(&self.tell_words()).is_empty()
     }
-    /// An item whose job is a fact in the librarian: "remember: …", "correct #568: … — librarian_supersede".
-    fn asks_fact(&self) -> bool {
-        let first = self.text.trim_start().to_ascii_lowercase();
-        self.kind == "MAIN itself" && !self.asks_send() && (first.starts_with("remember") || format!("{first} {}", self.target).contains("librarian_"))
+    /// R0101-17: an item that is words to say or a fact to store, and no work: "tell the owner: …", "remember: …",
+    /// "correct #568: … — librarian_supersede". Read strictly: "remember to close the old sessions", "find out why
+    /// librarian_search finds nothing" and "mend the door — tell the owner when it is done" are work.
+    fn only_says(&self) -> bool {
+        const STORES: [&str; 3] = ["librarian_remember", "librarian_supersede", "librarian_forget"];
+        let text = self.text.trim().to_ascii_lowercase();
+        let target = self.target.trim().to_ascii_lowercase();
+        let stores = || text.starts_with("remember:") || STORES.iter().any(|t| target == *t || text.ends_with(&format!(" — {t}")));
+        !self.asks_send() && ((self.asks_tell() && TELL.iter().any(|t| text.starts_with(t))) || (self.kind == "MAIN itself" && stores()))
     }
     /// What a tell-the-owner item says, without the "tell the owner:" around it.
     fn tell_words(&self) -> String {
@@ -2212,9 +2217,8 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
             // R1230-11: filed as done once its pitch was handed to a review; the owner's yes makes it work nobody has
             _ if i.awaits_builder() => owed.push(format!("{}{}, waiting for a builder: nobody has begun it", label(i), i.yes_note())),
             ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
-            // R0101-17: what MAIN had to say or to keep is no work, and its words are of the day it was written ("the fix is
-            // not started"): a roll-up read them as the state of things. They stand on the `ROUTE open:` line, every turn
-            ("open", _) if i.asks_tell() || i.asks_fact() => {}
+            // R0101-17: no work; named by id in a list of its own (`still_to_say`)
+            ("open", _) if i.only_says() => {}
             ("open", _) => owed.push(label(i)),
             _ if i.in_work() => owed.push(format!("{} — in work with {}, not live yet", label(i), i.sessions.join(", "))),
             (_, Some(c)) if i.is_asked() => waiting.push(format!("{} — {}", label(i), asked_note(c.at))),
@@ -2229,6 +2233,13 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
     let skip = done.len().saturating_sub(DONE_SHOWN);
     done.drain(..skip);
     Some((waiting, owed, done))
+}
+
+/// The ids of the door's open items that are words to say or a fact to store (`Item::only_says`), oldest first.
+pub fn still_to_say(st: &AppState, door: &str) -> Vec<String> {
+    let mut all = read(st, door, |d| d.items.clone());
+    all.sort_by_key(|i| i.opened_at);
+    all.iter().filter(|i| i.state == "open" && !i.awaits_builder() && i.only_says()).map(|i| i.id.clone()).collect()
 }
 
 /// How a waiting Owner's call that was put to the owner reads on every owner list (R1225-18).
