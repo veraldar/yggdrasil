@@ -2,6 +2,7 @@
 // Run: node --test lib/station-hide.test.mjs   (node ≥ 23.6 strips the .ts types itself)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { hideNarration, isQuietReply, isRollup, stripStationLine, stripUserMachinery } from './station-hide.ts';
 
 // the shape of the 23 Nov 13:30 leak: a session's final report injected as a plain user turn
@@ -164,6 +165,13 @@ test('a whole "(quiet)" reply is recognised, as the brain\'s is_quiet does', () 
 test('the bare word and a marker begun twice are quiet too; a sentence with the word is not', () => {
   for (const t of ['Quiet', 'Quiet.', ' quiet', '(q quiet)', '(qu quiet)', '**(Q quiet)**']) assert.equal(isQuietReply(t), true, JSON.stringify(t));
   for (const t of ['Quiet night, all green', 'All quiet.', '(very quiet)', '(so quiet)', 'Quiet?']) assert.equal(isQuietReply(t), false, JSON.stringify(t));
+});
+
+// one table for the brain's rule and this one (root/src/status_truth_0101_tests.rs reads it too)
+test('R0101-35: the quiet forms are the same as the brain\'s', () => {
+  const forms = JSON.parse(readFileSync(new URL('./quiet-forms.json', import.meta.url), 'utf8'));
+  for (const t of forms.quiet) assert.equal(isQuietReply(t), true, JSON.stringify(t));
+  for (const t of forms.shown) assert.equal(isQuietReply(t), false, JSON.stringify(t));
 });
 
 // owner 12-27: MAIN's roll-up stood in the chat as a reply ("[This roll-up covers the conversation up to …]")

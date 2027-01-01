@@ -4210,12 +4210,14 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         Some(Err(_)) => eprintln!("digest {sid}: timeout; deterministic card"),
     }
     // R0101-34: "live" and "green" are the report's words or nobody's; a line that adds one gives way to the report itself
-    if carded {
+    // (an empty report has no words to put there), and keeps its commits: what runs and what does not is looked up by them
+    if carded && !f.reply.trim().is_empty() {
         let runs = st.sessions.lock().unwrap().get(sid).and_then(|s| crate::shipped::note(st, s)).is_some_and(|n| n.starts_with("LIVE since"));
         for (line, own) in [(&mut headline, one_line(first, 140)), (&mut summary, one_line(&f.reply, 450))] {
             if let Some(word) = crate::live_claims::unsaid(line, &f.reply, runs) {
                 eprintln!("digest {sid}: its card said {word:?}, its report does not: the report's own words stand ({:?})", one_line(line, 160));
-                *line = own;
+                let lost: Vec<&str> = crate::shipped::commit_words(line).into_iter().filter(|c| crate::shipped::reads_as_commit(c) && !own.contains(c)).collect();
+                *line = if lost.is_empty() { own } else { format!("{own} (commit {})", lost.join(", ")) };
             }
         }
     }
@@ -7617,6 +7619,27 @@ pub(crate) mod tests {
         ] {
             assert_eq!(filed(line, line, report).await, (line.to_string(), line.to_string()), "{report}");
         }
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// R0101-34: the line that gives way keeps its commits (R0101-32 and -33 look them up in the card), and a report
+    /// without a word puts nothing in its place.
+    #[tokio::test]
+    async fn r0101_34_a_replaced_line_keeps_its_commits() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({})));
+        let st = tree_state_at("r0101-34-ids", &digest_mock(card.clone()).await);
+        let filed = async |line: &str, report: &str| {
+            *card.lock().unwrap() = json!({"status": "done", "headline": line, "summary": line, "needs": "", "relevance": "worth_knowing"});
+            let ev = digest(&st, "s1", &facts(report, "ok", 0)).await;
+            (ev["headline"].as_str().unwrap().to_string(), ev["summary"].as_str().unwrap().to_string())
+        };
+        let (h, s) = filed("Row removal 1a2b3c4d is live at home.", "The row is removed and its tests pass.").await;
+        assert_eq!((h.as_str(), s.as_str()), ("The row is removed and its tests pass. (commit 1a2b3c4d)", "The row is removed and its tests pass. (commit 1a2b3c4d)"));
+        // (one the report names itself is not said twice)
+        let (h, _) = filed("Row removal 1a2b3c4d is live at home.", "Pushed 1a2b3c4d, tests pass.").await;
+        assert_eq!(h, "Pushed 1a2b3c4d, tests pass.");
+        let line = "Row removal 1a2b3c4d is live at home.";
+        assert_eq!(filed(line, " ").await, (line.to_string(), line.to_string()));
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 

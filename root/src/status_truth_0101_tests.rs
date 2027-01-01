@@ -51,7 +51,8 @@ impl Ship {
     fn merge(&self, name: &str) {
         self.git(&["merge", "-q", "--no-ff", "-m", &format!("Merge {name}"), name]);
     }
-    fn deploy(&self, units: &str) {
+    /// Deploys the head of main in `units`; the release's id.
+    fn deploy(&self, units: &str) -> String {
         let id = format!("20261231-2248-{}", self.git(&["rev-parse", "--short=8", "HEAD"]));
         let log = self.hub.join("logs/deploys.jsonl");
         let line = json!({ "id": id, "switch_ms": now_ms(), "up_ms": now_ms(), "ok": true, "what": format!("deploy: {units}") });
@@ -59,6 +60,11 @@ impl Ship {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/routes-live.py");
         let o = std::process::Command::new("python3").arg(script).arg(&self.hub).arg(&self.tree).arg(self.m.st.data_dir.join("routes-live.json")).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        id
+    }
+    /// The commit `text` is found to call live though nothing runs it.
+    fn stopped(&self, text: &str) -> Option<String> {
+        live_claims::check(&self.m.st, &self.main, text).map(|c| c.commit)
     }
     /// A session of MAIN's that reported `text` as done, begun a minute before its commits.
     fn reported(&self, title: &str, text: &str) -> String {
@@ -188,8 +194,6 @@ async fn r0101_35_quiet_in_any_of_its_forms_never_reaches_the_owner() {
     for (said, shown) in [
         ("All green: 23/23.\n\n(q quiet)", "All green: 23/23."),
         ("All green: 23/23. (q quiet)", "All green: 23/23."),
-        ("Quiet.\n\n- Train 43 has no failures.", "- Train 43 has no failures."),
-        ("Home is up.\n\nQuiet", "Home is up."),
         // a heading between lines, and words in brackets, are the answer's own
         ("Night:\nQuiet\nDay:\nBusy", "Night:\nQuiet\nDay:\nBusy"),
         ("The room is calm (very quiet)", "The room is calm (very quiet)"),
@@ -201,7 +205,40 @@ async fn r0101_35_quiet_in_any_of_its_forms_never_reaches_the_owner() {
     m.set(vec![says("All green: the seven red checks passed on every repeat (23/23).\n\n(q quiet)")]);
     let text = message_text(&m.turn(&main, "and the checks?").await);
     assert_eq!(text, "All green: the seven red checks passed on every repeat (23/23).");
+    // the word without its brackets, over or under MAIN's answer
+    for (said, shown) in [("Quiet.\n\n- Train 43 has no failures.", "- Train 43 has no failures."), ("Home is up.\n\nQuiet", "Home is up.")] {
+        m.set(vec![says(said)]);
+        assert_eq!(message_text(&m.turn(&main, "and the train?").await), shown, "{said:?}");
+    }
     let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R0101-35: the word as a heading is the answer's own, and so is every "Quiet" of a session that is not the coordinator.
+#[tokio::test]
+async fn r0101_35_a_quiet_heading_stays_and_only_the_coordinator_has_the_bare_word() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    for answer in ["**Quiet**\n\nNo alerts between 01:00 and 07:00.", "**Quiet**\nNo alerts.\n\n**Busy**\nTwo deploys.", "Quiet\nNo alerts between 01:00 and 07:00."] {
+        m.set(vec![says(answer)]);
+        assert_eq!(message_text(&m.turn(&main, "how was the night?").await), answer);
+    }
+    // what every other session's reply goes through
+    for answer in ["Quiet\n\nNo alerts between 01:00 and 07:00.", "The mode it should start in:\n\nQuiet"] {
+        assert_eq!(strip_quiet_marker(answer), answer);
+    }
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R0101-35: the brain and the app read the marker by one table (branch/lib/station-hide.test.mjs reads it too).
+#[test]
+fn r0101_35_the_quiet_forms_are_the_same_in_the_app() {
+    let forms: Value = serde_json::from_str(include_str!("../../branch/lib/quiet-forms.json")).unwrap();
+    for (kind, quiet) in [("quiet", true), ("shown", false)] {
+        let list = forms[kind].as_array().unwrap();
+        assert!(list.len() > 10);
+        let wrong: Vec<&Value> = list.iter().filter(|t| is_quiet(t.as_str().unwrap()) != quiet).collect();
+        assert!(wrong.is_empty(), "{kind}: {wrong:?}");
+    }
 }
 
 /// R0101-36: #11627, #11601, #10875, #10213 and #10785, true lines about sessions at work, each marked "(not sent yet)"
@@ -217,13 +254,13 @@ async fn r0101_36_a_status_line_about_a_session_at_work_is_not_marked_unsent() {
     ledger::on_report(&m.st, &main, &json!({ "id": "e1", "at": now_ms(), "from": "ses_eval", "title": "Evaluation", "status": "done",
         "body": "ROUTE — what MAIN should pass on:\n1. Broken — the clock on the tile shows the wrong hour after midnight — one fix session" }));
     assert!(ledger::has_open_work(&m.st, &main), "the ledger has work open: status-like hand-offs are read");
+    // (all five answered a wake with reports, no message of the owner's)
     let turn = async |reply: &str| {
         let before = m.n();
         let mut all: Vec<Value> = (0..before).map(|_| says("-")).collect();
         all.push(says(reply));
         m.set(all);
-        let text = message_text(&m.turn(&main, "where do things stand?").await);
-        (text.ends_with("(not sent yet)"), m.n() - before)
+        (message_text(&woken(&m, &main).await).ends_with("(not sent yet)"), m.n() - before)
     };
     for status in [
         "The call page is being polished — the oracle's second pass found one more real fault and the **Owner UX review lead** is on it, and train 44 follows one by one.",
@@ -245,6 +282,263 @@ async fn r0101_36_a_status_line_about_a_session_at_work_is_not_marked_unsent() {
     let mut all: Vec<Value> = (0..before).map(|_| says("-")).collect();
     all.extend([calls("session_send", json!({ "id": "ses_gone", "message": "define it" })), says("The Owner UX review lead is on it.")]);
     m.set(all);
-    assert!(message_text(&m.turn(&main, "and the storyboard?").await).ends_with("(not sent yet)"));
+    assert!(message_text(&woken(&m, &main).await).ends_with("(not sent yet)"));
     let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// A turn of MAIN's that no person began: reports woke it.
+async fn woken(m: &Scripted, main: &str) -> Value {
+    let turn = Turn { parts: vec![text_part("[inbox] Reports from your sessions since the user last heard from you: …")], modality: None, auto_turn: true, internal: true, origin: None, completes: None, from: None, digest_hint: None };
+    let Ok((_, _, done)) = submit(&m.st, main, turn) else { panic!("submit refused") };
+    tokio::time::timeout(Duration::from_secs(10), done).await.expect("turn timed out").unwrap().expect("turn failed")
+}
+
+/// MAIN with a lead at work and something open in the route ledger, so that status-like hand-offs are read.
+async fn busy_lead() -> (Scripted, String) {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let lead = m.session("Think level lead", "junior", Some(&main));
+    with_session(&m.st, &lead, |s| s.info["card"] = json!({ "status": "working", "headline": "replay runs" }));
+    ledger::on_report(&m.st, &main, &json!({ "id": "e1", "at": now_ms(), "from": "ses_eval", "title": "Evaluation", "status": "done",
+        "body": "ROUTE — what MAIN should pass on:\n1. Broken — the clock on the tile shows the wrong hour after midnight — one fix session" }));
+    m.set(vec![says("The Think level lead is on it.")]);
+    (m, main)
+}
+
+/// R0101-36: asked where something stands, "the lead is on it" is the answer: no mark, no retry.
+#[tokio::test]
+async fn r0101_36_a_status_question_gets_its_status() {
+    for (asked, unsent) in [("where is the think level work?", false), ("is the think level lead still at work?", false), ("make the picker smaller", true), ("the picker is missing", true)] {
+        let (m, main) = busy_lead().await;
+        let text = message_text(&m.turn(&main, asked).await);
+        assert_eq!((text.ends_with("(not sent yet)"), m.n()), (unsent, if unsent { 2 } else { 1 }), "{asked}: {text}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+}
+
+/// R0101-36: the owner asks for something, nothing is sent, and "the lead is on it" is said of that, however busy the lead.
+#[tokio::test]
+async fn r0101_36_on_the_owners_own_message_a_busy_lead_excuses_nothing() {
+    let (m, main) = busy_lead().await;
+    assert!(!message_text(&woken(&m, &main).await).ends_with("(not sent yet)"), "a status line in an answer to reports");
+    assert!(message_text(&m.turn(&main, "make the picker smaller").await).ends_with("(not sent yet)"), "a hand-off nobody made");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
+/// R0101-36: a true half of a sentence says nothing for the other half.
+#[test]
+fn r0101_36_each_clause_is_judged_alone() {
+    let titles: Vec<String> = ["Owner UX review lead", "Fix: tells and roll-ups"].map(String::from).to_vec();
+    let claim = |t: &str| claims::dispatch_claim_at(t, true, claims::AtWork { titles: &titles, turn: "" });
+    for two in [
+        "The Owner UX review lead is on it, and the architect has the brief.",
+        "The Owner UX review lead is on it and the architect has the brief.",
+        "The Owner UX review lead is on it; the architect has the brief.",
+        "The Owner UX review lead is on it — the architect has the brief.",
+        "The Owner UX review lead found one more fault, the architect is on it.",
+        "The architect has the brief, and the Owner UX review lead is on it.",
+        "It's with the architect, and the Owner UX review lead is on it.",
+    ] {
+        assert!(claim(two).is_some(), "{two}");
+    }
+    for fine in [
+        "The Owner UX review lead is on it, and the picker follows.",
+        "The Owner UX review lead found one more fault and is on it.",
+        "The Owner UX review lead, too, is on it.",
+        "The tells and roll-ups session is on it.",
+        "The page is done, and it's with the Owner UX review lead.",
+    ] {
+        assert_eq!(claim(fine), None, "{fine}");
+    }
+}
+
+/// R0101-36: "nothing was sent" counts for the whole reply only when it is said of the whole turn.
+#[test]
+fn r0101_36_nothing_sent_somewhere_is_not_nothing_sent() {
+    let claim = |t: &str| claims::dispatch_claim_at(t, true, claims::AtWork::default());
+    for sent in [
+        "→ **Think level lead**: sent. Nothing was sent to sigyn.",
+        "→ **Think level lead**: sent; nothing was sent twice.",
+        "The architect has the brief.\nIn the form nothing is sent until you press the button.",
+    ] {
+        assert!(claim(sent).is_some(), "{sent}");
+    }
+    for nothing in [
+        "→ **Think level lead**: the work it was sent is done. Nothing was sent in this turn.",
+        "→ **Think level lead**: the work it was sent is done. Nothing new was sent.",
+        "Nothing new is sent this turn: the architect has the brief.",
+    ] {
+        assert_eq!(claim(nothing), None, "{nothing}");
+    }
+}
+
+/// The settings row's fix, pushed and in no release, and the session that reported it.
+async fn row_fix() -> (Ship, String) {
+    let s = Ship::new().await;
+    let fix = s.branch("fix/settings-no-account-row");
+    s.reported("Settings page button removal", &format!("The row is removed. Branch: `fix/settings-no-account-row`, commit `{fix}`."));
+    (s, fix)
+}
+
+/// R0101-32: what was done to a thing stands between its name and "live", and hid the name.
+#[tokio::test]
+async fn r0101_32_installed_and_live_is_still_said_of_the_subject() {
+    let (s, fix) = row_fix().await;
+    for done in ["installed", "pushed", "merged, deployed", "finished", "green"] {
+        let claim = format!("The settings-button removal is {done} and live.");
+        assert_eq!(s.stopped(&claim), Some(fix.clone()), "{claim}");
+    }
+    let feed = s.branch("fix/feed");
+    assert_eq!(s.stopped("The feed is live."), Some(feed), "a name that ends like a verb is a name");
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: trouble, or a thing of the workshop, that is gone is no work a release holds.
+#[tokio::test]
+async fn r0101_32_an_error_that_is_gone_is_no_release() {
+    let (s, fix) = row_fix().await;
+    for gone in ["The error in `FIX` is gone.", "The red test on `FIX` is gone after the rebase.", "The settings button session is gone."] {
+        assert_eq!(s.stopped(&gone.replace("FIX", &fix)), None, "{gone}");
+    }
+    assert_eq!(s.stopped("The red test passed, and the settings button is gone."), Some(fix));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a commit named beside what is live, for contrast, is not what is called live.
+#[tokio::test]
+async fn r0101_32_a_commit_after_while_or_without_is_another_matter() {
+    let (s, fix) = row_fix().await;
+    for beside in ["The app is live while `FIX` is tested.", "Train 46 is live without the repair `FIX`.", "Home is live, but `FIX` waits.", "Home is live ahead of `FIX`."] {
+        assert_eq!(s.stopped(&beside.replace("FIX", &fix)), None, "{beside}");
+    }
+    assert_eq!(s.stopped(&format!("The repair is live at home with `{fix}`.")), Some(fix));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: the commit of the sentence before is meant by "it is live", not by a sentence that names its own thing.
+#[tokio::test]
+async fn r0101_32_only_it_points_at_the_commit_before() {
+    let (s, fix) = row_fix().await;
+    assert_eq!(s.stopped(&format!("`{fix}` is pushed for train 47; the tap-answers release is deployed and live.")), None);
+    for it in ["it is live now", "it is merged and live", "both are live"] {
+        assert_eq!(s.stopped(&format!("The repair is pushed as `{fix}`; {it}.")), Some(fix.clone()), "{it}");
+    }
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: one shared word out of two is no name.
+#[tokio::test]
+async fn r0101_32_the_worldtree_digest_is_not_the_branch_worldtree_live() {
+    let s = Ship::new().await;
+    let branch = s.branch("worldtree-live");
+    assert_eq!(s.stopped("The worldtree digest is live since 14:55."), None);
+    assert_eq!(s.stopped("The worldtree is live."), Some(branch));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a branch nobody touched for two days is not what today's sentence is about.
+#[tokio::test]
+async fn r0101_32_a_branch_left_lying_is_no_proof() {
+    let s = Ship::new().await;
+    let film = s.branch("film-bw");
+    assert_eq!(s.stopped("The film is live."), Some(film), "committed just now");
+    s.git(&["checkout", "-q", "film-bw"]);
+    let made = format!("@{} +0000", now_ms() / 1000 - 3 * 86400);
+    let o = std::process::Command::new("git").arg("-C").arg(&s.tree).args(["-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false", "commit", "-q", "--amend", "--no-edit"]).env("GIT_COMMITTER_DATE", made).output().unwrap();
+    assert!(o.status.success());
+    s.git(&["checkout", "-q", "main"]);
+    s.branch("fix/other");
+    assert_eq!(s.stopped("The film is live."), None, "three days old");
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: work that runs and has all the words of the other's name may be what is meant.
+#[tokio::test]
+async fn r0101_32_a_name_that_running_work_has_too_is_no_proof() {
+    let s = Ship::new().await;
+    let check = s.branch("fix/rollup-check");
+    assert_eq!(s.stopped("The rollup is live."), Some(check.clone()));
+    s.branch("fix/rollup-order");
+    s.merge("fix/rollup-order");
+    s.deploy("hub-app");
+    assert_eq!(s.stopped("The rollup is live."), None, "fix/rollup-order runs");
+    assert_eq!(s.stopped("The rollup check (fix/rollup-check) is live."), Some(check), "its own name is its own");
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32 (12-31 #11493: "live on home as of 21:49 (commit …, release …)", deployed at 22:30): a full release id is
+/// the release, not its commit.
+#[tokio::test]
+async fn r0101_32_a_release_is_live_when_a_unit_runs_exactly_that_one() {
+    let s = Ship::new().await;
+    let fix = s.branch("fix/one");
+    s.merge("fix/one");
+    let old = s.deploy("hub-brain hub-app");
+    let next = s.branch("fix/two");
+    s.merge("fix/two");
+    let never = format!("20261231-2110-{next}");
+    assert_eq!(s.stopped(&format!("Release `{old}` is live at home.")), None, "both units run it");
+    let claims = [format!("Train 43 is live on home as of 21:49 (commit `{fix}`, release `{never}`): the link."), format!("Train 43 is live at home, release `{never}`."), format!("Release `{never}` is live.")];
+    for claim in &claims {
+        assert_eq!(s.stopped(claim), Some(next.clone()), "{claim}");
+    }
+    let (text, n) = s.turn(&[&claims[2]]).await;
+    assert!(n == 2 && text.ends_with(&format!("(not live: no unit runs release {never})")) && s.m.last_user(s.m.n() - 1).contains("no unit of this root runs release"), "{n} {text}");
+    // replaced in one unit, then in both
+    let new = s.deploy("hub-app");
+    assert_eq!(s.stopped(&format!("Release `{old}` is live.")), None, "the brain runs it still");
+    s.deploy("hub-brain");
+    assert_eq!(s.stopped(&format!("Release `{old}` is live.")), old.rsplit('-').next().map(String::from));
+    for fine in [
+        format!("Release `{new}` is live."),
+        format!("The first fix is live since 00:08 in `{old}`."),
+        format!("The old release `{old}` is gone since 14:38."),
+        format!("Release `{old}` was live until 05:02."),
+        format!("The app is live, and release `{never}` waits for tonight."),
+        "Release `20261231-2110-b72a1649` is live.".to_string(),
+    ] {
+        assert_eq!(s.stopped(&fine), None, "{fine}");
+    }
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a bare commit some unit does not run yet is never called live, the head of a release or not.
+#[test]
+fn r0101_32_a_commit_that_runs_in_part_is_unknown_and_a_release_is_not() {
+    let id = "20261231-2230-f4d93592";
+    let log = |git: &str, units: Value, part: &[&str]| -> shipped::Shipped { serde_json::from_value(json!({ "git": git, "at": 9, "units": units, "deploys": { "5": id }, "part": part })).unwrap() };
+    let all = log("/none", json!({ "app": id }), &["f4d935920000000000000000000000000000000a"]);
+    assert_eq!(all.stand("f4d93592"), shipped::Stand::Unknown);
+    assert_eq!(all.stand(id), shipped::Stand::Live { since: 5, made: 5 });
+    assert_eq!(log("/none", json!({ "app": id }), &[]).stand("f4d93592"), shipped::Stand::Live { since: 5, made: 5 }, "a commit no unit needed");
+    assert_eq!(log("/none", json!({ "app": "20270101-0407-67fd23fd" }), &[]).stand(id), shipped::Stand::NotLive { made: 5 });
+    assert_eq!(log("/none", json!({}), &[]).stand(id), shipped::Stand::Unknown, "no units in the log");
+    assert_eq!(log("", json!({ "app": "20270101-0407-67fd23fd" }), &[]).stand(id), shipped::Stand::Unknown, "a file from before 01-01");
+}
+
+/// R0101-33: a repository that does not answer (its config is a pipe nobody writes to) holds no turn up, and the git it
+/// was asked with is stopped.
+#[test]
+fn r0101_33_a_git_that_hangs_is_stopped() {
+    let dir = std::env::temp_dir().join(format!("ygg-git-hangs-{}", new_id("t")));
+    std::fs::create_dir_all(dir.join("objects")).unwrap();
+    std::fs::create_dir_all(dir.join("refs")).unwrap();
+    std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let pipe = dir.join("config");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let log: shipped::Shipped = serde_json::from_value(json!({ "git": dir, "at": now_ms() })).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        log.learn(["commit 1a2b3c4d"]);
+        let _ = tx.send((log.stand("1a2b3c4d"), log.branches().len()));
+    });
+    let got = rx.recv_timeout(Duration::from_secs(20));
+    let name = dir.to_string_lossy().to_string();
+    let asked = || std::fs::read_dir("/proc").unwrap().flatten().filter(|p| std::fs::read(p.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&name))).count();
+    let left = (0..50).find(|_| asked() == 0 || { std::thread::sleep(Duration::from_millis(100)); false }).is_none();
+    // (whatever still waits for the pipe gets its end of file)
+    let _ = std::process::Command::new("timeout").args(["2", "sh", "-c", ": > \"$0\""]).arg(&pipe).status();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(got.ok(), Some((shipped::Stand::Unknown, 0)), "no answer in 20 s");
+    assert!(!left, "the git is still there");
 }
