@@ -294,14 +294,24 @@ async fn the_kept_list_is_stored_with_its_sessions_and_the_row_says_how_far() {
         { "content": "app", "status": "pending", "waiting_on": "config and arguments" },
         { "content": "export", "status": "pending", "session": "Voice" },
         { "content": "old idea", "status": "cancelled" } ] });
-    let (ok, out) = does(&url, &token, "todowrite", items).await;
+    let (ok, out) = does(&url, &token, "todowrite", items.clone()).await;
     assert!(ok && out.starts_with("kept: 1 of 4 done"), "{out}");
     let kept = st.sessions.lock().unwrap()[&lead].todo.clone();
     assert_eq!(kept.len(), 5);
-    assert_eq!(kept[1]["session"], json!({ "id": worker, "title": "Config" }), "one of its own: the app can open it");
+    let config = json!({ "id": worker, "title": "Config", "role": "build" });
+    assert_eq!(kept[1]["session"], config, "one of its own: the app can open it, and says what it is");
     assert_eq!(kept[2]["waiting_on"], "config and arguments");
     assert_eq!(kept[3]["session"], json!({ "title": "Voice" }), "{elsewhere} is not below the lead: named only");
     assert_eq!(info(&st, &lead)["todo"], json!({ "done": 1, "total": 4, "now": "config" }));
+
+    // a worker deleted since has no record to read: the list keeps what it had of it, asked by name or by id
+    st.sessions.lock().unwrap().remove(&worker);
+    for key in ["Config", worker.as_str()] {
+        let mut again = items.clone();
+        again["todos"][1]["session"] = json!(key);
+        assert!(does(&url, &token, "todowrite", again).await.0);
+        assert_eq!(st.sessions.lock().unwrap()[&lead].todo[1]["session"], config, "asked as {key}");
+    }
 
     let (ok, out) = does(&url, &token, "todowrite", json!({ "todos": [{ "content": "x", "status": "done" }] })).await;
     assert!(!ok && out.contains("bad status"), "{out}");
@@ -476,7 +486,8 @@ async fn the_home_copy_of_another_roots_session_keeps_its_list() {
     assert_eq!(row(), json!({ "done": 1, "total": 2, "now": "config" }));
     let items = kept();
     assert_eq!(items[0]["session"]["id"], known_here.as_str(), "the copy of that session here");
-    assert!(items[1]["session"]["id"].is_null() && items[1]["session"]["title"] == "Colour part", "no copy here: the title alone — {items:?}");
+    assert!(items[1]["session"]["id"].is_null() && items[1]["session"]["title"] == "Colour part", "no copy here: no id — {items:?}");
+    assert_eq!((items[0]["session"]["role"].as_str(), items[1]["session"]["role"].as_str()), (Some("fix"), Some("build")), "the role is read where the list is kept");
 
     assert!(keep_list(&lab, &lead, &json!({ "todos": [] })).0);
     until(|| row().is_null()).await;

@@ -311,7 +311,8 @@ pub async fn post_list(State(st): State<AppState>, headers: HeaderMap, Json(mut 
 }
 
 /// `todowrite` from a run: the whole list, each item with the session that does it (one of this session's own, so that
-/// the app can open it) and what it waits for.
+/// the app can open it, with its role, which the app names it by) and what it waits for. A session deleted since has no
+/// record to read: the item keeps what the list before had of it.
 fn keep_list(st: &AppState, id: &str, input: &Value) -> (bool, String) {
     let mut todos = match crate::tools::todowrite(input) {
         Ok((_, kept)) => kept["todos"].as_array().cloned().unwrap_or_default(),
@@ -320,6 +321,7 @@ fn keep_list(st: &AppState, id: &str, input: &Value) -> (bool, String) {
     {
         let sessions = st.sessions.lock().unwrap();
         let below = tree::descendants(&sessions, id);
+        let before = sessions.get(id).map(|s| s.todo.clone()).unwrap_or_default();
         let text = |v: &Value| v.as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
         for (i, item) in todos.iter_mut().enumerate() {
             let given = &input["todos"][i];
@@ -328,8 +330,18 @@ fn keep_list(st: &AppState, id: &str, input: &Value) -> (bool, String) {
             }
             if let Some(key) = text(&given["session"]) {
                 item["session"] = match tree::resolve(&sessions, &key).filter(|t| below.contains(t)) {
-                    Some(t) => json!({ "id": t, "title": sessions.get(&t).map(tree::title_of) }),
-                    None => json!({ "title": key }),
+                    Some(t) => {
+                        let worker = sessions.get(&t);
+                        let mut it = json!({ "id": t, "title": worker.map(tree::title_of) });
+                        if let Some(role) = worker.and_then(|w| w.info["agent"].as_str()) {
+                            it["role"] = json!(role);
+                        }
+                        it
+                    }
+                    None => {
+                        let had = before.iter().map(|b| &b["session"]).find(|b| b["id"] == key.as_str() || b["title"] == key.as_str());
+                        had.cloned().unwrap_or_else(|| json!({ "title": key }))
+                    }
                 };
             }
         }
