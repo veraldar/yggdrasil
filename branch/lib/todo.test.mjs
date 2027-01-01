@@ -19,9 +19,10 @@ test('a row says how far the list is only for a record that has one', () => {
     assert.equal(todoCount(v), null, JSON.stringify(v));
 });
 
-const titles = new Map([
-  ['ses_new', 'Albums · renamed since'],
-  ['ses_hidden', 'Secret'],
+const here = new Map([
+  ['ses_new', { title: 'Albums · renamed since', role: 'build' }],
+  ['ses_sub', { title: 'Sharing', role: 'lead' }],
+  ['ses_hidden', { title: 'Secret', role: 'fix' }],
 ]);
 const list = [
   {
@@ -53,14 +54,14 @@ const list = [
   },
 ];
 
-test('items: cancelled left out, workers under their current title, a deleted one said gone', () => {
-  const items = todoItems(list, titles, new Set(['ses_hidden']));
+test('items: cancelled left out, workers with their current role and title, a deleted one said gone', () => {
+  const items = todoItems(list, here, new Set(['ses_hidden']));
   assert.deepEqual(items, [
     {
       id: '1',
       text: 'done part',
       status: 'done',
-      who: { title: 'Albums · renamed since', id: 'ses_new' },
+      who: { id: 'ses_new', title: 'Albums · renamed since', role: 'build' },
     },
     { id: '2', text: 'gone worker', status: 'work', who: { title: 'uploader', gone: true } },
     {
@@ -73,6 +74,22 @@ test('items: cancelled left out, workers under their current title, a deleted on
     { id: '5', text: 'another branch’s', status: 'open' },
   ]);
   assert.deepEqual(todoHead(items), { done: 1, total: 4, now: 'gone worker' });
+});
+
+test('a sub-lead is "own lead"; a role written in the list stands for a worker that is not here', () => {
+  const who = (session) => todoItems([{ content: 'c', status: 'pending', session }], here)[0].who;
+  assert.deepEqual(who({ id: 'ses_sub' }), { id: 'ses_sub', title: 'Sharing', role: 'own lead' });
+  // the session's own role, not what the list said that day
+  assert.equal(who({ id: 'ses_new', role: 'review' }).role, 'build');
+  assert.deepEqual(who({ id: 'ses_deleted', title: 'old', role: 'lead' }), {
+    title: 'old',
+    role: 'own lead',
+    gone: true,
+  });
+  assert.deepEqual(who({ title: 'Colour part', role: 'build' }), {
+    title: 'Colour part',
+    role: 'build',
+  });
 });
 
 test('the folded line: the first in work, else the first open, nothing when all are done', () => {

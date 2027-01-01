@@ -178,16 +178,27 @@ for (const p of PHONES)
         await expect(items(page).nth(0).getByRole('img', { name: 'done' })).toHaveText('✓');
         await expect(items(page).nth(2).getByRole('img', { name: 'in work' })).toHaveText('●');
         await expect(items(page).nth(3).getByRole('img', { name: 'open' })).toHaveText('○');
-        await expect(items(page).nth(2).getByTestId('todo-who')).toContainText(
+        // under each item the role, not the worker's title again; a lead under the lead is its own lead
+        await expect(page.getByTestId('todo-who').locator('span')).toHaveText([
+          'build',
+          'review',
+          'fix',
+          'build',
+          'own lead',
+        ]);
+        await expect(page.getByTestId('todo-who').locator('i')).toHaveText(Array(5).fill('›'));
+        await expect(page.getByTestId('todo-items')).not.toContainText('profile picture broke');
+        await expect(items(page).nth(2).getByTestId('todo-who')).toHaveAttribute(
+          'title',
           'profile picture broke'
         );
-        await expect(items(page).nth(4).getByTestId('todo-who')).toContainText('Photos: sharing');
         await expect(items(page).nth(3).getByTestId('todo-waits')).toHaveText(
           'waits for the profile picture fix'
         );
         await expect(page.getByTestId('todo-waits')).toHaveCount(2);
         const tap = await items(page).nth(2).getByTestId('todo-who').boundingBox();
         expect(tap!.height).toBeGreaterThanOrEqual(28);
+        expect(tap!.width).toBeGreaterThanOrEqual(44);
         await fits(page);
         await key(page).click();
         await expect(items(page)).toHaveCount(0);
@@ -202,9 +213,8 @@ for (const p of PHONES)
         await page.goto(chat('kitchen'));
         await key(page).click();
         await expect(items(page)).toHaveCount(3);
-        await expect(items(page).nth(0).getByTestId('todo-gone')).toHaveText(
-          'pick the sound · gone'
-        );
+        // this brain's list keeps no role of a deleted session: "gone" alone
+        await expect(items(page).nth(0).getByTestId('todo-gone')).toHaveText('gone');
         await expect(items(page).nth(0).getByRole('link')).toHaveCount(0);
         const long = items(page).nth(2);
         await expect(long).toContainText('0123456789abcdef');
@@ -277,7 +287,8 @@ test('a worker renamed since the list was written shows under its current title'
     await page.goto(chat('photos'));
     await key(page).click();
     const who = items(page).nth(2).getByTestId('todo-who');
-    await expect(who).toContainText('Profile picture · fixed');
+    await expect(who).toHaveAttribute('title', 'Profile picture · fixed');
+    await expect(who).toHaveAttribute('href', /\/session\/profile-picture-/);
     await who.tap();
     await expect(page).toHaveURL(new RegExp(`id=${st.ids.profile}`));
     await ctx.close();

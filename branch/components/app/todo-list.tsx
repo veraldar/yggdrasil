@@ -81,18 +81,17 @@ function Who({ who }: { who: NonNullable<TodoItem['who']> }) {
       <Link
         className="oz-todo-who"
         href={`/session/${slugify(who.title) || who.id}?id=${encodeURIComponent(who.id)}`}
+        title={who.title}
+        aria-label={`${who.role}, open ${who.title}`}
         data-testid="todo-who"
       >
-        <span>{who.title}</span>
+        <span>{who.role}</span>
         <i aria-hidden="true">›</i>
       </Link>
     );
-  return (
-    <span data-testid={who.gone ? 'todo-gone' : 'todo-name'}>
-      {who.title}
-      {who.gone && ' · gone'}
-    </span>
-  );
+  if (who.gone)
+    return <span data-testid="todo-gone">{who.role ? `${who.role} · gone` : 'gone'}</span>;
+  return <span data-testid="todo-name">{who.role || who.title}</span>;
 }
 
 export function TodoList({

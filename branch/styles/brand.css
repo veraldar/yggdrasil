@@ -502,7 +502,7 @@
   .oz-todo li[data-status='done'] .c { color: var(--oz-dim); }
   .oz-todo li .s { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; font-size: 11px; color: var(--oz-dim); }
   /* who has it: a link like a sender's name in the chat, tall enough for a thumb */
-  .oz-todo-who { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 28px; color: var(--oz-info); }
+  .oz-todo-who { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 44px; min-height: 28px; color: var(--oz-info); }
   .oz-todo-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .oz-todo-who i { flex: none; font-style: normal; }
 

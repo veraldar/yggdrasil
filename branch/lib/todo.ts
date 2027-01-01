@@ -9,8 +9,10 @@ export type TodoItem = {
   id: string;
   text: string;
   status: 'done' | 'work' | 'open';
-  /** who does it. `id`: a session to open, named by what it is called now; `gone`: that session was deleted */
-  who?: { title: string; id?: string; gone?: true };
+  /** who does it, said by its `role` (an item's words and its worker's title mostly say the same). `id`: a session to
+   *  open, `title` what it is called now; `gone`: that session was deleted. Neither: `title` is a name the lead
+   *  wrote, or a session with no copy here */
+  who?: { role?: string; title: string; id?: string; gone?: true };
   waits?: string;
 };
 
@@ -31,12 +33,20 @@ const STATUS: Record<string, TodoItem['status']> = {
   pending: 'open',
 };
 
+/** A worker's role in the words the app already shows (the row chip, the session card); a lead under a lead has its
+ *  own list and workers */
+const sayRole = (role: string) =>
+  role === 'lead' ? 'own lead' : role === 'coordinator' ? 'main' : role;
+
+/** what a session is now: its title and its role */
+export type Worker = { title: string; role: string };
+
 /** The brain's items as the page shows them, in the lead's order, cancelled ones left out (the count leaves them out
- *  too). `titles`: every session the brain has, id → what it is called now. `unseen`: sessions this device may not
- *  know of — an item of theirs names nobody. */
+ *  too). `here`: every session the brain has, by id. `unseen`: sessions this device may not know of — an item of
+ *  theirs names nobody. */
 export function todoItems(
   list: unknown,
-  titles: ReadonlyMap<string, string>,
+  here: ReadonlyMap<string, Worker>,
   unseen?: ReadonlySet<string>
 ): TodoItem[] {
   if (!Array.isArray(list)) return [];
@@ -50,13 +60,16 @@ export function todoItems(
     const s =
       t.session && typeof t.session === 'object' ? (t.session as Record<string, unknown>) : null;
     const id = word(s?.id);
-    // the title written in the list is the one of that day: by id, the current one
-    if (id && !unseen?.has(id)) {
-      const now = titles.get(id);
-      const title = now || word(s?.title) || id;
-      item.who = titles.has(id) ? { title, id } : { title, gone: true };
-    } else if (!id && word(s?.title)) {
-      item.who = { title: word(s?.title) };
+    // title and role written in the list are those of that day: by id, the current ones
+    const title = word(s?.title);
+    const role = sayRole(word(s?.role));
+    const now = id ? here.get(id) : undefined;
+    if (id && unseen?.has(id)) {
+      // nobody
+    } else if (now) {
+      item.who = { id, title: now.title || title || id, role: sayRole(now.role) };
+    } else if (id || title) {
+      item.who = { title, ...(role && { role }), ...(id && { gone: true as const }) };
     }
     const waits = word(t.waiting_on);
     // what a finished item waited for is history
