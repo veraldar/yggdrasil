@@ -13,7 +13,8 @@ export default defineConfig({
   testMatch: /permissions\.spec\.ts/,
   webServer: undefined,
   timeout: 60_000,
-  workers: 1,
+  // the screenshot tests run side by side; the others stay in order in one worker
+  workers: Number(process.env.E2E_PERMS_WORKERS || 3),
   fullyParallel: false,
   use: {
     ...base.use,
