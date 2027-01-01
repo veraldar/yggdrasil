@@ -1310,14 +1310,14 @@ const KNOWN_WORDS: usize = 300;
 /// His text with a slip of the finger in a word of five letters or more ("nigth") put right, where the question has the word.
 /// Only where a whole quote of his is tied to the question: in `shared` it would let a word pass for another lead's. A word
 /// MAIN has used lately is a word, no slip ("right" is not "night", nor "built" "build"); its longer form is still the same
-/// one ("lamps").
+/// one ("lamps"). And a slip keeps its first letter: "light" is not "night", whether MAIN has used it or not.
 pub(crate) fn typed_right(door_messages: &[Value], at: usize, his: &str, question: &str) -> String {
     let of = topic(question);
     let used = std::cell::OnceCell::new();
     let real = |w: &str| {
         used.get_or_init(|| door_messages[..at].iter().rev().take(KNOWN_WORDS).filter(|m| m["info"]["role"] == "assistant" && m["info"]["summary"] != true).flat_map(|m| plain_words(&message_text(m)).split_whitespace().map(String::from).collect::<Vec<_>>()).collect::<HashSet<String>>()).contains(w)
     };
-    let slipped = |a: &str, b: &str| a.chars().count().min(b.chars().count()) >= 5 && a.chars().count().abs_diff(b.chars().count()) <= 1 && !a.chars().chain(b.chars()).any(|c| c.is_ascii_digit()) && alike(a, b) && (a.starts_with(b) || b.starts_with(a) || !real(a));
+    let slipped = |a: &str, b: &str| a.chars().next() == b.chars().next() && a.chars().count().min(b.chars().count()) >= 5 && a.chars().count().abs_diff(b.chars().count()) <= 1 && !a.chars().chain(b.chars()).any(|c| c.is_ascii_digit()) && alike(a, b) && (a.starts_with(b) || b.starts_with(a) || !real(a));
     plain_words(&strip_links(his)).split_whitespace().map(|h| if of.contains(h) { h } else { of.iter().find(|w| slipped(h, w)).map_or(h, |w| w.as_str()) }).collect::<Vec<_>>().join(" ")
 }
 
@@ -1368,9 +1368,14 @@ pub(crate) fn plain_is_about(door_messages: &[Value], at: usize, span: &str, sin
         return false;
     }
     let typed = typed_right(door_messages, at, span, q.question);
-    // (words of the question he names, in any form: "deploy" for its "deploys" too)
-    let his = topic(&typed);
-    let names = topic(q.question).iter().filter(|w| his.contains(*w) || his.iter().any(|h| alike(h, w) && (h.starts_with(w.as_str()) || w.starts_with(h.as_str())))).count();
+    // his words that name one of the question's, each once: one word of his is not two for standing in two of its words ("mill"
+    // in "mill-a.gguf" and "mill-b.gguf"). A longer form is the same word ("lamps")
+    let (his, of) = (topic(&typed), topic(q.question));
+    let form = |a: &str, b: &str| {
+        let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        a == b || (a.chars().count() >= 5 && b.starts_with(a) && b.len() - a.len() <= 2 && !b.contains('-'))
+    };
+    let names = his.iter().filter(|h| of.iter().any(|w| form(h, w))).count().min(of.iter().filter(|w| his.iter().any(|h| form(h, w))).count());
     if names >= 2 && !other_thing(&typed, q.question) && !matches!(on_page(door_messages, at, span, q), OnPage::Elsewhere) {
         return true;
     }
@@ -1413,9 +1418,10 @@ pub(crate) fn plain_is_about(door_messages: &[Value], at: usize, span: &str, sin
         OnPage::NoLink | OnPage::Unknown => asked_last(door_messages, at, q.question, nod),
         OnPage::Other | OnPage::Elsewhere | OnPage::Two(_) | OnPage::Either(..) => false,
     };
-    // "yes, tonight", "yes. Not today.": a yes to the one question just put, with nothing of his between, and quoted whole the session reads what goes with it
+    // "yes, tonight", "yes. Not today.": a yes to the one question just put, with nothing of his between, and quoted whole the
+    // session reads what goes with it. One that asks ("yes but is it safe?") is no answer
     let whole = same_text(&told(&strip_links(span)), &told(&strip_links(&text)));
-    if !named && whole && opens_yes && matches!(on, OnPage::NoLink | OnPage::This) && just_put(door_messages, at, q.question) {
+    if !named && whole && opens_yes && !strip_links(&text).contains('?') && matches!(on, OnPage::NoLink | OnPage::This) && just_put(door_messages, at, q.question) {
         return true;
     }
     // (a remark on a page that no question is about, "yes but the door should be wider", is no answer for one word it shares)
