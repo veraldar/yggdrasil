@@ -1971,6 +1971,16 @@ async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Op
             info = i;
         }
     }
+    // a name typed into the app's new-session field stays (the app's own stand-in is `session <date>`)
+    if door::presented(&headers) && body["parentID"].as_str().is_none_or(str::is_empty) && typed_name(body["title"].as_str()) {
+        let id = info["id"].as_str().unwrap_or_default().to_string();
+        if let Some(i) = with_session(&st, &id, |s| {
+            s.info["nameByUser"] = json!(true);
+            s.info.clone()
+        }) {
+            info = i;
+        }
+    }
     // G7.2: an e2e / voice-test session is marked once at birth. GET /session still lists it
     // (resolveId finds by slug), but tree::snapshot and sessions_find skip it, so MAIN's [tree]
     // stays clean; the librarian's skip of these is phase 2.
@@ -2001,6 +2011,10 @@ async fn create_session(State(st): State<AppState>, headers: HeaderMap, body: Op
         info["ignored"] = json!(ignored); // the answer only: what the caller named and was set aside
     }
     Json(info).into_response()
+}
+
+fn typed_name(title: Option<&str>) -> bool {
+    title.map(|t| t.trim().to_lowercase()).is_some_and(|t| !t.is_empty() && t != "session" && t != "new session" && !t.starts_with("session ") && !is_main_title(&t))
 }
 
 /// `POST /session {agent?, title?, harness: {kind?, id}, cwd}` — a session that continues a
@@ -2204,6 +2218,7 @@ async fn get_tree(State(st): State<AppState>) -> Json<Value> {
             json!({ "id": id, "title": s.info["title"], "parentID": s.info["parentID"], "agent": profile_name_of(&st, &s.info),
                 "engine": engine_word(engine_of(&st, &s.info)),
                 "model": s.info["model"], "card": s.info["card"], "archived": s.info["archived"] == true,
+                "formerTitles": s.info["formerTitles"], "todo": s.info["todo"],
                 "runs": runs_view(&st, s, running.contains_key(id)),
                 "busy": running.contains_key(id), "depth": tree::depth(&sessions, id),
                 "inbox": s.inbox.iter().filter(|e| e["delivered"] != true).count(),
@@ -3321,9 +3336,19 @@ async fn patch_session(State(st): State<AppState>, Path(id): Path<String>, heade
     if body["title"].as_str().is_some_and(is_main_title) && matches!(st.config.peers.caller(&headers), peers::Caller::Root(_)) {
         return bad_request("[MAIN] is each root's own — pick another title");
     }
+    // the app's rename (its door mark), or home passing it on to a joined root
+    let by_user = door::presented(&headers) || matches!(st.config.peers.caller(&headers), peers::Caller::Home);
     let info = with_session(&st, &id, |s| {
         if let Some(t) = body["title"].as_str() {
-            s.info["title"] = json!(t);
+            if by_user && s.info["title"] != t {
+                s.info["nameByUser"] = json!(true);
+            }
+            // a session that renamed itself keeps finding by every name it had
+            if s.info["formerTitles"].is_array() {
+                tree::retitle(&mut s.info, t);
+            } else {
+                s.info["title"] = json!(t);
+            }
         }
         // the step cap of this session's turns: a number, or null / 0 = the default (YGG_MAX_STEPS, 100)
         if let Some(v) = body.get("steps") {
@@ -3386,6 +3411,26 @@ async fn delete_session(State(st): State<AppState>, Path(id): Path<String>) -> R
     unpersist(&st.data_dir, &id);
     publish(&st, "session.deleted", json!({ "info": s.info }));
     Json(true).into_response()
+}
+
+/// The session's to-do list is `todos` from now on. With the lead tools on, the session's info carries how far it is
+/// (`todo: {done, total, now}`), so a list row can say "2 of 5" without reading the list.
+fn set_todo(st: &AppState, id: &str, todos: Vec<Value>) {
+    let summary = lead_tools::on(&st.data_dir).then(|| lead_tools::progress(&todos));
+    let info = with_session(st, id, |s| {
+        s.todo = todos.clone();
+        if let Some(info) = s.info.as_object_mut() {
+            match summary.flatten() {
+                Some(v) => info.insert("todo".into(), v),
+                None => info.remove("todo"),
+            };
+        }
+        s.info.clone()
+    });
+    publish(st, "todo.updated", json!({ "sessionID": id, "todos": todos }));
+    if let Some(info) = info {
+        publish(st, "session.updated", json!({ "info": info }));
+    }
 }
 
 /// `GET /session/:id/todo` — the last `todowrite` list.
@@ -7548,7 +7593,7 @@ async fn harness_loop(
     }
     let mut sys = harness_system(&shared_prompt_for(st, Some(&kind)), &prof);
     if run_tools.is_some() {
-        sys = format!("{sys}\n\n{}", lead_tools::Run::note());
+        sys = format!("{sys}\n\n{}", lead_tools::Run::note(st, id));
     }
     let extra = run_tools.as_ref().map(lead_tools::Run::args).unwrap_or_default();
     let mut prompt = prompt;
@@ -9035,9 +9080,7 @@ async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
         }
     }
     if call.name == "todowrite" && res.ok {
-        let todos = res.metadata["todos"].as_array().cloned().unwrap_or_default();
-        with_session(st, id, |s| s.todo = todos.clone());
-        publish(st, "todo.updated", json!({ "sessionID": id, "todos": todos }));
+        set_todo(st, id, res.metadata["todos"].as_array().cloned().unwrap_or_default());
     }
     let state = &mut run.msg["parts"][idx]["state"];
     state["status"] = json!(if res.ok { "completed" } else { "error" });

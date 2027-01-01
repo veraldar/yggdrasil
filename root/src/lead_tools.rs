@@ -22,8 +22,9 @@ const SERVER: &str = "tree";
 const PREFIX: &str = "mcp__tree__";
 const HEADER: &str = "x-ygg-run";
 const TOKEN_ENV: &str = "YGG_RUN_TOKEN";
-/// `session_close` only suggests here; `switch_root` and the route ledger are MAIN's.
-const TOOLS: [&str; 6] = ["session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close"];
+/// `session_close` only suggests here; `switch_root` and the route ledger are MAIN's. `session_rename` (a lead's own
+/// title) and `todowrite` (the kept list) are the run's own, not MAIN's tree tools.
+const TOOLS: [&str; 8] = ["session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close", "session_rename", "todowrite"];
 
 /// token → the session whose run holds it
 static RUNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
@@ -118,10 +119,29 @@ impl Run {
         vec!["--mcp-config".into(), self.config.to_string_lossy().into_owned()]
     }
 
-    /// What the turn is told beside its role: the names Claude Code lists the tools under.
-    pub fn note() -> String {
-        let names = TOOLS.map(|t| format!("`{PREFIX}{t}`")).join(", ");
-        format!("Your session tools are listed here as {names} (`{PREFIX}session_close` only suggests). Start and message sessions with them, never by posting to the brain yourself.")
+    /// What the turn is told beside its role: the names Claude Code lists the tools under; a lead also its own title,
+    /// and whether a lead started it (one extra level is the most: said, not blocked).
+    pub fn note(st: &AppState, id: &str) -> String {
+        let p = crate::session_profile(st, id);
+        let names: Vec<String> = given(st, &p).iter().filter_map(|t| t["function"]["name"].as_str()).map(|t| format!("`{PREFIX}{t}`")).collect();
+        let mut note = format!(
+            "Your session tools are listed here as {} (`{PREFIX}session_close` only suggests). Start and message sessions with them, never by posting to the brain yourself.",
+            names.join(", ")
+        );
+        if p.name != "lead" {
+            return note;
+        }
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(id) else { return note };
+        note.push_str(&format!("\nThis session is titled \"{}\".", tree::title_of(s)));
+        if s.info["nameByUser"] == true {
+            note.push_str(" The user named it: keep that name.");
+        }
+        let parent = s.info["parentID"].as_str().and_then(|p| sessions.get(p));
+        if parent.is_some_and(|p| crate::profile_name_of(st, &p.info) == "lead") {
+            note.push_str(" A lead started you, so you are a sub-lead: start no further lead.");
+        }
+        note
     }
 }
 
@@ -134,12 +154,78 @@ pub fn bare(name: String) -> String {
     }
 }
 
-/// The tools as this session gets them: the brain's own schemas, less what a lead has no use for.
+/// The two tools that are the run's own.
+fn own_schemas() -> [Value; 2] {
+    let tool = |name: &str, description: &str, properties: Value, required: &str| {
+        json!({ "type": "function", "function": { "name": name, "description": description, "parameters": { "type": "object", "properties": properties, "required": [required] } } })
+    };
+    let s = |d: &str| json!({ "type": "string", "description": d });
+    [
+        tool(
+            "session_rename",
+            "Give this session (your own, no other) a new title when its topic has outgrown the old one: the topic word first, then the scope. The old title still finds it. Refused for a title the user gave.",
+            json!({ "title": s("the new title, 2-6 words") }),
+            "title",
+        ),
+        tool(
+            "todowrite",
+            "Your kept to-do list. The user sees it in this session, and how far it is on its row. Send the whole list each time, waiting parts included, one item per outcome.",
+            json!({ "todos": { "type": "array", "items": { "type": "object", "properties": {
+                "content": s("the outcome, short"),
+                "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"], "description": "completed = you checked it" },
+                "session": s("id or title of the session doing it; leave out when it is you"),
+                "waiting_on": s("what it waits for, when it waits") }, "required": ["content", "status"] } } }),
+            "todos",
+        ),
+    ]
+}
+
+/// How far a list is: `{done, total, now}`, cancelled items left out. `None`: no list.
+pub fn progress(todos: &[Value]) -> Option<Value> {
+    let live: Vec<&Value> = todos.iter().filter(|t| t["status"] != "cancelled").collect();
+    let now = ["in_progress", "pending"].iter().find_map(|st| live.iter().find(|t| t["status"] == *st)).map(|t| t["content"].clone());
+    (!live.is_empty()).then(|| json!({ "done": live.iter().filter(|t| t["status"] == "completed").count(), "total": live.len(), "now": now }))
+}
+
+/// `todowrite` from a run: the whole list, each item with the session that does it (one of this session's own, so that
+/// the app can open it) and what it waits for.
+fn keep_list(st: &AppState, id: &str, input: &Value) -> (bool, String) {
+    let mut todos = match crate::tools::todowrite(input) {
+        Ok((_, kept)) => kept["todos"].as_array().cloned().unwrap_or_default(),
+        Err(no) => return (false, no),
+    };
+    {
+        let sessions = st.sessions.lock().unwrap();
+        let below = tree::descendants(&sessions, id);
+        let text = |v: &Value| v.as_str().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+        for (i, item) in todos.iter_mut().enumerate() {
+            let given = &input["todos"][i];
+            if let Some(w) = text(&given["waiting_on"]) {
+                item["waiting_on"] = json!(w);
+            }
+            if let Some(key) = text(&given["session"]) {
+                item["session"] = match tree::resolve(&sessions, &key).filter(|t| below.contains(t)) {
+                    Some(t) => json!({ "id": t, "title": sessions.get(&t).map(tree::title_of) }),
+                    None => json!({ "title": key }),
+                };
+            }
+        }
+    }
+    let said = match progress(&todos) {
+        Some(p) => format!("kept: {} of {} done. The user sees this list.", p["done"], p["total"]),
+        None => "kept: the list is empty".into(),
+    };
+    crate::set_todo(st, id, todos);
+    (true, said)
+}
+
+/// The tools as this session gets them: the brain's own schemas, less what a lead has no use for, and the run's own.
 fn given(st: &AppState, p: &profiles::Profile) -> Vec<Value> {
     let mut list = tree::schemas(&st.config.profiles.read().unwrap());
+    list.extend(own_schemas());
     list.retain(|t| {
         let name = t["function"]["name"].as_str().unwrap_or_default();
-        TOOLS.contains(&name) && p.check(name, &Value::Null).is_ok()
+        TOOLS.contains(&name) && p.check(name, &Value::Null).is_ok() && (name != "session_rename" || p.name == "lead")
     });
     for t in &mut list {
         let f = &mut t["function"];
@@ -191,6 +277,15 @@ async fn run_call(st: &AppState, id: &str, name: &str, mut input: Value) -> (boo
     if let Err(no) = p.check(name, &input) {
         return (false, no);
     }
+    if name == "todowrite" {
+        return keep_list(st, id, &input);
+    }
+    if name == "session_rename" {
+        return match tree::rename(st, id, input["title"].as_str().unwrap_or_default()) {
+            Ok(said) => (true, said),
+            Err(no) => (false, no),
+        };
+    }
     if name == "session_close" {
         input["suggest"] = json!(true);
     }
@@ -206,12 +301,14 @@ async fn run_call(st: &AppState, id: &str, name: &str, mut input: Value) -> (boo
 /// A hold another session placed is not this one's to lift or to overwrite (a new hold replaces the old one, and its
 /// writer may lift it).
 fn others_hold(st: &AppState, id: &str, input: &Value) -> Option<String> {
+    // a hold names its writer by title: a renamed lead's own holds keep their old name
     let (target, me) = {
         let sessions = st.sessions.lock().unwrap();
         let target = tree::resolve(&sessions, input["id"].as_str().unwrap_or_default())?;
-        (target, sessions.get(id).map(tree::title_of).unwrap_or_default())
+        let me: Vec<String> = sessions.get(id).into_iter().flat_map(|s| std::iter::once(tree::title_of(s)).chain(tree::former_titles(s).map(String::from))).collect();
+        (target, me)
     };
-    let hold = crate::holds::list(&st.data_dir).into_iter().find(|h| h.id == target && h.by != me)?;
+    let hold = crate::holds::list(&st.data_dir).into_iter().find(|h| h.id == target && !me.contains(&h.by))?;
     Some(format!("not changed: {} holds that session, and only they or the user lift it", hold.by))
 }
 

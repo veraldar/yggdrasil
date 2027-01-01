@@ -4,9 +4,9 @@
  *  longest title wins) into a markdown link to it — `/session/<slug>?id=<id>`,
  *  the list's own address. Code spans and fences are left alone, and a tag
  *  that names no session stays plain text. */
-import { slugify } from './slug';
+import { formerTitles, slugify } from './slug';
 
-export type RouteTarget = { id: string; title: string };
+export type RouteTarget = { id: string; title: string; formerTitles?: string[] };
 
 // fenced blocks (an unclosed one runs to the end — it is still streaming) and inline code
 const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g;
@@ -40,7 +40,11 @@ function linkSeg(seg: string, list: RouteTarget[]): string {
 
 export function linkRouteTags(text: string, targets: RouteTarget[]): string {
   if (!text.includes('→') || !targets.length) return text;
-  const list = targets
+  // a tag written before a session renamed itself still leads to it (today's names first)
+  const named = targets.concat(
+    targets.flatMap((t) => formerTitles(t).map((title) => ({ id: t.id, title })))
+  );
+  const list = named
     .filter((t) => t.title.trim())
     // "[MAIN] thor" is painted "MAIN thor" (lib/plain-marks.ts): the tag links in either form, to the same slug
     .flatMap((t) => {

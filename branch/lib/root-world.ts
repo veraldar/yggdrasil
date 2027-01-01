@@ -6,7 +6,7 @@
 import { ocFetch } from '@/lib/oc';
 import { rootsOverview } from '@/lib/roots';
 import { resolveRoot, rootLabel, rootSlug, rowsOfTree } from '@/lib/root-names';
-import { slugify } from '@/lib/slug';
+import { bySlug, slugify } from '@/lib/slug';
 import { isMainSlug } from '@/lib/tree-first';
 import { type WorldSeed, worldInTree } from '@/lib/world-seed';
 
@@ -56,7 +56,7 @@ export async function rootPage(segment: string): Promise<{ ident: RootIdentity; 
   };
 }
 
-type TreeRow = { title?: string; card?: { root?: unknown } | null };
+type TreeRow = { title?: string; formerTitles?: unknown; card?: { root?: unknown } | null };
 
 /** a session's page (/session/<slug>): the computer it lives on and that computer's world — the
  *  row the page itself picks from GET /api/tree (the first whose title makes this slug) */
@@ -64,7 +64,7 @@ export async function sessionSeed(slug: string): Promise<WorldSeed> {
   if (!slug || isMainSlug(slug)) return { slug, root: null, world: null }; // MAIN is home's
   const [rows, t] = await Promise.all([within(ocFetch('/tree')), tree()]);
   if (!Array.isArray(rows)) return { slug };
-  const me = (rows as TreeRow[]).find((r) => slugify(r?.title || '') === slug);
+  const me = bySlug(rows as TreeRow[], slug);
   const root = typeof me?.card?.root === 'string' && me.card.root ? me.card.root : null;
   if (!root) return { slug, root: null, world: null };
   if (!t) return { slug, root }; // where it lives, but not whether that is home or its world

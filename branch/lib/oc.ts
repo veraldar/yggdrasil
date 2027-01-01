@@ -118,11 +118,13 @@ export const PIN_HEADER = 'x-session-pin';
  *  error (see sessionGone). */
 export async function resolveId(idOrSlug: string, pin?: string | null): Promise<string> {
   if (!pin && idOrSlug.startsWith('sess_')) return idOrSlug;
-  type Sess = { id: string; title?: string };
+  type Sess = { id: string; title?: string; formerTitles?: string[] };
   const sessions = (await ocFetch('/session')) as Sess[];
   const hit = pin
     ? sessions.find((s) => s.id === pin)
-    : sessions.find((s) => slugify(s.title || '') === idOrSlug || s.id === idOrSlug);
+    : (sessions.find((s) => slugify(s.title || '') === idOrSlug || s.id === idOrSlug) ??
+      // an address made before the session renamed itself
+      sessions.find((s) => s.formerTitles?.some((t) => slugify(t) === idOrSlug)));
   if (!hit) {
     throw Object.assign(new Error(`no session for ${idOrSlug}`), { code: 'session_gone' });
   }

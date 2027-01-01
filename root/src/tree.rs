@@ -214,11 +214,21 @@ pub(crate) fn resolve(sessions: &HashMap<String, Session>, key: &str) -> Option<
     if sessions.contains_key(&full) {
         return Some(full);
     }
-    sessions
-        .iter()
-        .filter(|(_, s)| title_of(s).to_lowercase() == low)
-        .max_by_key(|(_, s)| s.info["time"]["updated"].as_u64().unwrap_or(0))
-        .map(|(id, _)| id.clone())
+    let newest = |wears: &dyn Fn(&Session) -> bool| {
+        sessions.iter().filter(|(_, s)| wears(s)).max_by_key(|(_, s)| s.info["time"]["updated"].as_u64().unwrap_or(0)).map(|(id, _)| id.clone())
+    };
+    // a renamed session is still found by what it was called, when no session is called that now
+    newest(&|s| title_of(s).to_lowercase() == low).or_else(|| newest(&|s| former_titles(s).any(|t| t.to_lowercase() == low)))
+}
+
+/// What the session was called before it renamed itself (`rename`), oldest first.
+pub(crate) fn former_titles(s: &Session) -> impl Iterator<Item = &str> {
+    s.info["formerTitles"].as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+
+/// " (was …)" after a renamed session's title: a reader that knew the old name sees it is the same one.
+fn was(s: &Session) -> String {
+    former_titles(s).last().map(|t| format!(" (was \"{t}\")")).unwrap_or_default()
 }
 
 // ── relevance ranking ────────────────────────────────────────────────────────
@@ -254,7 +264,7 @@ pub fn score(query: &str, s: &Session) -> f64 {
         return 0.0;
     }
     let card = &s.info["card"];
-    let title = tokens(&title_of(s));
+    let title = tokens(&former_titles(s).fold(title_of(s), |all, t| all + " " + t));
     let topic = tokens(card["topic"].as_str().unwrap_or_default());
     let mut rest = String::new();
     for k in ["brief", "summary", "headline"] {
@@ -2430,9 +2440,10 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
     let job = crate::jobs::unread_note(st, id);
     let updated = s.info["time"]["updated"].as_u64().unwrap_or(0);
     format!(
-        "{}- \"{}\" [{}{on}, {}, {}] {}{live}{}{ran}{held}{job} (id={id})",
+        "{}- \"{}\"{} [{}{on}, {}, {}] {}{live}{}{ran}{held}{job} (id={id})",
         "  ".repeat(indent),
         title_of(s),
+        was(s),
         who,
         status,
         age_mark(&status, updated),
@@ -2509,11 +2520,72 @@ fn find(st: &AppState, caller: &str, input: &Value) -> Out {
 pub(crate) fn unique_title(sessions: &HashMap<String, Session>, want: &str) -> String {
     let base = one_line(want, 80);
     let base = if base.is_empty() || crate::slug(&base) == "main" { "work".to_string() } else { base };
-    let taken: HashSet<String> = sessions.values().map(|s| crate::slug(&title_of(s))).collect();
+    free_title(sessions, "", base)
+}
+
+/// `base`, numbered if a session other than `own` is called that or was (an old name stays its session's).
+fn free_title(sessions: &HashMap<String, Session>, own: &str, base: String) -> String {
+    let taken: HashSet<String> = sessions
+        .iter()
+        .filter(|(id, _)| id.as_str() != own)
+        .flat_map(|(_, s)| std::iter::once(title_of(s)).chain(former_titles(s).map(String::from)))
+        .map(|t| crate::slug(&t))
+        .collect();
     if !taken.contains(&crate::slug(&base)) {
         return base;
     }
     (2..).map(|n| format!("{base} {n}")).find(|t| !taken.contains(&crate::slug(t))).unwrap()
+}
+
+/// The names kept per session.
+const FORMER_TITLES: usize = 12;
+
+/// `info.title` becomes `title`; the name it had is kept, so that it still finds the session.
+pub(crate) fn retitle(info: &mut Value, title: &str) {
+    let old = info["title"].as_str().unwrap_or_default().to_string();
+    let mut former: Vec<Value> = info["formerTitles"].as_array().cloned().unwrap_or_default();
+    former.retain(|t| t.as_str().is_some_and(|t| t != old && t != title));
+    if !old.is_empty() && old != title {
+        former.push(json!(old));
+    }
+    let over = former.len().saturating_sub(FORMER_TITLES);
+    info["formerTitles"] = Value::Array(former.split_off(over));
+    info["title"] = json!(title);
+}
+
+/// A session renames itself (a lead whose topic outgrew its title). Ids and links stay. Never a name the user gave
+/// (`info.nameByUser`), never MAIN's; a name in use is numbered.
+pub(crate) fn rename(st: &AppState, id: &str, want: &str) -> Result<String, String> {
+    let want = one_line(want, 80);
+    let info = {
+        let mut sessions = st.sessions.lock().unwrap();
+        let s = sessions.get(id).ok_or("no such session")?;
+        let old = title_of(s);
+        if s.info["nameByUser"] == true {
+            return Err(format!("not renamed: the user named this session \"{old}\", and that name stays"));
+        }
+        if want.trim().is_empty() {
+            return Err("title required".into());
+        }
+        if crate::is_main_title(&want) || crate::slug(&want) == "main" || crate::is_main_title(&old) {
+            return Err("not renamed: MAIN keeps its name, and nothing else takes it".into());
+        }
+        let title = free_title(&sessions, id, want);
+        if title == old {
+            return Ok(format!("unchanged: this session is already \"{old}\""));
+        }
+        let s = sessions.get_mut(id).ok_or("no such session")?;
+        retitle(&mut s.info, &title);
+        if s.info["card"].is_object() {
+            s.info["card"]["topic"] = json!(title);
+        }
+        (old, title, s.info.clone())
+    };
+    let (old, title, info) = info;
+    with_session(st, id, |_| ()); // persisted
+    publish(st, "session.updated", json!({ "info": info }));
+    publish(st, "tree.updated", json!({ "sessionID": id }));
+    Ok(format!("renamed: \"{old}\" is now \"{title}\". The old name still finds this session; its id and links are unchanged."))
 }
 
 /// The parts of a brief or message: its text, and with `attach: true` the files of the turn the

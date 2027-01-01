@@ -23,6 +23,8 @@ export type Card = {
 export type TreeRow = {
   id: string;
   title: string;
+  /** what it was called before it renamed itself */
+  formerTitles?: string[];
   parentID?: string | null;
   agent?: string;
   engine?: string;

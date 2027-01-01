@@ -77,7 +77,7 @@ import { EarlyReply, restAfter } from '@/lib/early-speech';
 import { buildSpeechRequest } from '@/lib/speech-request';
 import { engineWord } from '@/lib/agents';
 import { CARD_ST, cardLine, type TreeRow } from '@/lib/card';
-import { slugify } from '@/lib/slug';
+import { bySlug, slugify } from '@/lib/slug';
 import { diagEvent } from '@/lib/diag';
 import { loadDraftFiles, saveDraftFiles } from '@/lib/draft-files';
 import {
@@ -1274,9 +1274,9 @@ export default function SessionView({
   // MAIN has none to show: it is the door, not a managed session
   const me = isMainSlug(slug)
     ? undefined
-    : tree.find((r) =>
-        pinRef.current ? r.id === pinRef.current : slugify(r.title || '') === slug
-      );
+    : pinRef.current
+      ? tree.find((r) => r.id === pinRef.current)
+      : bySlug(tree, slug);
   const card = me?.card?.status ? me.card : null;
   // Decision 3: a session that lives on another computer names it, and wears its world when one
   // was picked for it (none picked: the app's own world, like every page — lib/worlds.ts)
@@ -1440,7 +1440,10 @@ export default function SessionView({
     : keyRoot
       ? `/roots/${encodeURIComponent(keyRoot)}/artifacts?from=${encodeURIComponent(slug)}`
       : `/artifacts?from=${encodeURIComponent(slug)}`;
-  const sessions = useMemo(() => tree.map((r) => ({ id: r.id, title: r.title || '' })), [tree]);
+  const sessions = useMemo(
+    () => tree.map((r) => ({ id: r.id, title: r.title || '', formerTitles: r.formerTitles })),
+    [tree]
+  );
   const routes = isMainSlug(slug) ? sessions : undefined;
 
   // deep link from global search: /session/<slug>?q=… opens the search

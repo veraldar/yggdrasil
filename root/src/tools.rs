@@ -599,7 +599,7 @@ fn strip_html(html: &str) -> String {
 }
 
 /// Validates the list; the caller stores `metadata.todos` on the session.
-fn todowrite(input: &Value) -> Result<(String, Value), String> {
+pub(crate) fn todowrite(input: &Value) -> Result<(String, Value), String> {
     let todos = input["todos"].as_array().ok_or("missing array argument `todos`")?;
     let mut clean = Vec::new();
     for (i, t) in todos.iter().enumerate() {

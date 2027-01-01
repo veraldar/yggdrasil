@@ -14,6 +14,7 @@ import { NextResponse } from 'next/server';
 import { ocFetch } from '@/lib/oc';
 import { getSearchResult, loadTranscript, setSearchResult } from '@/lib/oc-transcript';
 import { nameHits } from '@/lib/session-list-pick';
+import { formerNameHits, formerTitles } from '@/lib/slug';
 
 export const dynamic = 'force-dynamic';
 
@@ -58,6 +59,7 @@ export async function GET(req: Request) {
     const sessions = (await ocFetch('/session')) as Array<{
       id: string;
       title?: string;
+      formerTitles?: string[];
       time?: { updated?: number };
     }>;
     const found = await Promise.all(
@@ -84,7 +86,9 @@ export async function GET(req: Request) {
     );
     // an older session is found by its name (12-24: the fleet lead, the 135th, was found by
     // nothing): one hit, no snippet
-    for (const s of nameHits(sessions, q, MAX_SESSIONS)) {
+    // … and any session by a name it had before it renamed itself
+    for (const s of [...nameHits(sessions, q, MAX_SESSIONS), ...formerNameHits(sessions, q)]) {
+      if (found.some((x) => x?.id === s.id)) continue;
       found.push({
         id: s.id,
         title: s.title || s.id,
@@ -98,8 +102,11 @@ export async function GET(req: Request) {
       // "find that session": exact name > name contains the word > text-only
       // hits; recency orders within each tier
       .sort((a, b) => {
-        const rank = (s: (typeof found)[number] & { title: string }) =>
-          s.title.toLowerCase() === q ? 2 : s.title.toLowerCase().includes(q) ? 1 : 0;
+        const was = new Map(sessions.map((s) => [s.id, formerTitles(s)]));
+        const rank = (s: { id: string; title: string }) => {
+          const names = [s.title, ...(was.get(s.id) ?? [])].map((n) => n.toLowerCase());
+          return names.includes(q) ? 2 : names.some((n) => n.includes(q)) ? 1 : 0;
+        };
         return rank(b) - rank(a) || b.lastHit - a.lastHit;
       });
     const payload = { sessions: out };

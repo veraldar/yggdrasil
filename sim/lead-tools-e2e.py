@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 ROLES = {r: {"harness": "claude", "model": "opus"} for r in ("lead", "build", "fix", "review", "research", "integrator")}
 FAILED = []
+DOOR = {"x-ygg-door": "sim-door"}  # what the app sends: a rename or a typed name through it is the user's
 
 
 def port():
@@ -58,7 +59,7 @@ class Rig:
         self.spawn([binary], {"PATH": os.path.join(HERE, "fake-harness") + ":" + os.environ["PATH"], "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", ""),
                               "YGG_UPSTREAM_BASE_URL": f"http://127.0.0.1:{mock}", "YGG_UPSTREAM_STYLE": "anthropic", "YGG_UPSTREAM_API_KEY": "mock", "YGG_UPSTREAM_MODEL": "mock",
                               "YGG_LISTEN": f"127.0.0.1:{self.port}", "YGG_DATA_DIR": self.data, "YGG_PROJECT_DIR": os.path.join(self.tmp, "work"), "YGG_PROFILES": agents,
-                              "YGG_ROOT_NAME": "home", "YGG_ARTIFACTS_DIR": os.path.join(self.tmp, "art"), "YGG_WAKE_DEBOUNCE_MS": "400",
+                              "YGG_ROOT_NAME": "home", "YGG_DOOR_TOKEN": DOOR["x-ygg-door"], "YGG_ARTIFACTS_DIR": os.path.join(self.tmp, "art"), "YGG_WAKE_DEBOUNCE_MS": "400",
                               "E2E_BRAIN_API": f"http://127.0.0.1:{self.port}", "FAKE_CLI_LOG": self.log}, "brain")
         if not wait(lambda: self.req("GET", "/root")):
             raise RuntimeError("the brain did not come up: " + open(os.path.join(self.tmp, "brain.log")).read()[-600:])
@@ -154,10 +155,10 @@ def main():
         check("it is given the brain's MCP server", bool(config), args)
         check("nothing is taken from it", "--tools" not in args and "--strict-mcp-config" not in args, args)
         system = after(args, "--append-system-prompt")
-        check("the delegating instructions", "First weigh the whole order" in system and "Do small parts yourself" not in system, system[-400:])
+        check("the delegating instructions", "Weigh the whole order" in system and "Do small parts yourself" not in system, system[-400:])
         check("the names Claude Code lists", "mcp__tree__session_start" in system, system[-400:])
-        want = {"session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close"}
-        check("exactly the six tools", want == {w.split(";")[0] for w in reply.split() if w.startswith(("session", "switch", "route"))} & (want | {"switch_root", "route_skip", "route_answered"}), reply)
+        want = {"session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close", "session_rename", "todowrite"}
+        check("exactly the eight tools", want == {w.split(";")[0] for w in reply.split() if w.startswith(("session", "switch", "route", "todo"))} & (want | {"switch_root", "route_skip", "route_answered"}), reply)
         check("stored under the names every engine uses", [p["tool"] for p in parts] == ["session_start"], [p.get("tool") for p in parts])
         kid = wait(lambda: r.tree().get("Pin fix"), 15) or {}
         check("a session under the lead", kid.get("parentID") == r.lead, (out(parts), kid))
@@ -191,6 +192,39 @@ def main():
         _, parts, _ = r.script(start("Pin runtime", brief), start("Pin tests", brief))
         check("a lead's parts on one spec and commit both start", all(out(parts, n).startswith("STARTED") for n in (0, 1)), (out(parts, 0), out(parts, 1)))
         r.idle()
+
+        print("the kept list")
+        items = [{"content": "arguments", "status": "completed"}, {"content": "config", "status": "in_progress", "session": "Pin fix"}, {"content": "app", "status": "pending", "waiting_on": "config"}]
+        _, parts, _ = r.script(["todowrite", {"todos": items}])
+        kept = r.req("GET", f"/session/{r.lead}/todo")
+        check("it is the session's list", [t["content"] for t in kept] == ["arguments", "config", "app"], (out(parts), kept))
+        check("an item names its session by id", len(kept) == 3 and (kept[1].get("session") or {}).get("id") == r.tree()["Pin fix"]["id"], kept)
+        check("the row's count", r.req("GET", f"/session/{r.lead}").get("todo") == {"done": 1, "total": 3, "now": "config"}, r.req("GET", f"/session/{r.lead}"))
+        r.idle()
+
+        print("a lead's own title")
+        wide = "Skins · every phone"
+        _, parts, _ = r.script(["session_rename", {"title": wide}])
+        me = r.req("GET", f"/session/{r.lead}")
+        check("renamed, the id the same, the old name kept", me["title"] == wide and me.get("formerTitles") == ["Skins"], (out(parts), me))
+        row = next(x for x in r.req("GET", "/tree") if x["id"] == r.lead)
+        check("the tree row carries both names", row["title"] == wide and row.get("formerTitles") == ["Skins"], row)
+        r.idle()
+        _, parts, args = r.script(["sessions_find", {"query": "skins"}], ["tools", {}])
+        check("the next turn knows its new title", f'This session is titled "{wide}"' in after(args, "--append-system-prompt"), after(args, "--append-system-prompt")[-300:])
+        r.idle()
+        r.req("PATCH", f"/session/{r.lead}", {"title": "Skins, mine"}, DOOR)
+        _, parts, args = r.script(["session_rename", {"title": "Something else"}])
+        me = r.req("GET", f"/session/{r.lead}")
+        check("the user's rename stays", me["title"] == "Skins, mine" and "the user named this session" in out(parts), (out(parts), me["title"]))
+        check("and both older names are kept", me.get("formerTitles") == ["Skins", wide], me.get("formerTitles"))
+        r.idle()
+
+        def named(title, headers=None):
+            return r.req("POST", "/session", {"title": title, "agent": "lead"}, headers).get("nameByUser") is True
+        check("a name typed into the app is the user's", named("Holiday photos", DOOR), "not marked")
+        check("the app's stand-in name is not", not named("session 1/1/2027, 9:00:00 PM", DOOR), "marked")
+        check("a script's name is not", not named("From a script"), "marked")
 
         print("nobody else calls")
         for token in ("", "run-nobody", r.lead):

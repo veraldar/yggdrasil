@@ -86,7 +86,7 @@ async fn the_config_carries_the_token_to_the_server_alone_and_goes_with_the_run(
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&run.config).unwrap().permissions().mode() & 0o777, 0o600);
     }
-    assert_eq!(tools(&url, &token).await.len(), 6);
+    assert_eq!(tools(&url, &token).await.len(), 8);
     let path = run.config.clone();
     drop(run);
     assert!(!path.exists());
@@ -220,7 +220,7 @@ fn a_built_in_lead_reads_the_delegating_text_when_on_and_an_owners_text_stays() 
         assert!(LEAD_TOOLS_PROMPT.contains(kept), "{kept}");
     }
     // size first, then sessions; side by side in worktrees; proof in proportion
-    for rule in ["about five minutes in all, you do yourself", "Anything longer goes to sub-sessions", "git worktree", "one test per behaviour", "only where timing or chance is really involved"] {
+    for rule in ["in about five minutes, do so", "including when unsure, delegate", "git worktree", "one discriminating check per behaviour", "Repeat only for timing or chance", "`todowrite`", "`session_rename`: the topic word first", "A name the user set stays", "Only a top-level lead may appoint a sub-lead", "goes on your own QUESTION: line", "never the user's question"] {
         assert!(LEAD_TOOLS_PROMPT.contains(rule), "{rule}");
     }
     assert!(!LEAD_TOOLS_PROMPT.contains("Every change goes to one") && !LEAD_TOOLS_LITE.contains("a small one too"), "small work is no longer handed off");
@@ -237,4 +237,92 @@ fn claude_codes_names_are_stored_as_every_engine_stores_them() {
     let line = json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t1", "name": "mcp__tree__session_send", "input": {} }] } });
     let evs = crate::harness::parse(Kind::Claude, &line);
     assert!(evs.iter().any(|e| matches!(e, crate::harness::Ev::Tool { name, .. } if name == "session_send")), "{evs:?}");
+}
+
+fn info(st: &AppState, id: &str) -> Value {
+    st.sessions.lock().unwrap()[id].info.clone()
+}
+
+#[tokio::test]
+async fn the_kept_list_is_stored_with_its_sessions_and_the_row_says_how_far() {
+    let (st, url, main, lead) = home("lt-list").await;
+    let worker = make(&st, "Config", "build", Some(&lead));
+    let elsewhere = make(&st, "Voice", "lead", Some(&main));
+    switch(&st, true);
+    let run = open(&st, &lead, Kind::Claude).unwrap();
+    let token = token_of(&run);
+    let items = json!({ "todos": [
+        { "content": "arguments", "status": "completed" },
+        { "content": "config", "status": "in_progress", "session": "Config" },
+        { "content": "app", "status": "pending", "waiting_on": "config and arguments" },
+        { "content": "export", "status": "pending", "session": "Voice" },
+        { "content": "old idea", "status": "cancelled" } ] });
+    let (ok, out) = does(&url, &token, "todowrite", items).await;
+    assert!(ok && out.starts_with("kept: 1 of 4 done"), "{out}");
+    let kept = st.sessions.lock().unwrap()[&lead].todo.clone();
+    assert_eq!(kept.len(), 5);
+    assert_eq!(kept[1]["session"], json!({ "id": worker, "title": "Config" }), "one of its own: the app can open it");
+    assert_eq!(kept[2]["waiting_on"], "config and arguments");
+    assert_eq!(kept[3]["session"], json!({ "title": "Voice" }), "{elsewhere} is not below the lead: named only");
+    assert_eq!(info(&st, &lead)["todo"], json!({ "done": 1, "total": 4, "now": "config" }));
+
+    let (ok, out) = does(&url, &token, "todowrite", json!({ "todos": [{ "content": "x", "status": "done" }] })).await;
+    assert!(!ok && out.contains("bad status"), "{out}");
+    assert_eq!(st.sessions.lock().unwrap()[&lead].todo.len(), 5, "a refused list changes nothing");
+    assert!(does(&url, &token, "todowrite", json!({ "todos": [] })).await.0);
+    assert!(info(&st, &lead)["todo"].is_null());
+
+    let integ = make(&st, "Ship it", "integrator", Some(&main));
+    let run = open(&st, &integ, Kind::Claude).unwrap();
+    let names: Vec<String> = tools(&url, &token_of(&run)).await.iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
+    assert!(names.contains(&"todowrite".to_string()) && !names.contains(&"session_rename".to_string()), "{names:?}");
+    assert_eq!(does(&url, &token_of(&run), "session_rename", json!({ "title": "Mine" })).await.0, false);
+}
+
+#[tokio::test]
+async fn a_lead_renames_itself_and_is_still_found_by_the_old_name() {
+    let (st, url, _, lead) = home("lt-rename").await;
+    let worker = make(&st, "Pin fix", "fix", Some(&lead));
+    crate::with_session(&st, &lead, |s| s.info["card"] = json!({ "topic": "Skins", "status": "working" }));
+    switch(&st, true);
+    let run = open(&st, &lead, Kind::Claude).unwrap();
+    let token = token_of(&run);
+    assert!(Run::note(&st, &lead).contains("This session is titled \"Skins\""));
+    assert!(does(&url, &token, "session_hold", json!({ "id": worker, "reason": "wait" })).await.0);
+
+    let (ok, out) = does(&url, &token, "session_rename", json!({ "title": "Skins · phone, desktop and voice" })).await;
+    assert!(ok && out.starts_with("renamed:"), "{out}");
+    let i = info(&st, &lead);
+    assert_eq!((i["title"].as_str(), i["formerTitles"].clone()), (Some("Skins · phone, desktop and voice"), json!(["Skins"])));
+    assert_eq!(i["card"]["topic"], "Skins · phone, desktop and voice");
+    {
+        let sessions = st.sessions.lock().unwrap();
+        assert_eq!(tree::resolve(&sessions, "skins").as_deref(), Some(lead.as_str()), "the old name");
+        assert_eq!(tree::unique_title(&sessions, "Skins"), "Skins 2", "no newcomer takes it");
+        assert!(tree::score("skins", &sessions[&lead]) > 0.0);
+    }
+    assert!(Run::note(&st, &lead).contains("This session is titled \"Skins · phone, desktop and voice\""));
+    // the hold it placed under its old name is still its own to lift
+    let (ok, out) = does(&url, &token, "session_hold", json!({ "id": worker, "release": true })).await;
+    assert!(ok && out.contains("lifted"), "{out}");
+    // back to a name it had: its own, so no number
+    assert!(does(&url, &token, "session_rename", json!({ "title": "Skins" })).await.0);
+    assert_eq!(info(&st, &lead)["title"], "Skins");
+    for bad in ["[MAIN]", "main", "   "] {
+        assert!(!does(&url, &token, "session_rename", json!({ "title": bad })).await.0, "{bad:?}");
+    }
+    crate::with_session(&st, &lead, |s| s.info["nameByUser"] = json!(true));
+    let (ok, out) = does(&url, &token, "session_rename", json!({ "title": "Skins and more" })).await;
+    assert!(!ok && out.contains("the user named this session"), "{out}");
+    assert_eq!(info(&st, &lead)["title"], "Skins");
+    assert!(Run::note(&st, &lead).contains("keep that name"));
+}
+
+#[tokio::test]
+async fn a_lead_started_by_a_lead_is_told_to_start_no_further_one() {
+    let (st, _, _, lead) = home("lt-sub").await;
+    let sub = make(&st, "Theme", "lead", Some(&lead));
+    switch(&st, true);
+    assert!(Run::note(&st, &sub).contains("you are a sub-lead"));
+    assert!(!Run::note(&st, &lead).contains("sub-lead"));
 }
