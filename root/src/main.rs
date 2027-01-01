@@ -8617,7 +8617,7 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     let slot = st.run_locks.lock().unwrap().get(id).cloned();
     // a range of days: keep the old summary at the head and the newest lines, cut the middle
     let max_bytes = if digests { limit.max(10_000) * 3 } else { usize::MAX };
-    let Some(RollUp { start, cut, pair: [ask, sum] }) = write_roll_up(st, id, id, slot, &messages, digests, max_bytes).await else { return convo };
+    let Some(RollUp { start, cut, pair: [ask, sum] }) = write_roll_up(st, id, id, slot, &messages, digests, Sizes { read: max_bytes, written: 0 }).await else { return convo };
     let live = &messages[start..];
     let anchor = live[cut]["info"]["id"].clone();
     let stored = with_session(st, id, |s| {
@@ -8661,11 +8661,18 @@ struct RollUp {
     pair: [Value; 2],
 }
 
+/// The bounds of a roll-up, in bytes.
+struct Sizes {
+    /// the most it reads: the middle of a longer range is left out
+    read: usize,
+    /// a summary shorter than this is a failed one
+    written: usize,
+}
+
 /// Writes the roll-up of `messages` (see `rollup_if_needed`) and stores nothing. `key` = whose failures and unfinished
-/// parts these are (`roll_parts`), `slot` = the run slot it is written in, `max_bytes` = the most it reads (the middle of
-/// a longer range is left out). `None`: nothing to cover, it gave its place
+/// parts these are (`roll_parts`), `slot` = the run slot it is written in. `None`: nothing to cover, it gave its place
 /// up, or the model failed (logged).
-async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate::RunGate>>, messages: &[Value], digests: bool, max_bytes: usize) -> Option<RollUp> {
+async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate::RunGate>>, messages: &[Value], digests: bool, sizes: Sizes) -> Option<RollUp> {
     // The tail starts at a user message and fits the keep budget (the current prompt always stays).
     let start = last_compaction(messages);
     let live = &messages[start..];
@@ -8700,8 +8707,8 @@ async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate
     // R1224-15: what MAIN stored as a correction overrides the earlier roll-up it reads
     let corrections = stored_corrections(messages, now_ms());
     let system = |cutoff: &str| rollup::with_corrections(rollup::prompt_for(digests, cutoff, owner_list.as_deref()), &corrections);
-    let parts = rollup::parts(rollup::entries(&covered), max_bytes, max_bytes / 4, "[the middle of this range is left out]");
-    let summary = match roll_parts(st, id, key, rollup_gate::Caller::AfterReply(slot), &parts, &system(""), &system(&cutoff)).await {
+    let parts = rollup::parts(rollup::entries(&covered), sizes.read, sizes.read / 4, "[the middle of this range is left out]");
+    let summary = match roll_parts(st, id, key, rollup_gate::Caller::AfterReply(slot), &parts, &system(""), &system(&cutoff), sizes.written).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             eprintln!("roll-up {id}: gave its place up, something waits for this session (a later turn rolls up)");
@@ -8814,109 +8821,104 @@ async fn reroll_session(st: &AppState, id: &str) {
 
 /// R0101-19: the one-time rebuild of MAIN's memory. From 12-31 19:12 roll-ups were written without thinking and kept next
 /// to nothing (R0101-14), and each reads the one before it. The last whole one is #11389 (12-31 19:19 CET).
-const REBUILD_MARK: &str = "rebuild-main-r0101";
-/// The damaged ones, by the id of the summary, 12-31 21:04 to 01-01 11:34 CET: these and no others are replaced, and only
-/// while they are the last ones of their session, every one of them (`damaged_from`).
-const DAMAGED: [&str; 9] = [
-    "msg_5b6e65f30a9b4595a17fe2f8d89325d9",
-    "msg_37ee571de8014fc2a87ca3d3035b16a5",
-    "msg_0da9cc35842940dabc23f677d317575e",
-    "msg_4673bc9b42ee4ae896f0bfad5ecce875",
-    "msg_11a685495bb14c83a0e13bce1f27449d",
-    "msg_5b57b368f2c841398f38b113bbeeb2b3",
-    "msg_03cb86c513174b1d9200073f4e7307a0",
-    "msg_f2990d1d292e43aa8684c45f7b6f06fe",
-    "msg_7be4302dbf4447dd9a6e0a8c52c1a564",
-];
+///
+/// This is the first damaged one, by the id of its summary (12-31 21:04 CET). A roll-up always reads the one before it
+/// (`write_roll_up`, their only writer), so every later one of that session was built on this one, whoever wrote it and
+/// whenever: all of them go, up to the moment of the swap. This id still in the record is the one sign that the rebuild
+/// is to be done; once it is gone, it is done. Where it never was, nothing happens.
+const FIRST_DAMAGED: &str = "msg_5b6e65f30a9b4595a17fe2f8d89325d9";
 /// Between two looks at a rebuild that did not go through (a failed roll-up waits by itself: `roll_parts`).
-const REBUILD_EVERY: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 10 * 60 });
-/// It is given up until the next start after this many.
-const REBUILD_TRIES: usize = 36;
+const REBUILD_EVERY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 10 * 60_000 });
+/// It is given up after this many failed tries in a row, counted over restarts (`rollup-backoff.json`; their waits, 10
+/// minutes to 3 hours, add up to some 17 hours) ...
+const REBUILD_TRIES: u64 = 10;
+/// ... and seven days after the first damaged one was written: later the good ones of weeks would go with it.
+const REBUILD_MS: u64 = 7 * 86_400_000;
 
-/// Where the rebuild of one MAIN stands.
+/// What one try at the rebuild came to. Nothing was changed but for `Done`.
 #[derive(Debug, PartialEq)]
 enum Rebuild {
-    /// once, now or before
     Done,
-    /// nothing was changed: the list does not fit
+    Failed,
+    /// no try: it still waits after the last one
+    Waits,
+    /// the undo file could not be written: not before the next start
     Off,
-    /// nothing was changed; the model did not write it yet
-    Later,
 }
 
-/// Runs beside everything, after each start of the home root, until it went through once. The roll-up is written first,
-/// over a copy of the conversation without the damaged ones, and only then put in their place, so a model that fails
-/// changes nothing. It holds no run slot, and any owner turn stops its call (`rollup_gate`).
-async fn rebuild_memory(st: &AppState, damaged: &[&str]) {
-    if !st.config.peers.is_home_root() || migration_done(&st.data_dir, REBUILD_MARK) {
+/// Runs beside everything, after each start of the home root, while the `first` damaged roll-up is in MAIN's record. The
+/// new one is written first, over a copy of the conversation without the damaged ones, and only then put in their place,
+/// so a model that fails changes nothing. It holds no run slot, and any owner turn stops its call (`rollup_gate`).
+async fn rebuild_memory(st: &AppState, first: &str) {
+    if !st.config.peers.is_home_root() {
         return;
     }
-    let hit = |s: &Session| s.messages.iter().any(|m| m["info"]["summary"] == true && m["info"]["id"].as_str().is_some_and(|i| damaged.contains(&i)));
     let main = {
         let all = st.sessions.lock().unwrap();
         all.iter()
-            .find(|(_, s)| is_main_title(s.info["title"].as_str().unwrap_or_default()) && s.info["agent"] == "coordinator" && !roots::is_root_main(s) && hit(s))
-            .map(|(id, _)| id.clone())
+            .filter(|(_, s)| is_main_title(s.info["title"].as_str().unwrap_or_default()) && s.info["agent"] == "coordinator" && !roots::is_root_main(s))
+            .find_map(|(id, s)| damaged_from(&s.messages, first).map(|at| (id.clone(), s.messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0))))
     };
-    let Some(id) = main else { return };
-    for _ in 0..REBUILD_TRIES {
-        if is_draining(st) {
+    let Some((id, written)) = main else { return };
+    let mut tries = st.rolls.fails(&st.data_dir, &rebuild_key(&id));
+    while !is_draining(st) {
+        if tries >= REBUILD_TRIES || now_ms().saturating_sub(written) > REBUILD_MS {
+            eprintln!("REBUILD {id}: given up ({tries} failed tries, the first damaged roll-up is of {}), MAIN's memory stays as it is", rollup::cutoff_label(written));
             return;
         }
-        match rebuild_session(st, &id, damaged).await {
-            Rebuild::Done => return mark_migration(&st.data_dir, REBUILD_MARK),
-            Rebuild::Off => return,
-            Rebuild::Later => tokio::time::sleep(REBUILD_EVERY).await,
+        match rebuild_session(st, &id, first).await {
+            Rebuild::Done | Rebuild::Off => return,
+            Rebuild::Failed => tries += 1,
+            Rebuild::Waits => {}
         }
+        tokio::time::sleep(REBUILD_EVERY).await;
     }
 }
 
-/// The place of the first damaged roll-up (its ask), when `damaged` fits `messages`: all of them are there, in this order,
-/// and no other roll-up stands among or after them.
-fn damaged_from(messages: &[Value], damaged: &[&str]) -> Option<usize> {
-    let first = messages.iter().position(|m| m["info"]["summary"] == true && m["info"]["id"].as_str() == damaged.first().copied())?;
-    let there: Vec<&str> = messages[first..].iter().filter(|m| m["info"]["summary"] == true).filter_map(|m| m["info"]["id"].as_str()).collect();
-    (there == damaged && first > 0 && is_compaction(&messages[first - 1])).then(|| first - 1)
+/// Whose failures and unfinished parts the rebuild's are (`roll_parts`).
+fn rebuild_key(id: &str) -> String {
+    format!("{id}/rebuild")
 }
 
-/// One MAIN's rebuild. What it took out and what it put in are kept in `data/rebuilt-r0101-<id>.json`, each old message
-/// with the one it stood in front of: that undoes it, so the file is never written over and a session that has one is
-/// never rebuilt again.
-async fn rebuild_session(st: &AppState, id: &str, damaged: &[&str]) -> Rebuild {
-    let keep = st.data_dir.join(format!("rebuilt-r0101-{id}.json"));
-    if keep.exists() {
-        eprintln!("REBUILD {id}: left as it is, it has an undo file of a rebuild ({})", keep.display());
-        return Rebuild::Done;
-    }
-    let off = || {
-        eprintln!("REBUILD {id}: left as it is, its last roll-ups are not the {} on the list", damaged.len());
-        Rebuild::Off
-    };
+/// The place of the `first` damaged roll-up (its ask) in `messages`.
+fn damaged_from(messages: &[Value], first: &str) -> Option<usize> {
+    let sum = messages.iter().position(|m| m["info"]["summary"] == true && m["info"]["id"] == first)?;
+    sum.checked_sub(1).filter(|&i| is_compaction(&messages[i]))
+}
+
+/// One try. What it takes out and what it puts in are kept in `data/rebuilt-r0101-<id>-<ms>.json`, each old message with
+/// the one it stood in front of: that undoes it. Each try that swaps has a file of its own. A brain stopped between that
+/// file and the record saves nothing of the swap, and the next start does it again.
+async fn rebuild_session(st: &AppState, id: &str, first: &str) -> Rebuild {
     let Some(mut msgs) = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone()) else { return Rebuild::Off };
-    let Some(from) = damaged_from(&msgs, damaged) else { return off() };
-    let key = format!("{id}/rebuild");
+    let Some(from) = damaged_from(&msgs, first) else { return Rebuild::Off };
+    let key = rebuild_key(id);
     if st.rolls.waits(&st.data_dir, &key, now_ms()).is_some() {
-        return Rebuild::Later;
+        return Rebuild::Waits;
     }
     let old: Vec<Value> = msgs.split_off(from);
+    // one that lost its memory too is no rebuild: it has half the length of the whole one before it, or more
+    let whole = msgs.iter().rev().find(|m| m["info"]["summary"] == true).map_or(0, |m| rollup::summary_alone(&message_text(m)).len());
     msgs.extend(old.into_iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true));
     // MAIN's own roll-up waits while this one is written, and not while this one waits after a failure
     let paused = digest_rollup_cooled(id);
     // nothing is left out, however long the range
-    let Some(new) = write_roll_up(st, id, &key, None, &msgs, true, usize::MAX).await else {
+    let Some(new) = write_roll_up(st, id, &key, None, &msgs, true, Sizes { read: usize::MAX, written: whole / 2 }).await else {
         if paused {
             digest_rollup_uncool(id);
         }
         eprintln!("REBUILD {id}: no roll-up yet, MAIN's memory is as it was");
-        return Rebuild::Later;
+        return Rebuild::Failed;
     };
     let anchor = msgs[new.start + new.cut]["info"]["id"].clone();
+    let keep = st.data_dir.join(format!("rebuilt-r0101-{id}-{}.json", now_ms()));
+    let mut gone = 0;
     let done = with_session(st, id, |s| {
-        // one stored while this one was written never read it: the list no longer fits
-        let Some(from) = damaged_from(&s.messages, damaged) else { return off() };
+        // the record as it stands now: one stored while this one was written read a damaged one, and goes too
+        let Some(from) = damaged_from(&s.messages, first) else { return Rebuild::Off };
         let old = |i: usize, m: &Value| i >= from && (is_compaction(m) || m["info"]["summary"] == true);
         if !s.messages.iter().enumerate().any(|(i, m)| !old(i, m) && m["info"]["id"] == anchor) {
-            return Rebuild::Later;
+            return Rebuild::Failed;
         }
         let (mut removed, mut before) = (Vec::new(), Value::Null);
         for (i, m) in s.messages.iter().enumerate().rev() {
@@ -8927,6 +8929,7 @@ async fn rebuild_session(st: &AppState, id: &str, damaged: &[&str]) -> Rebuild {
             }
         }
         removed.reverse();
+        gone = removed.iter().filter(|r| r["message"]["info"]["summary"] == true).count();
         let record = json!({ "added": new.pair.iter().map(|m| m["info"]["id"].clone()).collect::<Vec<_>>(), "removed": removed });
         if let Err(e) = write_new(&keep, &record.to_string()) {
             eprintln!("REBUILD {id}: left as it is, could not keep the old roll-ups in {}: {e}", keep.display());
@@ -8940,7 +8943,7 @@ async fn rebuild_session(st: &AppState, id: &str, damaged: &[&str]) -> Rebuild {
     })
     .unwrap_or(Rebuild::Off);
     if done == Rebuild::Done {
-        eprintln!("REBUILD {id}: one roll-up over {} message(s) in place of the {} damaged ones (kept in {})", new.cut, damaged.len(), keep.display());
+        eprintln!("REBUILD {id}: one roll-up over {} message(s) in place of the {gone} since the first damaged one (kept in {})", new.cut, keep.display());
     }
     done
 }
@@ -9102,7 +9105,7 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
     let parts = rollup::parts(rollup::entries(&convo[head..cut]), max_bytes, 0, "[the earlier part of this run is left out]");
     let stored = st.sessions.lock().unwrap().get(id).map(|s| stored_corrections(&s.messages, now_ms())).unwrap_or_default();
     let system = rollup::with_corrections(rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()), &stored);
-    let summary = match roll_parts(st, id, &format!("{id}/run"), rollup_gate::Caller::InRun(id.to_string()), &parts, &system, &system).await {
+    let summary = match roll_parts(st, id, &format!("{id}/run"), rollup_gate::Caller::InRun(id.to_string()), &parts, &system, &system, 0).await {
         Ok(Some(s)) => s,
         Ok(None) => return false,
         Err(e) => {
@@ -9126,7 +9129,8 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
 /// the ones before it. `system` heads each call, `last` the final one (it names the cutoff). `Ok(None)`: it gave its
 /// place up before a call. `key` = whose failures and unfinished parts these are; after a failure nothing is sent
 /// until its wait is over (R1226-11: the skins lead's empty summary was sent again after each of 17 turns).
-async fn roll_parts(st: &AppState, id: &str, key: &str, caller: rollup_gate::Caller, parts: &[String], system: &str, last: &str) -> Result<Option<String>, String> {
+/// `least` = the bytes a summary must have (0: anything but nothing).
+async fn roll_parts(st: &AppState, id: &str, key: &str, caller: rollup_gate::Caller, parts: &[String], system: &str, last: &str, least: usize) -> Result<Option<String>, String> {
     if let Some((fails, until)) = st.rolls.waits(&st.data_dir, key, now_ms()) {
         return Err(format!("not sent, it failed {fails} time(s) and waits until {}", rollup::cutoff_label(until)));
     }
@@ -9140,9 +9144,9 @@ async fn roll_parts(st: &AppState, id: &str, key: &str, caller: rollup_gate::Cal
         let req = rollup::request(&head, &summary, &parts[i]);
         let Some(r) = st.rolls.run(&caller, || summarize(st, id, &req)).await else { return Ok(None) };
         summary = match r {
-            Ok(s) if !s.trim().is_empty() => s,
+            Ok(s) if !s.trim().is_empty() && s.len() >= least => s,
             bad => {
-                let why = bad.err().unwrap_or_else(|| "empty summary".into());
+                let why = bad.map_or_else(|e| e, |s| if s.trim().is_empty() { "empty summary".into() } else { format!("a summary of {} bytes, {least} or more are expected", s.len()) });
                 let (fails, until) = st.rolls.failed(&st.data_dir, key, now_ms());
                 return Err(format!("part {} of {n}: {why} (failure {fails}, next try after {})", i + 1, rollup::cutoff_label(until)));
             }
@@ -10553,7 +10557,7 @@ async fn main() {
     }
     {
         let st = state.clone();
-        tokio::spawn(async move { rebuild_memory(&st, &DAMAGED).await });
+        tokio::spawn(async move { rebuild_memory(&st, FIRST_DAMAGED).await });
     }
     let interrupted: Vec<String> = interrupted.into_iter().map(|(sid, _)| sid).filter(|sid| !resumed.contains(sid)).collect();
     let app = Router::new()

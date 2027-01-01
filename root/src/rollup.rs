@@ -283,7 +283,8 @@ pub const ANSWERS: &str = "[The owner's numbered answers of the last week, word 
 
 /// R0101-20 (01-01 00:56): his 19 answers of 12-31 23:07 were in the lines of a roll-up, and it kept none of them. Like
 /// the releases they are the brain's to write, whole, each time anew from the stored messages: `said` = `(when, text)`,
-/// oldest first. The newest go in first, `ANSWERS_CHARS` in all; a message with no room left for it is left out.
+/// oldest first. The newest go in first, `ANSWERS_CHARS` in all; one with no room left for it
+/// is named in a line with its date and page, so that an older answer does not stand there as his last word.
 pub fn answers_block(said: &[(String, String)]) -> String {
     const ANSWERS_CHARS: usize = 8_000;
     let mut left = ANSWERS_CHARS;
@@ -291,6 +292,9 @@ pub fn answers_block(said: &[(String, String)]) -> String {
     for (when, text) in said.iter().rev() {
         let n = text.chars().count();
         if n > left {
+            let page = text.trim_start().strip_prefix("Comments on ").and_then(|r| r.split_whitespace().next());
+            let what = page.map_or("a numbered message".to_string(), |p| format!("his comments on {p}"));
+            lines.push(format!("{when} OWNER: [{what}, {n} characters, too long to show here: it may change an older answer above, read it in the conversation]"));
             continue;
         }
         left -= n;
@@ -304,7 +308,7 @@ pub fn answers_block(said: &[(String, String)]) -> String {
 }
 
 /// A stored roll-up without what the brain wrote under it: the answers, the releases.
-fn summary_alone(stored: &str) -> &str {
+pub fn summary_alone(stored: &str) -> &str {
     let s = crate::shipped::without_kept(stored);
     s.split_once(ANSWERS).map_or(s, |(s, _)| s.trim_end())
 }

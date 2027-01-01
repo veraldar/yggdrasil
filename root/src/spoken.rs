@@ -23,9 +23,9 @@ pub fn talks_to_itself(text: &str) -> bool {
 
 /// R0101-18: a reply that opens with the brain's own heading of a roll-up. MAIN reads its roll-ups as messages of its
 /// own and writes one again: whole (12-22 #8344, 25,000 characters), or only the heading above a real answer, twice
-/// (01-01 #11695). The heading goes, and under a second one what was said already. What stands under the facts line, the
+/// (01-01 #11695). The heading goes, and under a second one what was said already. What stands under the facts block, the
 /// last of a roll-up's own, is the answer; a whole roll-up with nothing under it leaves nothing. Whole = it ends in that
-/// line, or carries another block of the brain's, or the list of open items under the heading's own time ("Open as of
+/// block, or carries another block of the brain's, or the list of open items under the heading's own time ("Open as of
 /// 12-22 04:50 CET": what a roll-up is told to write). "Open as of this morning: …" is an answer.
 pub fn without_roll_up(text: &str) -> String {
     let heads = |l: &str| l.trim_start().starts_with(crate::rollup::HEADING);
@@ -34,7 +34,8 @@ pub fn without_roll_up(text: &str) -> String {
     }
     let bare = |l: &str| l.trim_start_matches(['*', '#', ' ']).to_string();
     let all: Vec<&str> = text.lines().collect();
-    let from = all.iter().rposition(|l| bare(l).starts_with(crate::rollup::FACTS)).map_or(0, |i| i + 1);
+    // (with the last day's releases in it the facts block has several lines: it ends in ".]"; one cut short has no end)
+    let from = all.iter().rposition(|l| bare(l).starts_with(crate::rollup::FACTS)).map_or(0, |i| all[i..].iter().position(|l| l.trim_end().ends_with(".]")).map_or(all.len(), |n| i + n + 1));
     let lines = &all[from..];
     let lists: Vec<String> = all.iter().filter(|l| heads(l)).filter_map(|l| l.trim_start()[crate::rollup::HEADING.len()..].split(';').next()).map(|t| format!("Open as of {t}")).collect();
     let whole = |l: &&str| [crate::rollup::ANSWERS, crate::shipped::KEPT].iter().any(|m| bare(l).starts_with(m)) || lists.iter().any(|m| bare(l).starts_with(m.as_str()));
