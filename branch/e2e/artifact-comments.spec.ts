@@ -1,8 +1,18 @@
 /** Comments on an artifact page: a box under each point, kept over a reload, "send back" posts the
  *  owner's words to the session. Run against a twin (playwright.artifact-comments.config.ts). */
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { type ChildProcess, spawn } from 'child_process';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import * as http from 'http';
 import type { AddressInfo } from 'net';
+import { tmpdir } from 'os';
 import path from 'path';
 import { type Page, expect, test } from '@playwright/test';
 import { opened, openedUrl, sealedFrame } from './opened';
@@ -735,5 +745,153 @@ test.describe('a tap', () => {
       rmSync(path.join(ART, name), { force: true });
       rmSync(path.join(ART, 'comments', `${name}.json`), { force: true });
     }
+  });
+});
+
+/** Another root's page. The twin has no second root, so these run their own: a stand-in brain that knows
+ *  home's MAIN, loki's MAIN and a thor with no MAIN here, and a second app in front of it (this build, or
+ *  AC_APP_DIR's). Nothing of it reaches the twin or a live brain. */
+test.describe('another root’s page', () => {
+  test.use({ serviceWorkers: 'block' });
+  const PAGE_OF_ROOT = `<!doctype html><html><head><meta charset="utf-8"><title>Theirs</title></head><body><h1>A page of another computer</h1></body></html>`;
+  const HASH = 'a'.repeat(64);
+  const rows = [
+    { id: 'ses_homemain', title: '[MAIN]', time: { created: 1, updated: 4 } },
+    {
+      id: 'ses_lokimainproxy',
+      title: '[MAIN] loki',
+      remote: { root: 'loki' },
+      card: { kind: 'root-main' },
+      time: { created: 1, updated: 3 },
+    },
+    // that root's own sessions stand here as rows under ids of this brain
+    { id: 'ses_lokiworkproxy', title: 'work', remote: { root: 'loki' }, time: { created: 1, updated: 2 } },
+    { id: 'ses_thorworkproxy', title: 'work', remote: { root: 'thor' }, time: { created: 1, updated: 1 } },
+  ];
+  /** what the app posted to a session of the stand-in */
+  let posted: Array<{ session: string; body: string }> = [];
+  let brain: http.Server;
+  let app: ChildProcess;
+  let APP = '';
+  let dir = '';
+
+  const port = () =>
+    new Promise<number>((ok) => {
+      const s = http.createServer().listen(0, '127.0.0.1', () => {
+        const p = (s.address() as AddressInfo).port;
+        s.close(() => ok(p));
+      });
+    });
+
+  test.beforeAll(async ({}, info) => {
+    info.setTimeout(120_000);
+    brain = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => {
+        const at = new URL(req.url || '/', 'http://brain').pathname;
+        const json = (v: unknown) => {
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify(v));
+        };
+        const to = /^\/session\/([^/]+)\/(message|prompt_async)$/.exec(at);
+        if (req.method === 'POST' && to) posted.push({ session: to[1], body });
+        if (at === '/session') return json(rows);
+        if (at === '/root') return json({ name: 'omarchy' });
+        if (at === '/file/artifact')
+          return json({ hash: HASH, root: JSON.parse(body || '{}').root });
+        if (at === `/file/${HASH}`) {
+          res.setHeader('content-type', 'text/html');
+          return res.end(PAGE_OF_ROOT);
+        }
+        if (req.method === 'POST' && to) return json({ parts: [{ type: 'text', text: 'ok' }] });
+        if (at.endsWith('/message')) return json([]);
+        return json({});
+      });
+    });
+    await new Promise<void>((ok) => brain.listen(0, '127.0.0.1', () => ok()));
+    // the app keeps its queue files where it stands: a folder of its own, everything else linked
+    const from = process.env.AC_APP_DIR || process.cwd();
+    dir = mkdtempSync(path.join(tmpdir(), 'ac-root-'));
+    for (const f of readdirSync(from))
+      if (!/^\.(oc-|diag)/.test(f)) symlinkSync(path.join(from, f), path.join(dir, f));
+    const p = await port();
+    APP = `http://127.0.0.1:${p}`;
+    // a bare environment: no push keys, no home of anyone's
+    app = spawn(process.execPath, ['server.mjs'], {
+      cwd: dir,
+      stdio: 'ignore',
+      env: {
+        PATH: process.env.PATH || '',
+        HOME: dir,
+        NODE_ENV: 'production',
+        PORT: String(p),
+        HOST: '127.0.0.1',
+        OPENCODE_URL: `http://127.0.0.1:${(brain.address() as AddressInfo).port}`,
+        BIFROST_AUTH: 'tailnet',
+        BIFROST_BRIDGE_URL: 'http://127.0.0.1:9',
+        BIFROST_MAIN_TITLE: '[MAIN]',
+        ARTIFACTS_DIR: dir,
+        ARTIFACTS_MAIN_DIR: '',
+      },
+    });
+    await expect
+      .poll(() => fetch(`${APP}/api/ping`).then((r) => r.ok).catch(() => false), {
+        timeout: 60_000,
+      })
+      .toBe(true);
+  });
+  test.afterAll(async () => {
+    app?.kill();
+    brain?.closeAllConnections();
+    brain?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+  test.beforeEach(() => {
+    posted = [];
+  });
+
+  /** open another root's link, write, send back */
+  async function sendFrom(page: Page, query: string, words: string) {
+    await page.goto(`${APP}/api/artifact/theirs.html?${query}`);
+    await expect(opened(page).locator('h1')).toHaveText('A page of another computer');
+    await expect(target(page)).toHaveAttribute('placeholder', /^comment to /);
+    const label = await target(page).getAttribute('placeholder');
+    await field(page).fill(words);
+    await send(page).click();
+    await expect(said(page)).toContainText(/sent/);
+    return label;
+  }
+
+  for (const [how, query] of [
+    ['with that root’s own session id', 'root=loki&session=ses_lokisownid'],
+    ['with the root alone', 'root=loki'],
+  ])
+    test(`a link ${how}: the comment goes to that root’s MAIN`, async ({ page }) => {
+      const words = `for loki ${RUN} ${query.length}`;
+      expect(await sendFrom(page, query, words)).toBe('comment to [MAIN] loki');
+      await expect(said(page)).toContainText('sent to [MAIN] loki');
+      await expect.poll(() => posted.length, { timeout: 15_000 }).toBeGreaterThan(0);
+      expect(posted.map((x) => x.session)).toEqual(['ses_lokimainproxy']);
+      expect(posted[0].body).toContain(words);
+    });
+
+  test('a root with no MAIN here: the words stay, it says not sent, nothing is posted', async ({
+    page,
+  }) => {
+    let tried = 0;
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && /\/api\/session\//.test(r.url())) tried += 1;
+    });
+    const words = `for thor ${RUN}`;
+    expect(await sendFrom(page, 'root=thor&session=ses_thorsownid', words)).toBe(
+      "comment to that computer's MAIN"
+    );
+    await expect(said(page)).toContainText("not sent: that computer's MAIN is not known here");
+    await expect(field(page)).toHaveValue(words);
+    await page.waitForTimeout(1500);
+    // above all not to home's MAIN
+    expect(tried).toBe(0);
+    expect(posted).toEqual([]);
   });
 });
