@@ -29,5 +29,6 @@ def test_no_decision_is_no_decision(): assert decide.parse('I think they want a 
 def test_the_note_goes_on_the_newest_message():
     b = {'messages': [{'role': 'user', 'content': 'a'}, {'role': 'user', 'content': 'b'}, {'role': 'assistant', 'content': 'c'}]}
     decide.apply(b, {'context': 'clear', 'next': 'answer', 'think': 'long'})
-    assert b['messages'][0]['content'] == 'a' and b['messages'][1]['content'].startswith('b\n\n[First pass: the owner wants to know') and b['thinking_budget'] == 1024
+    assert b['messages'][0]['content'] == 'a' and b['messages'][1]['content'].startswith('b\n\n[First pass: this looks like a question') and b['thinking_budget'] == 1024
 def test_a_sessions_post_is_not_the_owner(): assert decide.context([('user', 'go'), ('user', '[from session "x"] done'), ('assistant', 'ok')]) == 'Owner: go\nSystem: [from session "x"] done\nAssistant: ok'
+def test_a_hand_over_the_first_pass_refused_is_none(): assert not replay.sent(turn('O', acts=[['session_send', {}, "not done: the user's message points at something that is not in view"]]))
