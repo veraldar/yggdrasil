@@ -35,6 +35,7 @@ pub(super) async fn server(levels: Option<Value>, replies: &'static [&'static st
     }
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", l.local_addr().unwrap());
+    think::forget(&url);
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     (url, seen)
 }

@@ -74,6 +74,14 @@ const WAIT: Duration = Duration::from_millis(1_500);
 type Seen = HashMap<(String, String), (bool, Instant, Duration)>;
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 
+/// Test only: a mock server may come up on the port of one that is gone, and must not inherit its answer.
+#[cfg(test)]
+pub(crate) fn forget(base: &str) {
+    if let Some(m) = SEEN.lock().unwrap().as_mut() {
+        m.retain(|(b, _), _| b != base.trim_end_matches('/'));
+    }
+}
+
 /// Does the server at `base` take a level for `model`? Asked once, then kept. A service on the internet is not asked.
 pub(crate) async fn takes(http: &reqwest::Client, base: &str, key: Option<&str>, model: &str) -> bool {
     let base = base.trim_end_matches('/');
