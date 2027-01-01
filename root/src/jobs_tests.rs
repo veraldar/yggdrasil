@@ -134,48 +134,80 @@ fn r1229_29_a_unit_of_its_own_is_a_job() {
     }
 }
 
+/// Who owns what of `procs`: (pid, its ids, whose job it says it is, its start, its unit).
+fn whose(procs: &[(u32, &[&str], Option<&str>, u64, Option<&str>)], known: &mut BTreeMap<String, String>) -> Vec<(u32, String)> {
+    let mut found: Vec<Marked> = procs
+        .iter()
+        .map(|(pid, sids, claim, started, unit)| Marked { pid: *pid, comm: "sh".into(), sids: sids.iter().map(|s| s.to_string()).collect(), claim: claim.map(String::from), started: *started, unit: unit.map(String::from) })
+        .collect();
+    owned(&mut found, known);
+    found.into_iter().flat_map(|p| p.sids.into_iter().map(move |s| (p.pid, s))).collect()
+}
+
 /// 12-31 23:17, 01:21 and 01:50: a replay job ran copies of real sessions, and each copy that came and went told the real
 /// session "your job ended". A session whose id only shows up inside another's job owns nothing. BASE: it is an owner.
 #[test]
-fn a_job_that_runs_other_sessions_has_one_owner() {
-    let p = |sid: &str, unit: &str, pid: u32| (sid.to_string(), unit.to_string(), pid);
-    let env = |said: &'static [(u32, u64, &'static str)]| move |pid: u32| said.iter().find(|(p, ..)| *p == pid).map(|(_, started, sid)| (*started, sid.to_string()));
+fn r1229_29_a_job_that_runs_other_sessions_has_one_owner() {
+    let unit = Some(UNIT);
+    let is = |l: &[(u32, &str)]| l.iter().map(|(p, s)| (*p, s.to_string())).collect::<Vec<_>>();
     let mut known = BTreeMap::new();
-    let whose = |found: Vec<(String, String, u32)>, said, known: &mut BTreeMap<String, String>| {
-        let mut o: Vec<(String, String)> = owned(found, env(said), known).into_iter().map(|(s, u, _)| (s, u)).collect();
-        o.sort();
-        o.dedup();
-        o
-    };
-    let one = |sid: &str| vec![(sid.to_string(), UNIT.to_string())];
-    // the job's own process (pid 900: pids wrap), a copy's harness with the session id alone (41), and a script under the
-    // copy that marked itself as the copy's job (42)
-    let job = || vec![p("copied", UNIT, 41), p("copied", UNIT, 42), p("lead", UNIT, 900)];
-    assert_eq!(whose(job(), &[(900, 10, "lead"), (42, 70, "copied")], &mut known), one("lead"));
+    // the job's own process (pid 900: pids wrap), a copy with the session id alone (41), a script under the copy that
+    // marked itself as the copy's job (42), and one with both ids (43)
+    let job: &[(u32, &[&str], Option<&str>, u64, Option<&str>)] =
+        &[(41, &["copied"], None, 60, unit), (42, &["copied"], Some("copied"), 70, unit), (43, &["copied", "lead"], Some("lead"), 80, unit), (900, &["lead"], Some("lead"), 10, unit)];
+    assert_eq!(whose(job, &mut known), is(&[(43, "lead"), (900, "lead")]));
     // the unit winds down: its own process is gone, the copy is not
-    assert!(whose(vec![p("copied", UNIT, 41)], &[], &mut known).is_empty());
+    assert!(whose(&job[..1], &mut known).is_empty());
     // gone, and the name is used again by another session
-    assert!(whose(vec![], &[], &mut known).is_empty() && known.is_empty());
-    assert_eq!(whose(vec![p("copied", UNIT, 50)], &[(50, 90, "copied")], &mut known), one("copied"));
-    // nobody's ("none"), and a marker in one unit says nothing of another
+    assert!(whose(&[], &mut known).is_empty() && known.is_empty());
+    assert_eq!(whose(&[(50, &["copied"], Some("copied"), 90, unit)], &mut known), is(&[(50, "copied")]));
+    // nobody's: no session owns it, also not the one whose id is in there; a marker says nothing of another unit, nor of
+    // the sessions' own shells in the brain's unit
     known.clear();
-    let two = vec![p("none", UNIT, 1), p("lead", UNIT, 2), p("lead", "other.service", 3)];
-    assert_eq!(whose(two, &[(1, 5, "none")], &mut known), [one("none"), vec![("lead".to_string(), "other.service".to_string())]].concat().into_iter().rev().collect::<Vec<_>>());
-    // no marker: every id in it, as before
+    let none: &[(u32, &[&str], Option<&str>, u64, Option<&str>)] =
+        &[(1, &["none"], Some("none"), 5, unit), (2, &["lead"], None, 6, unit), (3, &["lead"], None, 7, Some("other.service")), (4, &["lead"], None, 8, None), (5, &["copied"], Some("copied"), 9, None)];
+    assert_eq!(whose(none, &mut known), is(&[(1, "none"), (3, "lead"), (4, "lead"), (5, "copied")]));
+    // no marker in the unit: every id in it, as before
     known.clear();
-    assert_eq!(whose(vec![p("lead", UNIT, 1), p("copied", UNIT, 2)], &[], &mut known).len(), 2);
+    assert_eq!(whose(&[(1, &["lead"], None, 1, unit), (2, &["copied"], None, 2, unit)], &mut known), is(&[(1, "lead"), (2, "copied")]));
 }
 
-/// The marker as a real process carries it, with its start time.
+/// jobs.json as the brain before wrote it: owner and guests of one running unit. The first look after the deploy finds
+/// the owner alone: the guests go without a word, and nobody is woken.
 #[test]
-fn a_process_says_whose_job_it_is() {
-    let start = |key: &str, sid: &str| std::process::Command::new("sleep").arg("30").env_remove(crate::holds::JOB_ENV).env(key, sid).spawn().expect("sleep");
-    let (mut job, mut copy, mut empty) = (start(crate::holds::JOB_ENV, "lead"), start(crate::holds::SESSION_ENV, "copied"), start(crate::holds::JOB_ENV, ""));
-    let said = [&job, &copy, &empty].map(|c| claim(c.id()));
-    for c in [&mut job, &mut copy, &mut empty] {
-        let _ = c.kill();
-        let _ = c.wait();
+fn r1229_29_a_guest_on_record_is_dropped_not_ended() {
+    let st = door("jobs-guest-record");
+    for id in ["guest", "guest-ended"] {
+        let (k, s) = sess(id, id, None, json!({ "status": "done" }));
+        st.sessions.lock().unwrap().insert(k, s);
     }
-    assert!(said[0].as_ref().is_some_and(|(started, sid)| *started > 0 && sid == "lead"), "{said:?}");
-    assert_eq!((&said[1], &said[2]), (&None, &None));
+    let well = |_: &str, _: u64| None;
+    let t0 = now_ms();
+    let job = |sid: &str, since: u64, ended: Option<u64>| (format!("{sid} {UNIT}"), Job { session: sid.into(), unit: UNIT.into(), since, seen: t0, ended, ..Default::default() });
+    let mut book: Book = [job("lead", t0 - 9 * T, None), job("guest", t0 - T, None), job("guest-ended", t0 - 3 * T, Some(t0))].into();
+    for n in 1..9 {
+        assert!(look(&st, &mut book, &runs(), t0 + n * T, well).is_empty(), "look {n}");
+        assert_eq!(book.values().map(|j| (j.session.as_str(), j.since, j.ended)).collect::<Vec<_>>(), [("lead", t0 - 9 * T, None)]);
+    }
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// `ygg-heavy.scope` is every heavy job's unit: when one session's ends and the next one's begins between two looks, the
+/// first has ended all the same and wakes its session.
+#[test]
+fn r1229_29_a_unit_name_used_again_ends_the_job_before() {
+    let st = door("jobs-name-again");
+    let (k, s) = sess("next", "Next lead", None, json!({ "status": "done" }));
+    st.sessions.lock().unwrap().insert(k, s);
+    let well = |_: &str, _: u64| None;
+    let t0 = now_ms();
+    let holds = |sid: &str| vec![(sid.to_string(), "ygg-heavy.scope".to_string(), None)];
+    let mut book = Book::new();
+    look(&st, &mut book, &holds("lead"), t0, well);
+    look(&st, &mut book, &holds("lead"), t0 + T, well);
+    assert!(look(&st, &mut book, &holds("next"), t0 + 2 * T, well).is_empty());
+    assert_eq!(book.values().map(|j| (j.session.as_str(), j.ended)).collect::<Vec<_>>(), [("lead", Some(t0 + 2 * T)), ("next", None)]);
+    let woke = look(&st, &mut book, &holds("next"), t0 + (2 + GRACE_LOOKS) * T, well);
+    assert_eq!(woke.iter().map(|(sid, _)| sid.as_str()).collect::<Vec<_>>(), ["lead"]);
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
