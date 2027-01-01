@@ -402,6 +402,21 @@ test('any page: itself, the field and "send back" on the first screen, to the se
   await expect.poll(async () => (await inMaker(page, RUN)).length, { timeout: 30_000 }).toBe(2);
 });
 
+/** a page nobody has written on: what another test typed is kept on the box and would be in its field */
+const madePages: string[] = [];
+function freshPage(what: string): string {
+  const name = `ac-${what}-${Date.now().toString(36)}.html`;
+  writeFileSync(path.join(ART, name), PAGE);
+  madePages.push(name);
+  return name;
+}
+test.afterAll(() => {
+  for (const name of madePages) {
+    rmSync(path.join(ART, name), { force: true });
+    rmSync(path.join(ART, 'comments', `${name}.json`), { force: true });
+  }
+});
+
 /** how the clip, the field and the send key look: what the eye can tell apart, size and colour */
 const footLook = (page: Page) =>
   page.evaluate(() => {
@@ -451,7 +466,8 @@ test("the foot is a session's footer: the clip, the field and the send key, same
   await page.waitForTimeout(400); // the keys' colours change over 240 ms
   const session = await footLook(page);
   await typed.fill('');
-  for (const url of ['/api/artifact/ac-made.html', `/api/artifact/${NAME}`]) {
+  const points = freshPage('foot');
+  for (const url of ['/api/artifact/ac-made.html', `/api/artifact/${points}`]) {
     await page.goto(url);
     await expect(target(page)).toHaveAttribute('placeholder', /^comment to /);
     // the pinned channel's caption, as components/pin-state shows it on a paired phone
@@ -464,6 +480,7 @@ test("the foot is a session's footer: the clip, the field and the send key, same
     await expect(page.getByTestId('pin-state')).toBeHidden();
     await expect(said(page)).toBeHidden();
     await expect(send(page)).toHaveAccessibleName(/^send to /);
+    await expect(field(page)).toHaveValue('');
     await field(page).fill('s');
     await expect(send(page)).toBeEnabled();
     await page.waitForTimeout(400);
@@ -472,13 +489,21 @@ test("the foot is a session's footer: the clip, the field and the send key, same
     expect(wide).toBeLessThanOrEqual(0);
     if (process.env.AC_SHOTS)
       await page.screenshot({
-        path: `${process.env.AC_SHOTS}/foot-${url.includes(NAME) ? 'points' : 'whole'}.png`,
+        path: `${process.env.AC_SHOTS}/foot-${url.includes(points) ? 'points' : 'whole'}.png`,
       });
     await field(page).fill('');
+    // and the box has it empty too, for the next one who opens this page
+    const copy = `/api/artifact-comments?name=${path.basename(url)}`;
+    await expect
+      .poll(async () => (await (await page.request.get(copy)).json()).store?.page?.t, {
+        timeout: 15_000,
+      })
+      .toBe('');
   }
 });
 
 test('a file goes with the comment, and stays over a reload until it is sent', async ({ page }) => {
+  const mark = Date.now().toString(36); // its own on every repeat
   const chips = page.getByTestId('attachment');
   const pick = async (name: string) => {
     const chooser = page.waitForEvent('filechooser');
@@ -490,7 +515,7 @@ test('a file goes with the comment, and stays over a reload until it is sent', a
       page.locator('[data-testid=attachment][data-state=ready]').filter({ hasText: name })
     ).toBeVisible({ timeout: 30_000 });
   };
-  const files = async (mark: string) => {
+  const files = async (words: string) => {
     const r = await page.request.get('/api/session/main/messages');
     const d = await r.json();
     const list: Array<{ role: string; text: string; files?: { name: string; url: string }[] }> =
@@ -499,31 +524,32 @@ test('a file goes with the comment, and stays over a reload until it is sent', a
       .filter(
         (m) =>
           m.role === 'user' &&
-          (m.text.includes(mark) || JSON.stringify(m.files ?? []).includes(mark))
+          (m.text.includes(words) || JSON.stringify(m.files ?? []).includes(words))
       )
       .map((m) => ({ text: m.text, files: m.files ?? [] }));
   };
-  await page.goto(`/api/artifact/${NAME}`);
+  await page.goto(`/api/artifact/${freshPage('file')}`);
   await expect(box(page, '1')).toBeVisible();
+  await expect(field(page)).toHaveValue('');
   await expect(send(page)).toBeDisabled();
-  await pick(`with-${RUN}.txt`);
+  await pick(`with-${mark}.txt`);
   await page.reload();
   await expect(page.locator('[data-testid=attachment][data-state=ready]')).toHaveCount(1);
-  await field(page).fill(`look at this file ${RUN}`);
+  await field(page).fill(`look at this file ${mark}`);
   await send(page).tap();
   await expect(chips).toHaveCount(0);
-  await expect.poll(() => files(`look at this file ${RUN}`), { timeout: 30_000 }).toHaveLength(1);
-  const [got] = await files(`look at this file ${RUN}`);
-  expect(got.files.map((f) => f.name)).toEqual([`with-${RUN}.txt`]);
+  await expect.poll(() => files(`look at this file ${mark}`), { timeout: 30_000 }).toHaveLength(1);
+  const [got] = await files(`look at this file ${mark}`);
+  expect(got.files.map((f) => f.name)).toEqual([`with-${mark}.txt`]);
   // the brain has its bytes
-  expect(await (await page.request.get(got.files[0].url)).text()).toBe(`inside with-${RUN}.txt`);
+  expect(await (await page.request.get(got.files[0].url)).text()).toBe(`inside with-${mark}.txt`);
   // a file with no words goes too, and says it is one
-  await pick(`alone-${RUN}.txt`);
+  await pick(`alone-${mark}.txt`);
   await expect(send(page)).toBeEnabled();
   await send(page).tap();
   await expect(chips).toHaveCount(0);
-  await expect.poll(() => files(`alone-${RUN}.txt`), { timeout: 30_000 }).toHaveLength(1);
-  expect((await files(`alone-${RUN}.txt`))[0].text).toMatch(/\(files attached\)$/);
+  await expect.poll(() => files(`alone-${mark}.txt`), { timeout: 30_000 }).toHaveLength(1);
+  expect((await files(`alone-${mark}.txt`))[0].text).toMatch(/\(files attached\)$/);
 });
 
 test('nobody known to have made it: MAIN; a link in the page leaves the view', async ({ page }) => {
