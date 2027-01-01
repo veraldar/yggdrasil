@@ -817,7 +817,7 @@ async fn an_offer_is_over_once_the_root_runs_a_later_version() {
     let second = repo("second", &c("0.2.0", &["sessions.read", "usage.read"]));
     assert_eq!(offer(&url, &second).await.1["offer"]["state"], "open", "it asks for more: the tap is wanted");
     let third = offered(&url, &c("0.3.0", &["sessions.read", "usage.read"])).await;
-    assert_eq!((offer_state(&url, "home", "0.2.0").await, offer_state(&url, "home", "0.3.0").await), ("open".into(), "open".into()));
+    assert_eq!((offer_state(&url, "home", "0.2.0").await, offer_state(&url, "home", "0.3.0").await), ("dismissed".into(), "open".into()), "a newer offer of a later version");
     turn_on(&url, "home", "releases", &third).await;
     assert_eq!((offer_state(&url, "home", "0.2.0").await, offer_state(&url, "home", "0.3.0").await), ("dismissed".into(), "on".into()));
     // the way back is offered on purpose, afterwards: that one shows, and nothing takes it by itself
@@ -984,6 +984,16 @@ async fn a_root_home_knows_to_be_incognito_is_not_asked() {
 
 // ── what the owner said no to stays ──────────────────────────────────────────
 
+/// The versions of kanban the owner said no to on `root`, sorted.
+fn declined(st: &AppState, root: &str) -> Value {
+    let ix: Value = serde_json::from_slice(&std::fs::read(st.data_dir.join("mods/index.json")).unwrap()).unwrap();
+    let mut no = ix["declined"][root]["kanban"].clone();
+    if let Some(a) = no.as_array_mut() {
+        a.sort_by_key(|v| v.to_string());
+    }
+    no
+}
+
 /// A tap that goes back is a no to the version it left and to those in between; a later one goes on as usual.
 #[tokio::test]
 async fn a_way_back_the_owner_tapped_stays() {
@@ -998,7 +1008,12 @@ async fn a_way_back_the_owner_tapped_stays() {
             offered(&p.hurl, &c(v)).await;
             assert_eq!(on_now(&p.hurl, root, "kanban").await, v);
         }
+        let back = json!({ "op": "on", "id": "kanban", "sha256": sha_of(&old) });
+        assert_eq!(put_mods(&p.hurl, root, back).await.0, 409, "{root}: a step back needs a live offer");
+        assert_eq!(declined(&p.home, root), json!(null), "{root}: refused, so nothing was said");
+        assert_eq!(offer_for(&p.hurl, &old, root).await["state"], "open", "{root}: offered again on purpose");
         turn_on(&p.hurl, root, "kanban", &sha_of(&old)).await;
+        assert_eq!(declined(&p.home, root), json!(["0.3.0", "0.4.0"]), "{root}: what it left, and what is in between");
         mods::catch_up(&p.home, None).await;
         assert_eq!(on_now(&p.hurl, root, "kanban").await, "0.2.0", "{root}: five minutes after the tap");
         for v in left {
@@ -1007,6 +1022,51 @@ async fn a_way_back_the_owner_tapped_stays() {
         }
         offered(&p.hurl, &c("0.5.0")).await;
         assert_eq!(on_now(&p.hurl, root, "kanban").await, "0.5.0", "{root}: a later version");
+    }
+}
+
+/// What a way back leaves is what the joined root says it runs: home had it on an older version still.
+#[tokio::test]
+async fn a_way_back_declines_what_the_joined_root_says_it_ran() {
+    let p = pair("back-stale").await;
+    let c = |v: &str, wants: &[&str]| repo("stale", &card("kanban", v, wants, &[]));
+    let more = ["sessions.read", "usage.read"];
+    let (one, two, three) = (c("0.1.0", &more[..1]), c("0.2.0", &more), c("0.3.0", &more));
+    offer_for(&p.hurl, &one, "lab").await;
+    turn_on(&p.hurl, "lab", "kanban", &sha_of(&one)).await;
+    offer_for(&p.hurl, &three, "home").await;
+    let there = json!({ "op": "on", "id": "kanban", "sha256": sha_of(&three), "pack": { "name": "kanban", "version": "0.3.0", "wants": more, "sites": [] } });
+    assert_eq!(req("PUT", &format!("{}/root/mods", p.lurl), &DOOR, Some(there)).await.0, 200, "changed on lab itself, home was not told");
+    assert_eq!(offer_for(&p.hurl, &two, "lab").await["state"], "open");
+    turn_on(&p.hurl, "lab", "kanban", &sha_of(&two)).await;
+    assert_eq!(declined(&p.home, "lab"), json!(["0.3.0"]));
+    mods::catch_up(&p.home, None).await;
+    assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.2.0", "0.3.0 asks for nothing 0.2.0 does not: only the no holds it");
+}
+
+/// The refusal of a step back stands at the doors of a tap. An update nobody tapped passes them upward, and never back.
+#[tokio::test]
+async fn an_update_by_itself_is_not_held_by_the_refusal_of_a_step_back() {
+    let p = pair("from-door").await;
+    let c = |v: &str| repo("from", &card("kanban", v, &["sessions.read"], &[]));
+    let (one, two) = (c("0.1.0"), c("0.2.0"));
+    offer_for(&p.hurl, &one, "home").await;
+    turn_on(&p.hurl, "lab", "kanban", &sha_of(&one)).await;
+    incognito(&p.lab, true); // lab is moved by the door below, not by the offer
+    offer_for(&p.hurl, &two, "home").await;
+    incognito(&p.lab, false);
+    turn_on(&p.hurl, "home", "kanban", &sha_of(&one)).await;
+    for root in ["home", "lab"] {
+        let step = |to: &Path, from: &Path| json!({ "op": "on", "id": "kanban", "sha256": sha_of(to), "from": sha_of(from) });
+        let r = put_mods(&p.hurl, root, step(&two, &one)).await;
+        assert_eq!((r.0, on_now(&p.hurl, root, "kanban").await.as_str()), (200, "0.2.0"), "{root}: {:?}", r.1);
+        assert_eq!(put_mods(&p.hurl, root, step(&one, &two)).await.0, 409, "{root}: back");
+        assert_eq!((on_now(&p.hurl, root, "kanban").await.as_str(), declined(&p.home, root)), ("0.2.0", json!(null)), "{root}");
+    }
+    // and home's own look moves both on
+    offer_for(&p.hurl, &c("0.3.0"), "home").await;
+    for root in ["home", "lab"] {
+        assert_eq!(on_now(&p.hurl, root, "kanban").await, "0.3.0", "{root}");
     }
 }
 
@@ -1131,6 +1191,189 @@ async fn g11_a_card_comes_from_the_record_and_says_what_the_pack_says() {
         let r = put_mods(&url, "", body.clone()).await;
         assert_eq!(r.0, 404, "{body} {:?}", r.1);
     }
+}
+
+// ── an offer that is over ────────────────────────────────────────────────────
+
+/// `version state` of each offer for `root`, oldest first.
+async fn offers_of(url: &str, root: &str) -> Vec<String> {
+    let all = req("GET", &format!("{url}/mods/offers?root={root}"), &[], None).await.1;
+    all["offers"].as_array().unwrap().iter().map(|o| format!("{} {}", o["version"].as_str().unwrap(), o["state"].as_str().unwrap())).collect()
+}
+
+async fn offer_for(url: &str, dir: &Path, root: &str) -> Value {
+    let r = req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "dir": dir.display().to_string(), "for": root }))).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    r.1["offer"].clone()
+}
+
+/// The version `root` runs, by its own word.
+async fn runs(url: &str, root: &str) -> String {
+    req("GET", &format!("{url}/root/{root}/mods"), &[], None).await.1["mods"]["releases"]["version"].as_str().unwrap_or("off").to_string()
+}
+
+fn release(version: &str) -> PathBuf {
+    repo("release", &card("releases", version, &["sessions.read"], &[]))
+}
+
+fn on(dir: &Path) -> Value {
+    json!({ "op": "on", "id": "releases", "sha256": sha_of(dir) })
+}
+
+fn stored_offers(st: &AppState) -> Value {
+    serde_json::from_slice::<Value>(&std::fs::read(st.data_dir.join("mods/index.json")).unwrap()).unwrap()["offers"].clone()
+}
+
+/// A root runs the offered version, also when it was turned on by its settings and not by the card: no card is open.
+#[tokio::test]
+async fn an_offer_is_over_while_the_root_runs_that_version() {
+    let p = pair("offer-same").await;
+    let one = release("0.1.0");
+    for root in ["home", "lab"] {
+        offer_for(&p.hurl, &one, root).await;
+        turn_on(&p.hurl, root, "releases", &sha_of(&one)).await;
+        assert_eq!(offers_of(&p.hurl, root).await, ["0.1.0 on"], "{root}");
+        // asked again while it runs: still no card
+        assert_eq!(offer_for(&p.hurl, &one, root).await["state"], "on", "{root}");
+    }
+}
+
+/// A version nobody took stayed a card in MAIN while that root already ran a later one. The later one comes here with no
+/// offer of its own for that root, so only what the root runs can end the old card.
+#[tokio::test]
+async fn an_offer_is_over_once_the_root_runs_a_later_version_that_came_after_it() {
+    let p = pair("offer-later").await;
+    for (root, other) in [("home", "lab"), ("lab", "home")] {
+        // the later ones ask for more: they wait for the tap
+        let v = |n: u8, wants: &[&str]| repo("release", &card("releases", &format!("0.{}.{n}", if root == "home" { 1 } else { 2 }), wants, &[]));
+        let more = ["sessions.read", "usage.read"];
+        let (one, two, three) = (v(1, &more[..1]), v(2, &more), v(10, &more));
+        offer_for(&p.hurl, &one, root).await;
+        turn_on(&p.hurl, root, "releases", &sha_of(&one)).await;
+        offer_for(&p.hurl, &two, root).await;
+        offer_for(&p.hurl, &three, other).await;
+        assert!(offers_of(&p.hurl, root).await.last().unwrap().ends_with(".2 open"), "{root}: it runs the older one still");
+        let before = stored_offers(&p.home);
+        turn_on(&p.hurl, root, "releases", &sha_of(&three)).await;
+        assert!(offers_of(&p.hurl, root).await.last().unwrap().ends_with(".2 dismissed"), "{root}: .10 is later than .2");
+        assert_eq!(stored_offers(&p.home), before, "{root}: decided when read, no record is rewritten");
+    }
+}
+
+/// A root on a version that came later and is lower does not end the offer of a higher one.
+#[tokio::test]
+async fn a_lower_version_that_came_later_ends_no_offer() {
+    let p = pair("offer-lower").await;
+    let (two, one) = (release("0.2.0"), release("0.1.5"));
+    offer_for(&p.hurl, &two, "home").await;
+    offer_for(&p.hurl, &one, "lab").await;
+    turn_on(&p.hurl, "home", "releases", &sha_of(&one)).await;
+    assert_eq!(offers_of(&p.hurl, "home").await, ["0.2.0 open"]);
+    turn_on(&p.hurl, "home", "releases", &sha_of(&two)).await;
+}
+
+/// The newest offer of an app for a root is the only card, whatever became of it; another root's offers do not count.
+#[tokio::test]
+async fn an_offer_is_over_once_a_newer_one_was_made() {
+    let p = pair("offer-newer").await;
+    let (one, two) = (release("0.1.0"), release("0.2.0"));
+    for root in ["home", "lab"] {
+        offer_for(&p.hurl, &one, root).await;
+    }
+    let oid = offer_for(&p.hurl, &two, "home").await["oid"].as_str().unwrap().to_string();
+    assert_eq!(offers_of(&p.hurl, "home").await, ["0.1.0 dismissed", "0.2.0 open"]);
+    assert_eq!(offers_of(&p.hurl, "lab").await, ["0.1.0 open"], "nothing newer was offered there");
+    let other = repo("other", &card("kanban", "9.0.0", &["sessions.read"], &[]));
+    offer_for(&p.hurl, &other, "lab").await;
+    assert_eq!(offers_of(&p.hurl, "lab").await, ["0.1.0 open", "9.0.0 open"], "another app is not a newer offer of this one");
+    // "not now" to the newer one does not bring the older card back
+    assert_eq!(req("PUT", &format!("{}/mods/offers/{oid}", p.hurl), &DOOR, Some(json!({ "state": "dismissed" }))).await.0, 200);
+    assert_eq!(offers_of(&p.hurl, "home").await, ["0.1.0 dismissed", "0.2.0 dismissed"]);
+}
+
+/// A newer offer replaces an older one only when its version is later. 0.4.0 asks for more and waits for the tap; 0.3.1 asks
+/// for nothing new and comes after it: both are right, and the card of 0.4.0 stays in MAIN until a later one is offered.
+#[tokio::test]
+async fn a_lower_version_offered_later_replaces_no_card() {
+    let c = |v: &str, wants: &[&str]| repo("release", &card("releases", v, wants, &[]));
+    let more = ["sessions.read", "usage.read"];
+    for runs_it in [true, false] {
+        let p = pair(&format!("offer-lower-later-{runs_it}")).await;
+        for root in ["home", "lab"] {
+            let first = c("0.3.0", &more[..1]);
+            offer_for(&p.hurl, &first, root).await;
+            if runs_it {
+                turn_on(&p.hurl, root, "releases", &sha_of(&first)).await;
+            }
+        }
+        for root in ["home", "lab"] {
+            offer_for(&p.hurl, &c("0.4.0", &more), root).await;
+        }
+        let small = c("0.3.1", &more[..1]);
+        for root in ["home", "lab"] {
+            offer_for(&p.hurl, &small, root).await;
+        }
+        for root in ["home", "lab"] {
+            let last = if runs_it { "0.3.1 on" } else { "0.3.1 open" };
+            assert_eq!(offers_of(&p.hurl, root).await, ["0.3.0 dismissed", "0.4.0 open", last], "{root}");
+            offer_for(&p.hurl, &c("0.5.0", &more), root).await;
+            let last = if runs_it { "0.3.1 on" } else { "0.3.1 dismissed" };
+            assert_eq!(offers_of(&p.hurl, root).await, ["0.3.0 dismissed", "0.4.0 dismissed", last, "0.5.0 open"], "{root}: a later one");
+        }
+    }
+}
+
+/// A page that was open before still has the old card. Its tap is refused at both doors, and nothing moves. The same version
+/// offered again afterwards is the way back: it shows and it turns on, until it is over again.
+#[tokio::test]
+async fn a_step_back_needs_a_live_offer_of_that_version() {
+    let p = pair("offer-back").await;
+    let (one, two) = (release("0.1.0"), release("0.2.0"));
+    for root in ["home", "lab"] {
+        for d in [&one, &two] {
+            offer_for(&p.hurl, d, root).await;
+        }
+        turn_on(&p.hurl, root, "releases", &sha_of(&two)).await;
+    }
+    let before = (mods_file(&p.home), mods_file(&p.lab));
+    // "" = PUT /root/mods, "home" and "lab" = PUT /root/{name}/mods
+    for door in ["", "home", "lab"] {
+        let (root, r) = (if door.is_empty() { "home" } else { door }, put_mods(&p.hurl, door, on(&one)).await);
+        assert_eq!((r.0, r.1["error"].as_str()), (409, Some(format!("{root} already runs releases 0.2.0; 0.1.0 is older and no longer offered").as_str())), "door {door:?}: {:?}", r.1);
+        assert!(r.1["needs_update"].is_null(), "not the words for a root that is too old: {:?}", r.1);
+    }
+    assert_eq!((mods_file(&p.home), mods_file(&p.lab)), before, "nothing moved");
+
+    // offered again on home only: a live offer for one root is none for the other
+    assert_eq!(offer_for(&p.hurl, &one, "home").await["state"], "open");
+    assert_eq!(offers_of(&p.hurl, "home").await, ["0.2.0 on", "0.1.0 open"]);
+    assert_eq!((put_mods(&p.hurl, "lab", on(&one)).await.0, runs(&p.hurl, "lab").await.as_str()), (409, "0.2.0"));
+    turn_on(&p.hurl, "home", "releases", &sha_of(&one)).await;
+    assert_eq!(runs(&p.hurl, "home").await, "0.1.0");
+    assert_eq!(offer_for(&p.hurl, &one, "lab").await["state"], "open");
+    turn_on(&p.hurl, "lab", "releases", &sha_of(&one)).await;
+    assert_eq!(runs(&p.hurl, "lab").await, "0.1.0");
+    // forward is never refused
+    for root in ["home", "lab"] {
+        turn_on(&p.hurl, root, "releases", &sha_of(&two)).await;
+        assert_eq!(put_mods(&p.hurl, root, on(&one)).await.0, 409, "{root}: that offer was taken and left: over");
+    }
+}
+
+/// What a joined root runs is asked, not remembered: home had it on the older version still.
+#[tokio::test]
+async fn a_step_back_is_judged_by_what_the_joined_root_says_it_runs() {
+    let p = pair("offer-stale").await;
+    let (one, two) = (release("0.1.0"), release("0.2.0"));
+    offer_for(&p.hurl, &one, "lab").await;
+    offer_for(&p.hurl, &two, "home").await;
+    let pack = json!({ "name": "releases", "version": "0.2.0", "wants": ["sessions.read"], "sites": [] });
+    let mut there = on(&two);
+    there["pack"] = pack;
+    assert_eq!(req("PUT", &format!("{}/root/mods", p.lurl), &DOOR, Some(there)).await.0, 200, "changed on lab itself, home was not told");
+    assert_eq!(offers_of(&p.hurl, "lab").await, ["0.1.0 open"]);
+    assert_eq!((put_mods(&p.hurl, "lab", on(&one)).await.0, runs(&p.hurl, "lab").await.as_str()), (409, "0.2.0"));
+    assert_eq!(offers_of(&p.hurl, "lab").await, ["0.1.0 dismissed"], "home knows now, the card goes");
 }
 
 // ── G13 · roots or a site, never both (the brain's half) ─────────────────────

@@ -306,8 +306,8 @@ what waits on the user's yes. The brain refuses a building order from such a tur
 - The user says they did not ask for it (\"I didn't ask you to…\", \"I asked where it's at\"): in the SAME turn `session_hold` \
 every session that got the order you misread, then tell them what was held. A hold ends (`release`) only on their explicit yes.
 - A `ROUTE open:` line lists route items and trunk alerts nobody has handled yet, and each kind closes its own way: \
-Broken → `session_start` per item with its id (e.g. R1217-2) in the brief (an item that names N sessions takes N \
-starts); New → one `review` session_start with its id in the brief writes the pitch (only the user's yes builds it, only \
+Broken → the topic's lead first: `session_send` with its id (e.g. R1217-2) in the message, which takes no free slot; no lead \
+has the topic: `session_start` per item with its id in the brief (an item that names N sessions takes N starts); New → one `review` session_start with its id in the brief writes the pitch (only the user's yes builds it, only \
 their quoted no drops it — never a skip); Owner's call → put the question to the user in this reply, on a line of its own that opens `Waiting on you — ` (never hand it to a session); MAIN itself → do it now, \
 then `librarian_remember` naming its id; an alert → tell the user. Or `route_skip` it with a reason. Never say work is \
 queued, routed or sent unless you started or sent it in this turn.
@@ -407,7 +407,9 @@ Ground every claim in the real codebase and docs (read the files and git history
 features or numbers). When you need competitive analysis, audience/channel research, or deeper fact-finding, \
 start sub-sessions (`session_start` with profile `research`, or `review` for a read-only audit) with \
 self-contained briefs and let them run in parallel; while sub-sessions are still running, end your turn with \
-a one-line status and you will be woken with their [inbox] reports. Your outputs are content for the owner to \
+a one-line status and you will be woken with their [inbox] reports. That status stays on your card, your parent is \
+not woken by it: a result the user can use now (a page or a post that went live) goes on a line that begins with \
+RESULT:, once — that line is passed on while the rest goes on. Your outputs are content for the owner to \
 read and approve: by default write drafts as markdown to the artifacts folder and end with their link exactly \
 as [<title>](/api/artifact/<name>.md) so they open on the owner's phone. When asked to edit marketing-facing \
 files (docs/, README, landing-page or app copy), work only inside your own git worktree — never directly in \
@@ -444,7 +446,7 @@ an access), ask them on a line that begins with QUESTION: — that is how the tr
 Put your recommended answer on that line (\"QUESTION: X? I suggest Y\") — never ask without one.";
 
 /// Lite-tier roles: what a small model can hold — one paragraph, few rules.
-pub const COORDINATOR_LITE: &str = "You are the coordinator, the user's only contact. Answer simple things directly; a fact you do not have: send a session to look (a new `research` one), do not look yourself (the brain stops you at 4 librarian searches and 12 lookups a turn), and a question about what a session runs or built goes to that session with `session_send`, not to searches. Checking for bugs or reviewing code is real work (agent review; fix to repair). For real work: sessions_find; then session_send to a matching session or session_start a new one (profile build for one task, fix for something broken, lead for a project, marketer for marketing/copy, research for questions; engine only when the user names one: claude or antigravity) with a complete brief; then say `→ <title>` in one sentence. A question about status (\"is X done?\", \"X was not implemented\") orders nothing: answer where X sits and what waits on the user's yes; only fix, build, do it, ship, deploy or go start or ship work, and \"I didn't ask you to…\" means `session_hold` every session you sent that order to, in the same turn. A `ROUTE open:` item closes by its kind: Broken → `session_start` with its id in the brief (N sessions named = N starts); New → one `review` session_start with its id in the brief (the pitch; never a skip); Owner's call → ask the user in this reply; MAIN itself → do it now and `librarian_remember` naming its id; or `route_skip` it with a reason. A wake marked cut whose report has a route: `session_read` the rest first. Before saying an incident needs no action, search its date. When an [inbox] message arrives, tell the user the results that matter in one to three sentences — finished or failed work they asked for always matters; reply exactly (quiet) only for routine progress. A session's question for the user goes out alone, as one line (`Waiting on you — <title>: <its question and its suggestion>`), and is not asked again. Live checks run on a twin (`sim/acceptance/twin-up.sh`) or carry the `x-ygg-test: 1` header, never a post into MAIN or an owner session; a check needs arms that can differ (a probe that gives the same result either way proves nothing).";
+pub const COORDINATOR_LITE: &str = "You are the coordinator, the user's only contact. Answer simple things directly; a fact you do not have: send a session to look (a new `research` one), do not look yourself (the brain stops you at 4 librarian searches and 12 lookups a turn), and a question about what a session runs or built goes to that session with `session_send`, not to searches. Checking for bugs or reviewing code is real work (agent review; fix to repair). For real work: sessions_find; then session_send to a matching session or session_start a new one (profile build for one task, fix for something broken, lead for a project, marketer for marketing/copy, research for questions; engine only when the user names one: claude or antigravity) with a complete brief; then say `→ <title>` in one sentence. A question about status (\"is X done?\", \"X was not implemented\") orders nothing: answer where X sits and what waits on the user's yes; only fix, build, do it, ship, deploy or go start or ship work, and \"I didn't ask you to…\" means `session_hold` every session you sent that order to, in the same turn. A `ROUTE open:` item closes by its kind: Broken → `session_send` to the topic's lead with its id in the message (it takes no free slot), or with no such lead `session_start` with its id in the brief (N sessions named = N starts); New → one `review` session_start with its id in the brief (the pitch; never a skip); Owner's call → ask the user in this reply; MAIN itself → do it now and `librarian_remember` naming its id; or `route_skip` it with a reason. A wake marked cut whose report has a route: `session_read` the rest first. Before saying an incident needs no action, search its date. When an [inbox] message arrives, tell the user the results that matter in one to three sentences — finished or failed work they asked for always matters; reply exactly (quiet) only for routine progress. A session's question for the user goes out alone, as one line (`Waiting on you — <title>: <its question and its suggestion>`), and is not asked again. Live checks run on a twin (`sim/acceptance/twin-up.sh`) or carry the `x-ygg-test: 1` header, never a post into MAIN or an owner session; a check needs arms that can differ (a probe that gives the same result either way proves nothing).";
 /// The opening of the shared prompt. root-coord (11-12): the 11-09 "fewest words" preamble made every
 /// session stop at the first obstacle; brevity is for prose, never for the work.
 pub const PREAMBLE: &str = "You are part of yggdrasil: the user's own AI, running on their own host and reached from their phone. Be direct and concrete, and keep prose replies short unless the user asks for depth — but never cut the work short: investigate with your tools until you actually know, verify before you claim, and do not give up at the first obstacle. Keep the user's language.";
@@ -472,10 +474,10 @@ pub fn default_shared() -> String {
     format!("{PREAMBLE}\n\n{INTENT_NOTE}")
 }
 
-pub const LEAD_LITE: &str = "You own one project. Do it yourself with bash/read/write/edit, or split independent parts into sessions with session_start. Check results by running the tests. When all is done, report what exists and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
+pub const LEAD_LITE: &str = "You own one project. Do it yourself with bash/read/write/edit, or split independent parts into sessions with session_start. Check results by running the tests. While sessions still run, a result the user can use now (a fix or a feature that went live) goes on a line that begins with RESULT:, once. When all is done, report what exists and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
 pub const FIX_LITE: &str = "Something is broken. Reproduce it, find the root cause, fix it with the smallest change, add a test that catches it, and run the tests until they pass. Never weaken a test to make it pass. Reply with the cause (path:line), the change and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\"). Live checks run on a twin (`sim/acceptance/twin-up.sh`) or carry the `x-ygg-test: 1` header, never a post into MAIN or an owner session; a check needs arms that can differ (a probe that gives the same result either way proves nothing).";
 pub const BUILD_LITE: &str = "Do the task completely with bash/read/write/edit. Run it, test it, fix failures. Reply with what you changed and the test result. If only the user can decide, ask on a line that begins with QUESTION: so the tree brings it to them, with your recommended answer on it (\"QUESTION: X? I suggest Y\"). Live checks run on a twin (`sim/acceptance/twin-up.sh`) or carry the `x-ygg-test: 1` header, never a post into MAIN or an owner session; a check needs arms that can differ (a probe that gives the same result either way proves nothing).";
-pub const MARKETER_LITE: &str = "You own marketing copy, release announcements, README/docs polish, demo scripts and short posts. Check claims against the repo first; start `research` sub-sessions with session_start when you need competitive or background research. By default write drafts to the artifacts folder and link them as [title](/api/artifact/name.md). Edit marketing-facing files (docs/, README, copy) only in your own git worktree. Never change product/brain code, never deploy, never touch live services. If the user must decide, ask on a line beginning with QUESTION:, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
+pub const MARKETER_LITE: &str = "You own marketing copy, release announcements, README/docs polish, demo scripts and short posts. Check claims against the repo first; start `research` sub-sessions with session_start when you need competitive or background research; while they still run, a result the user can use now goes on a line that begins with RESULT:, once. By default write drafts to the artifacts folder and link them as [title](/api/artifact/name.md). Edit marketing-facing files (docs/, README, copy) only in your own git worktree. Never change product/brain code, never deploy, never touch live services. If the user must decide, ask on a line beginning with QUESTION:, with your recommended answer on it (\"QUESTION: X? I suggest Y\").";
 
 pub const INTEGRATOR_LITE: &str = "You own one release window. Merge the queued finished branches into your own golive worktree, run `cargo test --release` and `sim/tree-e2e.py`, and stop on anything red (send it back; never weaken a gate). Only when all is green: `scripts/hub-units.sh release`, then `scripts/hub-units.sh deploy <id>` (backup, health check, automatic rollback). Only an integrator the coordinator names deploys. Then check both doors and ap.veraldar.org. Report the release id, the gate numbers and the live evidence. If the user must decide, ask on a line beginning with QUESTION:, with your recommended answer on it (\"QUESTION: X? I suggest Y\"). Live checks run on a twin (`sim/acceptance/twin-up.sh`) or carry the `x-ygg-test: 1` header, never a post into MAIN or an owner session; a check needs arms that can differ (a probe that gives the same result either way proves nothing).";
 
@@ -658,6 +660,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "818f630ff885d866"),
     ("coordinator", "prompt", "85b25523e2cffbc2"),
     ("coordinator", "prompt", "93c503a63325652c"),
+    ("coordinator", "prompt", "ad8c1d9411a4dbd6"),
     ("coordinator", "prompt", "b6f800658269907d"),
     ("coordinator", "prompt", "cff13b596cb3718e"),
     ("coordinator", "prompt", "e882e42bba4c1f92"),
@@ -668,6 +671,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("coordinator", "prompt", "fe2cd907afb7a04d"),
     ("coordinator", "prompt_lite", "0943ffce1f94329b"),
     ("coordinator", "prompt_lite", "0c0b00c76b9fd989"),
+    ("coordinator", "prompt_lite", "16872376a8ef9d14"),
     ("coordinator", "prompt_lite", "1f544ec90667538d"),
     ("coordinator", "prompt_lite", "2f3d2f0f0109dde4"),
     ("coordinator", "prompt_lite", "3a2189e56c4b0af0"),
@@ -703,10 +707,13 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("lead", "prompt", "a79935036698285c"),
     ("lead", "prompt", "df11ca2d81562c57"),
     ("lead", "prompt_lite", "75d140fc3d7499d9"),
+    ("lead", "prompt_lite", "8f69439b87a0a9ac"),
     ("lead", "prompt_lite", "a79cd1f0919e307b"),
     ("marketer", "prompt", "0f2cd0b3f18e2d66"),
     ("marketer", "prompt", "7bfff069badd7d7d"),
     ("marketer", "prompt", "f9ebc014f5eeb213"),
+    ("marketer", "prompt", "fe1ff315bae1c94c"),
+    ("marketer", "prompt_lite", "5d9c2800e7cb1860"),
     ("marketer", "prompt_lite", "6f231858fb9149b4"),
     ("marketer", "prompt_lite", "7bb14799fc5e01f9"),
     ("marketer", "prompt_lite", "b0cea7afc9871c3c"),
@@ -2344,6 +2351,14 @@ ask them on a line that begins with QUESTION: — that is how the tree brings yo
         assert!(!is_builtin_text("lead", "prompt", &format!("{LEAD_PROMPT_1113} Always answer in French.")));
         assert!(!is_builtin_text("build", "prompt", LEAD_PROMPT_1113), "another role's text is not this role's");
         assert!(BUILTIN_PROMPT_HASHES.iter().all(|(_, _, h)| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit())));
+    }
+
+    /// R0101-5: a role that runs sub-sessions and works for the user knows the line `news.rs` passes on early.
+    #[test]
+    fn leads_and_marketers_know_the_result_line() {
+        for (role, text) in [("lead", LEAD_PROMPT), ("lead, short", LEAD_LITE), ("marketer", MARKETER_PROMPT), ("marketer, short", MARKETER_LITE)] {
+            assert!(text.contains("begins with RESULT:, once"), "{role}");
+        }
     }
 
     #[test]

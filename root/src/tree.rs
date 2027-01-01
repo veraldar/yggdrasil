@@ -74,7 +74,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "id": s("session id (or exact title)") }), &["id"]),
         f("switch_root", "Move the owner's phone to another root's MAIN conversation, or back home. Call it whenever the owner's message — spoken or typed, alone or inside a longer message — asks to switch / go / talk / move to another root (computer) or back to main/home: you assess the message and decide; never announce a switch in words without calling this. A spoken turn: the phone switches at once (its new root greets the owner) — then reply only (quiet). A typed turn: the phone cannot be moved from here — the answer says so.",
           json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
-        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept. A New item (a pitch) is never skipped on a reason: a `review` started with its id writes the pitch; only the owner's own no, quoted in the reason, drops it.",
+        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept. A New item (a pitch) is never skipped on a reason: a `review` started with its id writes the pitch; only the owner's own no, quoted in the reason, drops it. A tell-the-owner item closes when your reply says it; one that is no longer true closes on a reason that starts with \"outdated: \" and says what changed.",
           json!({ "id": s("the item's id, e.g. R1217-2"), "reason": s("why it is not dispatched — one sentence") }), &["id", "reason"]),
         f("route_answered", "Record the owner's answer to an Owner's call (the owner's list marks it \"asked …, no answer yet\"): his own words, quoted word for word from a message HE wrote after it was put to him. A session's report, a relay or your own paraphrase is refused. Without his answer it keeps waiting — never ask it again.",
           json!({ "id": s("the Owner's call's id, e.g. R1224-1"), "quote": s("the owner's own words that answer it, word for word (three words or more, or his whole short message)") }), &["id", "quote"]),
@@ -307,6 +307,7 @@ pub(crate) fn may_read(st: &AppState, sessions: &HashMap<String, Session>, reade
 fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> {
     // what the caller may see (perms.rs: an incognito root's sessions are not there)
     let view = crate::perms::View::now(st);
+    crate::shipped::learn_cards(st);
     let sessions = st.sessions.lock().unwrap();
     let key = input["id"].as_str().unwrap_or_default();
     let t = resolve(&sessions, key).filter(|t| sessions.get(t).is_some_and(|s| view.session(&s.info))).ok_or_else(|| err(no_such_session(st, &sessions, &view, caller, key)))?;
@@ -2472,6 +2473,7 @@ fn find(st: &AppState, caller: &str, input: &Value) -> Out {
     let archived = input["archived"].as_bool().unwrap_or(true);
     let mut left_out = 0;
     let view = crate::perms::View::now(st);
+    crate::shipped::learn_cards(st);
     let sessions = st.sessions.lock().unwrap();
     let pool: Vec<String> = if sees_whole_tree(st, &sessions, caller) {
         sessions.keys().filter(|k| k.as_str() != caller).cloned().collect()
@@ -3217,6 +3219,7 @@ pub(crate) fn reopen_family(st: &AppState, target: &str) -> bool {
     for sid in ids {
         with_session(st, &sid, |s| {
             s.info["archived"] = json!(false);
+            drop_old_close_time(&mut s.info);
             if let Some(o) = s.info.as_object_mut() {
                 o.remove("closed_with");
                 o.remove("close_suggested");
@@ -3232,6 +3235,12 @@ pub(crate) fn reopen_family(st: &AppState, target: &str) -> bool {
         });
     }
     true
+}
+
+/// R1231-13: `time.archived` is when a CLOSED session closed; one opened again kept it, and whoever read it (an
+/// evaluation of MAIN's record did) took the session for closed. `true` = it had one (a load clears the old ones).
+pub(crate) fn drop_old_close_time(info: &mut Value) -> bool {
+    info["archived"] != true && info["time"].as_object_mut().is_some_and(|t| t.remove("archived").is_some())
 }
 
 fn send(st: &AppState, caller: &str, input: &Value) -> Out {
@@ -3408,6 +3417,7 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
         Err(o) => return o,
     };
     let view = crate::perms::View::now(st);
+    crate::shipped::learn_cards(st);
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(&t) else { return err("gone".into()) };
     let busy = st.running.lock().unwrap().contains_key(&t);
@@ -3612,7 +3622,7 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     // them): the items stand in the ledger, not in the session, so one that has finished closes and they stay open
     if !owed.is_empty() && !st.sessions.lock().unwrap().get(&target).is_some_and(finished) {
         return err(format!(
-            "\"{title}\" still has open ROUTE items: {} — dispatch each (one session_start per item with its id in the brief) or route_skip <id> <reason>, then close it",
+            "\"{title}\" still has open ROUTE items: {} — dispatch each (session_send to the topic's lead, or with no such lead one session_start per item, its id in the text) or route_skip <id> <reason>, then close it",
             owed.join(", ")
         ));
     }
@@ -3862,6 +3872,7 @@ const TREE_LINES: usize = 40;
 /// exactly the idle ones to close.)
 pub fn snapshot(st: &AppState, caller: &str) -> String {
     let view = crate::perms::View::now(st);
+    crate::shipped::learn_cards(st);
     let sessions = st.sessions.lock().unwrap();
     let door = crate::profile_name_of(st, sessions.get(caller).map(|s| &s.info).unwrap_or(&Value::Null)) == "coordinator";
     let kids = children_map(&sessions);
@@ -3967,6 +3978,8 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push('\n');
         }
         crate::ledger::read_past_yes(st, caller);
+        // R0101-29: first of all: a repair that is live is neither asked for again nor given a free slot
+        crate::ledger::settle_live(st, caller);
         // R1222-56: an item skipped at the cap is back once a slot is free
         crate::ledger::reopen_for_slots(st, caller, st.config.tree.max_children.saturating_sub(counted.len()));
         if let Some(l) = crate::ledger::open_line(st, caller) {
@@ -3974,7 +3987,6 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push('\n');
         }
         // R1226-21: what was handed off stays in view until its fix is live
-        crate::ledger::settle_live(st, caller);
         if let Some(l) = crate::ledger::in_work_line(st, caller) {
             out.push_str(&l);
             out.push('\n');
@@ -4203,6 +4215,18 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
         },
         Some(Ok(Err(e))) => eprintln!("digest {sid}: {e}; deterministic card"),
         Some(Err(_)) => eprintln!("digest {sid}: timeout; deterministic card"),
+    }
+    // R0101-34: "live" and "green" are the report's words or nobody's; a line that adds one gives way to the report itself
+    // (an empty report has no words to put there), and keeps its commits: what runs and what does not is looked up by them
+    if carded && !f.reply.trim().is_empty() {
+        let runs = st.sessions.lock().unwrap().get(sid).and_then(|s| crate::shipped::note(st, s)).is_some_and(|n| n.starts_with("LIVE since"));
+        for (line, own) in [(&mut headline, one_line(first, 140)), (&mut summary, one_line(&f.reply, 450))] {
+            if let Some(word) = crate::live_claims::unsaid(line, &f.reply, runs) {
+                eprintln!("digest {sid}: its card said {word:?}, its report does not: the report's own words stand ({:?})", one_line(line, 160));
+                let lost: Vec<&str> = crate::shipped::commit_words(line).into_iter().filter(|c| crate::shipped::reads_as_commit(c) && !own.contains(c)).collect();
+                *line = if lost.is_empty() { own } else { format!("{own} (commit {})", lost.join(", ")) };
+            }
+        }
     }
     // R1223-12 (eval 12-23): the 12-22 integrator's 08:58 report ended "If all is green I deploy
     // hub-brain, hub-app and hub-app-tailnet." The digest got no JSON, the facts said `done`, and
@@ -6837,6 +6861,9 @@ mod memory_1225_tree_tests;
 #[path = "word_guards_1225_tests.rs"]
 mod word_guards_1225_tests;
 #[cfg(test)]
+#[path = "archived_time_1231_tests.rs"]
+mod archived_time_1231_tests;
+#[cfg(test)]
 #[path = "guards_1226_tests.rs"]
 mod guards_1226_tests;
 
@@ -7569,6 +7596,60 @@ pub(crate) mod tests {
         let ev = digest(&st, "s1", &facts("Link minted. Checked as a phone and as a computer: open it on the Debian computer, as you decided.", "ok", 0)).await;
         assert_eq!((ev["status"].as_str(), ev["needs"].as_str(), ev["relevance"].as_str()), (Some("blocked"), Some(""), Some("worth_knowing")), "{ev}");
         assert!(!door_wake_text(&[ev.clone()]).contains("QUESTION for the user") && !door_wake_text(&[ev]).contains(OUTCOME_ASK));
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// R0101-34 (12-31 19:13 #11404): the report said "ready at home, tap update", the card "is live on the home root", and
+    /// MAIN told the owner it was live.
+    #[tokio::test]
+    async fn r0101_34_a_card_says_live_or_green_only_where_its_report_does() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({})));
+        let st = tree_state_at("r0101-34", &digest_mock(card.clone()).await);
+        let filed = async |headline: &str, summary: &str, report: &str| {
+            *card.lock().unwrap() = json!({"status": "done", "headline": headline, "summary": summary, "needs": "", "relevance": "worth_knowing"});
+            let ev = digest(&st, "s1", &facts(report, "ok", 0)).await;
+            (ev["headline"].as_str().unwrap().to_string(), ev["summary"].as_str().unwrap().to_string())
+        };
+        let report = "RESULT: The schedule app 0.2.0 is ready at home. Tap \"update\" on its card to turn it on.\n\nThe lab root still has 0.1.0. I'll offer it there once that root has the new release.";
+        let (h, s) = filed("Schedule app 0.2.0 built and served at home", "Schedule app 0.2.0 is live on the home root. Lab root is still on 0.1.0.", report).await;
+        assert_eq!(h, "Schedule app 0.2.0 built and served at home", "a line that adds nothing stays");
+        assert!(s.starts_with("RESULT: The schedule app 0.2.0 is ready at home.") && !s.contains("live"), "{s}");
+        let (h, _) = filed("Hub fix live at home", "s", "Pushed fix/x 1a2b3c4d, based on the live release. It isn't live: the train goes tonight.").await;
+        assert!(h.starts_with("Pushed fix/x 1a2b3c4d"), "{h}");
+        let (_, s) = filed("h", "All gates green, fix merged.", "Merged. The tests start at 03:00; if they are green it goes live.").await;
+        assert!(s.starts_with("Merged. The tests start"), "{s}");
+        // the report says it, in these or other words: the card's line stays
+        for (line, report) in [
+            ("Train 43 live on home.", "**What's live:** train 43 went live around 22:30 for the brain."),
+            ("Release live: 797938c6.", "The live release is `797938c6`. I have no work left."),
+            ("All gates green.", "cargo test: 998 passed, 0 failed."),
+            ("Fix deployed at 12:26.", "Deployed 20261222-0907-7908808a at 12:26; health answered."),
+            ("Fix pushed, not live yet.", "Pushed 1a2b3c4d."),
+            ("Based on the live release, merges on green.", "Pushed 1a2b3c4d."),
+        ] {
+            assert_eq!(filed(line, line, report).await, (line.to_string(), line.to_string()), "{report}");
+        }
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// R0101-34: the line that gives way keeps its commits (R0101-32 and -33 look them up in the card), and a report
+    /// without a word puts nothing in its place.
+    #[tokio::test]
+    async fn r0101_34_a_replaced_line_keeps_its_commits() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({})));
+        let st = tree_state_at("r0101-34-ids", &digest_mock(card.clone()).await);
+        let filed = async |line: &str, report: &str| {
+            *card.lock().unwrap() = json!({"status": "done", "headline": line, "summary": line, "needs": "", "relevance": "worth_knowing"});
+            let ev = digest(&st, "s1", &facts(report, "ok", 0)).await;
+            (ev["headline"].as_str().unwrap().to_string(), ev["summary"].as_str().unwrap().to_string())
+        };
+        let (h, s) = filed("Row removal 1a2b3c4d is live at home.", "The row is removed and its tests pass.").await;
+        assert_eq!((h.as_str(), s.as_str()), ("The row is removed and its tests pass. (commit 1a2b3c4d)", "The row is removed and its tests pass. (commit 1a2b3c4d)"));
+        // (one the report names itself is not said twice)
+        let (h, _) = filed("Row removal 1a2b3c4d is live at home.", "Pushed 1a2b3c4d, tests pass.").await;
+        assert_eq!(h, "Pushed 1a2b3c4d, tests pass.");
+        let line = "Row removal 1a2b3c4d is live at home.";
+        assert_eq!(filed(line, " ").await, (line.to_string(), line.to_string()));
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 

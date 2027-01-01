@@ -44,6 +44,10 @@ test.use({ serviceWorkers: 'block' });
 const APP_WORLD = 'utopia';
 const LAB_WORLD = 'terminus';
 const HOLD_MS = 2500;
+/** A busy machine paints its first frame late. Frames are waited for, up to this cap, before they are
+ *  judged: a page that never paints still fails, and every frame it did paint is judged as before. */
+const FRAMES_CAP_MS = 10_000;
+const ENOUGH_FRAMES = 6;
 const LAB_MAIN = '/session/main-lab'; // "[MAIN] lab", home's mirror of lab's MAIN (card.root = lab)
 
 type Frame = { t: number; path: string; theme: string | null; meta: string | null };
@@ -74,12 +78,21 @@ async function paired(page: Page) {
     ]);
 }
 
-/** the page's own reads of the tree answer only after HOLD_MS */
+/** The page's own reads of the tree answer after HOLD_MS, and not before `open()`: however late the
+ *  frames come, none of those painted while it is shut can owe its world to them. `shut()` holds the
+ *  reads asked from then on. */
 async function holdFetches(page: Page) {
+  let open = () => {};
+  let gate = Promise.resolve();
+  const shut = () => {
+    gate = new Promise<void>((ok) => (open = ok));
+  };
+  shut();
   await page.route(/\/api\/(roots|tree)(\/[^/?]+)?(\?|$)/, async (route) => {
-    await new Promise((ok) => setTimeout(ok, HOLD_MS));
+    await Promise.all([new Promise((ok) => setTimeout(ok, HOLD_MS)), gate]);
     await route.continue().catch(() => {});
   });
+  return { shut, open: () => open() };
 }
 
 const frames = (page: Page) =>
@@ -98,13 +111,48 @@ const bgOf = (page: Page, world: string) =>
     return bg;
   }, world);
 
+/** until `path` has painted enough frames to judge, or the cap is over (the count then says so) */
+async function framesThere(page: Page, path: string) {
+  await page
+    .waitForFunction(
+      ([p, n]) =>
+        ((window as unknown as { __frames?: Frame[] }).__frames ?? []).filter((f) => f.path === p)
+          .length >= n,
+      [path, ENOUGH_FRAMES] as const,
+      { timeout: FRAMES_CAP_MS, polling: 100 }
+    )
+    .catch(() => {});
+}
+
+/** where a late first frame came from, for the log: the page's answer, its stylesheets, or after both */
+async function logTimes(page: Page, label: string, mine: Frame[]) {
+  const load = await page.evaluate(() => {
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming;
+    const css = performance
+      .getEntriesByType('resource')
+      .filter((e) => /\.css(\?|$)/.test(e.name)) as PerformanceResourceTiming[];
+    return {
+      answer: Math.round(nav?.responseStart ?? -1),
+      css: Math.round(Math.max(-1, ...css.map((e) => e.responseEnd))),
+    };
+  });
+  console.log(
+    `FRAMES ${label} ${mine[0].path}: answer ${load.answer} ms, stylesheets ${load.css} ms, first frame ${mine[0].t} ms, ` +
+      `sixth ${mine[ENOUGH_FRAMES - 1].t} ms, ${mine.length} frames`
+  );
+}
+
 /** every frame on `path` wore `world` — theme-color too, unless `meta` is false — and there were
  *  frames to judge. (Home's pages: theme-color is the build's static one until ThemeColor runs on
  *  hydration — as before this change, not what this spec is about.) */
 async function expectFrames(page: Page, path: string, world: string, label: string, meta = true) {
+  await framesThere(page, path);
   const all = await frames(page);
   const mine = all.filter((f) => f.path === path);
-  expect(mine.length, `${label}: frames were rendered on ${path}`).toBeGreaterThan(5);
+  expect(mine.length, `${label}: frames were rendered on ${path}`).toBeGreaterThanOrEqual(
+    ENOUGH_FRAMES
+  );
+  await logTimes(page, label, mine);
   const wrong = mine.filter((f) => f.theme !== world);
   expect(
     wrong,
@@ -118,15 +166,18 @@ async function expectFrames(page: Page, path: string, world: string, label: stri
   return mine;
 }
 
-/** opens `path` as a fresh load, the page's fetches held: lab's world must be on before they answer */
+/** opens `path` as a fresh load, the page's fetches held: lab's world must be on before they answer.
+ *  Returns with frames painted and the fetches still held — the caller opens them. */
 async function load(page: Page, path: string) {
   await page.addInitScript(RECORDER);
-  await holdFetches(page);
+  const hold = await holdFetches(page);
   const t0 = Date.now();
   await page.goto(path, { waitUntil: 'commit' });
   // most of the hold: everything rendered so far painted without the fetches' answer
   await page.waitForTimeout(HOLD_MS - 600);
   expect(Date.now() - t0, 'still inside the hold').toBeLessThan(HOLD_MS + 1500);
+  await framesThere(page, path);
+  return hold;
 }
 
 test.beforeAll(async ({ request }) => {
@@ -173,9 +224,10 @@ for (const path of ['/roots/lab', '/roots/lab/settings', '/roots/lab/artifacts',
   test(`1. ${path}: lab's world from the first frame, before the fetches answer — no cache on the phone`, async ({
     page,
   }) => {
-    await load(page, path);
+    const hold = await load(page, path);
     const mine = await expectFrames(page, path, LAB_WORLD, 'cold phone');
     // after the hold: the fetched truth agrees, nothing flips
+    hold.open();
     await page.waitForTimeout(1500);
     await expectFrames(page, path, LAB_WORLD, 'after the fetches');
     expect(await page.evaluate(() => localStorage.getItem('theme'))).toBe(APP_WORLD);
@@ -195,8 +247,9 @@ test('1b. a stale cache on the phone paints nothing the server does not say: ser
     localStorage.setItem('oz-root-worlds', JSON.stringify({ lab: 'drift' }));
     localStorage.setItem('oz-session-roots', JSON.stringify({ 'main-lab': 'old' }));
   });
-  await load(page, LAB_MAIN);
+  const hold = await load(page, LAB_MAIN);
   await expectFrames(page, LAB_MAIN, LAB_WORLD, 'stale cache');
+  hold.open();
   await page.waitForTimeout(1500);
   // the server's word replaced the phone's
   expect(
@@ -215,7 +268,8 @@ for (const path of ['/roots/home', '/session/main', '/roots', '/settings']) {
     await page.addInitScript(() =>
       localStorage.setItem('oz-root-worlds', JSON.stringify({ lab: 'terminus', home: 'drift' }))
     );
-    await load(page, path);
+    const hold = await load(page, path);
+    hold.open();
     await page.waitForTimeout(1500);
     await expectFrames(page, path, APP_WORLD, 'home', false);
   });
@@ -237,7 +291,7 @@ test('3. in the app: lab → its MAIN → back → the tree — lab on every lab
     localStorage.removeItem('oz-root-worlds');
     localStorage.removeItem('oz-session-roots');
   });
-  await holdFetches(page);
+  const hold = await holdFetches(page);
   await clearFrames(page);
   await main.click();
   await page.waitForURL((u) => u.pathname === LAB_MAIN, { timeout: 20_000 });
@@ -247,6 +301,9 @@ test('3. in the app: lab → its MAIN → back → the tree — lab on every lab
     (await frames(page)).filter((f) => f.path === '/roots/lab' && f.theme !== LAB_WORLD)
   ).toEqual([]);
 
+  // what lab's MAIN asked for may answer now; what the way back asks is held again
+  hold.open();
+  hold.shut();
   await clearFrames(page);
   await page.goBack();
   await page.waitForURL((u) => u.pathname === '/roots/lab');
@@ -254,6 +311,7 @@ test('3. in the app: lab → its MAIN → back → the tree — lab on every lab
   await expectFrames(page, '/roots/lab', LAB_WORLD, 'back to lab');
 
   // leaving lab for a home page gives the app's world back
+  hold.open();
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   await clearFrames(page);
   await page.getByTestId('roots-key').click();

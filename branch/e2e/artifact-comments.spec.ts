@@ -307,7 +307,8 @@ test('a page that comes in two pieces has a box under every point, not only the 
   try {
     const base = `http://127.0.0.1:${(door.address() as AddressInfo).port}`;
     await page.goto(`${base}/artifacts/comments?name=${NAME}`);
-    await expect(box(page, '1')).toBeVisible();
+    // the held half alone is 1.5 s, and nothing comes from a cache through this door: 5 s is not enough on a busy computer
+    await expect(box(page, '1')).toBeVisible({ timeout: 20_000 });
     await expect(page.frameLocator('[data-testid=comments-page]').locator('#end')).toBeVisible();
     await page.waitForTimeout(600);
     await expect(page.frameLocator('[data-testid=comments-page]').locator('textarea')).toHaveCount(
@@ -402,10 +403,72 @@ test('any page: itself, the field and "send back" on the first screen, to the se
   await expect.poll(async () => (await inMaker(page, RUN)).length, { timeout: 30_000 }).toBe(2);
 });
 
-test('the foot is one low line: the field and an icon as big as its words, no caption of the pin over it', async ({
+/** a page nobody has written on: what another test typed is kept on the box and would be in its field */
+const madePages: string[] = [];
+function freshPage(what: string): string {
+  const name = `ac-${what}-${Date.now().toString(36)}.html`;
+  writeFileSync(path.join(ART, name), PAGE);
+  madePages.push(name);
+  return name;
+}
+test.afterAll(() => {
+  for (const name of madePages) {
+    rmSync(path.join(ART, name), { force: true });
+    rmSync(path.join(ART, 'comments', `${name}.json`), { force: true });
+  }
+});
+
+/** how the clip, the field and the send key look: what the eye can tell apart, size and colour */
+const footLook = (page: Page) =>
+  page.evaluate(() => {
+    const dock = document.querySelector('.oz-dock')!;
+    const parts = {
+      dock,
+      clip: dock.querySelector('[aria-label=attach]')!,
+      'clip icon': dock.querySelector('[aria-label=attach] svg')!,
+      field: dock.querySelector('textarea')!,
+      send: dock.querySelector('.oz-k.ok')!,
+      'send icon': dock.querySelector('.oz-k.ok svg')!,
+    };
+    return Object.fromEntries(
+      Object.entries(parts).map(([name, el]) => {
+        const c = getComputedStyle(el);
+        const at = el.getBoundingClientRect();
+        return [
+          name,
+          {
+            size: [at.width, at.height],
+            left: at.left,
+            edge: [
+              c.borderTopWidth,
+              c.borderTopStyle,
+              c.borderTopColor,
+              c.borderRadius,
+              c.clipPath,
+            ],
+            fill: c.backgroundColor,
+            ink: [c.color, c.opacity],
+            words: [c.fontFamily, c.fontSize, c.lineHeight],
+            pad: [c.paddingTop, c.paddingLeft, c.paddingRight, c.gap],
+          },
+        ];
+      })
+    );
+  });
+
+test("the foot is a session's footer: the clip, the field and the send key, same size, same colour", async ({
   page,
 }) => {
-  for (const url of ['/api/artifact/ac-made.html', `/api/artifact/${NAME}`]) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/session/main');
+  const typed = page.getByRole('textbox', { name: 'message' });
+  await typed.fill('s');
+  await expect(page.locator('.oz-dock .oz-k.ok')).toBeEnabled();
+  await page.waitForTimeout(400); // the keys' colours change over 240 ms
+  const session = await footLook(page);
+  await typed.fill('');
+  const points = freshPage('foot');
+  for (const url of ['/api/artifact/ac-made.html', `/api/artifact/${points}`]) {
     await page.goto(url);
     await expect(target(page)).toHaveAttribute('placeholder', /^comment to /);
     // the pinned channel's caption, as components/pin-state shows it on a paired phone
@@ -417,33 +480,77 @@ test('the foot is one low line: the field and an icon as big as its words, no ca
     });
     await expect(page.getByTestId('pin-state')).toBeHidden();
     await expect(said(page)).toBeHidden();
-    const m = await page.evaluate(() => {
-      const at = (q: string) => document.querySelector(q)!;
-      const foot = at('.oz-cfoot').parentElement!.closest('.border-t')!;
-      const field = at('[data-testid=comment-field]') as HTMLTextAreaElement;
-      const key = at('[data-testid=comments-send]').getBoundingClientRect();
-      return {
-        foot: foot.getBoundingClientRect().height,
-        field: field.getBoundingClientRect().height,
-        cut: field.scrollHeight - field.clientHeight,
-        words: parseFloat(getComputedStyle(field).fontSize),
-        icon: at('[data-testid=comments-send] svg').getBoundingClientRect().width,
-        key: [key.width, key.height],
-        wide: document.documentElement.scrollWidth - innerWidth,
-      };
-    });
-    expect(m.foot, JSON.stringify(m)).toBeLessThanOrEqual(54);
-    expect(m.icon).toBe(m.words);
-    expect(m.key[1]).toBe(m.field);
-    expect(m.key[0]).toBeGreaterThanOrEqual(44);
-    expect(m.cut).toBeLessThanOrEqual(0);
-    expect(m.wide).toBeLessThanOrEqual(0);
     await expect(send(page)).toHaveAccessibleName(/^send to /);
+    await expect(field(page)).toHaveValue('');
+    await field(page).fill('s');
+    await expect(send(page)).toBeEnabled();
+    await page.waitForTimeout(400);
+    expect(await footLook(page)).toEqual(session);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    expect(wide).toBeLessThanOrEqual(0);
     if (process.env.AC_SHOTS)
       await page.screenshot({
-        path: `${process.env.AC_SHOTS}/foot-${url.includes(NAME) ? 'points' : 'whole'}.png`,
+        path: `${process.env.AC_SHOTS}/foot-${url.includes(points) ? 'points' : 'whole'}.png`,
       });
+    await field(page).fill('');
+    // and the box has it empty too, for the next one who opens this page
+    const copy = `/api/artifact-comments?name=${path.basename(url)}`;
+    await expect
+      .poll(async () => (await (await page.request.get(copy)).json()).store?.page?.t, {
+        timeout: 15_000,
+      })
+      .toBe('');
   }
+});
+
+test('a file goes with the comment, and stays over a reload until it is sent', async ({ page }) => {
+  const mark = Date.now().toString(36); // its own on every repeat
+  const chips = page.getByTestId('attachment');
+  const pick = async (name: string) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'attach', exact: true }).tap();
+    await (
+      await chooser
+    ).setFiles([{ name, mimeType: 'text/plain', buffer: Buffer.from(`inside ${name}`) }]);
+    await expect(
+      page.locator('[data-testid=attachment][data-state=ready]').filter({ hasText: name })
+    ).toBeVisible({ timeout: 30_000 });
+  };
+  const files = async (words: string) => {
+    const r = await page.request.get('/api/session/main/messages');
+    const d = await r.json();
+    const list: Array<{ role: string; text: string; files?: { name: string; url: string }[] }> =
+      Array.isArray(d) ? d : d.messages;
+    return list
+      .filter(
+        (m) =>
+          m.role === 'user' &&
+          (m.text.includes(words) || JSON.stringify(m.files ?? []).includes(words))
+      )
+      .map((m) => ({ text: m.text, files: m.files ?? [] }));
+  };
+  await page.goto(`/api/artifact/${freshPage('file')}`);
+  await expect(box(page, '1')).toBeVisible();
+  await expect(field(page)).toHaveValue('');
+  await expect(send(page)).toBeDisabled();
+  await pick(`with-${mark}.txt`);
+  await page.reload();
+  await expect(page.locator('[data-testid=attachment][data-state=ready]')).toHaveCount(1);
+  await field(page).fill(`look at this file ${mark}`);
+  await send(page).tap();
+  await expect(chips).toHaveCount(0);
+  await expect.poll(() => files(`look at this file ${mark}`), { timeout: 30_000 }).toHaveLength(1);
+  const [got] = await files(`look at this file ${mark}`);
+  expect(got.files.map((f) => f.name)).toEqual([`with-${mark}.txt`]);
+  // the brain has its bytes
+  expect(await (await page.request.get(got.files[0].url)).text()).toBe(`inside with-${mark}.txt`);
+  // a file with no words goes too, and says it is one
+  await pick(`alone-${mark}.txt`);
+  await expect(send(page)).toBeEnabled();
+  await send(page).tap();
+  await expect(chips).toHaveCount(0);
+  await expect.poll(() => files(`alone-${mark}.txt`), { timeout: 30_000 }).toHaveLength(1);
+  expect((await files(`alone-${mark}.txt`))[0].text).toMatch(/\(files attached\)$/);
 });
 
 test('nobody known to have made it: MAIN; a link in the page leaves the view', async ({ page }) => {

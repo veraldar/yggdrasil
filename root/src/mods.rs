@@ -418,16 +418,19 @@ async fn forward_offer(st: &AppState, mut body: Value) -> Response {
     }
 }
 
-/// An offer record as the app reads it; `on` is what that root has now.
-/// `o` as shown: `on` while its version is the one that root runs. It is over when that root has moved on since: it runs a
-/// later version, which came into the library after this offer was made (01-01: a card still asked to turn on releases
-/// 0.2.0 with 0.3.0 running). An older version offered again after that is a new offer, and shows.
+/// An offer record as the app reads it; `now_on` is the pack that root runs: `on` while it is this one. An open offer is
+/// over, decided here at every read and never written into the record, when that root runs a later version that came into
+/// the library after the offer was made, or a newer offer of a later version of this app was made for it, whatever became
+/// of that one. A lower version offered since ends nothing: this one may be waiting for the tap. An older version offered
+/// again is a new offer, and shows: the way back from a bad version.
 fn offer_view(ix: &Map<String, Value>, o: &Value, now_on: Option<&str>) -> Value {
     let stored = o["state"].as_str().unwrap_or("open");
-    let past = now_on.and_then(|s| ix.get("packs").map(|p| &p[s])).is_some_and(|r| later(r, o) && r["seq"].as_u64() > o["seq"].as_u64());
+    let past = |x: &Value| later(x, o) && x["seq"].as_u64() > o["seq"].as_u64();
+    let left = now_on.and_then(|s| ix.get("packs").map(|p| &p[s])).is_some_and(past);
+    let replaced = || ix.get("offers").and_then(Value::as_object).is_some_and(|m| m.values().any(|x| x["id"] == o["id"] && x["for"] == o["for"] && past(x)));
     let state = if now_on == o["sha256"].as_str() {
         "on"
-    } else if stored == "on" || past {
+    } else if stored == "on" || left || replaced() {
         "dismissed"
     } else {
         stored
@@ -821,6 +824,21 @@ fn library_says(st: &AppState, id: &str, op: &Op) -> Result<Option<About>, Respo
     Ok(Some(About::of(&card)))
 }
 
+/// On home: `root` runs `now_on` and is asked to turn `sha` on. A step back needs a live offer of exactly that pack for that
+/// root: a page that was open before still draws the card of an offer that is over.
+fn refuse_step_back(st: &AppState, root: &str, id: &str, sha: &str, now_on: Option<&str>) -> Result<(), Response> {
+    let Some(now) = now_on else { return Ok(()) };
+    let ix = index(st);
+    let pack = |s: &str| ix.get("packs").map(|p| p[s].clone()).unwrap_or_default();
+    let (running, wanted) = (pack(now), pack(sha));
+    let live = |o: &Value| o["for"] == root && o["sha256"] == sha && offer_view(&ix, o, now_on)["state"] == "open";
+    if !later(&running, &wanted) || ix.get("offers").and_then(Value::as_object).is_some_and(|m| m.values().any(live)) {
+        return Ok(());
+    }
+    let v = |p: &Value| p["version"].as_str().unwrap_or("?").to_string();
+    Err(err(StatusCode::CONFLICT, &format!("{} already runs {id} {}; {} is older and no longer offered", st.config.peers.label(root), v(&running), v(&wanted))))
+}
+
 /// Home's memory after `root` took a change (or answered with its state): which packs it has on,
 /// tickets that no longer hold, the pack now installed, what the owner's tap said. `done`: the app, the change, and the pack
 /// that was on before it.
@@ -891,7 +909,13 @@ fn change_here(st: &AppState, headers: &HeaderMap, body: &Value) -> Response {
     let home = st.config.peers.is_home_root();
     // a joined root holds no packs: home says what the pack is (and only home gets this far)
     let about = if home {
-        match library_says(st, &id, &op) {
+        let checked = library_says(st, &id, &op).and_then(|a| {
+            if let Op::On { sha, .. } = &op {
+                refuse_step_back(st, &me, &id, sha, read_state(st)["mods"][&id]["sha256"].as_str())?;
+            }
+            Ok(a)
+        });
+        match checked {
             Ok(a) => a,
             Err(r) => return r,
         }
@@ -994,21 +1018,38 @@ pub async fn put_peer_mods(State(st): State<AppState>, ConnectInfo(addr): Connec
         Ok(x) => x,
         Err(r) => return r,
     };
-    match change_there(&st, &name, &id, &op).await {
+    let about = match library_says(&st, &id, &op) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let mut was = None;
+    if let Op::On { sha, .. } = &op {
+        // what it runs by its own word: home's memory may be from before a change made there
+        let now = match ask_root(&st, &name, "GET", "/root/mods", None, 10_000).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        remember(&st, &name, &now, None);
+        was = now["mods"][&id]["sha256"].as_str().map(String::from);
+        if let Err(r) = refuse_step_back(&st, &name, &id, sha, was.as_deref()) {
+            return r;
+        }
+    }
+    match change_there(&st, &name, &id, &op, about.as_ref(), was.as_deref()).await {
         Ok(v) => Json(json!({ "root": name, "rev": v["rev"], "mods": v["mods"] })).into_response(),
         Err(r) => r,
     }
 }
 
-/// Home sends one change to the joined root `name`, which stores it itself, and remembers its answer.
-async fn change_there(st: &AppState, name: &str, id: &str, op: &Op) -> Result<Value, Response> {
-    let about = library_says(st, id, op)?;
+/// Home sends one change to the joined root `name`, which stores it itself, and remembers its answer. `about`: what the
+/// library says of the pack; `was`: the pack that root said it runs.
+async fn change_there(st: &AppState, name: &str, id: &str, op: &Op, about: Option<&About>, was: Option<&str>) -> Result<Value, Response> {
     let mut forward = json!({ "id": id });
     match op {
         Op::On { sha, from } => {
             forward["op"] = json!("on");
             forward["sha256"] = json!(sha);
-            forward["pack"] = about.as_ref().map(About::json).unwrap_or_default();
+            forward["pack"] = about.map(About::json).unwrap_or_default();
             if let Some(f) = from {
                 forward["from"] = json!(f);
             }
@@ -1017,9 +1058,8 @@ async fn change_there(st: &AppState, name: &str, id: &str, op: &Op) -> Result<Va
         Op::Grant(p) => (forward["op"], forward["perm"]) = (json!("grant"), json!(p)),
         Op::Revoke(p) => (forward["op"], forward["perm"]) = (json!("revoke"), json!(p)),
     }
-    let was = on_at(st, &index(st), name, id);
     let v = ask_root(st, name, "PUT", "/root/mods", Some(forward), 10_000).await?;
-    remember(st, name, &v, Some((id, op, was.as_deref())));
+    remember(st, name, &v, Some((id, op, was)));
     publish(st, "mods.updated", json!({ "root": name, "rev": v["rev"] }));
     Ok(v)
 }
@@ -1085,7 +1125,11 @@ pub async fn catch_up(st: &AppState, only: Option<&str>) {
             return;
         }
         for (id, op) in due(root, &v["mods"]) {
-            match change_there(st, root, &id, &op).await {
+            let moved = match library_says(st, &id, &op) {
+                Ok(about) => change_there(st, root, &id, &op, about.as_ref(), None).await,
+                Err(r) => Err(r),
+            };
+            match moved {
                 Ok(_) => eprintln!("APPS {id} updated for {}, by itself: it asks for nothing new", st.config.peers.label(root)),
                 Err(r) => eprintln!("APPS {id} not updated for {} ({}): tried again later", st.config.peers.label(root), r.status()),
             }

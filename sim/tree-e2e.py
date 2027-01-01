@@ -1284,7 +1284,17 @@ def main():
         # It is the model's memory: stored, in the full log, never in what the phone shows, finds or previews.
         if a.app:
             # the brain writes it after the reply is out (rollup_after_reply), so on a busy computer it is not there yet
-            stored = wait(lambda: [m["info"]["id"] for m in req(HOME_PORT, "GET", f"/session/{main_id}/message") if m["info"].get("summary") is True], 40) or []
+            # and only once 36 one-line digests stand in MAIN (24 dropped). With one fewer by now nothing is due yet: a later
+            # turn writes it. Two of five runs on 01-01 stood at that edge and waited 40 s for a turn that nobody sent
+            rolled = lambda: [m["info"]["id"] for m in req(HOME_PORT, "GET", f"/session/{main_id}/message") if m["info"].get("summary") is True]
+            stored = wait(rolled, 8)
+            for n in range(3):
+                if stored:
+                    break
+                print(f"     (no roll-up due yet: later turn {n + 1})", flush=True)
+                say("reply with exactly: LATER-TURN")
+                stored = wait(rolled, 12)
+            stored = stored or []
             chat, log = (req(APP_PORT, "GET", f"/api/session/main/messages{q}") for q in ("", "?log=1"))
             rows = lambda x: x if isinstance(x, list) else x.get("messages", [])
             check("the roll-up is stored and the full log has it", stored and set(stored) <= {m["id"] for m in rows(log)}, stored)

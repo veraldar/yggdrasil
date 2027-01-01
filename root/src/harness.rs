@@ -1108,6 +1108,8 @@ async fn drive<W: Future<Output = ()>>(
     let mut after_tool = false;
     // Some(_) while the harness has answered and done nothing since: the wait for `wrap_up`
     let mut answered: Option<std::pin::Pin<Box<W>>> = None;
+    // whether it has said or done anything in this run
+    let mut did = false;
     // when it was asked to stop
     let mut stopping: Option<tokio::time::Instant> = None;
     enum Next {
@@ -1183,16 +1185,23 @@ async fn drive<W: Future<Output = ()>>(
             };
             // an answer starts the wait; the model at work again (a background task woke it) ends it
             match &ev {
+                // R1231-8: claude resumed after a stop first closes the background task that stop ended, with an
+                // empty result, and only then takes up the message of this turn. That is no answer.
+                Ev::Final(t) if !did && t.trim().is_empty() => {}
                 Ev::Final(_) | Ev::Error(_) => answered = Some(Box::pin(wrap_up())),
-                Ev::Text(_) | Ev::Delta(_) | Ev::Tool { .. } => answered = None,
+                Ev::Text(_) | Ev::Delta(_) | Ev::Tool { .. } => {
+                    did = true;
+                    answered = None;
+                }
                 _ => {}
             }
             on(&ev);
         }
     }
     let status = child.child().wait().await.map_err(|e| e.to_string())?;
-    // stopped by us after its answer: the answer is the turn's, not an exit error
-    let status_ok = status.success() || (stopping.is_some() && (!answers.is_empty() || !text.trim().is_empty()));
+    // stopped by us after its answer: that is how this turn ends, not an exit error (R1231-8: also when it
+    // ended without words; an error moved the session to another engine)
+    let status_ok = status.success() || stopping.is_some();
     let stderr = err_task.await.unwrap_or_default();
     // the harness's final answer is the reply — unless it is the streamed text itself, whose
     // paragraph breaks the phone already shows (agy joins its text steps with a bare newline)
@@ -1318,6 +1327,32 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         let out = drive(Kind::Claude, lingering_claude(&dir, 1, true), Some(String::new()), None, std::future::pending::<()>, |_| {}).await;
         cleanup(&dir);
         assert_eq!(out.expect("continued").text, "CONTINUED");
+    }
+
+    /// R1231-8: two messages wait. The first stop ends a turn that has answered; the next turn resumes the
+    /// conversation, and claude first closes the task that stop ended with an empty result. The brain took that for
+    /// the answer, stopped the turn before its first word, and the exit (143) moved the session to another engine.
+    #[tokio::test]
+    async fn an_empty_result_before_the_first_word_is_no_answer_to_stop_at() {
+        let _path_guard = TEST_PATH_LOCK.lock().await;
+        let empty = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"cc-1"}'"#;
+        let tool = r#"echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"true"}}]}}'"#;
+        let reply = r#"echo '{"type":"assistant","message":{"content":[{"type":"text","text":"REPLY"}]}}'; echo '{"type":"result","subtype":"success","is_error":false,"result":"REPLY"}'"#;
+        // stays alive as claude does beside a background task, in short sleeps: a SIGTERM that lands before one long
+        // `sleep` has started is only acted on when that sleep ends, and the stop then takes the whole grace time
+        let stay = "i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done";
+        for (script, want, bound) in [
+            (format!("{empty}; sleep 0.5; {reply}; {stay}"), "REPLY", 5),
+            // work done, no closing word, its own background task still running: stopped, and no error either
+            (format!("{tool}; {empty}; {stay}"), "", 5),
+        ] {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c").arg(format!("cat >/dev/null; trap 'exit 143' TERM; {script}")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let t0 = std::time::Instant::now();
+            let out = drive(Kind::Claude, cmd, Some(String::new()), None, || async {}, |_| {}).await;
+            assert_eq!(out.expect("no engine failure").text, want);
+            assert!(t0.elapsed() < Duration::from_secs(bound), "{want:?}: {:?}", t0.elapsed());
+        }
     }
 
     /// A stand-in for `claude -p` that gives these answers one after the other and exits with `code`.

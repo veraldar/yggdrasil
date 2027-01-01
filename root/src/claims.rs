@@ -129,7 +129,98 @@ fn arrow_line_claim(line: &str) -> bool {
     let rest = line.trim_start_matches(|c: char| c.is_whitespace() || ">*-•.".contains(c) || c.is_ascii_digit());
     let Some(rest) = rest.strip_prefix('→') else { return false };
     let w = words(rest);
-    (0..w.len()).any(|i| ARROW_LINE_WORDS.contains(&at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
+    (0..w.len()).any(|i| (ARROW_LINE_WORDS.contains(&at(&w, i)) && !sent_nothing_at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
+}
+
+// ── R0101-36: "(not sent yet)" under a true status line ──
+//
+// All five marks from 12-28 to 01-01 (#10213, #10785, #10875, #11601, #11627) were false. Two reasons. "Nothing was sent
+// in this turn", which the retry itself asks for, was read as "sent" on a line that opens with →. And "the Owner UX
+// review lead is on it" was read as a hand-off of this turn (the route ledger had work open) while that lead was at work.
+
+/// Is the hand-off word at `i` said of nothing: "nothing new is sent in this turn", "nothing was started"? Not "nothing
+/// else was sent": something was, then.
+fn sent_nothing_at(w: &[String], i: usize) -> bool {
+    let from = i.saturating_sub(4);
+    w[from..i].iter().rposition(|x| x == "nothing").is_some_and(|n| w[from + n + 1..i].iter().all(|x| matches!(x.as_str(), "new" | "more" | "is" | "was" | "has" | "been" | "being" | "got")))
+}
+
+/// Does the reply say in plain words that this turn sent nothing? Then its status lines are status lines. Only where
+/// the sentence ends there or goes on with "(in) this turn": "nothing was sent to sigyn" and "nothing was sent twice"
+/// say that something was.
+fn says_nothing_sent(text: &str) -> bool {
+    text.lines().flat_map(claim_sentences).any(|sent| {
+        let w = words(sent);
+        let ends = |k: usize| k == w.len() || phrase_at(&w, k + usize::from(at(&w, k) == "in"), &["this", "turn"]);
+        (0..w.len()).any(|i| matches!(at(&w, i), "sent" | "started" | "dispatched" | "handed" | "forwarded") && sent_nothing_at(&w, i) && ends(i + 1))
+    })
+}
+
+/// What a status-like hand-off ("the lead is on it") is read against: the coordinator's sessions that are at work now,
+/// by title, and the message this turn answers (its reports name the session "the lead" means).
+#[derive(Default, Clone, Copy)]
+pub struct AtWork<'a> {
+    pub titles: &'a [String],
+    pub turn: &'a str,
+}
+
+/// A session's status word (tree.rs `status_word`) that means it is at work.
+pub fn at_work(status: &str) -> bool {
+    matches!(status, "running" | "working") || status.starts_with("waiting (")
+}
+
+impl AtWork<'_> {
+    /// The first status-like hand-off of `sent` that is not about a session at work. Each is judged by its own clause:
+    /// in "the UX lead is on it, and the architect has the brief" only the first half is about a session at work.
+    fn unexcused(&self, sent: &str, w: &[String], aside: &[bool], commas: &[usize]) -> Option<usize> {
+        // (the same words as `w`, each with the number of the piece it stands in)
+        let piece: Vec<usize> = sent.split([',', ';', ':', '—', '–']).enumerate().flat_map(|(n, p)| words(p).into_iter().map(move |_| n)).collect();
+        let mut from = 0;
+        while let Some(i) = passive_in_words(w, aside, commas, true, from) {
+            let (a, b) = self.clause_at(w, &piece, i);
+            if !self.names(&w[a..b], i - a) {
+                return Some(i);
+            }
+            from = i + 1;
+        }
+        None
+    }
+
+    /// The clause that word `i` stands in, as a range of `w`: its piece of the sentence, cut at an "and" too where
+    /// that begins a statement of its own. One without a subject ("…, and is on it") takes what stands before it along.
+    fn clause_at(&self, w: &[String], piece: &[usize], i: usize) -> (usize, usize) {
+        let subject = |x: &String| HANDOFF_SUBJECTS.contains(&x.as_str()) || matches!(x.as_str(), "it's" | "that's" | "they're");
+        // ("Fix: tells and roll-ups": the "and" of a title joins)
+        let joins = |k: usize| k > 0 && k + 1 < w.len() && self.titles.iter().any(|t| words(t).windows(3).any(|x| x == &w[k - 1..k + 2]));
+        let cut = |k: usize| matches!(at(w, k), "and" | "but" | "while") && !joins(k);
+        let b = (i + 1..w.len()).find(|&k| piece[k] != piece[i] || cut(k)).unwrap_or(w.len());
+        let begins = |a: usize| a == 0 || piece[a] != piece[a - 1] || cut(a - 1);
+        // (only "it's with the skin lead" and "on the way with …" name it after the claim)
+        let upto = if at(w, i) == "with" || at(w, i + 1) == "the" { b } else { i };
+        let a = (0..=i).rev().find(|&a| begins(a) && w[a..upto].iter().any(subject)).unwrap_or(0);
+        (a, b)
+    }
+
+    /// Does the status line in the words `w`, whose claim stands at `i`, speak of a session that is at work? By its
+    /// title (whole, or two words of it), by the word before its role ("the news lead"), by a role only it has ("the integrator"), or as the one
+    /// this turn's message reports of ("the lead").
+    fn names(&self, w: &[String], i: usize) -> bool {
+        let halves = |x: &str| x.split('-').map(String::from).collect::<Vec<_>>();
+        let said: Vec<String> = w.iter().flat_map(|x| halves(x)).chain(w.iter().cloned()).collect();
+        let role = (i.saturating_sub(5)..(i + 5).min(w.len())).filter(|&k| HANDOFF_SUBJECTS.contains(&at(w, k))).min_by_key(|k| k.abs_diff(i));
+        self.titles.iter().any(|t| {
+            let all = words(t);
+            let own = title_words(t);
+            let whole = all.len() >= 2 && w.windows(all.len()).any(|x| x == all);
+            if whole || own.iter().filter(|x| said.contains(x)).count() >= 2 {
+                return true;
+            }
+            let Some(k) = role else { return false };
+            let before = if k > 0 { halves(at(w, k - 1)) } else { Vec::new() };
+            let plain = matches!(before.last().map(String::as_str), None | Some("the" | "that" | "its" | "your" | "this" | "a" | "and" | "with"));
+            before.iter().any(|x| own.contains(x)) || (plain && at(w, k) == "integrator" && all.iter().any(|x| x == "integrator")) || (plain && self.turn.contains(&format!("\"{t}\"")))
+        })
+    }
 }
 
 /// Words before a passive claim that make it no claim ("not yet routed", "once it is routed"):
@@ -230,9 +321,9 @@ fn claim_sentences(line: &str) -> Vec<&str> {
 /// start behind it went out unmarked; 12-14 "a short pitch deck … is being written for you"). The
 /// strong forms are measured on MAIN's whole record (3770 replies): 2 hits without a start, both
 /// real claims. The weak form ("is being written / fixed / drafted") is also said of work a session
-/// really does, so it counts only while the route ledger has something open (`weak`).
-fn passive_in_words(w: &[String], aside: &[bool], clause: &[usize], weak: bool) -> Option<usize> {
-    for i in 0..w.len() {
+/// really does, so it counts only while the route ledger has something open (`weak`). Looks from word `from` on.
+fn passive_in_words(w: &[String], aside: &[bool], clause: &[usize], weak: bool, from: usize) -> Option<usize> {
+    for i in from..w.len() {
         if weak && on_the_way_at(w, i) && !passive_hedged(w, aside, clause, i, true) {
             return Some(i);
         }
@@ -343,8 +434,16 @@ pub fn dispatch_claim(text: &str) -> Option<String> {
 /// `dispatch_claim`; `weak` also reads "is being written / fixed" as a claim (while the route
 /// ledger has open items — see `passive_in_words`).
 pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
+    dispatch_claim_at(text, weak, AtWork::default())
+}
+
+/// `dispatch_claim_with`, where a status-like hand-off is none when its session is `at_work` (R0101-36). Give no one at
+/// work when a send of this turn was refused: "the lead is on it" is then said of work it never got.
+pub fn dispatch_claim_at(text: &str, weak: bool, at_work: AtWork) -> Option<String> {
+    let nothing = says_nothing_sent(text);
+    let weak = weak && !nothing;
     for line in text.lines() {
-        if arrow_line_claim(line) || claim_in_words(&words(line)).is_some() {
+        if (arrow_line_claim(line) && !nothing) || claim_in_words(&words(line)).is_some() {
             return Some(line.trim().chars().take(160).collect());
         }
         // the passive claims are read one sentence at a time (R1219-9): a condition earlier in the
@@ -355,7 +454,8 @@ pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
                 continue;
             }
             let (w, aside, clause) = words_with_asides(sent);
-            if let Some(i) = passive_in_words(&w, &aside, &clause, weak) {
+            let strong = passive_in_words(&w, &aside, &clause, false, 0);
+            if let Some(i) = strong.or_else(|| if weak { at_work.unexcused(sent, &w, &aside, &clause) } else { None }) {
                 // a long sentence: the stretch around the claim, not its first words
                 let low = sent.to_lowercase().replace('’', "'");
                 let pos = low.find(&format!("{} {}", at(&w, i), at(&w, i + 1))).or_else(|| low.find(at(&w, i))).map(|b| low[..b].chars().count()).unwrap_or(0);
@@ -825,6 +925,45 @@ pub fn mark_not_started(text: &str, owed: &[OwedStart]) -> String {
     out.trim_start().to_string()
 }
 
+/// R1231-26: why a start was refused, as a person says it. The refusal itself is written for the model ("Error: not
+/// started: R1228-27 is an idea (a New route item) the user has not ordered — no b"), and a spoken reply read that
+/// out. None: no plain reason is known, and none is made up.
+fn plain_reason(refusal: &str) -> Option<String> {
+    let low = refusal.to_lowercase();
+    if low.contains("session limit reached") {
+        let cap = low.split("(limit ").nth(1).and_then(|r| r.split(')').next()).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        return Some(cap.map_or("all session slots are taken".into(), |n| format!("all {n} session slots are taken")));
+    }
+    let known = [
+        ("is an idea", "it is still an idea you have not ordered"),
+        ("are each an idea", "they are still ideas you have not ordered"),
+        ("asked or wondered", "I read your message as a question, not as an order"),
+        ("related work first", "another session already works on this"),
+        ("failed at the start of", "its engine fails at the start right now"),
+    ];
+    known.iter().find(|(k, _)| low.contains(k)).map(|(_, why)| why.to_string())
+}
+
+/// `mark_not_started` for a spoken reply: one plain sentence, no brackets and no error text.
+pub fn say_not_started(owed: &[OwedStart]) -> String {
+    let mut by_why: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    for o in owed {
+        let (why, title) = (plain_reason(&o.refusal), format!("\"{}\"", o.title.replace('"', "")));
+        match by_why.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, ts)) => ts.push(title),
+            None => by_why.push((why, vec![title])),
+        }
+    }
+    let said: Vec<String> = by_why.into_iter().map(|(why, ts)| {
+        let names = match ts.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last} have", rest.join(", ")),
+            _ => format!("{} has", ts.concat()),
+        };
+        format!("{names} not started{}", why.map_or(String::new(), |w| format!(", because {w}")))
+    }).collect();
+    if said.is_empty() { String::new() } else { format!("{}.", said.join("; ")) }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1058,6 +1197,18 @@ pub(crate) mod tests {
         assert!(m.starts_with("All routed and running.\n\n(not started: \"Owner rules pitch\" — session cap of 24 full)"), "{m}");
         assert!(m.contains("(not started: \"Fix\" — never pass on"), "{m}");
         assert_eq!(mark_not_started("", &[OwedStart { title: "T".into(), refusal: "x".into() }]), "(not started: \"T\" — x)");
+    }
+
+    /// R1231-26: the refusals a start can get, said aloud: one sentence, and no reason made up for one it does not know.
+    #[test]
+    fn a_refused_start_said_aloud_is_one_plain_sentence() {
+        let o = |t: &str, r: &str| OwedStart { title: t.into(), refusal: r.into() };
+        let idea = "Error: not started: R1228-27 is an idea (a New route item) the user has not ordered — no building brief carries it.";
+        let cap = "NOT STARTED: \"Flag\" — session limit reached: 26 open sessions directly under you (limit 24). Only…";
+        assert_eq!(say_not_started(&[o("Models page", idea)]), "\"Models page\" has not started, because it is still an idea you have not ordered.");
+        assert_eq!(say_not_started(&[o("Flag", cap), o("Pitch", cap)]), "\"Flag\" and \"Pitch\" have not started, because all 24 session slots are taken.");
+        assert_eq!(say_not_started(&[o("Flag", cap), o("Fix", "never pass on the user's approval")]), "\"Flag\" has not started, because all 24 session slots are taken; \"Fix\" has not started.");
+        assert_eq!(say_not_started(&[]), "");
     }
 
     #[test]

@@ -266,10 +266,10 @@ fn a_reworded_question_keeps_its_stamps() {
 
 #[test]
 fn a_mistyped_quiet_marker_is_quiet() {
-    for t in ["(quiet)", "(qiuet)", "(quite)", "(queit)", "(quet)", "(quiett)", "(quiat)", " (Qiuet). ", "**(qiuet)**", "(quit)"] {
+    for t in ["(quiet)", "(qiuet)", "(quite)", "(queit)", "(quet)", "(quiett)", "(quiat)", " (Qiuet). ", "**(qiuet)**", "(quit)", "quiet", "Quiet."] {
         assert!(crate::is_quiet(t), "{t:?}");
     }
-    for t in ["(quiz)", "(quote)", "(suite)", "(qiuet) but done", "Saved. (qiuet)", "(qiueet)", "(yes)", "(quietly)", "( qiuet )", "(qu1et)", "()", "quiet", ""] {
+    for t in ["(quiz)", "(quote)", "(suite)", "(qiuet) but done", "Saved. (qiuet)", "(qiueet)", "(yes)", "(quietly)", "( qiuet )", "(qu1et)", "()", ""] {
         assert!(!crate::is_quiet(t), "{t:?}");
     }
     // #7692: the reply is stamped internal like a (quiet) one

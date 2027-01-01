@@ -149,3 +149,34 @@ test('offer cards: the card sits before the owner’s first message after the of
   assert.equal(offerSlot([...msgs.slice(0, 5), { role: 'user', time: 0 }], 50), 5);
   assert.equal(offerSlot([], 30), 0);
 });
+
+test('offer cards: an offer older than the loaded part waits for its place, and stands on top when nothing is older', () => {
+  const report = (time) => ({ role: 'user', time, from: { session: 's' } });
+  const reply = (time) => ({ role: 'assistant', time });
+  const reports = [report(100), reply(101), report(110), reply(111)];
+  // the loaded part is reports only, the offer is from before it
+  assert.equal(offerSlot(reports, 50, true), -1);
+  assert.equal(offerSlot(reports, 50, false), 0);
+  // the owner's message in the loaded part came after it too, but others before it are not loaded
+  assert.equal(offerSlot([...reports, { role: 'user', time: 120 }], 50, true), -1);
+  // once that part is loaded the card has its place
+  const older = [{ role: 'user', time: 40 }, reply(45), { role: 'user', time: 60 }, reply(61)];
+  assert.equal(offerSlot([...older, ...reports], 50, true), 2);
+  // newer than everything loaded: at the end, older history or not
+  assert.equal(offerSlot(reports, 200, true), 4);
+  assert.equal(offerSlot(reports, 200, false), 4);
+  // inside the loaded part with no owner message after it: everything since is loaded, so the end is its place
+  assert.equal(offerSlot(reports, 105, true), 4);
+  // at the very time of the oldest one it is inside
+  assert.equal(offerSlot(reports, 100, true), 4);
+});
+
+test('offer cards: a message without a time is not the oldest', () => {
+  const at = 50;
+  assert.equal(offerSlot([{ role: 'assistant' }, { role: 'assistant', time: 100 }], at, true), -1);
+  assert.equal(offerSlot([{ role: 'assistant', time: 0 }, { role: 'assistant', time: 40 }], at, true), 2);
+  // nothing loaded that says when: not drawn while there is more, as ever when there is not
+  assert.equal(offerSlot([], at, true), -1);
+  assert.equal(offerSlot([{ role: 'user', time: 0 }], at, true), -1);
+  assert.equal(offerSlot([{ role: 'user', time: 0 }], at, false), 0);
+});
