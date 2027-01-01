@@ -2304,7 +2304,7 @@ pub fn owner_now_line(st: &AppState, door: &str) -> Option<String> {
         format!(" Withdrawn by the session that asked, off for good (never say one waits, never ask it): {}.", l.join("; "))
     };
     Some(format!(
-        "Owner's list now (route ledger and your sessions' cards, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}. Your sessions' questions still with the owner: {held_part} (a session's question that is not here is answered or dropped: never say it waits).{off}",
+        "Owner's list now (route ledger and your sessions' cards, live — it overrides any owner list in the roll-up or in older lines): waiting on the owner: {}. Your sessions' questions still with the owner: {held_part} (one that is not here: never say it waits; say it is answered only from the user's own words).{off}",
         list(&waiting, "nothing")
     ))
 }
