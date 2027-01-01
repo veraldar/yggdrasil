@@ -711,3 +711,29 @@ fn r0101_33_a_git_that_hangs_is_stopped() {
     assert_eq!(got.ok(), Some((shipped::Stand::Unknown, 0)), "no answer in 20 s");
     assert!(!left, "the git is still there");
 }
+
+/// R0101-32 beside R1231-25: the mark is read out on a voice turn, whole, so it names the work and no id.
+#[tokio::test]
+async fn r0101_32_the_mark_is_spoken_without_an_id() {
+    let s = Ship::new().await;
+    let fix = s.branch("fix/settings-no-account-row");
+    s.reported("Settings page button removal", &format!("The \"account & devices ›\" row is removed from the settings page. Branch: `fix/settings-no-account-row`, commit `{fix}`. 994 tests pass."));
+    let never = format!("20261231-2110-{}", s.branch("fix/two"));
+    let release = format!("Release `{never}` is live.");
+    for (claim, heard, read) in [
+        (GONE_11529, "(not live yet: \"Settings page button removal\")".to_string(), format!("commit {fix})")),
+        (release.as_str(), "(not live: that release does not run here)".to_string(), format!("runs release {never})")),
+    ] {
+        for voice in [true, false] {
+            let all: Vec<Value> = (0..s.m.n() + 2).map(|_| says(claim)).collect();
+            s.m.set(all);
+            let turn = Turn { parts: vec![text_part("what is new?")], modality: voice.then(|| "voice".to_string()), auto_turn: false, internal: false, origin: None, completes: None, from: None, digest_hint: None };
+            let Ok((_, _, done)) = submit(&s.m.st, &s.main, turn) else { panic!("submit refused") };
+            let reply = tokio::time::timeout(Duration::from_secs(20), done).await.expect("turn timed out").unwrap().expect("turn failed");
+            let text = message_text(&reply);
+            assert!(text.ends_with(if voice { &heard } else { &read }), "voice {voice}: {text}");
+            assert!(!voice || !text[text.rfind('(').unwrap()..].contains(&fix), "{text}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}

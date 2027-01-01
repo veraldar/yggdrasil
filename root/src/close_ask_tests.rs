@@ -17,7 +17,7 @@ fn verdict(id: &str, text: &str, replies: &[&str], question: bool) -> Option<boo
     let named = |i: &'static str, t: &str| Named::new(i, t);
     let target = TITLES.iter().find(|t| t.0 == id).map(|t| named(t.0, t.1)).unwrap();
     let others: Vec<Named> = TITLES.iter().filter(|t| t.0 != id).map(|t| named(t.0, t.1)).collect();
-    says(text, &replies.iter().map(|r| r.to_string()).collect::<Vec<_>>(), &target, &others, question)
+    says(text, &replies.iter().map(|r| r.to_string()).collect::<Vec<_>>(), &[], &target, &others, question)
 }
 
 /// Which of the six his message closes.
@@ -157,6 +157,7 @@ fn replay_closes() {
         let (id, title) = (s(&c["id"]), s(&c["title"]));
         let others: Vec<Named> = ids.iter().filter(|o| o.0 != id).map(|o| Named::new(&o.0, &o.1)).collect();
         let replies: Vec<String> = c["replies"].as_array().unwrap().iter().map(s).collect();
-        println!("{:?} | {title} | {}", says(&s(&c["text"]), &replies, &Named::new(&id, &title), &others, false), s(&c["text"]).chars().take(110).collect::<String>().replace('\n', " "));
+        let refused: Vec<String> = c["refused"].as_array().into_iter().flatten().map(s).collect();
+        println!("{:?} | {title} | {}", says(&s(&c["text"]), &replies, &refused, &Named::new(&id, &title), &others, false), s(&c["text"]).chars().take(110).collect::<String>().replace('\n', " "));
     }
 }

@@ -217,6 +217,16 @@ impl Item {
             // one with no words to tell ("tell the owner") can only be skipped
             && !content_words(&self.tell_words()).is_empty()
     }
+    /// R0101-17: an item that is words to say or a fact to store, and no work: "tell the owner: …", "remember: …",
+    /// "correct #568: … — librarian_supersede". Read strictly: "remember to close the old sessions", "find out why
+    /// librarian_search finds nothing" and "mend the door — tell the owner when it is done" are work.
+    fn only_says(&self) -> bool {
+        const STORES: [&str; 3] = ["librarian_remember", "librarian_supersede", "librarian_forget"];
+        let text = self.text.trim().to_ascii_lowercase();
+        let target = self.target.trim().to_ascii_lowercase();
+        let stores = || text.starts_with("remember:") || STORES.iter().any(|t| target == *t || text.ends_with(&format!(" — {t}")));
+        !self.asks_send() && ((self.asks_tell() && TELL.iter().any(|t| text.starts_with(t))) || (self.kind == "MAIN itself" && stores()))
+    }
     /// What a tell-the-owner item says, without the "tell the owner:" around it.
     fn tell_words(&self) -> String {
         let mut t = self.text.trim().to_string();
@@ -1154,11 +1164,9 @@ fn verdict(said: &str) -> Option<bool> {
 
 /// The route ids in the section of a pitch page that stands under point `n` (`data-comment="n"`).
 fn point_ids(page: &str, n: &str) -> Vec<String> {
-    let mark = format!("data-comment=\"{n}\"");
-    let Some(from) = page.find(&mark).map(|i| i + mark.len()) else { return Vec::new() };
-    let to = ["data-comment=", "</section>"].iter().filter_map(|e| page[from..].find(e)).min().map_or(page.len(), |i| from + i);
+    let Some(part) = crate::points::section(page, n) else { return Vec::new() };
     let mut ids: Vec<String> = Vec::new();
-    for w in page[from..to].split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+    for w in part.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
         if w.strip_prefix('R').and_then(|r| r.split_once('-')).is_some_and(|(d, k)| d.len() == 4 && !k.is_empty() && d.bytes().chain(k.bytes()).all(|b| b.is_ascii_digit())) {
             ids.push(w.to_string());
         }
@@ -1174,20 +1182,8 @@ fn point_ids(page: &str, n: &str) -> Vec<String> {
 ///   ("yes to R1229-26 and R1229-29").
 fn verdicts(said: &str, page: impl Fn(&str) -> Option<String>, is_new: impl Fn(&str) -> bool) -> Vec<(String, bool, String)> {
     let mut out: Vec<(String, bool, String)> = Vec::new();
-    if let Some(name) = said.trim_start().strip_prefix("Comments on ").and_then(|r| r.split_whitespace().next()).and_then(|l| l.rsplit('/').next()) {
+    if let Some((name, points)) = crate::points::comments(said) {
         let html = page(name).unwrap_or_default();
-        let mut points: Vec<(String, String)> = Vec::new();
-        for l in said.lines().skip(1) {
-            let head = l.strip_prefix("Point ").and_then(|r| r.split_once(':')).map(|(n, t)| (n.trim_end_matches(" (changed)").trim(), t));
-            match head {
-                Some((n, t)) if !n.contains(' ') => points.push((n.to_string(), t.trim().to_string())),
-                _ => {
-                    if let Some(p) = points.last_mut() {
-                        p.1 = format!("{} {}", p.1, l.trim()).trim().to_string();
-                    }
-                }
-            }
-        }
         for (n, words) in points {
             if let (Some(yes), Some(id)) = (verdict(&words), point_ids(&html, &n).into_iter().rfind(|i| is_new(i))) {
                 out.push((id, yes, words));
@@ -1257,10 +1253,10 @@ impl Item {
 
 /// When the owner wrote `quote` as an answer to the idea `i`: his message holds the quote and names the idea (its id or
 /// its words), or it follows a reply of MAIN that does.
-fn his_answer_to(messages: &[Value], quote: &str, i: &Item) -> Option<u64> {
+pub(crate) fn his_answer_to(messages: &[Value], quote: &str, i: &Item) -> Option<u64> {
     let mut reply = String::new();
     for m in messages {
-        if m["info"]["role"] == "assistant" {
+        if m["info"]["role"] == "assistant" && m["info"]["summary"] != true {
             let t = crate::message_text(m);
             if !t.trim().is_empty() && !crate::is_quiet(&t) {
                 reply = t;
@@ -1275,7 +1271,7 @@ fn his_answer_to(messages: &[Value], quote: &str, i: &Item) -> Option<u64> {
 }
 
 /// A page of the owner's artifacts, by its name.
-fn page_text(st: &AppState, door: &str, name: &str) -> Option<String> {
+pub(crate) fn page_text(st: &AppState, door: &str, name: &str) -> Option<String> {
     if !crate::files::safe_artifact_name(name) {
         return None;
     }
@@ -2221,6 +2217,8 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
             // R1230-11: filed as done once its pitch was handed to a review; the owner's yes makes it work nobody has
             _ if i.awaits_builder() => owed.push(format!("{}{}, waiting for a builder: nobody has begun it", label(i), i.yes_note())),
             ("open", _) if i.kind == "Owner's call" || i.is_alert() => waiting.push(label(i)),
+            // R0101-17: no work; named by id in a list of its own (`still_to_say`)
+            ("open", _) if i.only_says() => {}
             ("open", _) => owed.push(label(i)),
             _ if i.in_work() => owed.push(format!("{} — in work with {}, not live yet", label(i), i.sessions.join(", "))),
             (_, Some(c)) if i.is_asked() => waiting.push(format!("{} — {}", label(i), asked_note(c.at))),
@@ -2235,6 +2233,13 @@ pub fn rollup_lists(st: &AppState, door: &str) -> Option<(Vec<String>, Vec<Strin
     let skip = done.len().saturating_sub(DONE_SHOWN);
     done.drain(..skip);
     Some((waiting, owed, done))
+}
+
+/// The ids of the door's open items that are words to say or a fact to store (`Item::only_says`), oldest first.
+pub fn still_to_say(st: &AppState, door: &str) -> Vec<String> {
+    let mut all = read(st, door, |d| d.items.clone());
+    all.sort_by_key(|i| i.opened_at);
+    all.iter().filter(|i| i.state == "open" && !i.awaits_builder() && i.only_says()).map(|i| i.id.clone()).collect()
 }
 
 /// How a waiting Owner's call that was put to the owner reads on every owner list (R1225-18).
