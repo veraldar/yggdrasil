@@ -126,7 +126,7 @@ fn r1231_10_a_go_ahead_with_how_to_answer_closes_the_four() {
 
 #[test]
 fn r1231_11_close_them_means_the_closes_just_refused() {
-    each_refused("11a", &["No. Should we do that? We should close them. We should archive them.", "close them", "we should close all four", "they should be closed"], FOUR);
+    each_refused("11a", &["No. Should we do it? You should archive them. They should be closed.", "close them", "we should close all four", "they should be closed"], FOUR);
     assert_eq!(after_refusals("11one", &["ses_shelf"], "It was refused, so it stays.", "then close it"), ["ses_shelf"]);
 }
 
@@ -318,4 +318,96 @@ fn r1231_10_a_yes_under_two_questions_closes_nobody() {
 fn r1231_10_an_answer_about_one_is_read_whole() {
     each("10M", "Shelf sim lead is done. Close Shelf sim lead?", &["Yes. I am working in it.", "ok what is it", "Okay. No, wait, the bread first.", "Yes. Hmm, wait."], NONE);
     each("10N", "\"Shelf sim lead\" and \"Lamp\" are done. Close both?", &["Yes, close Lamp."], &["ses_lamp"]);
+}
+
+// ── the third reading ──
+
+/// A title before the comma, colon or dash in MAIN's question is not what it asks to close.
+#[test]
+fn r1231_10_a_title_beside_the_question_is_not_closed() {
+    for (i, reply) in [
+        "Waiting on you — **Lamp**: close Shelf sim lead?",
+        "Waiting on you, Lamp: close Shelf sim lead?",
+        "Waiting on you - Lamp - close Shelf sim lead?",
+        "The garden watering is green, close Shelf sim lead?",
+        "Close Shelf sim lead, the garden watering needs its slot?",
+    ]
+    .iter()
+    .enumerate()
+    {
+        each(&format!("10T{i}-"), reply, &["yes", "Yes, close it."], &["ses_shelf"]);
+    }
+}
+
+/// "the other two" and "all but …": a plain yes closes only titles that stand in quotes or bold in the question itself.
+#[test]
+fn r1231_9_a_question_with_others_or_an_exception_closes_only_what_it_quotes() {
+    let busy = "\"Garden watering lead\" and \"Lamp\" are still working.";
+    for (i, reply) in [
+        &format!("{busy} Close the other two?"),
+        &format!("{busy} Close all the other leads?"),
+        &format!("{busy} Close the others?"),
+        &format!("{busy} Close all the rest?"),
+        &format!("{LIST} Close all four but Shelf sim lead?"),
+        &format!("{LIST} Close all four but \"Shelf sim lead\"?"),
+        &format!("{LIST} Close all four but keep Shelf sim lead?"),
+        &format!("{LIST} Close all four, \"Shelf sim lead\" stays?"),
+        &format!("{LIST} Close all four, keeping Shelf sim lead?"),
+        &format!("{LIST} Close all but \"Shelf sim lead\"?"),
+        &format!("{LIST} Close all except \"Shelf sim lead\"?"),
+        "Close all other than \"Lamp\"?",
+        "Close \"Lamp\" and the other two?",
+        "Close the others and \"Lamp\"?",
+        "Close the other three, \"Lamp\" and \"Shelf sim lead\"?",
+        "Keep \"Lamp\" and close the other one?",
+        "Close Lamp but keep Shelf sim lead?",
+    ]
+    .iter()
+    .enumerate()
+    {
+        each(&format!("9O{i}-"), reply, &["yes", "Yes, close them.", "Yes, close all."], NONE);
+    }
+    for (i, reply) in [
+        &format!("{busy} Close the other two, \"Oven train 12-21\" and \"Shelf sim lead\"?"),
+        "Close only **Oven train 12-21** and **Shelf sim lead**?",
+        "Close \"Oven train 12-21\" and \"Shelf sim lead\", but keep \"Lamp\"?",
+    ]
+    .iter()
+    .enumerate()
+    {
+        each(&format!("9P{i}-"), reply, &["yes"], &["ses_bread11", "ses_shelf"]);
+    }
+}
+
+/// A yes with a link is about that page; a link to MAIN's own message says which question it answers.
+#[test]
+fn r1231_9_a_yes_with_a_link_is_about_that_page() {
+    let page = "https://host.example/api/artifact/shelf-sim-v2.html";
+    let lamp = "https://host.example/session/lamp?id=ses_lamp";
+    let one = "Shelf sim lead is done. Close Shelf sim lead?";
+    let texts = [&format!("{page} yes"), &format!("yes {page}"), &format!("{page}\nclose them"), &format!("{lamp} yes"), "https://host.example/session/main?id=main&msg=msg_0123456789abcdef yes"];
+    each("9L", &all_four(), &texts.map(|t| t as &str), NONE);
+    each("9M", one, &[&format!("{page} yes"), &format!("{page} close it"), &format!("{lamp} yes")], NONE);
+    each("9N", one, &[&format!("{lamp} close it")], &["ses_lamp"]);
+    assert_eq!(two_messages("9L2", false, "yes", page), NONE);
+    assert_eq!(after_refusals("9L3", FOUR, COULD_NOT, &format!("{page} close them")), NONE);
+    let st = world("9L4", |_| vec![user("u1", "tidy the tree"), main_said("u1", &all_four(), vec![])], "https://host.example/session/main?id=main&msg=msg_0123456789abcdef yes");
+    st.sessions.lock().unwrap().get_mut("main").unwrap().messages[1]["info"]["id"] = json!("msg_0123456789abcdef");
+    assert_eq!(closed(&st), FOUR);
+}
+
+/// "all closed" tells or asks; only "they should be closed" orders.
+#[test]
+fn r1231_11_closed_is_not_close() {
+    let texts = ["all closed", "just closed them", "All four closed.", "archived", "all archived", "yes closed"];
+    each("11C", &all_four(), &texts, NONE);
+    each_refused("11D", &texts, NONE);
+    each("11G", "Shelf sim lead is done. Close Shelf sim lead?", &["closed", "just closed it"], NONE);
+}
+
+#[test]
+fn r1231_9_a_yes_with_a_thumbs_down_is_no_yes() {
+    each("9Z", &all_four(), &["yes 👎", "ok 👎🏽", "close them 👎"], NONE);
+    assert_eq!(two_messages("9Z2", false, "yes", "👎"), NONE);
+    each("9Z3", &all_four(), &["yes 👍"], FOUR);
 }

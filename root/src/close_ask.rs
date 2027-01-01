@@ -41,6 +41,10 @@ const STOP: &[&str] = &[
     "by", "way", "from", "tree", "list", "mind", "never", "not", "dont", "thing", "things", "whole", "work", "done", "finished", "stay", "open", "running", "alive", "keep", "leave", "going", "still", "really", "actually", "thanks", "thank",
 ];
 
+/// In MAIN's question: some are left out, and here the ones to close end;
+const BUT: &[&str] = &["but", "except", "excluding", "besides", "apart", "minus", "keep", "keeps", "keeping", "leave", "leaves", "leaving", "stay", "stays", "staying"];
+/// or they are not simply the ones it listed.
+const OTHERS: &[&str] = &["other", "others", "rest", "remaining", "else", "only"];
 const COUNTS: &[&str] = &["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 /// The close only his word gives (`tree::close_refusal` says it, `refused_before` reads it back).
 pub(crate) const OWNER_ONLY: &str = "It closes only when the user's message in this turn asks for that close";
@@ -130,9 +134,10 @@ struct Listed {
 }
 
 /// Is the whole message on the closed list, said of `n` sessions (0: of all there are)? `refused`: MAIN just could not
-/// close them, so "No. Should we do them? We should …" is no no.
+/// close them, so a "no" that opens it speaks of that, and he may put the question to himself first. With a link it is
+/// about that page; only a link to a message of MAIN's says which question he answers.
 fn listed(text: &str, n: usize, refused: bool) -> Option<Listed> {
-    if text.contains(['"', '“', '”', '«', '»', '`', '>']) {
+    if text.contains(['"', '“', '”', '«', '»', '`', '>', '👎']) || text.split_whitespace().any(|w| w.contains("://") && !w.contains("msg_")) {
         return None;
     }
     let own = text.lines().map(|l| l.split_whitespace().filter(|w| !w.contains("://") && !w.starts_with("msg_")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n");
@@ -152,15 +157,16 @@ fn listed(text: &str, n: usize, refused: bool) -> Option<Listed> {
             forms.push((true, false, w.trim().to_string()));
         }
     }
-    forms.push((false, n == 1, "it should be close".into()));
-    forms.push((false, n > 1, "they should be close".into()));
+    forms.push((false, n == 1, "it should be closed".into()));
+    forms.push((false, n > 1, "they should be closed".into()));
     if n == 0 {
         forms.push((false, true, "stop everything".into()));
     }
     for (i, (s, asks)) in sentences(&own).iter().enumerate() {
-        // "archive", "clsoe" and "closed" are "close"
+        // "archive" and "clsoe" are "close"; "all closed" reports, and only "they should be closed" asks
         let word = |w: &String| match w.as_str() {
-            "archive" | "archived" | "closed" => "close".to_string(),
+            "archive" => "close".to_string(),
+            "archived" => "closed".to_string(),
             w if w.len() >= 5 && !is(w, NO_TYPO) && one_edit(w, "close") => "close".to_string(),
             w if n > 1 && is(w, COUNTS) && number(w) == Some(n) => "N".to_string(),
             w => w.to_string(),
@@ -213,6 +219,19 @@ fn side_by_side(reply: &str, target: &Named, others: &[Named]) -> Option<usize> 
     (spots.iter().any(|s| s.2 == target.title) && spots.chunk_by(next_to).any(|l| distinct(l) == n)).then_some(n)
 }
 
+/// The same for a question that leaves some out or speaks of "the other two": only the titles in the question itself
+/// count, right behind its "close" and before its "but" ("Close only \"A\" and \"B\", but keep \"C\"?").
+fn in_question(q: &str, target: &Named, others: &[Named]) -> Option<usize> {
+    let low = q.to_lowercase();
+    let at = |hit: &dyn Fn(&str) -> bool| low.split(|c: char| !c.is_alphanumeric()).find(|w| hit(w)).map(|w| w.as_ptr() as usize - low.as_ptr() as usize);
+    let part = low.get(at(&close_verb)?..at(&|w| is(w, BUT)).unwrap_or(low.len()))?;
+    let marks = ['"', '“', '”', '*', '`'];
+    let (before, after) = (words(&part[..part.find(marks)?]), words(&part[part.rfind(marks)?..]));
+    let plain = before.iter().skip(1).all(|w| is(w, OTHERS) || is(w, &["the", "all", "both", "these", "those", "just", "lead", "leads", "session", "sessions"]) || number(w).is_some());
+    let n = side_by_side(part, target, others)?;
+    (plain && after.iter().all(|w| is(w, &["and", "only"])) && before.iter().filter_map(|w| number(w)).all(|k| k == n)).then_some(n)
+}
+
 /// What MAIN's reply asks him to close.
 enum Asked {
     /// no question of its speaks of closing
@@ -224,14 +243,19 @@ enum Asked {
 }
 
 fn asked_him(reply: &str, target: &Named, others: &[Named]) -> Asked {
-    let all: Vec<Vec<String>> = sentences(reply).iter().filter(|(_, asks)| *asks).map(|(s, _)| words(s)).collect();
-    let mut closing = all.iter().filter(|w| w.iter().any(|w| close_verb(w)));
-    let Some(q) = closing.next() else { return Asked::Nothing };
+    let all: Vec<(Vec<String>, String)> = sentences(reply).into_iter().filter(|(_, asks)| *asks).map(|(s, _)| (words(&s), s)).collect();
+    let mut closing = all.iter().filter(|(w, _)| w.iter().any(|w| close_verb(w)));
+    let Some((q, raw)) = closing.next() else { return Asked::Nothing };
     // "close it or keep it?", "which one …?", "close it once the card is flashed?": a yes says too little
     if closing.next().is_some() || q.iter().any(|w| w == "or" || is(w, WH) || is(w, IF) || is(w, NOT)) {
         return Asked::Unclear;
     }
-    let n = clauses(&q.join(" ")).iter().filter(|c| c.iter().any(|w| close_verb(w))).find_map(|c| {
+    let sole = all.len() == 1;
+    if q.iter().any(|w| is(w, BUT) || is(w, OTHERS)) {
+        return in_question(raw, target, others).map_or(Asked::Unclear, |n| Asked::These(n, sole));
+    }
+    // ("Waiting on you, World tree: close Hub settings?" is about the second)
+    let n = clauses(&raw.replace(['→', '|'], ",").replace(" - ", ", ")).iter().filter(|c| c.iter().any(|w| close_verb(w))).find_map(|c| {
         let counts: Vec<usize> = c.iter().filter_map(|w| number(w)).chain(c.iter().any(|w| w == "both").then_some(2)).collect();
         let bare: Vec<String> = c.iter().filter(|w| number(w).is_none()).cloned().collect();
         match (about(&bare, target, others), counts.as_slice()) {
@@ -241,7 +265,7 @@ fn asked_him(reply: &str, target: &Named, others: &[Named]) -> Asked {
             _ => matches!(about(c, target, others), About::Target).then_some(1),
         }
     });
-    n.map_or(Asked::Unclear, |n| Asked::These(n, all.len() == 1))
+    n.map_or(Asked::Unclear, |n| Asked::These(n, sole))
 }
 
 /// Does a message from the closed list close `target`, by what MAIN's replies say?
@@ -375,9 +399,11 @@ fn says(text: &str, replies: &[String], refused: &[String], target: &Named, othe
     let parts = sentences(&bare(text));
     // comments on a page speak of the page: only a name of his closes a session there
     let page = text.trim_start().starts_with("Comments on /api/");
-    // what "it" is: the nearest sentence of his up to there that names a session, then his whole message (a quote, a link)
+    // what "it" is: the nearest sentence of his up to there that names a session, then his whole message (a quote, a link
+    // to a session; the words in a page's address name none)
+    let whole = text.lines().map(|l| l.split_whitespace().filter(|w| !w.contains("://") || w.contains("/session/") || w.contains("ses_")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n");
     let it = |n: usize| {
-        parts[..=n].iter().rev().map(|(s, _)| s.as_str()).chain([text]).find_map(|t| {
+        parts[..=n].iter().rev().map(|(s, _)| s.as_str()).chain([whole.as_str()]).find_map(|t| {
             let (mine, more) = (target.in_text(t), others.iter().any(|o| o.in_text(t)));
             (mine || more).then_some(mine && !more)
         }) == Some(true)
@@ -454,11 +480,13 @@ pub(crate) fn asked(sessions: &HashMap<String, Session>, caller: &str, target: &
         let original = m["info"]["meta"]["resent_of"].as_str().and_then(|id| s.messages.iter().find(|x| x["info"]["id"] == id)).unwrap_or(m);
         let text = message_text(original);
         // then only a name of his in the earlier one still counts ("yes", and a second later "the iot lead stays")
-        let (replies, refused) = if more { (Vec::new(), Vec::new()) } else { (replies_before(&s.messages[..i], &text), refused_before(&s.messages[..i], &text)) };
+        // (a link to a message that is not MAIN's is a link like any other)
+        let elsewhere = text.contains("msg_") && cited(&s.messages[..i], &text).is_none();
+        let (replies, refused) = if more || elsewhere { (Vec::new(), Vec::new()) } else { (replies_before(&s.messages[..i], &text), refused_before(&s.messages[..i], &text)) };
         if let Some(asks) = says(&text, &replies, &refused, &target_name, &others, question) {
             return asks;
         }
-        more |= !(1..=2).any(|n| listed(&text, n, false).is_some());
+        more |= text.contains("://") || !(1..=2).any(|n| listed(&text, n, false).is_some());
     }
     false
 }
