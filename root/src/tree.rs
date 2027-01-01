@@ -74,7 +74,7 @@ pub fn schemas(profiles: &crate::profiles::Profiles) -> Vec<Value> {
           json!({ "id": s("session id (or exact title)") }), &["id"]),
         f("switch_root", "Move the owner's phone to another root's MAIN conversation, or back home. Call it whenever the owner's message — spoken or typed, alone or inside a longer message — asks to switch / go / talk / move to another root (computer) or back to main/home: you assess the message and decide; never announce a switch in words without calling this. A spoken turn: the phone switches at once (its new root greets the owner) — then reply only (quiet). A typed turn: the phone cannot be moved from here — the answer says so.",
           json!({ "root": s("the root's name as the owner meant it (e.g. thor, loki, hub, omarchy-lab, debian-box), or \"main\" for home") }), &["root"]),
-        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept. A New item (a pitch) is never skipped on a reason: a `review` started with its id writes the pitch; only the owner's own no, quoted in the reason, drops it.",
+        f("route_skip", "Let one open ROUTE-ledger item go on purpose (the `ROUTE open:` line lists them): a compiled route item or a trunk alert that you will not dispatch. The reason is required and kept. A New item (a pitch) is never skipped on a reason: a `review` started with its id writes the pitch; only the owner's own no, quoted in the reason, drops it. A tell-the-owner item closes when your reply says it; one that is no longer true closes on a reason that starts with \"outdated: \" and says what changed.",
           json!({ "id": s("the item's id, e.g. R1217-2"), "reason": s("why it is not dispatched — one sentence") }), &["id", "reason"]),
         f("route_answered", "Record the owner's answer to an Owner's call (the owner's list marks it \"asked …, no answer yet\"): his own words, quoted word for word from a message HE wrote after it was put to him. A session's report, a relay or your own paraphrase is refused. Without his answer it keeps waiting — never ask it again.",
           json!({ "id": s("the Owner's call's id, e.g. R1224-1"), "quote": s("the owner's own words that answer it, word for word (three words or more, or his whole short message)") }), &["id", "quote"]),
@@ -3612,7 +3612,7 @@ fn close(st: &AppState, caller: &str, input: &Value) -> Out {
     // them): the items stand in the ledger, not in the session, so one that has finished closes and they stay open
     if !owed.is_empty() && !st.sessions.lock().unwrap().get(&target).is_some_and(finished) {
         return err(format!(
-            "\"{title}\" still has open ROUTE items: {} — dispatch each (one session_start per item with its id in the brief) or route_skip <id> <reason>, then close it",
+            "\"{title}\" still has open ROUTE items: {} — dispatch each (session_send to the topic's lead, or with no such lead one session_start per item, its id in the text) or route_skip <id> <reason>, then close it",
             owed.join(", ")
         ));
     }
@@ -3967,6 +3967,8 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push('\n');
         }
         crate::ledger::read_past_yes(st, caller);
+        // R0101-29: first of all: a repair that is live is neither asked for again nor given a free slot
+        crate::ledger::settle_live(st, caller);
         // R1222-56: an item skipped at the cap is back once a slot is free
         crate::ledger::reopen_for_slots(st, caller, st.config.tree.max_children.saturating_sub(counted.len()));
         if let Some(l) = crate::ledger::open_line(st, caller) {
@@ -3974,7 +3976,6 @@ pub fn snapshot(st: &AppState, caller: &str) -> String {
             out.push('\n');
         }
         // R1226-21: what was handed off stays in view until its fix is live
-        crate::ledger::settle_live(st, caller);
         if let Some(l) = crate::ledger::in_work_line(st, caller) {
             out.push_str(&l);
             out.push('\n');
