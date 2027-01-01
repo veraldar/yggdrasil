@@ -98,6 +98,7 @@ mod go_guard;
 mod harness;
 mod holds;
 mod jobs;
+mod lead_tools;
 mod killguard;
 #[cfg(test)]
 #[path = "peer_authority_1227_tests.rs"]
@@ -3970,9 +3971,12 @@ pub(crate) async fn get_agent(State(st): State<AppState>, Path(name): Path<Strin
             // everything the model reads before the conversation (read-only in the editor): the
             // preamble, the AGENTS.md chain, then the role (+ the intent section); a lite model, if
             // this root serves one, reads the short role
-            let prof = agent(&st, &name).expect("detail implies the agent");
+            let mut prof = agent(&st, &name).expect("detail implies the agent");
             // the engine its sessions start on (what the page shows), not only the one it names
             let home = st.config.profiles.read().unwrap().home_harness(&prof);
+            if home.as_deref().is_none_or(|h| h == harness::Kind::Claude.name()) {
+                lead_tools::role_text(&st.data_dir, &mut prof);
+            }
             let shared = shared_prompt(&st);
             d["system"] = json!(match &home {
                 None => ["full", "lite"]
@@ -7533,7 +7537,17 @@ async fn harness_loop(
         None => st.tools.project_dir.clone(),
     };
     // the shared prompt + the agent's own instructions ride on top of the harness's (Claude Code)
-    let mut sys = harness_system(&shared_prompt_for(st, Some(&kind)), &session_profile(st, id));
+    // lead_tools: the session tools for this run (gone with it), and the lead's instructions that fit them
+    let run_tools = lead_tools::open(st, id, kind);
+    let mut prof = session_profile(st, id);
+    if run_tools.is_some() {
+        lead_tools::role_text(&st.data_dir, &mut prof);
+    }
+    let mut sys = harness_system(&shared_prompt_for(st, Some(&kind)), &prof);
+    if run_tools.is_some() {
+        sys = format!("{sys}\n\n{}", lead_tools::Run::note());
+    }
+    let extra = run_tools.as_ref().map(lead_tools::Run::args).unwrap_or_default();
     let mut prompt = prompt;
     if let Some(note) = fallback_note {
         match kind {
@@ -7551,7 +7565,8 @@ async fn harness_loop(
     }
     let system = Some(sys);
     // G1: a harness turn's context is the prompt + the system we hand it + its argv (secrets masked)
-    let (argv, _) = kind.argv(model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach);
+    let (mut argv, _) = kind.argv(model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach);
+    argv.extend(extra.iter().cloned());
     context::capture_harness(st, id, run.upstream_calls as usize + 1, &prompt, system.as_deref().unwrap_or_default(), &argv);
     // a harness turn says it is alive once a minute — while it waits for a slot, and inside one
     // long quiet command — so whoever watches the event stream never takes it for a hung run
@@ -7589,7 +7604,7 @@ async fn harness_loop(
             }
         }
     };
-    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, id, wrap_up, move |ev| {
+    let fut = harness::run(kind, model.as_deref(), resume.as_deref(), &cwd, &prompt, system.as_deref(), attach, &extra, id, wrap_up, move |ev| {
         let _ = etx.send(ev.clone());
     });
     tokio::pin!(fut);
@@ -8482,7 +8497,8 @@ fn assemble(st: &AppState, id: &str, messages: &[Value], mode: Mode) -> (Vec<Val
     // turn carries a header derived purely from stored created timestamps
     // (this turn's message was stamped ≈ now), so history is byte-stable.
     // Private `_` fields are stripped here, before ANY dialect sends.
-    let prof = session_profile(st, id);
+    let mut prof = session_profile(st, id);
+    lead_tools::role_text(&st.data_dir, &mut prof);
     let mut dropped = context::Dropped::default();
     if prof.fold {
         dropped.fold_lines = cap_digest_lines(&mut convo);
@@ -9933,6 +9949,10 @@ async fn main() {
     if argv.get(1).map(String::as_str) == Some("hook") && argv.get(2).map(String::as_str) == Some("kill-guard") {
         std::process::exit(killguard::hook_cli());
     }
+    // a Claude Code run's session tools (lead_tools.rs): the MCP server it starts
+    if let (Some("mcp-tree"), Some(url)) = (argv.get(1).map(String::as_str), argv.get(2)) {
+        std::process::exit(lead_tools::mcp(url).await);
+    }
     // RN (eval 12-06): `--version` booted a whole brain — on the live data folder from a session's
     // shell (release.sh's smoke). A flag answers and exits before any env is read; anything else
     // the brain does not know stops it.
@@ -10137,6 +10157,7 @@ async fn main() {
     // call that presented it never got one — no door's mark could ever count there
     let _ = door::token();
     std::fs::create_dir_all(data_dir.join("session")).expect("create YGG_DATA_DIR");
+    let _ = std::fs::remove_dir_all(lead_tools::runs_dir(&data_dir));
     let mut sessions = load_sessions(&data_dir);
     eprintln!("loaded {} session(s) from {}", sessions.len(), data_dir.display());
     let prev = prev_boot(&data_dir);
@@ -10328,6 +10349,7 @@ async fn main() {
         .route("/session/{id}", get(get_session).patch(patch_session).delete(delete_session))
         .route("/session/{id}/message", get(list_messages).post(post_message))
         .route("/session/{id}/abort", post(abort_session))
+        .route("/run-tools", get(lead_tools::list).post(lead_tools::call))
         .route("/session/{id}/todo", get(get_todo))
         .route("/session/{id}/switch-line", post(switch::switch_line))
         .route("/api/session/{id}/model", post(switch_model))

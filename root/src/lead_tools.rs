@@ -1,0 +1,267 @@
+//! Session tools for a lead that runs on Claude Code. The lead's instructions say `session_start` and `session_send`, and
+//! the brain's own engine gives them; a Claude Code turn had no such tools, so a lead did the work itself or posted to the
+//! brain with `curl`. OFF unless `<data>/lead-tools.json` says `{"on": true}`; read at each use, so no restart either way.
+//!
+//! When it is on, a Claude Code turn of a role that may manage sessions (lead, integrator, a marketer that may; never MAIN)
+//! is started with one MCP server of the brain's own (`<brain> mcp-tree <url>`), and a built-in lead reads the
+//! instructions that fit (`role_text`). Nothing is taken away: the turn keeps every tool it had.
+//!
+//! Who calls is the run, not a name the caller gives: each run gets its own token, which only its MCP server's environment
+//! holds, and the brain forgets it when the run ends. A call goes through `tree::run` like MAIN's (questions, the session
+//! limit, related work, quotes). It stops a mix-up, it is no sandbox: a session with a shell can still read another
+//! process's environment or post to the brain.
+
+use crate::{AppState, harness::Kind, profiles, tree};
+use axum::{Json, extract::State, http::HeaderMap};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+const SERVER: &str = "tree";
+const PREFIX: &str = "mcp__tree__";
+const HEADER: &str = "x-ygg-run";
+const TOKEN_ENV: &str = "YGG_RUN_TOKEN";
+/// `session_close` only suggests here; `switch_root` and the route ledger are MAIN's.
+const TOOLS: [&str; 6] = ["session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close"];
+
+/// token → the session whose run holds it
+static RUNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+pub fn on(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("lead-tools.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v["on"] == true)
+}
+
+/// The built-in lead's instructions when its session tools work (`on`, and the turn has them). A text of the owner's own
+/// stays.
+pub fn role_text(dir: &Path, p: &mut profiles::Profile) {
+    if p.name != "lead" || !on(dir) {
+        return;
+    }
+    if p.prompt == profiles::LEAD_PROMPT {
+        p.prompt = profiles::LEAD_TOOLS_PROMPT.into();
+    }
+    if p.prompt_lite.as_deref() == Some(profiles::LEAD_LITE) {
+        p.prompt_lite = Some(profiles::LEAD_TOOLS_LITE.into());
+    }
+}
+
+/// The role of `id`, when its runs get the tools.
+fn manager(st: &AppState, id: &str) -> Option<profiles::Profile> {
+    if !on(&st.data_dir) {
+        return None;
+    }
+    let p = crate::session_profile(st, id);
+    (p.sessions && p.name != "coordinator").then_some(p)
+}
+
+/// One Claude Code run's tools: its token and the MCP config that carries it. Both go when this is dropped.
+pub struct Run {
+    token: String,
+    config: PathBuf,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        RUNS.lock().unwrap().remove(&self.token);
+        let _ = std::fs::remove_file(&self.config);
+    }
+}
+
+/// Folder of the runs' MCP configs; emptied at boot (a killed brain leaves files whose tokens are dead).
+pub fn runs_dir(data: &Path) -> PathBuf {
+    data.join("run-tools")
+}
+
+fn token() -> String {
+    format!("run-{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+/// The tools for a turn of `id` on `kind`, cold or resumed. `None`: off, another engine, or a role that manages nothing.
+pub fn open(st: &AppState, id: &str, kind: Kind) -> Option<Run> {
+    if kind != Kind::Claude {
+        return None;
+    }
+    manager(st, id)?;
+    let listen = std::env::var("YGG_LISTEN").unwrap_or_else(|_| "127.0.0.1:4096".into());
+    let api = format!("http://{}", listen.replace("0.0.0.0", "127.0.0.1"));
+    match write_run(&st.data_dir, &api, id) {
+        Ok(run) => Some(run),
+        Err(e) => {
+            eprintln!("lead-tools: no tools for {id}: {e}");
+            None
+        }
+    }
+}
+
+fn write_run(data: &Path, api: &str, id: &str) -> std::io::Result<Run> {
+    use std::io::Write as _;
+    let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+    let dir = runs_dir(data);
+    std::fs::create_dir_all(&dir)?;
+    // the harness runs in the session's folder: the path must not be relative
+    let config = std::fs::canonicalize(&dir)?.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
+    let token = token();
+    // `alwaysLoad`: Claude Code otherwise keeps an MCP server's tools behind its ToolSearch, names only
+    let mcp = json!({ "mcpServers": { SERVER: { "command": exe, "args": ["mcp-tree", api], "env": { TOKEN_ENV: token }, "alwaysLoad": true } } });
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    opts.open(&config)?.write_all(mcp.to_string().as_bytes())?;
+    RUNS.lock().unwrap().insert(token.clone(), id.to_string());
+    Ok(Run { token, config })
+}
+
+impl Run {
+    pub fn args(&self) -> Vec<String> {
+        vec!["--mcp-config".into(), self.config.to_string_lossy().into_owned()]
+    }
+
+    /// What the turn is told beside its role: the names Claude Code lists the tools under.
+    pub fn note() -> String {
+        let names = TOOLS.map(|t| format!("`{PREFIX}{t}`")).join(", ");
+        format!("Your session tools are listed here as {names} (`{PREFIX}session_close` only suggests). Start and message sessions with them, never by posting to the brain yourself.")
+    }
+}
+
+/// A tool call as Claude Code names it, under the name every other engine stores: the checks, the app and the librarian
+/// read `session_start`.
+pub fn bare(name: String) -> String {
+    match name.strip_prefix(PREFIX) {
+        Some(t) if TOOLS.contains(&t) => t.to_string(),
+        _ => name,
+    }
+}
+
+/// The tools as this session gets them: the brain's own schemas, less what a lead has no use for.
+fn given(st: &AppState, p: &profiles::Profile) -> Vec<Value> {
+    let mut list = tree::schemas(&st.config.profiles.read().unwrap());
+    list.retain(|t| {
+        let name = t["function"]["name"].as_str().unwrap_or_default();
+        TOOLS.contains(&name) && p.check(name, &Value::Null).is_ok()
+    });
+    for t in &mut list {
+        let f = &mut t["function"];
+        // `feel` colours the line MAIN says aloud with a call
+        if let Some(props) = f["parameters"]["properties"].as_object_mut() {
+            props.remove("feel");
+        }
+        if let Some(req) = f["parameters"]["required"].as_array_mut() {
+            req.retain(|r| r != "feel");
+        }
+        if f["name"] == "session_close" {
+            f["description"] = json!("Suggest that one of your sessions be closed: it is marked on the user's sessions page with your reason, and their swipe there closes or keeps it. Nothing is closed now.");
+            f["parameters"] = json!({ "type": "object", "properties": { "id": { "type": "string", "description": "session id (or exact title)" }, "reason": { "type": "string", "description": "why" } }, "required": ["id", "reason"] });
+        }
+    }
+    list
+}
+
+/// The session whose run sent these headers.
+fn caller(headers: &HeaderMap) -> Option<String> {
+    let token = headers.get(HEADER)?.to_str().ok()?;
+    RUNS.lock().unwrap().get(token).cloned()
+}
+
+const NO_RUN: &str = "permission denied: no running turn holds this token";
+
+/// `GET /run-tools` (header `x-ygg-run`) — the run's tools.
+pub async fn list(State(st): State<AppState>, headers: HeaderMap) -> Json<Value> {
+    let tools = caller(&headers).and_then(|id| manager(&st, &id)).map(|p| given(&st, &p)).unwrap_or_default();
+    Json(Value::Array(tools))
+}
+
+/// `POST /run-tools {name, input}` — one call, as the run's own session.
+pub async fn call(State(st): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
+    let (ok, output) = match caller(&headers) {
+        Some(id) => run_call(&st, &id, body["name"].as_str().unwrap_or_default(), body["input"].clone()).await,
+        None => (false, NO_RUN.into()),
+    };
+    Json(json!({ "ok": ok, "output": crate::secrets::scrub(&output) }))
+}
+
+async fn run_call(st: &AppState, id: &str, name: &str, mut input: Value) -> (bool, String) {
+    let Some(p) = manager(st, id).filter(|p| given(st, p).iter().any(|t| t["function"]["name"] == name)) else {
+        return (false, format!("permission denied: this session has no tool {name:?}"));
+    };
+    if !input.is_object() {
+        input = json!({});
+    }
+    if let Err(no) = p.check(name, &input) {
+        return (false, no);
+    }
+    if name == "session_close" {
+        input["suggest"] = json!(true);
+    }
+    if name == "session_hold" {
+        if let Some(no) = others_hold(st, id, &input) {
+            return (false, no);
+        }
+    }
+    let out = tree::run(st, id, name, &input).await;
+    (out.ok, out.output)
+}
+
+/// A hold another session placed is not this one's to lift or to overwrite (a new hold replaces the old one, and its
+/// writer may lift it).
+fn others_hold(st: &AppState, id: &str, input: &Value) -> Option<String> {
+    let (target, me) = {
+        let sessions = st.sessions.lock().unwrap();
+        let target = tree::resolve(&sessions, input["id"].as_str().unwrap_or_default())?;
+        (target, sessions.get(id).map(tree::title_of).unwrap_or_default())
+    };
+    let hold = crate::holds::list(&st.data_dir).into_iter().find(|h| h.id == target && h.by != me)?;
+    Some(format!("not changed: {} holds that session, and only they or the user lift it", hold.by))
+}
+
+/// `<brain> mcp-tree <brain url>`: the run's tools as an MCP server on stdio, one JSON-RPC message a line. The run's token
+/// comes by the environment.
+pub async fn mcp(api: &str) -> i32 {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let token = std::env::var(TOKEN_ENV).unwrap_or_default();
+    // the brain is on this computer: never through a proxy of the environment
+    let Ok(http) = reqwest::Client::builder().no_proxy().build() else { return 1 };
+    let url = format!("{}/run-tools", api.trim_end_matches('/'));
+    let (mut lines, mut out) = (BufReader::new(tokio::io::stdin()).lines(), tokio::io::stdout());
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(q) = serde_json::from_str::<Value>(&line) else { continue };
+        if q["id"].is_null() {
+            continue; // a notification
+        }
+        let ask = |r: reqwest::RequestBuilder| {
+            let r = r.header(HEADER, &token);
+            async move { r.send().await.map_err(|e| e.to_string())?.json::<Value>().await.map_err(|e| e.to_string()) }
+        };
+        let answer = match q["method"].as_str().unwrap_or_default() {
+            "initialize" => Ok(json!({ "protocolVersion": q["params"]["protocolVersion"], "capabilities": { "tools": {} }, "serverInfo": { "name": SERVER, "version": "1" } })),
+            "ping" => Ok(json!({})),
+            "tools/list" => {
+                let list = ask(http.get(&url)).await.unwrap_or_default();
+                let tools: Vec<Value> = list.as_array().into_iter().flatten().map(|t| json!({ "name": t["function"]["name"], "description": t["function"]["description"], "inputSchema": t["function"]["parameters"] })).collect();
+                Ok(json!({ "tools": tools }))
+            }
+            "tools/call" => {
+                let (ok, text) = match ask(http.post(&url).json(&json!({ "name": q["params"]["name"], "input": q["params"]["arguments"] }))).await {
+                    Ok(r) => (r["ok"] == true, r["output"].as_str().unwrap_or("no answer").to_string()),
+                    Err(e) => (false, format!("the brain did not answer: {e}")),
+                };
+                Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": !ok }))
+            }
+            m => Err(json!({ "code": -32601, "message": format!("no method {m}") })),
+        };
+        let mut reply = json!({ "jsonrpc": "2.0", "id": q["id"] });
+        match answer {
+            Ok(r) => reply["result"] = r,
+            Err(e) => reply["error"] = e,
+        }
+        if out.write_all(format!("{reply}\n").as_bytes()).await.is_err() || out.flush().await.is_err() {
+            break;
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+#[path = "lead_tools_tests.rs"]
+mod tests;

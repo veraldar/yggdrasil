@@ -18,6 +18,7 @@ FILE = "root/src/profiles.rs"
 ROLE = {
     "COORDINATOR_PROMPT": ("coordinator", "prompt"), "COORDINATOR_LITE": ("coordinator", "prompt_lite"),
     "LEAD_PROMPT": ("lead", "prompt"), "LEAD_LITE": ("lead", "prompt_lite"),
+    "LEAD_TOOLS_PROMPT": ("lead", "prompt"), "LEAD_TOOLS_LITE": ("lead", "prompt_lite"),
     "BUILD_PROMPT": ("build", "prompt"), "BUILD_LITE": ("build", "prompt_lite"),
     "FIX_PROMPT": ("fix", "prompt"), "FIX_LITE": ("fix", "prompt_lite"),
     "RESEARCH_PROMPT": ("research", "prompt"), "REVIEW_PROMPT": ("review", "prompt"),

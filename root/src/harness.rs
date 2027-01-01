@@ -492,7 +492,7 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
                     for b in v["message"]["content"].as_array().into_iter().flatten() {
                         match b["type"].as_str() {
                             Some("text") if !s(&b["text"]).is_empty() => out.push(Ev::Text(s(&b["text"]))),
-                            Some("tool_use") => out.push(Ev::Tool { id: s(&b["id"]), name: s(&b["name"]), input: b["input"].clone(), output: String::new(), at: iso_ms(&v["timestamp"]) }),
+                            Some("tool_use") => out.push(Ev::Tool { id: s(&b["id"]), name: crate::lead_tools::bare(s(&b["name"])), input: b["input"].clone(), output: String::new(), at: iso_ms(&v["timestamp"]) }),
                             _ => {}
                         }
                     }
@@ -943,11 +943,14 @@ pub async fn run<W: Future<Output = ()>>(
     prompt: &str,
     system: Option<&str>,
     attach: Attach,
+    // more argv for this run (lead_tools.rs: its MCP config)
+    extra: &[String],
     session: &str,
     wrap_up: impl FnMut() -> W,
     on: impl FnMut(&Ev),
 ) -> Result<Outcome, String> {
-    let (argv, stdin_prompt) = kind.argv(model, resume, cwd, prompt, system, attach);
+    let (mut argv, stdin_prompt) = kind.argv(model, resume, cwd, prompt, system, attach);
+    argv.extend(extra.iter().cloned());
     #[cfg(test)]
     only_a_stand_in(&argv[0])?;
     let mut cmd = tokio::process::Command::new(&argv[0]);
@@ -1849,7 +1852,7 @@ esac
         // SAFETY: every test that swaps PATH holds TEST_PATH_LOCK
         unsafe { std::env::set_var("PATH", std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&old))).unwrap()) };
         let probe = copilot::probe().await;
-        let go = |resume: Option<&'static str>| run(Kind::Copilot, None, resume, &dir, "do it", Some("be terse"), Attach::default(), "ses_test", std::future::pending::<()>, |_| {});
+        let go = |resume: Option<&'static str>| run(Kind::Copilot, None, resume, &dir, "do it", Some("be terse"), Attach::default(), &[], "ses_test", std::future::pending::<()>, |_| {});
         let first = go(None).await;
         let recovered = go(Some("recovered")).await;
         let out = go(Some("c1")).await;
@@ -1920,7 +1923,7 @@ esac
         // SAFETY: serialized by TEST_PATH_LOCK
         unsafe { std::env::set_var("PATH", path) };
         let mut seen = Vec::new();
-        let out = run(Kind::Antigravity, Some("gemini-3.8-flash-low"), None, &dir, "check missing.txt", Some("be terse"), Attach::default(), "ses_test", std::future::pending::<()>, |e| seen.push(e.clone())).await.unwrap();
+        let out = run(Kind::Antigravity, Some("gemini-3.8-flash-low"), None, &dir, "check missing.txt", Some("be terse"), Attach::default(), &[], "ses_test", std::future::pending::<()>, |e| seen.push(e.clone())).await.unwrap();
         assert_eq!(
             out.text,
             "I will check for the file in this directory.\n\nThe file [missing.txt](file:///home/user/.cache/tmp/agy-try/tooldir/missing.txt) could not be read because it does not exist."
@@ -1933,7 +1936,7 @@ esac
         assert!(argv.contains("--model gemini-3.8-flash-low") && !argv.contains("check missing"), "{argv}");
 
         put(format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\ncat '{}' >&2\nexit 1\n", fx.join("signed-out.stream.jsonl").display(), fx.join("signed-out.stderr.txt").display()));
-        let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), "ses_test", std::future::pending::<()>, |_| {}).await.err();
+        let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), &[], "ses_test", std::future::pending::<()>, |_| {}).await.err();
         assert_eq!(err.as_deref(), Some(ANTIGRAVITY_SIGNED_OUT));
         unsafe { std::env::set_var("PATH", orig_path) };
         let _ = std::fs::remove_dir_all(&dir);
@@ -1963,7 +1966,7 @@ esac
             std::env::set_var("YGG_ENV_PROBE_API_KEY", "sk-probe-secret");
             std::env::set_var("ENV_PROBE_PLAIN", "kept");
         }
-        let out = run(Kind::Claude, None, None, &dir, "hi", None, Attach::default(), "ses_test", std::future::pending::<()>, |_| {}).await;
+        let out = run(Kind::Claude, None, None, &dir, "hi", None, Attach::default(), &[], "ses_test", std::future::pending::<()>, |_| {}).await;
         unsafe {
             std::env::set_var("PATH", orig_path);
             for k in ["YGG_ENV_PROBE_DATA_DIR", "YGG_ENV_PROBE_API_KEY", "ENV_PROBE_PLAIN"] {

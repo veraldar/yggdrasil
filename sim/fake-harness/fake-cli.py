@@ -18,6 +18,10 @@ The prompt is the turn's message (claude and copilot: stdin; agy: one JSON user 
                                           session has no session_* tools; the nesting and the
                                           reports are still the brain's own. "PARENT-TITLE:<t>" on
                                           the first line names the lead (else the busy lead).
+                                          With `--mcp-config` naming the brain's own session tools
+                                          (root/src/lead_tools.rs) the script's session_* steps go
+                                          through that server instead, started and spoken to for real;
+                                          ["tools", {}] answers their names, ["bash", {command}] runs one.
   anything else                           answers "OK"
 Hits are appended to $FAKE_CLI_LOG (name + prompt head) when set.
 """
@@ -64,10 +68,38 @@ def lead_id(text):
     return None
 
 
+class Tree:
+    """`--mcp-config FILE` as Claude Code takes it: the named stdio server is started with the file's env and asked."""
+
+    def __init__(self, path):
+        with open(path) as f:
+            srv = json.load(f)["mcpServers"]["tree"]
+        self.p = subprocess.Popen([srv["command"], *srv["args"]], env={**os.environ, **srv.get("env", {})}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.n = 0
+        self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake", "version": "1"}})
+        self.names = [t["name"] for t in self.rpc("tools/list", {})["tools"]]
+
+    def rpc(self, method, params):
+        self.n += 1
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())["result"]
+
+    def call(self, name, args):
+        """the stream's tool_use and tool_result lines around one call, as Claude Code prints them"""
+        cid = f"toolu_{os.getpid()}_{self.n}"
+        print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": cid, "name": f"mcp__tree__{name}", "input": args}]}}), flush=True)
+        r = self.rpc("tools/call", {"name": name, "arguments": args})
+        out = r["content"][0]["text"]
+        print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": cid, "content": out, "is_error": r["isError"]}]}}), flush=True)
+        return out
+
+
 def run_script(text):
     spec = text[re.search(r"(^|\n)tool:", text).end():].strip()
     steps = json.loads(spec)
-    me = lead_id(text)
+    tree = Tree(flag("--mcp-config")) if flag("--mcp-config") else None
+    me = None if tree else lead_id(text)
     out = []
     for step in steps:
         for name, args in step:
@@ -76,6 +108,13 @@ def run_script(text):
                 with open(args["filePath"], "w") as f:
                     f.write(args["content"])
                 out.append(f"wrote {args['filePath']}")
+                continue
+            if name == "bash":
+                subprocess.run(["bash", "-c", args["command"]], check=False)
+                out.append("ran")
+                continue
+            if tree:
+                out.append(" ".join(tree.names) if name == "tools" else tree.call(name, args))
                 continue
             if name != "session_start":
                 out.append(f"{name}: unsupported in the fake lead")
@@ -159,6 +198,10 @@ def main():
     if log:
         with open(log, "a") as f:
             f.write(json.dumps({"cli": NAME, "args": sys.argv[1:], "prompt": text[:200]}) + "\n")
+    # claude's tool lines are printed while the turn runs: its init goes first
+    if NAME == "claude" and flag("--mcp-config"):
+        sid = flag("--resume") or "cc-fake-" + str(abs(hash(text)) % 10**8)
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "claude-opus-5-6"}), flush=True)
     reply = answer(text)
     # like the real CLIs, a resumed conversation keeps its id (only claude's --fork-session makes a new one):
     # an invented id took the session off the terminal's conversation as soon as its turn ended (12-25)
