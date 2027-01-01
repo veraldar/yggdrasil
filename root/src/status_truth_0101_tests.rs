@@ -48,6 +48,22 @@ impl Ship {
         self.git(&["checkout", "-q", "main"]);
         id
     }
+    /// The branch `name` takes main in, which is the trunk here.
+    fn take_trunk(&self, name: &str) -> String {
+        self.git(&["branch", "-f", "tree-next", "main"]);
+        self.git(&["checkout", "-q", name]);
+        self.git(&["merge", "-q", "--no-ff", "-m", "Merge tree-next", "tree-next"]);
+        let head = self.git(&["rev-parse", "--short=8", "HEAD"]);
+        self.git(&["checkout", "-q", "main"]);
+        head
+    }
+    /// One more commit on the branch `name`.
+    fn goes_on(&self, name: &str) -> String {
+        self.git(&["checkout", "-q", name]);
+        let id = (0..40).map(|n| self.commit(&format!("{name} later {n}"))).find(|c| shipped::reads_as_commit(c)).unwrap();
+        self.git(&["checkout", "-q", "main"]);
+        id
+    }
     fn merge(&self, name: &str) {
         self.git(&["merge", "-q", "--no-ff", "-m", &format!("Merge {name}"), name]);
     }
@@ -466,6 +482,91 @@ async fn r0101_32_a_name_that_running_work_has_too_is_no_proof() {
     let _ = std::fs::remove_dir_all(&s.m.dir);
 }
 
+/// R0101-32 (fix/settings-no-account-row: its fix ran since 23:49, its head was a later merge of the trunk that no release
+/// took): a branch is as live as its own commits.
+#[tokio::test]
+async fn r0101_32_a_merge_of_the_trunk_does_not_make_a_branch_not_live() {
+    let s = Ship::new().await;
+    s.branch("fix/settings-no-account-row");
+    s.merge("fix/settings-no-account-row");
+    s.deploy("hub-brain hub-app");
+    let other = s.branch("fix/one-more-thing");
+    s.merge("fix/one-more-thing");
+    let head = s.take_trunk("fix/settings-no-account-row");
+    let claims = ["The settings row fix (fix/settings-no-account-row) is live since 23:49.", "The settings account row is live."];
+    for (turn, claim) in claims.iter().chain(&claims).enumerate() {
+        // (the head asked for by its own id in between changes nothing)
+        assert_eq!(s.stopped(claim), None, "{turn} {claim}");
+        let _ = s.stopped(&format!("`{head}` is live."));
+    }
+    assert_eq!(s.stopped("fix/one-more-thing is live."), Some(other), "what the trunk brought is another's");
+    // its own later commit waits, under a newer merge too
+    let later = s.goes_on("fix/settings-no-account-row");
+    assert_eq!(s.stopped(claims[0]), Some(later.clone()));
+    s.branch("fix/third");
+    s.merge("fix/third");
+    s.take_trunk("fix/settings-no-account-row");
+    assert_eq!(s.stopped(claims[0]), Some(later));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a branch that took in another one, not the trunk, is not live before that one is.
+#[tokio::test]
+async fn r0101_32_a_branch_merged_into_another_counts_as_its_own() {
+    let s = Ship::new().await;
+    let waits = s.branch("fix/waits");
+    s.git(&["branch", "-f", "tree-next", "main"]);
+    s.git(&["checkout", "-qb", "fix/train"]);
+    s.merge("fix/waits");
+    s.git(&["checkout", "-q", "main"]);
+    assert_eq!(s.stopped("`fix/train` is live."), Some(waits.clone()));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: who says that it was taken back claims nothing.
+#[tokio::test]
+async fn r0101_32_deployed_and_rolled_back_is_no_claim() {
+    let (s, fix) = row_fix().await;
+    for told in [
+        "The settings-button removal was deployed at 20:47 and rolled back at 20:50.",
+        "The settings-button removal was deployed at 20:47, then reverted.",
+        "The settings-button removal went live at 20:47 but was taken back 3 minutes later.",
+        "The settings-button removal was deployed at 20:47; it was rolled back at 20:50.",
+        "The settings-button removal was deployed at 20:47 — rolled back at 20:50.",
+        "`FIX` was deployed at 20:47 and has since been replaced.",
+    ] {
+        assert_eq!(s.stopped(&told.replace("FIX", &fix)), None, "{told}");
+    }
+    for claim in [
+        "The settings-button removal is live and replaced the old row.",
+        "The settings-button removal is live, and the other fix was rolled back.",
+        "The settings-button removal is live and never rolled back.",
+        "The settings-button removal is live; it is rolled back if a check fails.",
+    ] {
+        assert_eq!(s.stopped(claim), Some(fix.clone()), "{claim}");
+    }
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a test copy is not this root, as a twin is not.
+#[tokio::test]
+async fn r0101_32_live_on_the_test_copy_is_another_place() {
+    let (s, fix) = row_fix().await;
+    assert_eq!(s.stopped("The settings-button removal is live on the test copy."), None);
+    assert_eq!(s.stopped("The settings-button removal is live, tests pass."), Some(fix));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a question that is gone from a list is no work a release holds.
+#[tokio::test]
+async fn r0101_32_a_question_gone_from_the_list_is_no_release() {
+    let s = Ship::new().await;
+    let ledger = s.branch("fix/route-ledger");
+    assert_eq!(s.stopped("The route ledger question is gone from your list."), None);
+    assert_eq!(s.stopped("The route ledger fix is live."), Some(ledger));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
 /// R0101-32 (12-31 #11493: "live on home as of 21:49 (commit …, release …)", deployed at 22:30): a full release id is
 /// the release, not its commit.
 #[tokio::test]
@@ -499,6 +600,74 @@ async fn r0101_32_a_release_is_live_when_a_unit_runs_exactly_that_one() {
     ] {
         assert_eq!(s.stopped(&fine), None, "{fine}");
     }
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: that a release went live at 00:08 stays true when a newer one has replaced it; that it is live does not. One
+/// that never went live went live at no time.
+#[tokio::test]
+async fn r0101_32_when_a_replaced_release_went_live_stays_true() {
+    let s = Ship::new().await;
+    s.branch("fix/one");
+    s.merge("fix/one");
+    let old = s.deploy("hub-brain hub-app");
+    let next = s.branch("fix/two");
+    let never = format!("20261231-2110-{next}");
+    s.merge("fix/two");
+    s.deploy("hub-brain hub-app");
+    let head = old.rsplit('-').next().map(String::from);
+    let past = |id: &str| {
+        [
+            format!("The weather release (`{id}`) went live at 00:08."),
+            format!("Release `{id}` went live at home at 01:01."),
+            format!("The weather icon works: release `{id}` shipped at 00:08, and the cloud is in the bar."),
+            format!("Home's release `{id}` deployed at 19:12."),
+            format!("Release `{id}` was deployed at 19:12."),
+            format!("Release `{id}` has shipped."),
+            format!("The gates of `{id}` are green; it went live at 01:01."),
+        ]
+    };
+    for (fine, claim) in past(&old).iter().zip(past(&never)) {
+        assert_eq!(s.stopped(fine), None, "{fine}");
+        assert_eq!(s.stopped(&claim), Some(next.clone()), "{claim}");
+    }
+    for now in ["is live at home", "is live at home since 14:38", "has been live since 00:23", "is deployed at home", "deployed at 19:12 and is live at home", "deployed at 19:12; it is live now"] {
+        let claim = format!("Release `{old}` {now}.");
+        assert_eq!(s.stopped(&claim), head, "{claim}");
+    }
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: "the settings" alone are a place in the app, like "the page", and no name of the one branch that touches them.
+#[tokio::test]
+async fn r0101_32_the_settings_are_no_piece_of_work() {
+    let (s, fix) = row_fix().await;
+    assert_eq!(s.stopped("The settings are live on home."), None);
+    assert_eq!(s.stopped("The settings-button removal is live on home."), Some(fix));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: an integrator's report speaks of everything: two of its words are no name for what it still has to ship.
+#[tokio::test]
+async fn r0101_32_two_words_out_of_a_report_are_no_name() {
+    let s = Ship::new().await;
+    let fix = s.branch("fix/one");
+    s.reported("Release integrator", &format!("The comment field took a send button in commit `{fix}`."));
+    assert_eq!(s.stopped("The comment field and the send button are live."), None);
+    assert_eq!(s.stopped("The send button of the comment field is live."), Some(fix), "four of them are");
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: the deploy log holds the units of this root; the trunk is none of them.
+#[tokio::test]
+async fn r0101_32_live_on_the_trunk_is_another_place() {
+    let s = Ship::new().await;
+    let fix = s.branch("feat/device-roles");
+    s.reported("Trunk device admin role", &format!("Built, commit `{fix}`."));
+    for fine in ["The device roles are live on the trunk.", "The device list on the trunk is live."] {
+        assert_eq!(s.stopped(fine), None, "{fine}");
+    }
+    assert_eq!(s.stopped("The trunk's device roles are live at home."), Some(fix));
     let _ = std::fs::remove_dir_all(&s.m.dir);
 }
 

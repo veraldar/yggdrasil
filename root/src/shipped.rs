@@ -19,7 +19,7 @@
 
 use crate::{AppState, Session};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
@@ -55,8 +55,13 @@ pub(crate) enum Stand {
 
 /// How far back `commits` goes (COMMIT_DAYS in scripts/routes-live.py): an older commit it does not have is no news.
 const LOG_MS: u64 = 7 * DAY_MS;
+/// The branch every other one starts from and takes in ("Merge tree-next").
+const TRUNK: &str = "tree-next";
 /// How long "this repository has no such commit" holds.
 const MISS_MS: u64 = 10 * 60 * 1000;
+
+/// commit → when it was made (ms), its parents
+type History<'a> = HashMap<&'a str, (u64, Vec<&'a str>)>;
 
 /// (repository, commit word) → when it was made (`None`: not there), and when that was asked.
 type Made = HashMap<(String, String), (Option<u64>, u64)>;
@@ -250,27 +255,87 @@ impl Shipped {
         if let Some(since) = self.deploys.iter().filter(|(_, id)| head(id)).filter_map(|(at, _)| at.parse().ok()).max() {
             return Stand::Live { since, made: since };
         }
-        let at = made().lock().unwrap().get(&(self.git.clone(), word.to_string())).and_then(|(m, _)| *m);
-        match at {
+        self.not_live(made().lock().unwrap().get(&(self.git.clone(), word.to_string())).and_then(|(m, _)| *m))
+    }
+
+    /// A commit of this repository, made at `made`, that runs nowhere: NOT LIVE, or older than the log tells of.
+    fn not_live(&self, made: Option<u64>) -> Stand {
+        match made {
             Some(made) if made + LOG_MS > self.at => Stand::NotLive { made },
             _ => Stand::Unknown,
         }
     }
 
-    /// The repository's branches of the last week, newest first: name, head, when its last commit was made (ms).
+    /// The repository's branches of the last week, newest first: name, head, when its last commit was made (ms). Where the
+    /// head is a merge that runs nowhere, the commit of its own work that decides stands for it (`own_commit`).
     pub(crate) fn branches(&self) -> Vec<(String, String, u64)> {
         if self.git.is_empty() {
             return Vec::new();
         }
         let out = git(&self.git, &["for-each-ref", "--sort=-committerdate", "--count=300", "--format=%(refname:short) %(objectname) %(committerdate:unix)", "refs/heads"], "").unwrap_or_default();
-        String::from_utf8_lossy(&out)
+        let branches = String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|l| {
                 let mut f = l.split(' ');
                 Some((f.next()?.to_string(), f.next()?.to_string(), f.next()?.parse::<u64>().ok()? * 1000))
             })
             .filter(|b| b.2 + LOG_MS > self.at)
-            .collect()
+            .collect();
+        self.by_own_work(branches)
+    }
+
+    /// 12-31 fix/settings-no-account-row: its fix ran since 23:49, its head was a later merge of the trunk that no release
+    /// took, and "it is live" was held. One git call for all branches that do not run (20 ms for 300).
+    pub(crate) fn by_own_work(&self, mut branches: Vec<(String, String, u64)>) -> Vec<(String, String, u64)> {
+        let ask: String = branches.iter().filter(|b| b.0 == TRUNK || self.commit(&b.1).is_none()).map(|b| format!("{}\n", b.1)).collect();
+        if self.git.is_empty() || ask.is_empty() {
+            return branches;
+        }
+        let out = git(&self.git, &["log", "--since=14.days", "--format=%H %ct %P", "--stdin"], &ask).unwrap_or_default();
+        let out = String::from_utf8_lossy(&out);
+        let history: History = out
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split_whitespace();
+                Some((f.next()?, (f.next()?.parse::<u64>().ok()? * 1000, f.collect())))
+            })
+            .collect();
+        let trunk: HashSet<&str> = std::iter::successors(branches.iter().find(|b| b.0 == TRUNK).map(|b| b.1.as_str()), |c| history.get(c)?.1.first().copied()).collect();
+        let own: Vec<Option<String>> = branches.iter().map(|b| self.own_commit(&b.1, &history, &trunk)).collect();
+        for (b, own) in branches.iter_mut().zip(own) {
+            b.1 = own.unwrap_or(std::mem::take(&mut b.1));
+        }
+        branches
+    }
+
+    /// The commit that says where a branch stands whose `head` is a merge that runs nowhere: its own newest one that is
+    /// not live, else one that runs in part, else its newest. Its own are the first that are no merge, down every parent
+    /// but the trunk's; another branch it took in counts as its own. `None`: the head says it itself.
+    fn own_commit(&self, head: &str, history: &History, trunk: &HashSet<&str>) -> Option<String> {
+        let merge = |c: &str| history.get(c).filter(|h| h.1.len() > 1);
+        let part = |c: &str| self.part.iter().any(|p| p == c);
+        if trunk.contains(head) || matches!(self.stand(head), Stand::Live { .. }) || part(head) {
+            return None;
+        }
+        let (mut next, mut seen, mut own) = (merge(head)?.1.clone(), HashSet::new(), Vec::new());
+        while let Some(c) = next.pop() {
+            if trunk.contains(c) || !seen.insert(c) {
+                continue;
+            }
+            let stand = match self.stand(c) {
+                Stand::Unknown if !part(c) => self.not_live(history.get(c).map(|h| h.0)),
+                known => known,
+            };
+            match (stand, merge(c)) {
+                (Stand::Live { made, .. }, _) => own.push((0, made, c)),
+                (_, Some(m)) => next.extend(&m.1),
+                (Stand::NotLive { made }, _) => own.push((2, made, c)),
+                _ if part(c) => own.push((1, 0, c)),
+                // (older than the log tells of: no news)
+                _ => {}
+            }
+        }
+        own.into_iter().max().map(|o| o.2.to_string())
     }
 
     fn commit(&self, word: &str) -> Option<(u64, u64)> {
