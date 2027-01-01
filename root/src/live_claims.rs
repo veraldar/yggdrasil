@@ -6,7 +6,8 @@
 //! "done", and both had.
 //!
 //! What a sentence is about is found in three steps, the surest first:
-//! 1. the commits and branches it names itself: one of them runs, it is true; none does, it is not;
+//! 1. the commits and branches it names itself: one of them runs, it is true; none does, it is not. A release it names
+//!    by its full id decides alone: a unit runs that one, or the sentence is false;
 //! 2. else the work its subject names ("the settings-button removal"): each commit a session reported, known by the
 //!    session's title, by the words around the commit in its report and by its branch. The best match decides, and on
 //!    a tie the one that runs;
@@ -14,7 +15,7 @@
 //!
 //! Only this root's deploy log is known here, so a sentence about another place ("live on sigyn") is left alone.
 
-use crate::shipped::{Shipped, Stand, commit_words};
+use crate::shipped::{Shipped, Stand, commit_words, release_head};
 use crate::{AppState, claims, news};
 use std::collections::BTreeSet;
 
@@ -49,6 +50,9 @@ const COMMON: &[&str] = &[
     "one", "two", "three", "last", "first", "before", "after", "since", "still", "more", "other", "version", "update", "change", "changes", "part", "parts", "half", "item", "items", "main", "brain", "app", "bridge", "integrator", "review",
     "confirmed", "verified", "running", "run", "runs", "report", "reports", "says", "said", "late", "tonight", "today", "night", "morning", "every", "each", "only", "also", "than", "then", "who", "what", "which", "when", "while",
 ];
+
+/// How far back a claim is tied to work by words: what was reported or committed before is no news.
+const RECENT_MS: u64 = 48 * 3_600_000;
 
 /// The words of `text` that can tie it to a piece of work: halves of hyphenated words, no plural `s`.
 fn topic(text: &str) -> BTreeSet<String> {
@@ -99,6 +103,9 @@ const NOT: &[&str] = &[
     "every", "anything", "everything", "what", "which", "that", "who", "how",
 ];
 
+/// "The red test on `839b3e0a` is gone": what went is the trouble, or a thing of the workshop, never what a release holds.
+const WORKSHOP: &[&str] = &["error", "red", "job", "session", "worktree", "folder", "alert", "question", "conflict", "stall"];
+
 /// Where in the words of a clause it says that something is live, shipped or gone; what stands before each is its subject.
 fn says(clause: &str, w: &[String]) -> Vec<usize> {
     if clause.ends_with('?') {
@@ -108,25 +115,35 @@ fn says(clause: &str, w: &[String]) -> Vec<usize> {
     let here = |i: usize| match at(i) {
         "live" => news::says_live(&w[..(i + 2).min(w.len())].join(" ")),
         "shipped" | "deployed" => BE.contains(&at(i - 1)) || i + 1 == w.len() || matches!(at(i + 1), "at" | "in" | "on" | "with" | "," | "and" | "everywhere" | "since"),
-        "gone" => BE.contains(&at(i - 1)),
+        "gone" => BE.contains(&at(i - 1)) && !w[w[..i].iter().rposition(|x| x == "," || x == "and").map_or(0, |k| k + 1)..i].iter().any(|x| WORKSHOP.contains(&x.strip_suffix('s').unwrap_or(x))),
         _ => false,
     };
     // "the version that is live", "once it is live", "nothing is live"
-    let unsaid = |i: usize| at(i - 1) == "being" || w[..i].iter().any(|x| NOT.contains(&x.as_str()) || x.ends_with("n't")) || matches!(at(i + 1), "yet" | "soon" | "when" | "once" | "if");
+    let unsaid = |i: usize| at(i - 1) == "being" || w[..i].iter().any(|x| NOT.contains(&x.as_str()) || x.ends_with("n't")) || matches!(at(i + 1), "yet" | "soon" | "when" | "once" | "if" | "until");
     (1..w.len()).filter(|&i| here(i) && !unsaid(i)).collect()
 }
 
 /// A chunk with one of these is a statement of its own, not the first half of a list ("… is merged, and the fix is live").
 const VERBS: &[&str] = &["is", "are", "was", "were", "has", "have", "had", "got", "who", "passed", "went", "runs", "run", "reports", "says", "said", "waits", "it", "holds", "merged", "pushed", "built", "fixed", "found"];
 
-/// The things the subject names: "the schedule app 0.2.0 and the slow-disk removal fix" are two.
-fn subjects(before: &[String]) -> Vec<String> {
+/// How many of the words before "live" are its subject: what stands after them says what was done to it ("is merged,
+/// deployed and").
+fn subject_end(before: &[String]) -> usize {
     let mut end = before.len();
+    // (only after an "is": "the feed is live" keeps its feed)
+    while let Some(k) = before[..end].iter().rposition(|x| !(x.ends_with("ed") || matches!(x.as_str(), "done" | "built" | "green" | "and" | ","))).filter(|&k| BE.contains(&before[k].as_str())) {
+        end = k;
+    }
     while end > 0 && (BE.contains(&before[end - 1].as_str()) || matches!(before[end - 1].as_str(), "done" | "merged" | "built" | "tested" | "fixed" | "and" | "verified")) {
         end -= 1;
     }
+    end
+}
+
+/// The things the subject names: "the schedule app 0.2.0 and the slow-disk removal fix" are two.
+fn subjects(before: &[String]) -> Vec<String> {
     let mut out = Vec::new();
-    for chunk in before[..end].split(|x| x == "," || x == "and").rev() {
+    for chunk in before[..subject_end(before)].split(|x| x == "," || x == "and").rev() {
         if chunk.iter().any(|x| VERBS.contains(&x.as_str())) {
             // (the nearest one still counts for what stands after its verb: nothing)
             break;
@@ -161,8 +178,13 @@ pub(crate) fn works(log: &Shipped, said: &[Said], branches: &[(String, String, u
         let Some(commit) = live.clone().or(not.map(|n| n.1)) else { continue };
         out.push(Work { name: title.clone(), title: topic(title), about, commit, live: live.is_some() });
     }
+    // (a branch left lying ties by one common word, "film", "listen": a claim about news is not about that)
+    let newest = branches.iter().map(|b| b.2).max().unwrap_or(0);
     for (name, head, _) in branches {
         let stand = log.stand(head);
+        if matches!(stand, Stand::NotLive { made } if made + RECENT_MS < newest) {
+            continue;
+        }
         let leaf = topic(name.split_once('/').map_or(name.as_str(), |x| x.1));
         if stand != Stand::Unknown && !leaf.is_empty() {
             out.push(Work { name: name.clone(), title: leaf, about: BTreeSet::new(), commit: short(head), live: matches!(stand, Stand::Live { .. }) });
@@ -175,7 +197,8 @@ pub(crate) fn works(log: &Shipped, said: &[Said], branches: &[(String, String, u
 fn ties(subject: &BTreeSet<String>, work: &Work) -> usize {
     let title = subject.intersection(&work.title).count();
     let about = subject.iter().filter(|w| !work.title.contains(*w) && work.about.contains(*w)).count();
-    let whole = title > 0 && title == work.title.len() && subject.len() <= 2;
+    // (one word that is all of both: "the worldtree digest" is not the branch worldtree-live)
+    let whole = title == 1 && work.title.len() == 1 && subject.len() == 1;
     let long = title == 1 && subject.len() == 1 && subject.iter().any(|w| w.chars().count() >= 7);
     if title + about >= 2 || whole || long { title + about } else { 0 }
 }
@@ -195,25 +218,51 @@ pub(crate) fn not_live(log: &Shipped, text: &str, works: &[Work], branches: &[(S
         let mut named_before: Vec<String> = Vec::new();
         for clause in clauses(&plain) {
             let w = words(&clause);
+            // (the head inside a release's id is no commit it names beside it)
+            let releases = w.iter().filter(|x| release_head(x).is_some()).map(|x| (x.clone(), x.clone()));
             let named: Vec<(String, String)> = commit_words(&clause)
                 .into_iter()
+                .filter(|c| w.iter().any(|x| x.contains(c) && release_head(x).is_none()))
                 .map(|c| (c.to_string(), c.to_string()))
+                .chain(releases)
                 .chain(branch_words(&clause, branches).into_iter().filter_map(|b| branches.iter().find(|x| x.0 == b).map(|x| (b.to_string(), x.1.clone()))))
                 .collect();
             let here = !w.iter().any(|x| ELSEWHERE.contains(&x.as_str()) || places.iter().any(|p| p == x));
-            let said = |name: &str, commit: &str| NotLive { sentence: clause.chars().take(160).collect(), name: name.to_string(), commit: commit[..commit.len().min(8)].to_string() };
+            let said = |name: &str, commit: &str| {
+                let commit = release_head(commit).unwrap_or(commit);
+                NotLive { sentence: clause.chars().take(160).collect(), name: name.to_string(), commit: commit[..commit.len().min(8)].to_string() }
+            };
             let stands = |ids: &[String]| ids.iter().map(|c| (c.clone(), log.stand(c))).filter(|s| s.1 != Stand::Unknown).collect::<Vec<_>>();
             let mut from = 0;
             for i in says(&clause, &w).into_iter().filter(|_| here) {
                 // what it names past the next comma or "and" is another matter ("… is live, and the switch (fix/x) is queued")
-                let upto = w[i..].iter().position(|x| x == "," || x == "and").map_or(w.len(), |n| i + n);
+                // or a "while" and the like ("… is live, without abc")
+                let ends = |k: usize| w[k..].iter().position(|x| matches!(x.as_str(), "," | "and" | "while" | "without" | "but" | "ahead" | "before")).map_or(w.len(), |n| k + n);
+                let mut upto = ends(i);
+                // ("… is live at home, release 2026…, commit abc": an id alone after the comma is still of it)
+                while w.get(upto).is_some_and(|x| x == ",") {
+                    let next = ends(upto + 1);
+                    let (ids, rest): (Vec<&String>, Vec<&String>) = w[upto + 1..next].iter().partition(|x| named.iter().any(|n| n.0 == **x));
+                    if ids.is_empty() || !rest.iter().all(|x| matches!(x.as_str(), "commit" | "release" | "branch" | "in" | "as")) {
+                        break;
+                    }
+                    upto = next;
+                }
                 let of_it = |c: &str| w[from..upto].iter().any(|x| x.contains(&c.to_lowercase()));
-                let mut own = stands(&named.iter().filter(|n| of_it(&n.0)).map(|n| n.1.clone()).collect::<Vec<_>>());
+                // (that a release is gone is no claim against the log; and work that is "live since 00:08 in 2026…" runs
+                // on in the releases after that one, 12-28 #10185: a replaced one counts only as what is called live itself)
+                let counts = |id: &str| release_head(id).is_none() || (w[i] != "gone" && (w[from..i].iter().any(|x| x == id) || !log.was_deployed(id)));
+                let mut own = stands(&named.iter().filter(|n| of_it(&n.0) && counts(&n.1)).map(|n| n.1.clone()).collect::<Vec<_>>());
                 let subjects = subjects(&w[from..i]);
+                // "The fix (abc) is pushed; it is live" (not "… the next release is merged and live": that names its own)
+                let back = |x: &String| matches!(x.as_str(), "it" | "it's" | "that" | "this" | "both" | "they");
+                let goes_on = w[from..i].iter().any(back) && w[from..from + subject_end(&w[from..i])].iter().all(|x| back(x) || BE.contains(&x.as_str()) || matches!(x.as_str(), "," | "and"));
+                if own.is_empty() && goes_on {
+                    own = stands(&named_before).into_iter().filter(|s| w[i] != "gone" || release_head(&s.0).is_none()).collect();
+                }
                 from = upto;
-                // "The fix (abc) is pushed; it is live"
-                if own.is_empty() && subjects.iter().all(|s| matches!(s.as_str(), "it" | "it's" | "that" | "this" | "both" | "they")) {
-                    own = stands(&named_before);
+                if let Some((id, _)) = own.iter().find(|s| matches!(s.1, Stand::NotLive { .. }) && release_head(&s.0).is_some()) {
+                    return Some(said(id, id));
                 }
                 if !own.is_empty() {
                     if own.iter().all(|s| matches!(s.1, Stand::NotLive { .. })) {
@@ -225,6 +274,10 @@ pub(crate) fn not_live(log: &Shipped, text: &str, works: &[Work], branches: &[(S
                 for s in subjects.iter().map(|s| topic(s)) {
                     let best = works.iter().map(|k| (ties(&s, k), k.live, k)).filter(|k| k.0 > 0).max_by_key(|k| (k.0, k.1));
                     if let Some((_, false, k)) = best {
+                        // work that runs and has all the words of this one's name may be what is meant
+                        if !k.title.is_empty() && works.iter().any(|o| o.live && o.title.is_superset(&k.title)) {
+                            continue;
+                        }
                         return Some(said(&k.name, &k.commit));
                     }
                 }
@@ -241,7 +294,7 @@ pub(crate) fn check(st: &AppState, door: &str, text: &str) -> Option<NotLive> {
     if !log.knows_git() || !text.lines().flat_map(clauses).any(|c| !says(&c, &words(&c)).is_empty()) {
         return None;
     }
-    let since = crate::now_ms().saturating_sub(48 * 3_600_000);
+    let since = crate::now_ms().saturating_sub(RECENT_MS);
     let said: Vec<Said> = {
         let sessions = st.sessions.lock().unwrap();
         let of = |s: &&crate::Session| s.info["id"] != door && s.info["card"].is_object() && !crate::tree::is_test(s) && s.info["time"]["updated"].as_u64().unwrap_or(0) >= since;
@@ -293,6 +346,15 @@ pub(crate) fn unsaid(line: &str, report: &str, runs: bool) -> Option<&'static st
 
 /// What the loop says, once, when a reply calls work live that no release holds.
 pub(crate) fn retry_text(c: &NotLive) -> String {
+    if release_head(&c.name).is_some() {
+        return format!(
+            "(Checked before it reaches the user: your reply says \"{}\", but by the deploy log no unit of this root runs release {}. \
+             Say where it stands (built, waiting for its deploy, replaced by a newer one), and do not call it live. {})",
+            c.sentence,
+            c.name,
+            claims::NOT_FROM_USER
+        );
+    }
     format!(
         "(Checked before it reaches the user: your reply says \"{}\", but by the deploy log \"{}\" is NOT LIVE: its commit {} runs nowhere on this root yet. \
          Say where it stands by its last report (built, pushed, waiting for a release), and do not call it live, shipped or gone. {})",
@@ -305,5 +367,8 @@ pub(crate) fn retry_text(c: &NotLive) -> String {
 
 /// The reply as the user gets it when the retry still says it.
 pub(crate) fn mark(text: &str, c: &NotLive) -> String {
+    if release_head(&c.name).is_some() {
+        return format!("{}\n\n(not live: no unit runs release {})", text.trim_end(), c.name);
+    }
     format!("{}\n\n(not live yet: \"{}\", commit {})", text.trim_end(), c.name, c.commit)
 }

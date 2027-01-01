@@ -1,0 +1,4 @@
+{
+  "quiet": ["(quiet)", " (Quiet). ", "**(quiet)**", "Quiet", "Quiet.", " quiet", "**Quiet**", "(q quiet)", "(qu quiet)", "(Q quiet).", "(quiet quiet)", "(ququiet)", "(quietquiet)", "(quiet  quiet)", "(  quiet)", "(qiuet)", "(quite)"],
+  "shown": ["", "Quiet?", "Quiet:", "All quiet.", "Quiet night, all green", "(very quiet)", "(so quiet)", "(t quiet)", "(quiet q)", "(quiet) but done", "Saved. (quiet)", "# Quiet", "quietly", "quite", "(quiet night)"]
+}

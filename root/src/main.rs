@@ -2327,10 +2327,11 @@ fn is_quiet(text: &str) -> bool {
     t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|w| near_quiet(&w.to_lowercase()))
 }
 
-/// "(quiet)", or with a first try at the word in front: "(q quiet)", "(qu quiet)".
+/// "(quiet)", or with a first try at the word in front, spaced or not: "(q quiet)", "(ququiet)". The app's rule is the
+/// same: both tests read branch/lib/quiet-forms.json.
 fn marker(t: &str) -> bool {
     let Some(w) = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).map(str::to_ascii_lowercase) else { return false };
-    w.strip_suffix("quiet").is_some_and(|tried| tried.is_empty() || (tried.ends_with(' ') && "quiet".starts_with(tried.trim_end())))
+    w.strip_suffix("quiet").is_some_and(|tried| "quiet".starts_with(tried.trim_end()))
 }
 
 /// Is `w` one insertion, deletion, substitution or adjacent swap away from "quiet"?
@@ -2398,12 +2399,8 @@ fn strip_quiet_marker(text: &str) -> String {
     if is_quiet(text) {
         return text.to_string();
     }
-    // (the bare word only where a marker stands, first or last: between other lines it can be a heading)
-    let all: Vec<&str> = text.lines().collect();
-    let said = |l: &&str| !l.trim().is_empty();
-    let ends = [all.iter().position(|l| said(&l)), all.iter().rposition(|l| said(&l))];
-    let bare = |l: &str| !l.contains('(');
-    let mut out: Vec<&str> = all.iter().enumerate().filter(|(i, l)| !is_quiet(l) || (bare(l) && !ends.contains(&Some(*i)))).map(|(_, l)| *l).collect();
+    // (the word without its brackets can be a heading: `strip_quiet_word`)
+    let mut out: Vec<&str> = text.lines().filter(|l| !is_quiet(l) || !l.contains('(')).collect();
     if let Some(last) = out.last_mut() {
         let t = last.trim_end();
         // (cut at the bracket itself: a byte count from the end may fall inside a character, 10 panics 11-2x → 12-02)
@@ -2413,6 +2410,20 @@ fn strip_quiet_marker(text: &str) -> String {
     }
     let joined = out.join("\n");
     if joined.trim().is_empty() { text.to_string() } else if joined.len() == text.len() { text.to_string() } else { joined.trim_start_matches('\n').trim_end().to_string() }
+}
+
+/// R0101-35 (12-31 #11447: "Quiet." over a real answer): a coordinator's marker without its brackets, beside an answer:
+/// the plain word alone on the first or the last line, a blank line between it and the rest. "**Quiet**" is a heading.
+/// Only for the coordinator: it alone is told to answer "(quiet)".
+fn strip_quiet_word(text: &str) -> String {
+    let word = |l: &str| l.trim().trim_end_matches('.').eq_ignore_ascii_case("quiet");
+    let t = text.trim();
+    let rest = match (t.split_once('\n'), t.rsplit_once('\n')) {
+        (Some((first, rest)), _) if word(first) && rest.split('\n').next().is_some_and(|l| l.trim().is_empty()) => rest,
+        (_, Some((rest, last))) if word(last) && rest.rsplit('\n').next().is_some_and(|l| l.trim().is_empty()) => rest,
+        _ => return text.to_string(),
+    };
+    rest.trim_matches('\n').trim_end().to_string()
 }
 
 /// R1228-10 (12-27 22:19, #10145): `BRAIN_SAID_MARK` is for the model's eyes, on the lines the brain wrote into the
@@ -7655,7 +7666,7 @@ async fn harness_loop(
         }
         with_session(st, id, |s| s.info["harness"] = next);
     }
-    run.text = out.text;
+    run.text = if session_profile(st, id).name == "coordinator" { strip_quiet_word(&out.text) } else { out.text };
     run.flush_text(None);
     Ok(())
 }
@@ -7934,8 +7945,9 @@ async fn agent_loop(
             let claim = if sent_this_turn {
                 claims::unsent_arrow_claim(&run.text, &sent_titles, &open.iter().map(|o| o.0.clone()).collect::<Vec<_>>())
             } else {
-                // R0101-36: "the lead is on it" is a status line while that lead is at work, unless a send was refused
-                let busy: Vec<String> = if refused_this_turn { Vec::new() } else { open.iter().filter(|o| claims::at_work(&o.1)).map(|o| o.0.clone()).collect() };
+                // R0101-36: "the lead is on it" is a status line while that lead is at work, unless a send was refused, or
+                // the owner's own message started the turn: then it is said of what they just asked for
+                let busy: Vec<String> = if refused_this_turn || is_direct_turn(&messages) { Vec::new() } else { open.iter().filter(|o| claims::at_work(&o.1)).map(|o| o.0.clone()).collect() };
                 let asked = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).map(message_text).unwrap_or_default();
                 claims::dispatch_claim_at(&run.text, refused_this_turn || ledger::has_open_work(st, id), claims::AtWork { titles: &busy, turn: &asked })
             };
@@ -8010,6 +8022,9 @@ async fn agent_loop(
         if answers_voice(&run.msg) {
             feel = calls.iter().find_map(call_feel).or(feel);
             add_call_feel(&mut run.text, &run.msg["parts"], feel);
+        }
+        if door {
+            run.text = strip_quiet_word(&run.text);
         }
         let text = run.text.clone();
         // speech shaping only when this reply will be spoken (a voice turn), never brain-wide
