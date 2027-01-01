@@ -3418,9 +3418,15 @@ async fn delete_session(State(st): State<AppState>, Path(id): Path<String>) -> R
 fn set_todo(st: &AppState, id: &str, todos: Vec<Value>) {
     let on = lead_tools::on(&st.data_dir);
     let summary = on.then(|| lead_tools::progress(&todos)).flatten();
+    let mut at = 0;
     let info = with_session(st, id, |s| {
         s.todo = todos.clone();
         if let Some(info) = s.info.as_object_mut() {
+            if on {
+                // later than the list before it, whatever the clock does: a copy elsewhere takes no older one
+                at = now_ms().max(info.get("todoAt").and_then(Value::as_u64).unwrap_or(0) + 1);
+                info.insert("todoAt".into(), json!(at));
+            }
             match summary.clone() {
                 Some(v) => info.insert("todo".into(), v),
                 None => info.remove("todo"),
@@ -3433,7 +3439,7 @@ fn set_todo(st: &AppState, id: &str, todos: Vec<Value>) {
         publish(st, "session.updated", json!({ "info": info }));
     }
     if on {
-        lead_tools::share_list(st, id, &json!({ "todos": todos, "todo": summary }));
+        lead_tools::share_list(st, id, &json!({ "todos": todos, "todo": summary, "at": at }));
     }
 }
 

@@ -260,25 +260,32 @@ pub(crate) fn localize(st: &AppState, root: &str, proxy: &str, todos: &mut [Valu
     }
 }
 
-/// The copy here of another machine's session takes its list and how far it is. `false`: no such copy.
+/// The copy here of another machine's session takes its list and how far it is. Each list goes out on its own and is
+/// tried again after a pause, so one can arrive after a later one: `at`, set where the list is kept and passed on
+/// unchanged, says which, and the older is dropped. `false`: no such copy.
 pub(crate) fn keep_copy(st: &AppState, proxy: &str, list: &Value) -> bool {
     let Some((root, _)) = crate::peers::remote_of(st, proxy) else { return false };
     // held by home as well: it gets what was sent, and reads it as this machine does
     share_list(st, proxy, list);
     let mut todos = list["todos"].as_array().cloned().unwrap_or_default();
     localize(st, &root, proxy, &mut todos);
-    let summary = list["todo"].clone();
+    let (summary, at) = (list["todo"].clone(), list["at"].as_u64().unwrap_or(0));
     let info = crate::with_session(st, proxy, |s| {
+        if s.info["todoAt"].as_u64().is_some_and(|have| at < have) {
+            return None;
+        }
         s.todo = todos.clone();
         if let Some(info) = s.info.as_object_mut() {
+            info.insert("todoAt".into(), json!(at));
             match summary.is_object() {
                 true => info.insert("todo".into(), summary.clone()),
                 false => info.remove("todo"),
             };
         }
-        s.info.clone()
+        Some(s.info.clone())
     });
     let Some(info) = info else { return false };
+    let Some(info) = info else { return true };
     crate::publish(st, "todo.updated", json!({ "sessionID": proxy, "todos": todos }));
     crate::publish(st, "session.updated", json!({ "info": info }));
     true

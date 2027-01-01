@@ -482,6 +482,25 @@ async fn the_home_copy_of_another_roots_session_keeps_its_list() {
     until(|| row().is_null()).await;
     assert!(kept().is_empty());
 
+    // the stamp is the one set where the list is kept, later at each change
+    let stamp = |st: &AppState, id: &str| st.sessions.lock().unwrap()[id].info["todoAt"].as_u64().unwrap();
+    let first = stamp(&lab, &lead);
+    until(|| stamp(&home, &proxy) == first).await;
+    assert!(keep_list(&lab, &lead, &list).0);
+    assert!(stamp(&lab, &lead) > first);
+    until(|| stamp(&home, &proxy) == stamp(&lab, &lead)).await;
+
+    // a try made again arrives after a later change: the later one stays
+    let sent = |at: u64, done: u64| json!({ "todos": [{ "content": format!("{done} done"), "status": "completed" }], "todo": { "done": done, "total": 5 }, "at": at });
+    let later = stamp(&home, &proxy) + 10;
+    assert!(keep_copy(&home, &proxy, &sent(later, 3)));
+    assert!(keep_copy(&home, &proxy, &sent(later - 1, 2)), "the copy is there: nothing to try again");
+    assert_eq!((row()["done"].as_u64(), kept()[0]["content"].as_str()), (Some(3), Some("3 done")));
+    // and a list that was cleared stays cleared
+    assert!(keep_copy(&home, &proxy, &json!({ "todos": [], "todo": null, "at": later + 1 })));
+    assert!(keep_copy(&home, &proxy, &sent(later, 3)));
+    assert!(row().is_null() && kept().is_empty(), "{}", row());
+
     // placed between two other machines: the one in between passes it on to home
     let between = make(&lab, "Far work", "lead", None);
     crate::with_session(&lab, &between, |s| {
@@ -489,9 +508,10 @@ async fn the_home_copy_of_another_roots_session_keeps_its_list() {
         s.info["home_proxy"] = json!(proxy);
     });
     crate::with_session(&home, &proxy, |s| s.info["remote"] = json!({ "root": "mac", "id": "ses_mac" }));
-    assert!(keep_copy(&lab, &between, &json!({ "todos": [{ "content": "far", "status": "pending" }], "todo": { "done": 0, "total": 1, "now": "far" } })));
+    let far = later + 10;
+    assert!(keep_copy(&lab, &between, &json!({ "todos": [{ "content": "far", "status": "pending" }], "todo": { "done": 0, "total": 1, "now": "far" }, "at": far })));
     until(|| row().is_object()).await;
-    assert_eq!(row()["now"], "far");
+    assert_eq!((row()["now"].as_str(), stamp(&home, &proxy)), (Some("far"), far), "the stamp passed on as it was");
 }
 
 #[tokio::test]
