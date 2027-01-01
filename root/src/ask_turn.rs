@@ -431,14 +431,20 @@ pub(crate) fn refusal(st: &AppState, caller: &str, name: &str, input: &Value) ->
     }
     let text = input[if name == "session_start" { "brief" } else { "message" }].as_str().unwrap_or_default();
     let title = input["title"].as_str().unwrap_or_default();
-    let (turn, ordered) = {
-        let sessions = st.sessions.lock().unwrap();
-        let s = sessions.get(caller)?;
-        let ordered = answering(s).is_some_and(|m| crate::asks::is_owner_turn(m) && kind(&crate::message_text(m)) == Kind::Order);
-        (asked_in(s), ordered)
-    };
+    let ordered = ordered(st, caller);
+    let turn = asked(&st.sessions.lock().unwrap(), caller);
     // an idea is not an order, whatever the turn
-    let ideas = if ordered { Vec::new() } else { crate::ledger::ideas_named(st, caller, &format!("{title}\n{text}")) };
+    let blob = format!("{title}\n{text}");
+    let mut ideas = if ordered { Vec::new() } else { crate::ledger::ideas_named(st, caller, &blob) };
+    // topic limits: a lead takes a pitch from MAIN by its id (the brain says there what it is), and the ids of
+    // MAIN's ideas are held in the lead's own building briefs as they were in MAIN's
+    let to_lead = crate::topics::to_lead(st, caller, name, input);
+    if to_lead && ideas.iter().all(|(_, words)| words.is_none()) {
+        ideas.clear();
+    }
+    if let Some(main) = crate::topics::ledger_above(st, caller).filter(|_| !ordered) {
+        ideas.extend(crate::ledger::ideas_named(st, &main, &blob).into_iter().filter(|(_, words)| words.is_none()));
+    }
     if !ideas.is_empty() {
         let quoted = {
             let sessions = st.sessions.lock().unwrap();
@@ -450,11 +456,12 @@ pub(crate) fn refusal(st: &AppState, caller: &str, name: &str, input: &Value) ->
             let by_words = ideas.iter().any(|(_, w)| w.is_some());
             let named: Vec<String> = ideas.iter().map(|(id, w)| w.as_ref().map_or_else(|| format!("{id} (named by its id)"), |w| format!("{id} (its words in your text: \"{w}\")"))).collect();
             return Some(format!(
-                "not {}: {} {} an idea (a New route item) the user has not ordered — no building brief carries it. Start a `review` with the id for the pitch; build when they say build / do it / go, or quote the words in which they did.{}",
+                "not {}: {} {} an idea (a New route item) the user has not ordered — no building brief carries it. Start a `review` with the id for the pitch; build when they say build / do it / go, or quote the words in which they did.{}{}",
                 if name == "session_start" { "started" } else { "sent" },
                 named.join(", "),
                 if named.len() > 1 { "are each" } else { "is" },
-                if by_words { " If your text is about something else, take those words out and send it again." } else { " If your text is about something else, take the id out and send it again." }
+                if by_words { " If your text is about something else, take those words out and send it again." } else { " If your text is about something else, take the id out and send it again." },
+                crate::topics::main_hint(st, caller)
             ));
         }
     }
@@ -464,10 +471,17 @@ pub(crate) fn refusal(st: &AppState, caller: &str, name: &str, input: &Value) ->
     if crate::ledger::names_ordered(st, caller, &format!("{title}\n{text}")) || (role == "integrator" && reported_commit(text, &turn.reports)) {
         return None;
     }
-    if name == "session_start" {
-        return Some(no_build(&turn.words));
+    // (topic limits: a topic with no open lead gets one to answer the question, and its turn is held as a sent one is)
+    if name == "session_start" && !(to_lead && only_questions(text, &turn.words)) {
+        return Some(format!("{}{}", no_build(&turn.words), crate::topics::main_hint(st, caller)));
     }
     (!only_questions(text, &turn.words)).then(|| no_send(&turn.words))
+}
+
+/// Is `sid` answering a message of the person's own that orders something?
+pub(crate) fn ordered(st: &AppState, sid: &str) -> bool {
+    let sessions = st.sessions.lock().unwrap();
+    sessions.get(sid).and_then(answering).is_some_and(|m| crate::asks::is_owner_turn(m) && kind(&crate::message_text(m)) == Kind::Order)
 }
 
 /// A message `caller` sent on from a question turn is one too: the receiver answers it and builds nothing.

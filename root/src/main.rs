@@ -1762,6 +1762,11 @@ fn start_pick(st: &AppState, pname: &str, prof: Option<&profiles::Profile>, engi
     // A root with no antigravity binary keeps the unset role on the root engine; when even that
     // is barred and nothing else runs here either, the dispatch is refused with the reason
     // (start_exhausted) instead of making a session that dies at its first turn.
+    // topic limits: the move below would put a lead or a review where its tools cannot be held to its role; Claude
+    // Code can, so a role left on the default goes there
+    if kind.is_none() && !engine_asked && root_barred_for_role(st, pname) && !topics::runs_on(st, pname, harness::Kind::Antigravity) && engine_installed("claude") {
+        return (Some(harness::Kind::Claude), engine_model(st, prof, Some(harness::Kind::Claude), None, true));
+    }
     if kind.is_none() && !engine_asked && root_barred_for_role(st, pname) && !engine_installed("antigravity") {
         let here: Vec<&str> = profiles::ENGINES.iter().filter(|(n, _, _)| *n != "root" && engine_installed(n)).map(|(n, _, _)| *n).collect();
         let model_id = engine_model(st, prof, None, model, engine_asked);
@@ -4372,7 +4377,7 @@ async fn post_message(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": no }))).into_response();
     }
     // topic limits: a session with a shell posts here in its own name (the person's posts name no origin)
-    if let Some(no) = q.get("origin").or(body.origin.as_ref()).filter(|o| !matches!(o.as_str(), "" | "none")).and_then(|o| topics::refusal(&st, o, "session_send", &json!({ "id": id }))) {
+    if let Some(no) = topics::post_refusal(&st, q.get("origin").or(body.origin.as_ref()), &id) {
         return (StatusCode::CONFLICT, Json(json!({ "error": no }))).into_response();
     }
     // a file sent as a data: URL is stored as a file here; the message keeps a reference
@@ -6178,8 +6183,9 @@ async fn get_holds(State(st): State<AppState>, axum::extract::Query(q): axum::ex
         out["held"] = json!(true);
         out["message"] = json!(no);
     }
-    // topic limits: only the release lead's integrator releases
-    if let Some(no) = sid.filter(|_| out["held"] != true).and_then(|s| topics::ship_refusal(&st, &sessions, s)) {
+    // topic limits: only the release lead's integrator releases. It binds who asks, not who cut a release (`cut=1`):
+    // one cut before the switch, or for an earlier release lead, can still be deployed and gone back to
+    if let Some(no) = sid.filter(|_| out["held"] != true && !q.contains_key("cut")).and_then(|s| topics::ship_refusal(&st, &sessions, s)) {
         out["held"] = json!(true);
         out["message"] = json!(no);
     }

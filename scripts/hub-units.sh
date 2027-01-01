@@ -159,12 +159,13 @@ PY
 
 # hold_refuse WHAT SESSION… — dies when a hold covers any of the sessions
 hold_refuse() {
-  local what=$1 sid out msg
+  local what=$1 sid out msg cut=""
   shift
+  case $what in release*) cut="&cut=1" ;; esac # asked about who cut it, not who is asking (the topic limits)
   for sid in "$@"; do
     [ -n "$sid" ] || continue
     msg=""
-    if out=$(curl -s -m 5 "$BRAIN/holds?session=$sid" 2>/dev/null); then
+    if out=$(curl -s -m 5 "$BRAIN/holds?session=$sid$cut" 2>/dev/null); then
       msg=$(printf '%s' "$out" | python3 -c 'import json,sys
 d = json.load(sys.stdin)
 print("-" if "holds" in d and not d.get("held") else (d.get("message") or "HELD") if d.get("held") else "")' 2>/dev/null) || msg=""

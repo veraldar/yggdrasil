@@ -1490,11 +1490,13 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
     // R1230-11: a pitch or a design is no builder: it does not end the wait of an item the owner said yes to
     let builds = !crate::ask_turn::role_of(st, name, input).is_some_and(|r| crate::ask_turn::READERS.contains(&r.as_str()));
     // R1225-15: what a New item takes — a review started with its id in the brief
-    let pitch_start = name == "session_start" && matches!(input["agent"].as_str().map(str::trim), Some("review" | "architect"));
+    // topic limits: a lead takes an item whole, the pitch of a New one included (topics.rs)
+    let to_lead = crate::topics::to_lead(st, door, name, input);
+    let pitch_start = to_lead || name == "session_start" && matches!(input["agent"].as_str().map(str::trim), Some("review" | "architect"));
     edit(st, door, |d| {
         let mut any = false;
         for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot || i.in_work()) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
-            let need = i.need.max(1);
+            let need = if to_lead { 1 } else { i.need.max(1) };
             let by_id = mentions_id(brief, &i.id) || mentions_id(title, &i.id);
             if i.is_pitch() && !(pitch_start && by_id) || i.approved.is_some() && !(builds && by_id) {
                 continue;
@@ -1508,6 +1510,8 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
             if i.asks_owner_words() && !carries_owner_words(&his, brief, i.owner_quote().as_deref()) {
                 continue;
             }
+            // (the item's own count too: a lead's one report then ends it)
+            i.need = if to_lead { 1 } else { i.need };
             let who = session.clone().unwrap_or_else(|| format!("call-{}", i.sessions.len() + 1));
             if !i.sessions.contains(&who) {
                 i.sessions.push(who);

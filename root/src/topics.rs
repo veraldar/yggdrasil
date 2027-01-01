@@ -37,11 +37,15 @@ fn bound(role: &str) -> bool {
 
 const LEAD_TEXT: &str = "\n\nYou have the session tools only: no shell, no files. Every part of the work, small ones too, goes to a session \
 of yours (`session_start`: `review` to look or to plan, `fix` for something broken, `build` for the rest); a later step of the same \
-piece goes to the session that did it (`session_send`). You read their reports, have a claim checked by another session when it matters, \
+piece goes to the session that did it (`session_send`). A New route item passed to you is a pitch: one `review` writes it, its id in \
+the brief, and nothing is built from it before an order. You read their reports, have a claim checked by another session when it matters, \
 and report the whole. Releasing is the release lead's: your report names the branch and the commit.";
 const MAIN_TEXT: &str = "\n\nYou start and message topic leads only. Find the topic first: the open leads in the [tree] view are the topics, \
 each by its plain name; a request goes to its lead with `session_send`, whatever its size (a fix, a question, a review). `session_start` \
-is for a topic no open lead covers, and always with agent `lead`.";
+is for a topic no open lead covers, and always with agent `lead`. Where anything else you read says to start a session of another role \
+(a route item, Broken or New alike, a review, research, a release), send it to the topic's lead instead: a route item with its id in \
+the message (a New one is a pitch: the lead has it written), a finished branch to the release lead. A question that needs a look goes \
+the same way, your message being their words in quotes and your question, every sentence ending in \"?\".";
 
 /// The role as the limits leave it.
 pub fn trim(st: &AppState, p: &mut Profile) {
@@ -102,9 +106,17 @@ fn topics(st: &AppState, sessions: &HashMap<String, Session>, main: &str) -> Str
 /// Why `caller` may not start or message this. `None` = it may (or the limits are off).
 pub fn refusal(st: &AppState, caller: &str, tool: &str, input: &Value) -> Option<String> {
     let lim = limits(&st.data_dir)?;
+    // (read before the lock below: it takes it itself)
+    let terminal = crate::tree::user_asked_for_terminal(st, caller);
     let sessions = st.sessions.lock().unwrap();
     let role = role_of(st, &sessions, caller);
+    let manages = matches!(role.as_str(), "coordinator" | "lead" | "integrator");
     match tool {
+        // a copy of a terminal's conversation (`from`) is a worker with a shell, whatever role is named
+        // (tree.rs start_from): MAIN makes one only when the person's own message is about their terminal
+        "session_start" if role == "coordinator" && input["from"].as_str().is_some_and(|f| !f.trim().is_empty()) => (!terminal).then(|| {
+            format!("not started: a copy of a conversation is no topic lead. Send the work to the lead of its topic with session_send (open topics: {}).", topics(st, &sessions, caller))
+        }),
         "session_start" => {
             let asked = crate::profiles::Profiles::resolve(input["agent"].as_str().unwrap_or("build"));
             match role.as_str() {
@@ -122,13 +134,19 @@ pub fn refusal(st: &AppState, caller: &str, tool: &str, input: &Value) -> Option
             }
         }
         "session_send" => {
-            let target = tree::resolve(&sessions, input["id"].as_str().unwrap_or_default())?;
+            let key = input["id"].as_str().unwrap_or_default();
+            // typed into the person's terminal, or (open nowhere) continued here as a session under the caller
+            if key.trim().starts_with("term:") {
+                return (manages && !terminal).then(|| "not sent: a terminal conversation is the person's own. It gets a message only when their message is about their terminal.".into());
+            }
+            let target = tree::resolve(&sessions, key)?;
             let s = sessions.get(&target)?;
             match role.as_str() {
                 // a lead, another root's MAIN, and a session whose question the owner answers
                 "coordinator" => {
                     let lead = role_of(st, &sessions, &target) == "lead" && s.info["parentID"] == caller;
-                    if lead || crate::roots::is_root_main(s) || tree::holds_question(s) {
+                    // (a session here that holds a terminal's conversation: theirs too)
+                    if lead || crate::roots::is_root_main(s) || tree::holds_question(s) || (terminal && s.info["harness"]["attached"] == true) {
                         return None;
                     }
                     let above = s.info["parentID"].as_str().filter(|p| role_of(st, &sessions, p) == "lead").and_then(|p| sessions.get(p));
@@ -136,6 +154,8 @@ pub fn refusal(st: &AppState, caller: &str, tool: &str, input: &Value) -> Option
                     Some(format!("not sent: you message topic leads only. Send it to the lead of its topic ({to})."))
                 }
                 "lead" | "integrator" if tree::descendants(&sessions, caller).contains(&target) => None,
+                // its report going up (the session tool itself reaches no parent; the HTTP door does)
+                "lead" | "integrator" if sessions.get(caller).is_some_and(|c| c.info["parentID"] == target.as_str()) => None,
                 "lead" | "integrator" => Some("not sent: a lead messages its own sessions only. Put it in your report: MAIN passes it to the other topic.".into()),
                 // a worker answers the session above it, nobody else
                 _ if sessions.get(caller).is_some_and(|c| c.info["parentID"] == target.as_str()) => None,
@@ -144,6 +164,75 @@ pub fn refusal(st: &AppState, caller: &str, tool: &str, input: &Value) -> Option
         }
         _ => None,
     }
+}
+
+/// `refusal` at the HTTP door: a session with a shell posts a message in its own name (`origin`). The person's
+/// posts and a self-wake name none; an unknown origin, or the target itself, is the door's own 400.
+pub fn post_refusal(st: &AppState, origin: Option<&String>, target: &str) -> Option<String> {
+    let o = origin.filter(|o| !matches!(o.as_str(), "" | "none") && o.as_str() != target)?;
+    if !st.sessions.lock().unwrap().contains_key(o.as_str()) {
+        return None;
+    }
+    refusal(st, o, "session_send", &json!({ "id": target }))
+}
+
+/// Is this MAIN handing work to a topic lead, the one way it passes anything on under the limits?
+pub fn to_lead(st: &AppState, caller: &str, tool: &str, input: &Value) -> bool {
+    if !on(st) {
+        return false;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    if role_of(st, &sessions, caller) != "coordinator" {
+        return false;
+    }
+    match tool {
+        "session_start" => crate::profiles::Profiles::resolve(input["agent"].as_str().unwrap_or("build")) == "lead" && input["from"].as_str().is_none_or(|f| f.trim().is_empty()),
+        "session_send" => tree::resolve(&sessions, input["id"].as_str().unwrap_or_default()).is_some_and(|t| role_of(st, &sessions, &t) == "lead" && sessions.get(&t).is_some_and(|s| s.info["parentID"] == caller)),
+        _ => false,
+    }
+}
+
+/// MAIN may start no `review`, so a pitch goes to a topic lead by its id: the same call with the brain's word to the
+/// lead on what that item is. `None` = nothing to add.
+pub fn with_pitch_note(st: &AppState, caller: &str, tool: &str, input: &Value) -> Option<Value> {
+    if !to_lead(st, caller, tool, input) || crate::ask_turn::ordered(st, caller) {
+        return None;
+    }
+    let key = if tool == "session_start" { "brief" } else { "message" };
+    let text = input[key].as_str()?;
+    let named = crate::ledger::ideas_named(st, caller, &format!("{}\n{text}", input["title"].as_str().unwrap_or_default()));
+    let ids: Vec<String> = named.into_iter().filter(|(_, words)| words.is_none()).map(|(id, _)| id).collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let mut out = input.clone();
+    out[key] = json!(format!("{text}\n\n[brain] {}: New, so a pitch and nothing more. One `review` writes it, the id in its brief; nothing is built from it.", ids.join(", ")));
+    Some(out)
+}
+
+/// The MAIN whose route ledger also binds `caller`: a lead under the limits got its pitches from there.
+pub fn ledger_above(st: &AppState, caller: &str) -> Option<String> {
+    if !on(st) {
+        return None;
+    }
+    let sessions = st.sessions.lock().unwrap();
+    if !matches!(role_of(st, &sessions, caller).as_str(), "lead" | "integrator") {
+        return None;
+    }
+    let mut at = caller.to_string();
+    for _ in 0..64 {
+        at = sessions.get(&at)?.info["parentID"].as_str()?.to_string();
+        if role_of(st, &sessions, &at) == "coordinator" {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// What a refusal of MAIN's that names a `review` or a new session has to add under the limits.
+pub fn main_hint(st: &AppState, caller: &str) -> &'static str {
+    let main = on(st) && role_of(st, &st.sessions.lock().unwrap(), caller) == "coordinator";
+    if main { " (Topic limits: you start no review. Send it to the topic's lead with session_send: a route item with its id, a question as their words in quotes and yours ending \"?\".)" } else { "" }
 }
 
 /// Why this session may not build or deploy a release (`GET /holds`, which scripts/hub-units.sh asks first).
@@ -215,9 +304,13 @@ fn writes_inside(dir: &str, file: &str) -> bool {
     !dir.is_empty() && !file.split('/').any(|p| p == "..") && file.strip_prefix(dir).is_some_and(|r| r.len() > 1 && r.starts_with('/'))
 }
 
-/// The tools the brain itself gives this session: the session tools and the extensions' of its role.
+/// The tools the brain itself gives this session: the session tools and the extensions' of its role. Only a lead's
+/// and a review's turns are given any (`bind`): no other session is driven through this door (MAIN runs on the root).
 fn given(st: &AppState, id: &str) -> Vec<Value> {
     let prof = crate::session_profile(st, id);
+    if !on(st) || !bound(&prof.name) {
+        return Vec::new();
+    }
     let mut list: Vec<Value> = tree::schemas(&st.config.profiles.read().unwrap()).into_iter().filter(|t| prof.check(t["function"]["name"].as_str().unwrap_or_default(), &Value::Null).is_ok()).collect();
     list.extend(st.config.ext.schemas(&prof));
     list
@@ -240,7 +333,7 @@ pub async fn call_tool(
     if matches!(st.config.peers.caller(&headers), crate::peers::Caller::Root(_)) {
         return no("only a turn on this root calls its tools".into());
     }
-    if !on(&st) || !given(&st, &id).iter().any(|t| t["function"]["name"] == name) {
+    if !given(&st, &id).iter().any(|t| t["function"]["name"] == name) {
         return no(format!("permission denied: this session has no tool {name:?}"));
     }
     let (ok, output) = if st.config.ext.owns(name) {

@@ -362,6 +362,9 @@ async fn run_tool_inner(st: &AppState, caller: &str, name: &str, input: &Value) 
     if let Some(no) = crate::topics::refusal(st, caller, name, input) {
         return err(no);
     }
+    // … and a pitch MAIN passes to a lead says there that it is one
+    let noted = crate::topics::with_pitch_note(st, caller, name, input);
+    let input = noted.as_ref().unwrap_or(input);
     if let Some(o) = run_terminal(st, caller, name, input).await {
         return o;
     }
@@ -6647,7 +6650,7 @@ async fn run_terminal(st: &AppState, caller: &str, name: &str, input: &Value) ->
 /// The user's own newest message (to the caller) asks to reach a terminal session: "type it into
 /// my terminal", "tell my tmux claude…". Anything else — an [inbox] turn, a brief, another session —
 /// never makes MAIN type into the user's terminal (11-18: their terminals were MAIN's tools).
-fn user_asked_for_terminal(st: &AppState, caller: &str) -> bool {
+pub(crate) fn user_asked_for_terminal(st: &AppState, caller: &str) -> bool {
     let sessions = st.sessions.lock().unwrap();
     let Some(s) = sessions.get(caller) else { return false };
     let Some(last) = s.messages.iter().rev().find(|m| m["info"]["role"] == "user" && m["info"]["meta"]["internal"] != true) else {
@@ -6851,6 +6854,10 @@ mod tells_1228_tests;
 #[cfg(test)]
 #[path = "ask_turn_tests.rs"]
 mod ask_turn_tests;
+
+#[cfg(test)]
+#[path = "topics_tests.rs"]
+mod topics_tests;
 
 #[cfg(test)]
 #[path = "idea_yes_tests.rs"]

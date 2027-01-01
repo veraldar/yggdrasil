@@ -1853,7 +1853,7 @@ esac
         // SAFETY: every test that swaps PATH holds TEST_PATH_LOCK
         unsafe { std::env::set_var("PATH", std::env::join_paths(std::iter::once(dir.clone()).chain(std::env::split_paths(&old))).unwrap()) };
         let probe = copilot::probe().await;
-        let go = |resume: Option<&'static str>| run(Kind::Copilot, None, resume, &dir, "do it", Some("be terse"), Attach::default(), "ses_test", std::future::pending::<()>, |_| {});
+        let go = |resume: Option<&'static str>| run(Kind::Copilot, None, resume, &dir, "do it", Some("be terse"), Attach::default(), None, "ses_test", std::future::pending::<()>, |_| {});
         let first = go(None).await;
         let recovered = go(Some("recovered")).await;
         let out = go(Some("c1")).await;
@@ -1924,7 +1924,7 @@ esac
         // SAFETY: serialized by TEST_PATH_LOCK
         unsafe { std::env::set_var("PATH", path) };
         let mut seen = Vec::new();
-        let out = run(Kind::Antigravity, Some("gemini-3.8-flash-low"), None, &dir, "check missing.txt", Some("be terse"), Attach::default(), "ses_test", std::future::pending::<()>, |e| seen.push(e.clone())).await.unwrap();
+        let out = run(Kind::Antigravity, Some("gemini-3.8-flash-low"), None, &dir, "check missing.txt", Some("be terse"), Attach::default(), None, "ses_test", std::future::pending::<()>, |e| seen.push(e.clone())).await.unwrap();
         assert_eq!(
             out.text,
             "I will check for the file in this directory.\n\nThe file [missing.txt](file:///home/user/.cache/tmp/agy-try/tooldir/missing.txt) could not be read because it does not exist."
@@ -1937,7 +1937,7 @@ esac
         assert!(argv.contains("--model gemini-3.8-flash-low") && !argv.contains("check missing"), "{argv}");
 
         put(format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\ncat '{}' >&2\nexit 1\n", fx.join("signed-out.stream.jsonl").display(), fx.join("signed-out.stderr.txt").display()));
-        let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), "ses_test", std::future::pending::<()>, |_| {}).await.err();
+        let err = run(Kind::Antigravity, None, Some("c1"), &dir, "hi", None, Attach::default(), None, "ses_test", std::future::pending::<()>, |_| {}).await.err();
         assert_eq!(err.as_deref(), Some(ANTIGRAVITY_SIGNED_OUT));
         unsafe { std::env::set_var("PATH", orig_path) };
         let _ = std::fs::remove_dir_all(&dir);
@@ -1967,7 +1967,7 @@ esac
             std::env::set_var("YGG_ENV_PROBE_API_KEY", "sk-probe-secret");
             std::env::set_var("ENV_PROBE_PLAIN", "kept");
         }
-        let out = run(Kind::Claude, None, None, &dir, "hi", None, Attach::default(), "ses_test", std::future::pending::<()>, |_| {}).await;
+        let out = run(Kind::Claude, None, None, &dir, "hi", None, Attach::default(), None, "ses_test", std::future::pending::<()>, |_| {}).await;
         unsafe {
             std::env::set_var("PATH", orig_path);
             for k in ["YGG_ENV_PROBE_DATA_DIR", "YGG_ENV_PROBE_API_KEY", "ENV_PROBE_PLAIN"] {
