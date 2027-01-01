@@ -214,8 +214,8 @@ for (const p of PHONES)
         await page.goto(chat('kitchen'));
         await key(page).click();
         await expect(items(page)).toHaveCount(3);
-        // this brain's list keeps no role of a deleted session: "gone" alone
-        await expect(items(page).nth(0).getByTestId('todo-gone')).toHaveText('gone');
+        // deleted since the list was written: the role the list kept
+        await expect(items(page).nth(0).getByTestId('todo-gone')).toHaveText('research · gone');
         await expect(items(page).nth(0).getByRole('link')).toHaveCount(0);
         const long = items(page).nth(2);
         await expect(long).toContainText('0123456789abcdef');
@@ -279,10 +279,8 @@ test('a lead on a joined machine: count and list at home, and the change arrives
     'href',
     new RegExp(`id=${st.ids.farfix}$`)
   );
-  // the one with no copy here: what the list says of it, and no link
-  await expect(items(page).nth(1).getByTestId('todo-name')).toHaveText(
-    /^(pictures offline|build)$/
-  );
+  // the one with no copy here: its role as the list says it, and no link
+  await expect(items(page).nth(1).getByTestId('todo-name')).toHaveText('build');
   await expect(items(page).nth(1).getByRole('link')).toHaveCount(0);
   try {
     lab('completed');
