@@ -1191,7 +1191,7 @@ fn write_model_env(path: &std::path::Path, upd: &ModelUpdate) -> Result<(), Stri
         Err(e) => return Err(format!("read env: {e}")),
     };
     let server = |url: &str| url.trim().trim_matches(['"', '\'']).trim_end_matches('/').to_string();
-    let (mut old_server, mut old_key) = (None, None);
+    let (mut old_server, mut old_key, mut old_vision) = (None, None, None);
     let mut kept: Vec<String> = Vec::new();
     for line in existing.lines() {
         let trimmed = line.trim_start().strip_prefix("export ").unwrap_or(line.trim_start());
@@ -1201,6 +1201,9 @@ fn write_model_env(path: &std::path::Path, upd: &ModelUpdate) -> Result<(), Stri
             }
             if trimmed.starts_with("YGG_UPSTREAM_API_KEY=") {
                 old_key = Some(line.to_string());
+            }
+            if trimmed.starts_with("YGG_VISION_MODELS=") {
+                old_vision = Some(line.to_string());
             }
             continue;
         }
@@ -1218,6 +1221,10 @@ fn write_model_env(path: &std::path::Path, upd: &ModelUpdate) -> Result<(), Stri
     kept.push(format!("YGG_MODELS={}", upd.models));
     if !upd.vision.is_empty() {
         kept.push(format!("YGG_VISION_MODELS={}", upd.vision));
+    }
+    if upd.vision.is_empty() && old_server.as_deref() == Some(server(&upd.base_url).as_str()) {
+        // the form has no field for it: on the same server the models that see images stay
+        kept.extend(old_vision);
     }
     let content = format!("{}\n", kept.join("\n"));
     let tmp = path.with_extension(format!("env.tmp.{}", std::process::id()));
@@ -2871,14 +2878,14 @@ pub(crate) mod tests {
             "YGG_PEER_TOKEN=made-up-token",
             "YGG_PEERS_FROM=http://127.0.0.1:4193/_wg/_roots",
         ];
-        let model = ["YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9/v1/", "YGG_UPSTREAM_MODEL=old", "YGG_UPSTREAM_API_KEY=made-up-key", "YGG_MODELS=old,older"];
+        let model = ["YGG_UPSTREAM_BASE_URL=http://127.0.0.1:9/v1/", "YGG_UPSTREAM_MODEL=old", "YGG_UPSTREAM_API_KEY=made-up-key", "YGG_MODELS=old,older", "YGG_VISION_MODELS=sees"];
         let start = [&others[..1], &model[..], &others[1..]].concat().join("\n") + "\n";
         std::fs::write(&path, &start).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let set = |url: &str, model: &str| parse_model_update(&json!({ "base_url": url, "style": "openai", "model": model })).unwrap();
         let read = || std::fs::read_to_string(&path).unwrap();
         let rest = |text: &str| -> Vec<String> {
-            text.lines().filter(|l| !l.starts_with("YGG_UPSTREAM_") && !l.starts_with("YGG_MODELS=")).map(String::from).collect()
+            text.lines().filter(|l| !l.starts_with("YGG_UPSTREAM_") && !l.starts_with("YGG_MODELS=") && !l.starts_with("YGG_VISION_MODELS=")).map(String::from).collect()
         };
 
         // stopped before the file is in place: brain.env is as it was
@@ -2894,12 +2901,13 @@ pub(crate) mod tests {
         assert_eq!(rest(&text), others);
         assert!(text.contains("YGG_UPSTREAM_MODEL=new\n") && text.contains("YGG_MODELS=new\n") && !text.contains("old"), "{text}");
         assert_eq!(text.matches("YGG_UPSTREAM_API_KEY=made-up-key\n").count(), 1, "{text}");
+        assert_eq!(text.matches("YGG_VISION_MODELS=sees\n").count(), 1, "{text}");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(!tmp.exists());
 
-        // another server: its key does not go with it
+        // another server: neither the key nor the old server's models go with it
         write_model_env(&path, &set("http://127.0.0.1:10/v1", "new")).unwrap();
-        assert!(!read().contains("YGG_UPSTREAM_API_KEY="), "{}", read());
+        assert!(!read().contains("YGG_UPSTREAM_API_KEY=") && !read().contains("YGG_VISION_MODELS="), "{}", read());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
