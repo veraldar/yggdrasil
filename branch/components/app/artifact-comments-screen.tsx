@@ -38,6 +38,7 @@ import {
   targetOf,
   whereOf,
 } from '@/lib/artifact-comments';
+import { framedPage } from '@/lib/artifact-comments-frame';
 import {
   type Said,
   clock,
@@ -238,12 +239,12 @@ export function ArtifactCommentsScreen() {
 
   /** the frame has the page: put the boxes in */
   const dress = useCallback(() => {
-    const doc = frame.current?.contentDocument;
+    const doc = framedPage(frame.current);
     // half a page (a slow line, a busy phone): boxes put in now would leave the points still to come
     // without one for good. The timer and the load event come back.
     if (!doc?.body || !name || doc.readyState === 'loading') return;
     const marked = [...doc.querySelectorAll<HTMLElement>('[data-comment]')];
-    if (doc.URL === 'about:blank' || doc.documentElement.dataset.taps) return; // not the page yet, or done
+    if (doc.documentElement.dataset.taps) return; // done
     // it says it marks points and none of them is one: the field for the whole page
     if (!marked.some((el) => pointId(el.dataset.comment)))
       return openWhole({ name, at: {}, to: main });
@@ -317,6 +318,8 @@ export function ArtifactCommentsScreen() {
     }
     read();
     fit();
+    // the place the link named (#…), now that the boxes have their room
+    if (location.hash) doc.location.replace(doc.URL.split('#')[0] + location.hash);
   }, [name, main, read, fit, keep, owe, openWhole]);
 
   useEffect(() => {
