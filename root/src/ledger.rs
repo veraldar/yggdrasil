@@ -26,6 +26,8 @@
 //! whose branch nobody has on record is not closed (`unreleased`), and the release that carries the branch ends the item.
 //! R1230-10/11: a New item is an idea until the owner says yes to it; his yes is kept (`Approval`) and it is work like a
 //! Broken one from then on.
+//! R0101-29/31: a repair nobody was handed ends too when a release carries its id, and a "tell the owner" item that is no
+//! longer true ends on a reason that says so (`says_outdated`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
@@ -36,7 +38,7 @@ use serde_json::Value;
 use crate::{AppState, now_ms};
 
 /// How a done wake of a report that carries a ROUTE ends (instead of `tree::OUTCOME_ASK`).
-pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken → one session_start per item with its id in the brief (an item that names N sessions needs N); New → one `review` session_start with its id in the brief writes the pitch (only the owner's yes builds it, only his quoted no drops it — never a skip); Owner's call → put the question to the user in this reply, on a line of its own that opens `Waiting on you — `, in the item's own words with its suggestion; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message; an item that says \"tell the owner\": say it in this reply in the item's own words, its numbers too — only that closes it); or route_skip it with a reason. Then tell the user.";
+pub const ROUTE_ASK: &str = "Dispatch each ROUTE item now: Broken → the topic's lead first: session_send with the item's id in the message (it takes no free slot; one message may carry several items of the topic); no lead has the topic: one session_start per item with its id in the brief (an item that names N sessions needs N); New → one `review` session_start with its id in the brief writes the pitch (only the owner's yes builds it, only his quoted no drops it — never a skip); Owner's call → put the question to the user in this reply, on a line of its own that opens `Waiting on you — `, in the item's own words with its suggestion; MAIN itself → do it now (librarian_remember naming its id; an item that asks for a send: session_send with its id in the message; an item that says \"tell the owner\": say it in this reply in the item's own words, its numbers too — that closes it; one that is no longer true: route_skip with \"outdated: \" and what changed); or route_skip it with a reason. Then tell the user.";
 
 /// What the `ROUTE open:` line may grow to; the rest is counted.
 const LINE_CHARS: usize = 1100;
@@ -1546,6 +1548,9 @@ impl RoutesLive {
 /// R1226-21: the items in work whose fix a deployed release carries are over. Called where the door's [tree] view is
 /// built, every turn (`tree::snapshot`): a deploy that restarts only the app is seen too.
 ///
+/// R0101-29: so is work with a go that no session was ever handed (or that waits for a slot): 12 of the 55 lines open on
+/// 01-01 were done, R1229-21..25 since 12-31 17:32, because only a hand-off was looked at. An idea waits for its yes.
+///
 /// R1227-31: over, too, when a release carries every branch its sessions reported for it (`Branch::whole`, one for each
 /// session the item takes), whatever the commits say. Each item and each branch names the release that brought it.
 pub fn settle_live(st: &AppState, door: &str) {
@@ -1553,7 +1558,7 @@ pub fn settle_live(st: &AppState, door: &str) {
     let now = now_ms();
     edit(st, door, |d| {
         let mut any = false;
-        for i in d.items.iter_mut().filter(|i| i.in_work() || (i.awaits_builder() && live.routes.contains(&i.id))) {
+        for i in d.items.iter_mut().filter(|i| i.in_work() || (i.to_build() && (i.is_open() || i.wait_slot) && live.routes.contains(&i.id))) {
             for b in i.branches.iter_mut().filter(|b| b.release.is_none()) {
                 b.release = live.of_head(&b.head).cloned();
                 any |= b.release.is_some();
@@ -1683,6 +1688,19 @@ fn says_live(reason: &str) -> bool {
     const NOT_YET: &[&str] = &["not", "never", "isnt", "t", "until", "till", "once", "when", "before", "after", "will", "ll", "goes", "go", "going", "be", "if", "almost", "nearly", "yet"];
     let w = tokens(reason);
     (0..w.len()).any(|k| w[k] == "live" && !w[k.saturating_sub(3)..k].iter().any(|x| NOT_YET.contains(&x.as_str())))
+}
+
+/// R0101-31: does a skip's reason say a tell-the-owner item is no longer true, and what changed ("outdated: the field is
+/// live since 19:12")? The word alone is no reason, nor is "told in this reply": the reply itself shows that.
+fn says_outdated(reason: &str) -> bool {
+    const WORDS: &[&str] = &["outdated", "obsolete", "overtaken", "superseded"];
+    const NEG: &[&str] = &["not", "never", "isnt", "t", "nothing", "no"];
+    let w = tokens(reason);
+    let called = (0..w.len()).any(|k| WORDS.contains(&w[k].as_str()) && !w[k.saturating_sub(3)..k].iter().any(|x| NEG.contains(&x.as_str())));
+    let t = format!(" {} ", w.join(" "));
+    let gone = [" no longer true ", " no longer holds ", " not true any more ", " not true anymore "].iter().any(|p| t.contains(p));
+    let why = content_words(reason).iter().filter(|x| !WORDS.contains(&x.as_str()) && !matches!(x.as_str(), "longer" | "true" | "holds" | "any" | "anymore")).count();
+    (called || gone) && why >= 2 && ![" in this reply ", " in this turn "].iter().any(|p| t.contains(p))
 }
 
 /// R1226-21: does a skip's reason say there is no fix to wait for?
@@ -2019,6 +2037,13 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
             i.closed_by = Some(ClosedBy { how: how.into(), reason: Some(reason.to_string()), at: now, ..Default::default() });
             return (Ok(format!("closed {} ({}): {reason}", i.id, clip(&i.text, LABEL_CHARS))), true);
         }
+        // R0101-31: what is no longer true is not told: the reason is kept and the item is over, whatever the reply says
+        if i.asks_tell() && (i.is_open() || i.tell_check) && says_outdated(reason) {
+            i.state = "skipped".into();
+            i.tell_check = false;
+            i.closed_by = Some(ClosedBy { how: "skipped".into(), reason: Some(reason.to_string()), at: now, ..Default::default() });
+            return (Ok(format!("closed {} ({}), not told: {reason}", i.id, clip(&i.tell_words(), LABEL_CHARS))), true);
+        }
         if !i.is_open() {
             return (Err(format!("{} is already {} — nothing to skip", i.id, i.state)), false);
         }
@@ -2061,12 +2086,12 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
         }
         i.state = "skipped".into();
         i.closed_by = Some(ClosedBy { how: "skipped".into(), reason: Some(reason.to_string()), at: now, ..Default::default() });
-        // R1223-9: a tell-the-owner item is not let go by a reason: this turn's reply decides
+        // R1223-9: a tell-the-owner item is not let go by any other reason: this turn's reply decides
         if i.asks_tell() {
             i.tell_check = true;
             return (
                 Ok(format!(
-                    "{} is a tell-the-owner item ({}): your reason is not checked — it closes only if this turn's reply to the owner says it, in the item's own words and with its numbers; if the reply does not, it is open again",
+                    "{} is a tell-the-owner item ({}): your reason is not checked — it closes only if this turn's reply to the owner says it, in the item's own words and with its numbers; if the reply does not, it is open again. No longer true? route_skip it with \"outdated: \" and what changed",
                     i.id,
                     clip(&i.tell_words(), 120)
                 )),
@@ -2132,7 +2157,7 @@ pub fn owed_in_turn(st: &AppState, door: &str, turn_id: &str, said: &str) -> Vec
 pub fn owed_nudge(items: &[Item]) -> String {
     let list: Vec<String> = items.iter().map(|i| format!("{} {} ({})", i.id, i.kind, clip(&i.text, LABEL_CHARS))).collect();
     format!(
-        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken → session_start with its id in the brief; New → one `review` session_start with its id in the brief (the pitch; never a skip); Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message; a tell: say it in your reply in the item's own words); or route_skip <id> <reason>. Then end with one short line.)",
+        "(Your line above is already shown to the user — do not say it again. This turn's ROUTE still owes: {}. Do each now: Broken → session_send to the topic's lead with its id in the message (it takes no free slot), or, with no such lead, session_start with its id in the brief; New → one `review` session_start with its id in the brief (the pitch; never a skip); Owner's call → put the question to the user in your reply; MAIN itself → do it, then librarian_remember naming its id (a send: session_send with its id in the message; a tell: say it in your reply in the item's own words, or, when it is no longer true, route_skip with \"outdated: \" and what changed); or route_skip <id> <reason>. Then end with one short line.)",
         list.join("; ")
     )
 }
@@ -2323,10 +2348,10 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
     let mut tail = String::from(" — ");
     let mut ways: Vec<&str> = Vec::new();
     if open.iter().any(|i| matches!(i.kind.as_str(), "Broken" | "Other" | "More")) {
-        ways.push("Broken: a session_start per item with its id in the brief (an item that takes N sessions needs N, each naming the id)");
+        ways.push("Broken: session_send to the topic's lead (no free slot needed), else a session_start, its id in it (N sessions: N of them, each naming the id)");
     }
     if open.iter().any(|i| i.approved.is_some()) {
-        ways.push("approved: the owner's yes is on record — a building session_start with its id in the brief");
+        ways.push("approved: the owner's yes is on record — to the topic's lead or a building session_start, with its id");
     }
     if open.iter().any(Item::is_pitch) {
         ways.push("New: one `review` session_start with its id in the brief writes the pitch — only the owner's yes builds it, only his quoted no drops it, never a skip");
@@ -2335,7 +2360,7 @@ pub fn open_line(st: &AppState, door: &str) -> Option<String> {
         ways.push("Owner's call: ask the owner in this reply");
     }
     if open.iter().any(|i| i.asks_tell()) {
-        ways.push("tell: say it to the owner in this reply in the item's own words, its numbers too (only that closes it, never a skip or a fact)");
+        ways.push("tell: say it to the owner in this reply, in its own words and numbers (no longer true: route_skip \"outdated: \" + what changed)");
     }
     if open.iter().any(|i| i.kind == "MAIN itself" && !i.asks_tell()) {
         ways.push(if open.iter().any(|i| i.asks_send()) {
