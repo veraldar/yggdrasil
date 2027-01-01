@@ -23,6 +23,8 @@ import {
   type Store,
   WHOLE,
   type Where,
+  answerOf,
+  answersLine,
   commentsMessage,
   commentsTarget,
   isPage,
@@ -72,6 +74,11 @@ export function ArtifactCommentsScreen() {
   const owed = useRef({ dirty: false, busy: false, due: 0 });
   const points = useRef<Point[]>([]);
   const boxes = useRef(new Map<string, { box: HTMLTextAreaElement; note: HTMLElement | null }>());
+  /** the points answered by a tap: their radios, the one that was on when last looked at, and the one the
+   *  page itself had on */
+  const taps = useRef(
+    new Map<string, { radios: HTMLInputElement[]; on?: HTMLInputElement; own?: HTMLInputElement }>()
+  );
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
   const [maker, setMaker] = useState<Maker | null>(null);
@@ -194,11 +201,29 @@ export function ArtifactCommentsScreen() {
       const h = `${box.scrollHeight + 2}px`;
       if (box.scrollHeight + 2 > box.offsetHeight) box.style.height = h;
     }
+    for (const [id, tap] of taps.current) {
+      let on = tap.radios.find((r) => r.checked);
+      if (on === tap.on) continue;
+      const sent = store.current[id]?.sent;
+      if (!answerOf(on?.value)) {
+        // taken back: what he sent last, else what the page had
+        on = tap.radios.find((r) => r.value === sent) ?? tap.own ?? on;
+        if (on) on.checked = true;
+      }
+      tap.on = on;
+      // back on what the page had, with nothing sent since: no news
+      const t = on === tap.own && sent === undefined ? '' : (answerOf(on?.value) ?? '');
+      store.current[id] = { ...store.current[id], t, at: Date.now() };
+      changed = true;
+    }
     if (changed) {
       keep();
       owe();
     }
     const next = pendingBatches(points.current, store.current);
+    // the page says "send" at the points that wait for it
+    const root = frame.current?.contentDocument?.documentElement;
+    if (root) root.dataset.pending = next.flatMap((b) => b.ids).join(' ');
     setWaiting((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
     if (changed) setSaid(null);
   }, [name, keep, owe]);
@@ -218,7 +243,7 @@ export function ArtifactCommentsScreen() {
     // without one for good. The timer and the load event come back.
     if (!doc?.body || !name || doc.readyState === 'loading') return;
     const marked = [...doc.querySelectorAll<HTMLElement>('[data-comment]')];
-    if (doc.URL === 'about:blank' || doc.querySelector('.ygg-c')) return; // not the page yet, or done
+    if (doc.URL === 'about:blank' || doc.documentElement.dataset.taps) return; // not the page yet, or done
     // it says it marks points and none of them is one: the field for the whole page
     if (!marked.some((el) => pointId(el.dataset.comment)))
       return openWhole({ name, at: {}, to: main });
@@ -228,15 +253,35 @@ export function ArtifactCommentsScreen() {
     if (!storeWithin(store.current, kept.current)) owe();
     points.current = [];
     boxes.current.clear();
+    taps.current.clear();
+    // the page can say "send" where it would say "write" to an app that takes no taps
+    doc.documentElement.dataset.taps = 'on';
     // the frame is as tall as the page: a page sized by the screen (height:100%, min-height:100vh)
     // would be cut, or grow the frame for ever
     for (const el of [doc.documentElement, doc.body]) {
       el.style.setProperty('height', 'auto', 'important');
       el.style.setProperty('min-height', '0', 'important');
     }
+    const drafts: [id: string, words: string][] = [];
     for (const el of marked) {
       const id = pointId(el.dataset.comment);
-      if (!id || boxes.current.has(id)) continue;
+      if (!id || boxes.current.has(id) || taps.current.has(id)) continue;
+      const to = targetOf(el.dataset.commentTo, main);
+      const radios = [
+        ...doc.querySelectorAll<HTMLInputElement>(`input[type=radio][data-answer="${id}"]`),
+      ].filter((r) => answerOf(r.value) !== null);
+      if (radios.length) {
+        const own = radios.find((r) => r.defaultChecked);
+        const was = store.current[id];
+        const kept = was?.t ? radios.find((r) => r.value === was.t) : undefined;
+        if (kept) kept.checked = true;
+        // words typed here before the point had keys: into the foot's field, where he sees them
+        else if (was?.t.trim() && was.t.trim() !== was.sent) drafts.push([id, was.t]);
+        // what is on now is the page's own or already kept: not a tap
+        taps.current.set(id, { radios, on: radios.find((r) => r.checked), own });
+        points.current.push({ id, to });
+        continue;
+      }
       const wrap = doc.createElement('div');
       wrap.className = 'ygg-c';
       wrap.style.cssText = WRAP_CSS;
@@ -253,13 +298,20 @@ export function ArtifactCommentsScreen() {
       wrap.append(box, note);
       el.after(wrap);
       boxes.current.set(id, { box, note });
-      points.current.push({ id, to: targetOf(el.dataset.commentTo, main) });
+      points.current.push({ id, to });
     }
+    // the foot names a tap before a quick thumb can send it
+    doc.addEventListener('change', () => read());
     const css = doc.defaultView!.getComputedStyle(doc.body);
     setGround(css.backgroundColor);
     if (wholeBox.current) {
       // words typed before the page was there stay
-      wholeBox.current.value ||= store.current[WHOLE]?.t ?? '';
+      const field = wholeBox.current;
+      field.value ||= store.current[WHOLE]?.t ?? '';
+      for (const [id, words] of drafts) {
+        field.value += `${field.value && '\n'}${id}: ${words}`;
+        store.current[id] = { ...store.current[id], t: '', at: Date.now() };
+      }
       boxes.current.set(WHOLE, { box: wholeBox.current, note: null });
       points.current.push({ id: WHOLE, to: main });
     }
@@ -313,8 +365,12 @@ export function ArtifactCommentsScreen() {
         continue;
       }
       // what went, not what the box holds by now
-      for (const i of b.items)
-        store.current[i.id] = { t: store.current[i.id]?.t ?? i.text, sent: i.text, at: Date.now() };
+      for (const i of b.items) {
+        // a key tapped while it was on its way is weighed against what went, not against what was sent before
+        const tap = taps.current.get(i.id);
+        const t = tap ? (answerOf(tap.on?.value) ?? '') : (store.current[i.id]?.t ?? i.text);
+        store.current[i.id] = { t, sent: i.text, at: Date.now() };
+      }
       // the bar's field is empty for the next one, as under any other artifact
       const bar = wholeBox.current;
       const went = b.items.find((i) => i.id === WHOLE);
@@ -349,6 +405,7 @@ export function ArtifactCommentsScreen() {
     );
 
   const targets = [...new Set((waiting.length ? waiting.map((b) => b.to) : [main]).map(label))];
+  const tapped = answersLine(waiting, new Set(taps.current.keys()));
   const n = waiting.reduce((sum, b) => sum + b.items.length, 0);
   return (
     <main
@@ -387,7 +444,11 @@ export function ArtifactCommentsScreen() {
           ready={!sending && n > 0}
           sending={sending}
           onSend={() => void send()}
-          said={said}
+          said={
+            tapped
+              ? { tone: said?.tone ?? 'ok', text: said ? `${said.text} · ${tapped}` : tapped }
+              : said
+          }
         >
           <textarea
             ref={wholeBox}

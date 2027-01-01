@@ -222,10 +222,7 @@ test.describe('a bad line', () => {
 test('a point whose session is gone goes to MAIN, and says who it was for', async ({ page }) => {
   await page.goto(`/api/artifact/${NAME}`);
   await box(page, '3').fill(`${RUN}-e`);
-  await expect(target(page)).toHaveAttribute(
-    'placeholder',
-    new RegExp(`to nobody lead ${RUN}`)
-  );
+  await expect(target(page)).toHaveAttribute('placeholder', new RegExp(`to nobody lead ${RUN}`));
   await send(page).click();
   await expect(said(page)).toHaveText(/^sent to MAIN/);
   await arrives(page, `${RUN}-e`, 1);
@@ -443,7 +440,9 @@ test('the foot is one low line: the field and an icon as big as its words, no ca
     expect(m.wide).toBeLessThanOrEqual(0);
     await expect(send(page)).toHaveAccessibleName(/^send to /);
     if (process.env.AC_SHOTS)
-      await page.screenshot({ path: `${process.env.AC_SHOTS}/foot-${url.includes(NAME) ? 'points' : 'whole'}.png` });
+      await page.screenshot({
+        path: `${process.env.AC_SHOTS}/foot-${url.includes(NAME) ? 'points' : 'whole'}.png`,
+      });
   }
 });
 
@@ -525,4 +524,109 @@ test('a page that opts in and marks no point: one field; a file that is gone say
   await expect(target(page)).toHaveAttribute('placeholder', 'comment to its session');
   await page.goto('/artifacts/comments?name=ac-gone.html&whole=1');
   await expect(page.getByTestId('comments-problem')).toHaveText('ac-gone.html could not be opened');
+});
+
+test.describe('a tap', () => {
+  test.use({ serviceWorkers: 'block' }); // a worker's own fetch passes the route below
+  test('a tap in the page is an answer: named in the foot, kept, sent once; what the page sets is not', async ({
+    page,
+  }) => {
+    const name = `ac-tap-${RUN}.html`;
+    const radio = (p: string, v: string, on = '') =>
+      `<label><input type="radio" name="${p}" data-answer="${p}" value="${v}" ${on}>${v}</label>`;
+    writeFileSync(
+      path.join(ART, name),
+      `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="ygg-comments" content="main"><title>Taps</title><style>.typed{display:block}[data-taps] .typed{display:none}</style></head><body>
+<p class="typed">write</p>
+<section data-comment="A1">${radio('A1', 'yes')}${radio('A1', 'no')}${radio('A1', 'none')}</section>
+<section data-comment="A2">${radio('A2', 'yes', 'checked')}${radio('A2', 'no')}</section>
+<section data-comment="A3">${radio('A3', 'yes')}${radio('A3', 'yes-delete-all')}</section>
+<section data-comment="A5">${radio('A5', 'yes', 'checked')}${radio('A5', 'no')}</section>
+<section data-comment="4">typed</section></body></html>`
+    );
+    try {
+      await page.goto(`/api/artifact/${name}`);
+      const tap = (p: string, v: string) =>
+        page
+          .frameLocator('[data-testid=comments-page]')
+          .locator(`input[data-answer="${p}"][value="${v}"]`);
+      await expect(box(page, '4')).toBeVisible();
+      for (const id of ['A1', 'A2', 'A3']) await expect(box(page, id)).toHaveCount(0);
+      await expect(page.frameLocator('[data-testid=comments-page]').locator('.typed')).toBeHidden();
+      // the page's own "yes" on A2 is a picture of one
+      await page.waitForTimeout(700);
+      await expect(send(page)).toBeDisabled();
+      await tap('A1', 'yes').check();
+      await expect(said(page)).toHaveText('A1 yes');
+      await tap('A1', 'none').check();
+      await expect(send(page)).toBeDisabled();
+      await tap('A1', 'no').check();
+      await tap('A2', 'no').check();
+      // a value of the page's own making says nothing
+      await tap('A3', 'yes-delete-all').check();
+      await expect(said(page)).toHaveText('A1 no · A2 no');
+      await page.reload();
+      await expect(tap('A1', 'no')).toBeChecked();
+      await expect(said(page)).toHaveText('A1 no · A2 no');
+      // back on what the page had: no news, and never a yes of his
+      await tap('A2', 'yes').check();
+      await expect(said(page)).toHaveText('A1 no');
+      await tap('A2', 'no').check();
+      await expect(said(page)).toHaveText('A1 no · A2 no');
+      await send(page).click();
+      await expect(said(page)).toContainText('sent to MAIN');
+      await arrives(page, name, 1);
+      expect((await inMain(page, name))[0]).toBe(
+        `Comments on /api/artifact/${name}\n\nPoint A1: no\n\nPoint A2: no`
+      );
+      await page.reload();
+      await expect(tap('A1', 'no')).toBeChecked();
+      await page.waitForTimeout(700);
+      await expect(send(page)).toBeDisabled();
+      // taking back a change returns to what was sent; the page's own yes is news now
+      await tap('A1', 'yes').check();
+      await expect(said(page)).toHaveText('A1 yes');
+      await tap('A1', 'none').click({ noWaitAfter: true });
+      await expect(tap('A1', 'no')).toBeChecked();
+      await expect(send(page)).toBeDisabled();
+      await tap('A2', 'yes').check();
+      await expect(said(page)).toHaveText('A2 yes');
+      // a first answer taken back to the page's own while it is on its way: that is news now, not lost
+      let go = () => {};
+      const held = new Promise<void>((ok) => {
+        go = ok;
+      });
+      let posts = 0;
+      await page.route('**/api/session/*/messages', async (route) => {
+        if (route.request().method() === 'POST') {
+          posts += 1;
+          await held;
+        }
+        await route.continue();
+      });
+      await tap('A5', 'no').check();
+      await expect(said(page)).toHaveText('A2 yes · A5 no');
+      await send(page).click();
+      await expect.poll(() => posts).toBe(1);
+      await tap('A5', 'yes').check();
+      await page.waitForTimeout(400); // longer than the view's own look at the keys
+      go();
+      await expect(said(page)).toHaveText(/^sent to MAIN .* A5 yes$/);
+      await page.unroute('**/api/session/*/messages');
+      // words typed on a point before it had keys: in the foot's field, never sent unseen
+      await page.evaluate((n) => {
+        const k = `ygg-comments:${n}`;
+        const d = JSON.parse(localStorage.getItem(k) || '{}');
+        d.A3 = { t: 'an old draft', at: Date.now() };
+        localStorage.setItem(k, JSON.stringify(d));
+        window.addEventListener('pagehide', () => localStorage.setItem(k, JSON.stringify(d)));
+      }, name);
+      await page.reload();
+      await expect(page.getByTestId('comment-field')).toHaveValue('A3: an old draft');
+    } finally {
+      rmSync(path.join(ART, name), { force: true });
+      rmSync(path.join(ART, 'comments', `${name}.json`), { force: true });
+    }
+  });
 });

@@ -8,6 +8,10 @@
  *  owner typed as his own chat message. Nothing the page says goes into that message but the point
  *  numbers: a title like "Your yes is a tap" would read as his yes.
  *
+ *  A point with radios of its own (`<input type="radio" data-answer="<number>" value="yes|no|none">`,
+ *  anywhere in the page) is answered by a tap and gets no box. Only a change the owner makes counts: a
+ *  radio the page itself sets is a picture of an answer, never one. The foot says each before it goes.
+ *
  *  Every other artifact, whatever its kind, is shown there as it is with one field for the whole of it
  *  and "send back" under it. No artifact opens on its own without them: /api/artifact answers every
  *  such load with `commentsBounce` before it looks at the file (`opensOnItsOwn`), so nothing depends on
@@ -27,6 +31,10 @@ export const DEFAULT_TARGET = 'main';
 export const COMMENT_MAX = 4000;
 /** a point is a number, or a letter and a number: an id can never carry words into the message */
 const POINT_RE = /^[A-Za-z]?\d{1,3}$/;
+/** what a tap in the page can say: a radio `data-answer="<point>"` with one of these as its value. No other
+ *  word a page writes is ever sent as the owner's. TAKE_BACK is the radio that takes an answer away. */
+const ANSWERS = ['yes', 'no'];
+export const TAKE_BACK = 'none';
 /** a session by its slug or id */
 const TARGET_RE = /^[A-Za-z0-9_-]{1,60}$/;
 
@@ -58,6 +66,16 @@ export const addressOf = (name: string, at: Where) =>
 
 export const pointId = (v: unknown): string | null =>
   typeof v === 'string' && POINT_RE.test(v) ? v : null;
+/** the words a tapped radio stands for; null = not an answer */
+export const answerOf = (v: unknown): string | null =>
+  v === TAKE_BACK ? '' : typeof v === 'string' && ANSWERS.includes(v) ? v : null;
+/** the taps not yet sent, as the foot says them before they go: "A1 yes · A3 no" */
+export const answersLine = (batches: Batch[], tapped: ReadonlySet<string>): string =>
+  batches
+    .flatMap((b) => b.items)
+    .filter((i) => tapped.has(i.id) && ANSWERS.includes(i.text))
+    .map((i) => `${i.id} ${i.text}`)
+    .join(' · ');
 export const targetOf = (v: unknown, or: string = DEFAULT_TARGET): string =>
   typeof v === 'string' && TARGET_RE.test(v) ? v : or;
 
