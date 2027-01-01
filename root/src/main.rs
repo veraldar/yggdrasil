@@ -8144,7 +8144,7 @@ async fn agent_loop(
                     run.text = claims::mark_still_open(&run.text, title, status);
                 }
                 if let Some(c) = &not_live {
-                    run.text = live_claims::mark(&run.text, c);
+                    run.text = live_claims::mark(&run.text, c, answers_voice(&run.msg));
                 }
                 // R1231-25: what is true is said after the cap, never cut by it
                 if answers_voice(&run.msg) && let Some(marks) = run.text.strip_prefix(&own) {
