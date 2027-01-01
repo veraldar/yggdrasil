@@ -176,29 +176,29 @@ fn own_schemas() -> [Value; 4] {
     [
         tool(
             "session_rename",
-            "Give this session (your own, no other) a new title when its topic has outgrown the old one: the topic word first, then the scope. The old title still finds it. Refused for a title the user gave.",
+            "Rename this session when its topic has outgrown the title: the topic word first, then the scope.",
             json!({ "title": s("the new title, 2-6 words") }),
             &["title"],
         ),
         tool(
             "todowrite",
-            "Your kept to-do list. The user sees it in this session, and how far it is on its row. Send the whole list each time, waiting parts included, one item per outcome.",
+            "Your kept to-do list, which the user sees. Send the whole list each time, waiting parts included, one item per outcome.",
             json!({ "todos": { "type": "array", "items": { "type": "object", "properties": {
                 "content": s("the outcome, short"),
                 "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"], "description": "completed = you checked it" },
                 "session": s("id or title of the session doing it; leave out when it is you"),
-                "waiting_on": s("what it waits for, when it waits") }, "required": ["content", "status"] } } }),
+                "waiting_on": s("what it waits for") }, "required": ["content", "status"] } } }),
             &["todos"],
         ),
         tool(
             "ask_user",
-            "Ask for what only the user can decide. It goes up the tree when your turn ends.",
+            "Ask for what only the user can decide.",
             json!({ "question": s("one question"), "recommendation": s("the answer you recommend") }),
             &["question", "recommendation"],
         ),
         tool(
             "report_result",
-            "Report something that can be used now while other work goes on. It goes up when your turn ends.",
+            "Report something that can be used now while other work goes on.",
             json!({ "result": s("what can be used, one sentence") }),
             &["result"],
         ),
@@ -244,6 +244,42 @@ fn keep_list(st: &AppState, id: &str, input: &Value) -> (bool, String) {
     (true, said)
 }
 
+/// The brain's tree tools are described for MAIN. A run reads them in these words: what the tool is for and what to put
+/// in each argument; what it refuses or does by itself, its answer says. A description, then arguments, by tool.
+fn plain(tool: &str) -> (&'static str, &'static [(&'static str, &'static str)]) {
+    match tool {
+        "sessions_find" => (
+            "Find sessions by topic or project before starting a new one.",
+            &[("archived", "false leaves closed sessions out")],
+        ),
+        "session_start" => (
+            "Start a new session under you; it reports back. The user sees these sessions, unlike private subagents; never call the brain directly. Start independent parts together.",
+            &[
+                ("title", "short topic title, 2-6 words"),
+                ("brief", "self-contained instructions: goal, constraints, paths, what done means, needed facts; builders working side by side each need their own git worktree and branch"),
+                // (a lead places work on another machine as MAIN does: only a joined root's MAIN is refused)
+                ("root", "optional: another machine to run it on"),
+                ("attach", "true = send the user's attached files along"),
+                ("from", "optional: a terminal session (term:…) or a session here, to start as a copy of it with its whole context"),
+            ],
+        ),
+        "session_send" => ("Send a follow-up to a session that exists; it keeps its context.", &[("attach", "true = send the user's attached files along")]),
+        "session_hold" => (
+            "Hold a session and everything under it when its order was misread or the user did not ask for it. release=true lifts it, only on the user's explicit yes.",
+            &[("reason", "why"), ("release", "true = lift the hold")],
+        ),
+        "session_close" => ("Suggest closing one of your sessions.", &[]),
+        _ => ("", &[]),
+    }
+}
+
+/// One short description of a role: its first clause.
+fn short(description: &str) -> &str {
+    let d = description.split(';').next().unwrap_or_default().trim();
+    // (`read-only: analyses …` is one clause; `owns a release window: merges …` is a headline and its list)
+    d.split_once(':').filter(|(head, _)| head.split_whitespace().count() > 2).map_or(d, |(head, _)| head.trim())
+}
+
 /// The tools as this session gets them: the brain's own schemas, less what a lead has no use for, and the run's own.
 fn given(st: &AppState, id: &str, p: &profiles::Profile) -> Vec<Value> {
     let sub_lead = {
@@ -251,7 +287,16 @@ fn given(st: &AppState, id: &str, p: &profiles::Profile) -> Vec<Value> {
         let above = sessions.get(id).and_then(|s| s.info["parentID"].as_str()).and_then(|p| sessions.get(p));
         p.name == "lead" && above.is_some_and(|a| crate::profile_name_of(st, &a.info) == "lead")
     };
-    let mut list = tree::schemas(&st.config.profiles.read().unwrap());
+    let (mut list, roles) = {
+        let profiles = st.config.profiles.read().unwrap();
+        let roles: Vec<String> = profiles
+            .by_name
+            .values()
+            .filter(|r| r.name != "coordinator")
+            .map(|r| Some(short(&r.description)).filter(|d| !d.is_empty()).map_or_else(|| r.name.clone(), |d| format!("{}: {d}", r.name)))
+            .collect();
+        (tree::schemas(&profiles), roles.join(" · "))
+    };
     list.extend(own_schemas());
     list.retain(|t| {
         let name = t["function"]["name"].as_str().unwrap_or_default();
@@ -266,18 +311,28 @@ fn given(st: &AppState, id: &str, p: &profiles::Profile) -> Vec<Value> {
         if let Some(req) = f["parameters"]["required"].as_array_mut() {
             req.retain(|r| r != "feel");
         }
-        // what a lead's instructions leave to the tool, said where it acts
-        if f["name"] == "session_start" {
-            let mut d = format!("{} The user sees these sessions, unlike private subagents; never call the brain directly. Start independent parts together.", f["description"].as_str().unwrap_or_default());
-            if sub_lead {
-                d.push_str(" You are a sub-lead: start no `lead`.");
-            }
-            f["description"] = json!(d);
-            let brief = &mut f["parameters"]["properties"]["brief"]["description"];
-            *brief = json!(format!("{}; builders working side by side each need their own git worktree and branch", brief.as_str().unwrap_or_default()));
+        let name = f["name"].as_str().unwrap_or_default().to_string();
+        let (what, args) = plain(&name);
+        if !what.is_empty() {
+            f["description"] = json!(what);
         }
-        if f["name"] == "session_close" {
-            f["description"] = json!("Suggest that one of your sessions be closed: it is marked on the user's sessions page with your reason, and their swipe there closes or keeps it. Nothing is closed now.");
+        if let Some(props) = f["parameters"]["properties"].as_object_mut() {
+            for (arg, said) in args {
+                if let Some(a) = props.get_mut(*arg) {
+                    a["description"] = json!(said);
+                }
+            }
+            // a lead's start is never held as related work (tree.rs): nothing to override
+            props.remove("related_ok");
+        }
+        if name == "session_start" {
+            f["parameters"]["properties"]["agent"]["description"] = json!(format!("the role, from the work — {roles}"));
+            if sub_lead {
+                let d = format!("{} You are a sub-lead: start no `lead`.", f["description"].as_str().unwrap_or_default());
+                f["description"] = json!(d);
+            }
+        }
+        if name == "session_close" {
             f["parameters"] = json!({ "type": "object", "properties": { "id": { "type": "string", "description": "session id (or exact title)" }, "reason": { "type": "string", "description": "why" } }, "required": ["id", "reason"] });
         }
     }
@@ -346,6 +401,12 @@ async fn run_call(st: &AppState, id: &str, name: &str, mut input: Value) -> (boo
         }
     }
     let mut out = tree::run(st, id, name, &input).await;
+    if name == "session_start" {
+        if let Some((before, after)) = out.output.split_once(" Tell the user it is on its way") {
+            let rest = after.split_once("never say it is done.").map_or("", |(_, rest)| rest);
+            out.output = format!("{before}{rest}");
+        }
+    }
     if out.ok && matches!(name, "session_start" | "session_send") {
         out.output.push_str(" Do not wait or poll: its report wakes you.");
     }

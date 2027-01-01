@@ -160,6 +160,7 @@ def main():
         want = {"session_start", "session_send", "session_read", "sessions_find", "session_hold", "session_close", "session_rename", "todowrite", "ask_user", "report_result"}
         check("exactly the ten tools", want == {w.split(";")[0] for w in reply.split() if w.startswith(("session", "switch", "route", "todo", "ask", "report"))} & (want | {"switch_root", "route_skip", "route_answered"}), reply)
         check("stored under the names every engine uses", [p["tool"] for p in parts] == ["session_start"], [p.get("tool") for p in parts])
+        check("the start answer speaks to a lead, not to MAIN", "its report wakes you" in out(parts) and "Tell the user" not in out(parts), out(parts))
         kid = wait(lambda: r.tree().get("Pin fix"), 15) or {}
         check("a session under the lead", kid.get("parentID") == r.lead, (out(parts), kid))
         got = wait(lambda: [e for e in r.req("GET", f"/session/{r.lead}/inbox") if e["from"] == kid.get("id")], 25)

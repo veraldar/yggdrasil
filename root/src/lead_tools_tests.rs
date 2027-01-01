@@ -213,12 +213,45 @@ fn a_built_in_lead_reads_the_delegating_text_when_on_and_an_owners_text_stays() 
     // both texts count as built-in: a saved copy never pins the role to one of them
     assert!(profiles::is_builtin_text("lead", "prompt", LEAD_TOOLS_PROMPT) && profiles::is_builtin_text("lead", "prompt_lite", LEAD_TOOLS_LITE));
     // one text for both: about how a lead acts, with no time, path, command or tool in it
-    assert_eq!(LEAD_TOOLS_PROMPT, LEAD_TOOLS_LITE);
     assert!(LEAD_TOOLS_PROMPT.split_whitespace().count() <= 183, "a third of the text it replaces");
     for specific in ["minute", "scripts/", "sim/", "x-ygg", "session_", "todowrite", "RESULT:", "QUESTION:", "`"] {
         assert!(!LEAD_TOOLS_PROMPT.contains(specific), "{specific}");
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What surrounds the text is short too: no argument a lead cannot use, no word on what a tool refuses by itself.
+#[tokio::test]
+async fn a_leads_tools_are_described_for_a_lead() {
+    let (st, url, _, lead) = home("lt-words").await;
+    switch(&st, true);
+    let run = open(&st, &lead, Kind::Claude).unwrap();
+    let token = token_of(&run);
+    let all = tools(&url, &token).await;
+    let said = serde_json::to_string(&all).unwrap();
+    for gone in ["related", "MAIN", "[tree]", "refuse", "Refused", "never you", "Nothing is closed", "marked CLOSED", "unedited", "integration"] {
+        assert!(!said.contains(gone), "{gone}: {said}");
+    }
+    let start = all.iter().find(|t| t["function"]["name"] == "session_start").unwrap();
+    let args = &start["function"]["parameters"]["properties"];
+    assert!(args["related_ok"].is_null() && args["feel"].is_null());
+    assert!(args["root"]["type"] == "string", "a lead places work on another machine: the argument stays");
+    let roles = args["agent"]["description"].as_str().unwrap();
+    for short in ["build: does one concrete task fully ·", "fix: repairs something broken ·", "lead: owns a project end to end ·", "review: read-only: analyses and reviews"] {
+        assert!(roles.contains(short), "{short}: {roles}");
+    }
+    let (ok, out) = does(&url, &token, "session_start", json!({ "title": "Pin fix", "agent": "fix", "brief": "Reply with exactly: DONE" })).await;
+    assert!(ok && out.starts_with("STARTED") && out.ends_with("Do not wait or poll: its report wakes you."), "{out}");
+    assert!(!out.contains("Tell the user") && !out.contains("never say it is done"), "a lead does not speak: {out}");
+}
+
+/// The lead's text is kept as a file too, as it was written: neither constant drifts from it.
+#[test]
+fn both_lead_texts_are_the_file_word_for_word() {
+    let file: Vec<&str> = include_str!("lead_tools_text.txt").split_whitespace().collect();
+    for (which, text) in [("long", LEAD_TOOLS_PROMPT), ("short", LEAD_TOOLS_LITE)] {
+        assert_eq!(text.split_whitespace().collect::<Vec<_>>(), file, "the {which} text");
+    }
 }
 
 #[test]
