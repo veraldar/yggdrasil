@@ -41,10 +41,12 @@ process.env.ARTIFACTS_MAIN_DIR = '';
 
 // the brain the app asks: what it answers is each test's own (`brainRows`)
 let brainRows = null;
+let copiesDown = true; // until its own test, the first to ask, has run
 const brain = createServer((req, res) => {
-  const ok = req.url === '/session' && brainRows;
-  res.writeHead(ok ? 200 : 404, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(ok ? brainRows : { error: 'no' }));
+  const copies = { root: 'home', label: 'home', copies: { 'copied.html': 'rt_lab' } };
+  const said = { '/session': brainRows, '/artifacts/copies': copiesDown ? null : copies }[req.url];
+  res.writeHead(said ? 200 : 404, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(said || { error: 'no' }));
 });
 await new Promise((up) => brain.listen(0, '127.0.0.1', up));
 process.env.OPENCODE_URL = `http://127.0.0.1:${brain.address().port}`;
@@ -201,6 +203,14 @@ const put = async (name, body, headers = { 'content-type': 'application/json' })
   return { status: r.status, body: await r.json() };
 };
 
+test("nobody can say whose page it is: that is said, and home's MAIN is not the guess", async () => {
+  const { body } = await load('plan.html');
+  copiesDown = false;
+  assert.deepEqual(body, { store: {}, maker: null, unsure: true });
+  assert.equal(C.goalOf({ unsure: true }, null, null), null);
+  assert.equal(C.goalOf({ unsure: true }, 'main', null), null); // the page's own word is its root's
+});
+
 test('the box keeps a copy: a fresh phone reads back what was written', async () => {
   assert.deepEqual((await load('plan.html')).body, { store: {}, maker: null });
   assert.equal((await put('plan.html', { store: { 1: { t: 'one', at: 10 } } })).status, 200);
@@ -292,6 +302,17 @@ test("another root's page goes to that root's MAIN, never to home's", async () =
   // a root with no MAIN here: nobody, and the field says so (goalOf)
   assert.deepEqual(await makerAt('root=rt_gone'), { store: {}, maker: null });
   assert.deepEqual(await makerAt('root=rt_lab', null), { store: {}, maker: null }); // no answer
+});
+
+test("another root's page that lies here goes to that root's MAIN by its bare name too", async () => {
+  for (const f of ['copied.html', 'ours.html']) writeFileSync(path.join(dir, f), '<h1>x</h1>');
+  brainRows = ROWS;
+  const ask = async (f) => (await copy.GET(new Request(URL_OF(f)))).json();
+  const [theirs, ours] = [await ask('copied.html'), await ask('ours.html')];
+  brainRows = null;
+  assert.equal(theirs.maker?.session, 'ses_px_lab');
+  assert.equal(theirs.root, 'rt_lab'); // the field then never falls back to home's MAIN
+  assert.deepEqual(ours, { store: {}, maker: null });
 });
 
 test("who a comment goes to: home's MAIN only for a page of home's", () => {

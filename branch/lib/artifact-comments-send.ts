@@ -4,6 +4,7 @@ import {
   type Maker,
   type Store,
   type Where,
+  type Whose,
   addressOf,
   commentsHref,
   parseStore,
@@ -21,21 +22,31 @@ export const storeKey = (name: string, at: Where = {}) =>
 export const copyUrl = (name: string, at: Where = {}) =>
   commentsHref(name, at).replace('/artifacts/comments', '/api/artifact-comments');
 
-/** the box's copy, and the session that made the page */
+/** the box's copy, whose page it is, and the session its comments go to. No answer = not sure whose */
 export async function loadCopy(
   name: string,
   at: Where = {}
-): Promise<{ store: Store; maker: Maker | null }> {
+): Promise<{ store: Store; maker: Maker | null; of: Whose }> {
+  const none = { store: {}, maker: null, of: at.root ? { root: at.root } : { unsure: true } };
   try {
     const r = await fetch(copyUrl(name, at), {
       cache: 'no-store',
       signal: AbortSignal.timeout(LOAD_MS),
     });
-    if (!r.ok) return { store: {}, maker: null };
-    const d = (await r.json()) as { store?: unknown; maker?: Maker | null };
-    return { store: parseStore(JSON.stringify(d.store ?? {})), maker: d.maker ?? null };
+    if (!r.ok) return none;
+    const d = (await r.json()) as {
+      store?: unknown;
+      maker?: Maker | null;
+      root?: string;
+      unsure?: boolean;
+    };
+    return {
+      store: parseStore(JSON.stringify(d.store ?? {})),
+      maker: d.maker ?? null,
+      of: { root: d.root || at.root, unsure: d.unsure },
+    };
   } catch {
-    return { store: {}, maker: null };
+    return none;
   }
 }
 export const clock = () => new Date().toTimeString().slice(0, 5);
