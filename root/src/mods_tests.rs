@@ -725,6 +725,191 @@ async fn g10_only_the_owners_app_turns_on_updates_or_grants() {
     assert_eq!(put_mods(&p.hurl, "lab", json!({ "op": "off", "id": "kanban" })).await.0, 200);
 }
 
+// ── an update that asks for nothing new needs no tap ─────────────────────────
+
+async fn on_now(url: &str, root: &str, id: &str) -> String {
+    let path = if root == "home" { "/root/mods".to_string() } else { format!("/root/{root}/mods") };
+    req("GET", &format!("{url}{path}"), &[], None).await.1["mods"][id]["version"].as_str().unwrap_or("off").to_string()
+}
+
+async fn update_of(url: &str, id: &str) -> Value {
+    let all = req("GET", &format!("{url}/mods"), &[], None).await.1;
+    all["mods"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["update"]["version"].clone()
+}
+
+async fn offer_state(url: &str, root: &str, version: &str) -> String {
+    let all = req("GET", &format!("{url}/mods/offers?root={root}"), &[], None).await.1;
+    all["offers"].as_array().unwrap().iter().find(|o| o["version"] == version).unwrap()["state"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_new_version_that_asks_for_nothing_new_goes_on_by_itself() {
+    for as_ in ["home", "local"] {
+        let p = pair_as(&format!("auto-{as_}"), as_).await;
+        let sha = offered(&p.hurl, &card("kanban", "0.9.0", &["sessions.read", "usage.read"], &[])).await;
+        for root in ["home", "lab"] {
+            turn_on(&p.hurl, root, "kanban", &sha).await;
+            assert_eq!(put_mods(&p.hurl, root, json!({ "op": "grant", "id": "kanban", "perm": "sessions.read" })).await.0, 200);
+        }
+        // the answer already says so, and every root that has it on moved, each with the grant it had and no other
+        let r = offer(&p.hurl, &repo("auto", &card("kanban", "0.10.0", &["sessions.read", "usage.read"], &[]))).await;
+        assert_eq!((r.0, r.1["offer"]["state"].as_str()), (200, Some("on")), "{:?}", r.1);
+        for root in ["home", "lab"] {
+            assert_eq!(on_now(&p.hurl, root, "kanban").await, "0.10.0", "{root}, home as {as_}");
+        }
+        for st in [&p.home, &p.lab] {
+            let mine = mods::read_state(st)["mods"]["kanban"].clone();
+            assert_eq!(mine["grants"].as_object().unwrap().keys().collect::<Vec<_>>(), ["sessions.read"], "{mine}");
+        }
+        assert_eq!(update_of(&p.hurl, "kanban").await, Value::Null);
+        assert_eq!(lines(&p.lab, &p.lab_main), [""; 0], "nothing is told in MAIN");
+        // one that asks for less: the grant goes with the word
+        offered(&p.hurl, &card("kanban", "0.11.0", &["usage.read"], &[])).await;
+        for (root, st) in [("home", &p.home), ("lab", &p.lab)] {
+            assert_eq!(on_now(&p.hurl, root, "kanban").await, "0.11.0", "{root}");
+            assert_eq!(mods::read_state(st)["mods"]["kanban"]["grants"], json!({}), "{root}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_version_that_asks_for_more_waits_for_the_tap() {
+    let p = pair("auto-more").await;
+    let cases = [
+        ("kanban", card("kanban", "0.1.0", &["sessions.read"], &[]), card("kanban", "0.2.0", &["sessions.read", "usage.read"], &[])),
+        // another permission instead of the one it had is a new one too
+        ("leads", card("leads", "0.1.0", &["sessions.read"], &[]), card("leads", "0.2.0", &["sessions.read.all"], &[])),
+        ("weather", card("weather", "0.1.0", &[], &["api.open-meteo.com"]), card("weather", "0.2.0", &[], &["api.open-meteo.com", "example.com"])),
+    ];
+    for (id, was, new) in cases {
+        let sha = offered(&p.hurl, &was).await;
+        for root in ["home", "lab"] {
+            turn_on(&p.hurl, root, id, &sha).await;
+        }
+        let next = offered(&p.hurl, &new).await;
+        mods::catch_up(&p.home, None).await;
+        for root in ["home", "lab"] {
+            assert_eq!(on_now(&p.hurl, root, id).await, "0.1.0", "{id} on {root}");
+        }
+        assert_eq!((update_of(&p.hurl, id).await, offer_state(&p.hurl, "home", "0.2.0").await.as_str()), (json!("0.2.0"), "open"), "{id}: still offered");
+        // the joined root judges by itself: a change that says nobody tapped it is refused there when it asks for more
+        let lie = json!({ "op": "on", "id": id, "sha256": next, "from": sha, "pack": { "name": id, "version": "0.2.0", "wants": new["wants"], "sites": new["sites"].as_array().cloned().unwrap_or_default() } });
+        let home_says = [("x-ygg-via", "wg"), ("x-ygg-from", "home"), ("x-ygg-peer", TOKEN)];
+        let r = req("PUT", &format!("{}/root/mods", p.lurl), &home_says, Some(lie)).await;
+        assert_eq!(r.0, 403, "{id}: {:?}", r.1);
+        // the owner's tap moves it, one root at a time
+        turn_on(&p.hurl, "lab", id, &next).await;
+        mods::catch_up(&p.home, None).await;
+        assert_eq!((on_now(&p.hurl, "lab", id).await.as_str(), on_now(&p.hurl, "home", id).await.as_str()), ("0.2.0", "0.1.0"), "{id}");
+        for root in ["home", "lab"] {
+            put_mods(&p.hurl, root, json!({ "op": "off", "id": id })).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_by_itself_never_turns_on_goes_back_or_changes_where_it_comes_from() {
+    let p = pair("auto-edges").await;
+    let (want, file) = (["sessions.read"], p.home.data_dir.join("mods/index.json"));
+    let first = offered(&p.hurl, &card("kanban", "0.2.0", &want, &[])).await;
+    turn_on(&p.hurl, "lab", "kanban", &first).await;
+    // off stays off; the one that has it on moves
+    offered(&p.hurl, &card("kanban", "0.3.0", &want, &[])).await;
+    assert_eq!((on_now(&p.hurl, "home", "kanban").await.as_str(), on_now(&p.hurl, "lab", "kanban").await.as_str()), ("off", "0.3.0"));
+    // a lower version, the same one with other bytes, a pre-release: the owner's tap
+    for v in ["0.2.9", "0.3.0", "0.4.0-rc1"] {
+        let mut c = card("kanban", v, &want, &[]);
+        c["name"] = json!("kanban again");
+        offered(&p.hurl, &c).await;
+        assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.3.0", "offered {v}");
+    }
+    // from another repo than the one it runs from
+    let rewrite = |f: &dyn Fn(&mut Value)| {
+        let mut ix: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        f(&mut ix);
+        std::fs::write(&file, ix.to_string()).unwrap();
+    };
+    let from_repo = |v: &'static str, repo: &'static str| {
+        move |ix: &mut Value| {
+            for (_, k) in ix["packs"].as_object_mut().unwrap().iter_mut().filter(|(_, k)| k["version"] == v) {
+                k["source"] = json!({ "line": { "repo": repo } });
+            }
+        }
+    };
+    rewrite(&from_repo("0.3.0", "acme/ygg-mod-kanban"));
+    offered(&p.hurl, &card("kanban", "0.5.0", &want, &[])).await;
+    rewrite(&from_repo("0.5.0", "other/ygg-mod-kanban"));
+    mods::catch_up(&p.home, None).await;
+    assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.3.0", "another repo");
+    // "not now" to this version on this root is an answer
+    let oid = req("POST", &format!("{}/mods/offer", p.hurl), &[], Some(json!({ "dir": repo("again", &card("kanban", "0.5.0", &want, &[])).display().to_string(), "for": "lab" }))).await.1["offer"]["oid"].as_str().unwrap().to_string();
+    assert_eq!(req("PUT", &format!("{}/mods/offers/{oid}", p.hurl), &DOOR, Some(json!({ "state": "dismissed" }))).await.0, 200);
+    rewrite(&from_repo("0.5.0", "acme/ygg-mod-kanban"));
+    mods::catch_up(&p.home, None).await;
+    assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.3.0", "the owner said not now");
+    // without that answer the very same library moves it
+    rewrite(&|ix| ix["offers"][&oid]["state"] = json!("open"));
+    mods::catch_up(&p.home, None).await;
+    assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.5.0");
+    // it changed meanwhile: an update from a version that is not on any more changes nothing
+    let pack = json!({ "name": "kanban", "version": "0.3.0", "wants": want, "sites": [] });
+    let home_says = [("x-ygg-via", "wg"), ("x-ygg-from", "home"), ("x-ygg-peer", TOKEN)];
+    let kept = mods_file(&p.lab);
+    let r = req("PUT", &format!("{}/root/mods", p.lurl), &home_says, Some(json!({ "op": "on", "id": "kanban", "sha256": first, "from": first, "pack": pack }))).await;
+    assert_eq!((r.0, mods_file(&p.lab)), (409, kept), "{:?}", r.1);
+}
+
+#[tokio::test]
+async fn a_root_that_is_off_or_incognito_is_updated_when_it_can_be() {
+    use axum::{Router, extract::State, http::StatusCode, routing::get};
+    // a joined root of before this rule (it knows no `from`), that can be off
+    type Old = (Arc<std::sync::atomic::AtomicBool>, Arc<Mutex<Value>>);
+    let old: Old = (Arc::new(true.into()), Arc::new(Mutex::new(json!({ "root": "old", "rev": 0, "mods": {} }))));
+    let app = Router::new()
+        .route(
+            "/root/mods",
+            get(|State((up, s)): State<Old>| async move { if up.load(Ordering::SeqCst) { Ok(axum::Json(s.lock().unwrap().clone())) } else { Err(StatusCode::BAD_GATEWAY) } }).put(
+                |State((up, s)): State<Old>, axum::Json(b): axum::Json<Value>| async move {
+                    if !up.load(Ordering::SeqCst) {
+                        return Err(StatusCode::BAD_GATEWAY);
+                    }
+                    let mut s = s.lock().unwrap();
+                    s["mods"][b["id"].as_str().unwrap()] = json!({ "sha256": b["sha256"], "version": b["pack"]["version"], "name": "kanban", "grants": {} });
+                    Ok(axum::Json(s.clone()))
+                },
+            ),
+        )
+        .with_state(old.clone());
+    let (ol, ourl) = bind().await;
+    tokio::spawn(async move { axum::serve(ol, app).await.unwrap() });
+    let (hl, hurl) = bind().await;
+    let st = state("auto-off", peers_of("home", &format!("old={ourl}"), Some(TOKEN)));
+    serve(hl, st.clone()).await;
+    let sha = offered(&hurl, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    turn_on(&hurl, "old", "kanban", &sha).await;
+    turn_on(&hurl, "home", "kanban", &sha).await;
+    old.0.store(false, Ordering::SeqCst);
+    let r = offer(&hurl, &repo("auto", &card("kanban", "0.2.0", &["sessions.read"], &[]))).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    let version = || old.1.lock().unwrap()["mods"]["kanban"]["version"].clone();
+    assert_eq!((on_now(&hurl, "home", "kanban").await.as_str(), version()), ("0.2.0", json!("0.1.0")), "one that is off holds up no other");
+    old.0.store(true, Ordering::SeqCst);
+    mods::catch_up(&st, None).await;
+    assert_eq!(version(), "0.2.0", "back: moved at the next look");
+
+    // incognito: home's own look changes nothing there
+    let p = pair("auto-incognito").await;
+    let sha = offered(&p.hurl, &card("kanban", "0.1.0", &["sessions.read"], &[])).await;
+    turn_on(&p.hurl, "lab", "kanban", &sha).await;
+    let rules = |on: bool| std::fs::write(p.lab.data_dir.join("permissions.json"), json!({ "v": 1, "incognito": on }).to_string()).unwrap();
+    rules(true);
+    offered(&p.hurl, &card("kanban", "0.2.0", &["sessions.read"], &[])).await;
+    assert_eq!(mods::read_state(&p.lab)["mods"]["kanban"]["version"], "0.1.0");
+    rules(false);
+    mods::catch_up(&p.home, None).await;
+    assert_eq!(mods::read_state(&p.lab)["mods"]["kanban"]["version"], "0.2.0");
+}
+
 /// A grant the pack does not name is refused, on home and on a root that holds no packs.
 #[tokio::test]
 async fn a_grant_the_pack_does_not_name_is_refused() {

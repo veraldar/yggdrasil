@@ -613,6 +613,20 @@ async function groupS() {
   await tid(page, 'update-yes').click();
   check(g, 'one tap: the open app is the new version, the key is gone', await until(async () => / 0\.2\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())) && (await rootMods(HOME)).kanban.version === '0.2.0', await text(tid(page, 'app-bar')).catch((e) => e.message));
 
+  // a version that asks for nothing new: no card, no key, no tap. LAB is on 0.1.0 again, which did not name usage: it waits
+  await op(LAB, { op: 'on', id: 'kanban', sha256: packs.kanban.sha });
+  await offer('kanban3', HOME);
+  check(g, 'a version that asks for nothing new goes on by itself', await until(async () => (await rootMods(HOME)).kanban.version === '0.3.0'), (await rootMods(HOME)).kanban.version);
+  check(g, 'the root it asks more of stays where it was', (await rootMods(LAB)).kanban.version === '0.1.0', (await rootMods(LAB)).kanban.version);
+  await go(page, `${APP}/settings/apps`);
+  await k.waitFor();
+  check(g, 'the library offers it for that root only', (await text(k)) === `kanban 0.3.0 0.3.0 ready for ${LAB} · built by ${HOME} update`, await text(k));
+  await go(page, MAIN());
+  await openApp(page, 'kanban');
+  check(g, 'the app opens as the new version, with no key to update it', await until(async () => / 0\.3\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())), await text(tid(page, 'app-bar')).catch((e) => e.message));
+  await page.screenshot({ path: path.join(OUT, 'updated-by-itself.png') });
+  check(g, 'no offer card asks about it', (await page.locator('[data-testid="app-offer"][data-app="kanban"]').count()) === 0);
+
   // "ask": only the draft of MAIN, a draft already there is kept, nothing is sent
   await go(page, `${APP}/settings/apps`);
   const count = async () => (await req(`${BRAIN}/session/${SID}/message`)).body.length;

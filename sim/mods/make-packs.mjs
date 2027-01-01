@@ -5,6 +5,7 @@
 //   throws  breaks at its first line (D9)
 //   busy    says ready, then never yields again (D9: "goes quiet")
 //   kanban2 kanban 0.2.0 that also wants usage (D1: an update that reads more)
+//   kanban3 kanban 0.3.0 that asks for what 0.2.0 asked (it goes on by itself)
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -70,12 +71,12 @@ for (const [id, html] of Object.entries(own)) {
   index[id] = { id, dir, sha: seal(dir) };
 }
 
-if (index.kanban) {
-  const dir = join(out, 'kanban2');
+if (index.kanban) for (const [key, version] of [['kanban2', '0.2.0'], ['kanban3', '0.3.0']]) {
+  const dir = join(out, key);
   cpSync(join(index.kanban.dir, 'pack'), join(dir, 'pack'), { recursive: true });
   const m = JSON.parse(readFileSync(join(dir, 'pack', 'mod.json'), 'utf8'));
-  writeFileSync(join(dir, 'pack', 'mod.json'), JSON.stringify({ ...m, version: '0.2.0', wants: ['sessions.read', 'usage.read'] }, null, 1));
-  index.kanban2 = { id: 'kanban', dir, sha: seal(dir) };
+  writeFileSync(join(dir, 'pack', 'mod.json'), JSON.stringify({ ...m, version, wants: ['sessions.read', 'usage.read'] }, null, 1));
+  index[key] = { id: 'kanban', dir, sha: seal(dir) };
 }
 writeFileSync(join(out, 'index.json'), JSON.stringify(index, null, 1));
 console.log(Object.keys(index).join(' '));

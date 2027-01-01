@@ -1,8 +1,9 @@
 'use client';
 
 /** The key that moves one root to an app's newest version. It stands where the app is: in the bar over its open page and on
- *  its page in the root's settings (12-31: an update taken on one root left the other with "up to date" and no key). An
- *  update that asks for more names it first; the tap is the owner's, as everywhere. */
+ *  its page in the root's settings (12-31: an update taken on one root left the other with "up to date" and no key). A
+ *  version that asks for nothing new goes on by itself (the brain, mods.rs `catch_up`), so what waits here mostly asks for
+ *  more: it names it first, and the tap is the owner's. */
 import { useState } from 'react';
 import { AppSheet } from '@/components/apps/app-sheet';
 import { type NextPack, wantsLine } from '@/lib/mods';

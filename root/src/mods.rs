@@ -9,6 +9,9 @@
 //! - a root's session may **offer** an app (`POST /mods/offer`): kept, shown, on nowhere, reads nothing;
 //! - turning on, off, granting and revoking need the app's door (door.rs); a joined root takes them
 //!   from home only, and home forwards only a call that carried the door;
+//! - an app that is on **updates by itself** when the newer version asks for nothing the running one does not name
+//!   ([`catch_up`], the owner's rule of 01-01): home moves it, same repo and a higher version only. One that asks for
+//!   more waits for the tap, an app that is off stays off, and no grant is ever added;
 //! - **the brain is the broker's one judge** (`POST /mods/{id}/call`): the app is on for that root,
 //!   its card names the permission, a stored grant or a live "allow once" ticket exists — then it
 //!   reads and trims. An app reads roots or a site, never both, and an id never changes kind.
@@ -479,7 +482,14 @@ pub async fn post_offer(State(st): State<AppState>, headers: HeaderMap, Json(bod
         p.me.clone()
     };
     match offer(&st, &body, &caller).await {
-        Ok(o) => {
+        Ok(mut o) => {
+            // the roots that have it on take it now when it asks for nothing new; one that is slow does not hold the answer
+            let (one, id) = (st.clone(), o["id"].as_str().unwrap_or_default().to_string());
+            let moving = tokio::spawn(async move { catch_up(&one, Some(&id)).await });
+            let _ = tokio::time::timeout(Duration::from_secs(5), moving).await;
+            if on_at(&st, &index(&st), o["for"].as_str().unwrap_or_default(), o["id"].as_str().unwrap_or_default()).as_deref() == o["sha256"].as_str() {
+                o["state"] = json!("on");
+            }
             publish(&st, "mods.updated", json!({ "offer": o["oid"] }));
             Json(json!({ "offer": o })).into_response()
         }
@@ -631,25 +641,39 @@ impl About {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Op {
-    On { sha: String },
+    /// `from`: an update nobody tapped. Only while the app is still on at that pack, and only when it asks for nothing new
+    On { sha: String, from: Option<String> },
     Off,
     Grant(String),
     Revoke(String),
 }
 
-/// `{op, id, sha256?, perm?}`
+/// `{op, id, sha256?, from?, perm?}`
 fn read_op(body: &Value) -> Result<(String, Op), Response> {
     let bad = |m: &str| err(StatusCode::BAD_REQUEST, m);
     let id = body["id"].as_str().filter(|i| valid_app_id(i)).ok_or_else(|| bad("id is not an app id"))?.to_string();
     let perm = || body["perm"].as_str().filter(|p| !p.is_empty() && p.len() <= 300).map(String::from).ok_or_else(|| bad("perm required"));
     let op = match body["op"].as_str() {
-        Some("on") => Op::On { sha: body["sha256"].as_str().filter(|s| packs::valid_sha(s)).ok_or_else(|| bad("sha256 required (64 hex)"))?.to_string() },
+        Some("on") => {
+            let sha = |v: &Value| v.as_str().filter(|s| packs::valid_sha(s)).map(String::from);
+            let from = match &body["from"] {
+                Value::Null => None,
+                v => Some(sha(v).ok_or_else(|| bad("from is a pack id (64 hex)"))?),
+            };
+            Op::On { sha: sha(&body["sha256"]).ok_or_else(|| bad("sha256 required (64 hex)"))?, from }
+        }
         Some("off") => Op::Off,
         Some("grant") => Op::Grant(perm()?),
         Some("revoke") => Op::Revoke(perm()?),
         _ => return Err(bad("op must be on, off, grant or revoke")),
     };
     Ok((id, op))
+}
+
+/// Does `next` name a permission or a site that `now` (a version or a root's record: `{wants, sites}`) does not?
+fn asks_more(next: &About, now: &Value) -> bool {
+    let has = |k: &str, x: &String| now[k].as_array().is_some_and(|a| a.iter().any(|v| v == x.as_str()));
+    !next.wants.iter().all(|w| has("wants", w)) || !next.sites.iter().all(|s| has("sites", s))
 }
 
 /// One change to this root's `data/mods.json`, and what it was, for the brain's log (None: nothing changed).
@@ -659,10 +683,18 @@ fn change(st: &AppState, id: &str, op: &Op, about: Option<&About>) -> Result<(Va
     let root = st.config.peers.label(&st.config.peers.me);
     let entry = s["mods"].get(id).cloned();
     let line = match op {
-        Op::On { sha } => {
+        Op::On { sha, from } => {
             let Some(a) = about else { return Err(err(StatusCode::NOT_FOUND, &format!("{id}: this root was not told what that pack is"))) };
             if !a.wants.is_empty() && !a.sites.is_empty() {
                 return Err(err(StatusCode::UNPROCESSABLE_ENTITY, BOTH));
+            }
+            if let Some(f) = from {
+                let Some(e) = entry.as_ref().filter(|e| e["sha256"] == f.as_str()) else {
+                    return Err(err(StatusCode::CONFLICT, &format!("{id} is not on for {root} at that version any more")));
+                };
+                if asks_more(a, e) {
+                    return Err(err(StatusCode::FORBIDDEN, &format!("{id} {} asks for more: that needs the owner's tap", a.version)));
+                }
             }
             if entry.as_ref().is_some_and(|e| e["sha256"] == sha.as_str()) {
                 None
@@ -673,7 +705,7 @@ fn change(st: &AppState, id: &str, op: &Op, about: Option<&About>) -> Result<(Va
                 s["mods"][id] = json!({ "sha256": sha, "version": a.version, "name": a.name, "wants": a.wants, "sites": a.sites, "grants": grants });
                 Some(match entry {
                     None => format!("{id} turned on for {root}, from your phone"),
-                    Some(_) => format!("{id} updated to {} for {root}, from your phone", a.version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-+".contains(*c)).collect::<String>()),
+                    Some(_) => format!("{id} updated to {} for {root}, {}", a.version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-+".contains(*c)).collect::<String>(), if from.is_some() { "by itself: it asks for nothing new" } else { "from your phone" }),
                 })
             }
         }
@@ -721,7 +753,7 @@ fn apply(st: &AppState, id: &str, op: &Op, about: Option<&About>) -> Result<Valu
 
 /// On home: what a turn-on names, from home's own library and checked again.
 fn library_says(st: &AppState, id: &str, op: &Op) -> Result<Option<About>, Response> {
-    let Op::On { sha } = op else { return Ok(None) };
+    let Op::On { sha, .. } = op else { return Ok(None) };
     let Some(card) = kept_card(st, sha).filter(|c| c.id == id) else {
         return Err(err(StatusCode::NOT_FOUND, &format!("{id} ({}) is not in the library", &sha[..12])));
     };
@@ -743,7 +775,7 @@ fn remember(st: &AppState, root: &str, state: &Value, done: Option<(&str, &Op)>)
         section(&mut ix, "roots").insert(root.to_string(), Value::Object(on));
     }
     match done {
-        Some((id, Op::On { sha })) => {
+        Some((id, Op::On { sha, .. })) => {
             if section(&mut ix, "packs").get(sha).is_some_and(|p| p["state"] != "installed") {
                 let seq = next_seq(&mut ix);
                 if let Some(p) = section(&mut ix, "packs").get_mut(sha) {
@@ -898,29 +930,117 @@ pub async fn put_peer_mods(State(st): State<AppState>, ConnectInfo(addr): Connec
         Ok(x) => x,
         Err(r) => return r,
     };
-    let about = match library_says(&st, &id, &op) {
-        Ok(a) => a,
-        Err(r) => return r,
-    };
+    match change_there(&st, &name, &id, &op).await {
+        Ok(v) => Json(json!({ "root": name, "rev": v["rev"], "mods": v["mods"] })).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// Home sends one change to the joined root `name`, which stores it itself, and remembers its answer.
+async fn change_there(st: &AppState, name: &str, id: &str, op: &Op) -> Result<Value, Response> {
+    let about = library_says(st, id, op)?;
     let mut forward = json!({ "id": id });
-    match &op {
-        Op::On { sha } => {
+    match op {
+        Op::On { sha, from } => {
             forward["op"] = json!("on");
             forward["sha256"] = json!(sha);
             forward["pack"] = about.as_ref().map(About::json).unwrap_or_default();
+            if let Some(f) = from {
+                forward["from"] = json!(f);
+            }
         }
         Op::Off => forward["op"] = json!("off"),
         Op::Grant(p) => (forward["op"], forward["perm"]) = (json!("grant"), json!(p)),
         Op::Revoke(p) => (forward["op"], forward["perm"]) = (json!("revoke"), json!(p)),
     }
-    match ask_root(&st, &name, "PUT", "/root/mods", Some(forward), 10_000).await {
-        Ok(v) => {
-            remember(&st, &name, &v, Some((&id, &op)));
-            publish(&st, "mods.updated", json!({ "root": name, "rev": v["rev"] }));
-            Json(json!({ "root": name, "rev": v["rev"], "mods": v["mods"] })).into_response()
-        }
-        Err(r) => r,
+    let v = ask_root(st, name, "PUT", "/root/mods", Some(forward), 10_000).await?;
+    remember(st, name, &v, Some((id, op)));
+    publish(st, "mods.updated", json!({ "root": name, "rev": v["rev"] }));
+    Ok(v)
+}
+
+// ── updates that need no tap ─────────────────────────────────────────────────
+
+/// How often home looks again: a root that was off, or a version offered before this rule, is moved then.
+const CATCH_UP_EVERY: Duration = Duration::from_secs(300);
+
+/// `1.2.3`; None for a pre-release, which is never taken by itself.
+fn plain_version(v: &Value) -> Option<[u64; 3]> {
+    let parts: Vec<u64> = v.as_str()?.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    parts.try_into().ok()
+}
+
+/// The pack `root` moves to from `on` with no tap: the newest one of this app, when it is a higher version from the same
+/// repo that asks for nothing new, and the owner did not answer "not now" to it there.
+fn free_update(st: &AppState, ix: &mut Map<String, Value>, root: &str, id: &str, on: &str) -> Option<String> {
+    let all = section(ix, "packs");
+    let was = all.get(on).filter(|p| p["id"] == id)?.clone();
+    let (sha, new) = all.iter().filter(|(_, p)| p["id"] == id).max_by_key(|(_, p)| p["seq"].as_u64().unwrap_or(0)).map(|(s, p)| (s.clone(), p.clone()))?;
+    let repo = |p: &Value| p["source"]["line"]["repo"].clone();
+    if sha == on || plain_version(&new["version"])? <= plain_version(&was["version"])? || repo(&new) != repo(&was) {
+        return None;
     }
+    let now = kept_card(st, on)?;
+    if asks_more(&About::of(&kept_card(st, &sha)?), &About::of(&now).json()) {
+        return None;
+    }
+    let refused = section(ix, "offers").values().any(|o| o["for"] == root && o["sha256"] == sha.as_str() && o["state"] == "dismissed");
+    (!refused).then_some(sha)
+}
+
+/// Home moves every root whose app has a newer version that asks for nothing new (`only`: one app). A joined root is asked
+/// what it has on first, and refuses by itself when that changed meanwhile. The call carries home's name, never the
+/// owner's: a root that is incognito stays as it is until the owner's tap. A root that does not answer is tried again.
+pub async fn catch_up(st: &AppState, only: Option<&str>) {
+    if !st.config.peers.is_home_root() {
+        return;
+    }
+    let me = st.config.peers.me.clone();
+    let due = |root: &str, mods: &Value| -> Vec<(String, Op)> {
+        let mut ix = index(st);
+        let on: Vec<(String, String)> = mods.as_object().map(|m| m.iter().filter_map(|(id, e)| Some((id.clone(), e["sha256"].as_str().or_else(|| e.as_str())?.to_string()))).collect()).unwrap_or_default();
+        on.into_iter()
+            .filter(|(id, _)| only.is_none_or(|o| o == id))
+            .filter_map(|(id, from)| free_update(st, &mut ix, root, &id, &from).map(|sha| (id, Op::On { sha, from: Some(from) })))
+            .collect()
+    };
+    for (id, op) in due(&me, &read_state(st)["mods"]) {
+        if let Ok(about) = library_says(st, &id, &op)
+            && let Ok(s) = apply(st, &id, &op, about.as_ref())
+        {
+            remember(st, &me, &s, Some((&id, &op)));
+        }
+    }
+    let removed = st.config.peers.removed.lock().unwrap().clone();
+    let roots = section(&mut index(st), "roots").clone();
+    let behind: Vec<String> = roots.iter().filter(|(r, apps)| **r != me && !removed.contains(*r) && !due(r, apps).is_empty()).map(|(r, _)| r.clone()).collect();
+    // each on its own: one that is off holds up no other
+    futures::future::join_all(behind.iter().map(|root| async move {
+        let Ok(v) = ask_root(st, root, "GET", "/root/mods", None, 5000).await else { return };
+        remember(st, root, &v, None);
+        for (id, op) in due(root, &v["mods"]) {
+            match change_there(st, root, &id, &op).await {
+                Ok(_) => eprintln!("APPS {id} updated for {}, by itself: it asks for nothing new", st.config.peers.label(root)),
+                Err(r) => eprintln!("APPS {id} not updated for {} ({}): tried again later", st.config.peers.label(root), r.status()),
+            }
+        }
+    }))
+    .await;
+}
+
+pub fn spawn_catch_up(st: &AppState) {
+    if !st.config.peers.is_home_root() {
+        return;
+    }
+    let st = st.clone();
+    tokio::spawn(async move {
+        loop {
+            // after the links are up
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            catch_up(&st, None).await;
+            tokio::time::sleep(CATCH_UP_EVERY).await;
+        }
+    });
 }
 
 // ── "allow once" tickets ─────────────────────────────────────────────────────
