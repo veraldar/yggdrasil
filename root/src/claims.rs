@@ -124,12 +124,54 @@ fn claim_in_words(w: &[String]) -> Option<usize> {
     None
 }
 
+// ── R1231-21: "I started the build on it: …" and "Starting the page now" with nothing started ──
+//
+// `claim_in_words` knew "I've started" and "I'm starting" only. Said in the plain past, or with the subject left out,
+// the same claim went out unmarked (12-30 21:35: "I started the build on it", after seven refused starts).
+
+/// Words that make "starting X now" a thought about X, no report of it: "starting it now would …", "… takes a minute".
+const NOT_A_REPORT: &[&str] = &["is", "was", "are", "were", "would", "could", "should", "may", "might", "will", "can", "needs", "takes", "costs", "means", "if", "once", "when", "after", "before", "until", "unless"];
+
+/// The hand-off a sentence says in the plain past ("I started the build", "Done, and I sent it on") or with no subject
+/// ("Starting it now", "Sending a fix session:"). Word index of the verb. Of an earlier time ("I sent it at 08:10") it
+/// is a report of then.
+fn plain_claim(sent: &str) -> Option<usize> {
+    const THEN: &[&str] = &["yesterday", "earlier", "ago", "before", "last", "morning", "already"];
+    let (w, _, clause) = words_with_asides(sent);
+    let digits = |x: &str| x.len() == 2 && x.bytes().all(|b| b.is_ascii_digit());
+    let then = w.iter().any(|x| THEN.contains(&x.as_str())) || w.windows(2).any(|p| digits(&p[0]) && digits(&p[1]));
+    for i in 0..w.len() {
+        let opens = i == 0 || clause[i] != clause[i - 1] || matches!(at(&w, i - 1), "and" | "so" | "but" | "then");
+        if at(&w, i) != "i" || !opens || then {
+            continue;
+        }
+        let j = if matches!(at(&w, i + 1), "just" | "also" | "now") { i + 2 } else { i + 1 };
+        let v = at(&w, j);
+        // "I opened it myself" is a look; "I passed the test on" is none of ours
+        if (DONE_VERBS.contains(&v) && v != "opened") || (v == "kicked" && at(&w, j + 1) == "off") || (v == "passed" && matches!(at(&w, j + 1), "it" | "this" | "that" | "them") && at(&w, j + 2) == "on") {
+            return Some(j);
+        }
+    }
+    // "**Starting** the page now": the sentence opens with it, and it says now, or what goes out follows its colon
+    let head = sent.split([':', ',', '—', '–']).next().unwrap_or_default();
+    let h = words(head);
+    let announces = h.iter().any(|x| x == "now") || sent[head.len()..].starts_with(':');
+    (NOW_VERBS.contains(&at(&h, 0)) && announces && !h.iter().any(|x| NOT_A_REPORT.contains(&x.as_str()))).then_some(0)
+}
+
+/// R1231-22: is the hand-off word at `i` a score of a test, "orders handed over 24/24", "started 5 of 5"?
+fn counted_at(w: &[String], i: usize) -> bool {
+    let n = |j: usize| !at(w, j).is_empty() && at(w, j).bytes().all(|b| b.is_ascii_digit());
+    let j = if matches!(at(w, i + 1), "over" | "off" | "on" | "out" | "in") { i + 2 } else { i + 1 };
+    n(j) && (n(j + 1) || (at(w, j + 1) == "of" && n(j + 2)))
+}
+
 /// A line that opens with `→ <title>` (after list marks and bold) and says a hand-off on it.
 fn arrow_line_claim(line: &str) -> bool {
     let rest = line.trim_start_matches(|c: char| c.is_whitespace() || ">*-•.".contains(c) || c.is_ascii_digit());
     let Some(rest) = rest.strip_prefix('→') else { return false };
     let w = words(rest);
-    (0..w.len()).any(|i| (ARROW_LINE_WORDS.contains(&at(&w, i)) && !sent_nothing_at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
+    (0..w.len()).any(|i| (ARROW_LINE_WORDS.contains(&at(&w, i)) && !sent_nothing_at(&w, i) && !counted_at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
 }
 
 // ── R0101-36: "(not sent yet)" under a true status line ──
@@ -420,7 +462,8 @@ pub fn dispatch_claim_at(text: &str, weak: bool, at_work: AtWork) -> Option<Stri
                 continue;
             }
             let (w, aside, clause) = words_with_asides(sent);
-            let strong = passive_in_words(&w, &aside, &clause, false);
+            // (of a session that is at work it is a status: it was started in an earlier turn)
+            let strong = plain_claim(sent).filter(|&i| !at_work.names(&w, i)).or_else(|| passive_in_words(&w, &aside, &clause, false));
             let status = || passive_in_words(&w, &aside, &clause, true).filter(|&i| !at_work.names(&w, i));
             if let Some(i) = strong.or_else(|| if weak { status() } else { None }) {
                 // a long sentence: the stretch around the claim, not its first words

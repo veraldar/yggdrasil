@@ -1168,6 +1168,20 @@ fn own_yes_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> 
     ))
 }
 
+/// The clock times written in `text` ("9:05" reads "09:05"), by position.
+fn clock_times(text: &str) -> Vec<(usize, String)> {
+    let b = text.as_bytes();
+    (0..b.len())
+        .filter(|&i| b[i] == b':' && i >= 1 && b[i - 1].is_ascii_digit() && b.get(i + 1).is_some_and(u8::is_ascii_digit) && b.get(i + 2).is_some_and(u8::is_ascii_digit))
+        .filter(|&i| !b.get(i + 3).is_some_and(|c| c.is_ascii_digit()))
+        .map(|i| {
+            let h0 = if i >= 2 && b[i - 2].is_ascii_digit() { i - 2 } else { i - 1 };
+            (h0, format!("{:0>2}:{}", &text[h0..i], &text[i + 1..i + 3]))
+        })
+        .filter(|(h0, _)| !(*h0 >= 1 && b[*h0 - 1].is_ascii_digit()))
+        .collect()
+}
+
 /// The head of the refusal for a quote put under the time of another message of his.
 pub(crate) const MISDATED_OWNER_QUOTE: &str = "not sent: the message puts one message of the owner's under the time of another:";
 
@@ -1182,16 +1196,7 @@ fn misdated_owner_quote_refusal(st: &AppState, caller: &str, message: &str) -> O
         return None;
     }
     // the stated times, by position
-    let b = message.as_bytes();
-    let stamps: Vec<(usize, String)> = (0..b.len())
-        .filter(|&i| b[i] == b':' && i >= 1 && b[i - 1].is_ascii_digit() && b.get(i + 1).is_some_and(u8::is_ascii_digit) && b.get(i + 2).is_some_and(u8::is_ascii_digit))
-        .filter(|&i| !b.get(i + 3).is_some_and(|c| c.is_ascii_digit()))
-        .map(|i| {
-            let h0 = if i >= 2 && b[i - 2].is_ascii_digit() { i - 2 } else { i - 1 };
-            (h0, format!("{:0>2}:{}", &message[h0..i], &message[i + 1..i + 3]))
-        })
-        .filter(|(h0, _)| !(*h0 >= 1 && b[*h0 - 1].is_ascii_digit()))
-        .collect();
+    let stamps = clock_times(message);
     if stamps.is_empty() {
         return None;
     }
@@ -1303,7 +1308,9 @@ pub(crate) const MISQUOTED_IN_FACT: &str = "not kept: the fact puts these words 
 /// words before the quote need only name him and say he spoke, ruled or wrote a line, or end in `:`. They are
 /// read back to the last `.`, `!`, `?`, `;` or line break: #512's "the 01:33 \"owner's build go\" was MAIN's"
 /// sits after a `;` and quotes MAIN.
-fn fact_attributed_spans(fact: &str) -> Vec<String> {
+///
+/// With each span, the clock times said beside it: in those words before it, else in the bracket right after it.
+fn fact_attributed_spans(fact: &str) -> Vec<(String, Vec<String>)> {
     let owned = |ctx: &str| {
         let c = ctx.to_lowercase().replace('’', "'");
         let words: Vec<&str> = c.split(|ch: char| !ch.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
@@ -1321,7 +1328,13 @@ fn fact_attributed_spans(fact: &str) -> Vec<String> {
             let ctx: String = fact[..start].chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
             let ctx = ctx.rsplit(['\n', '.', '!', '?', ';']).next().unwrap_or_default().to_string();
             if span.split_whitespace().count() >= 3 && owned(&ctx) {
-                out.push(span.to_string());
+                let beside = |t: &str| clock_times(t).into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+                let mut times = beside(&ctx);
+                if times.is_empty() {
+                    let rest = fact[after + j + close.len_utf8()..].trim_start();
+                    times = rest.strip_prefix('(').and_then(|r| r.split_once(')')).map(|(b, _)| beside(b)).unwrap_or_default();
+                }
+                out.push((span.to_string(), times));
             }
             from = after + j + close.len_utf8();
         }
@@ -1353,7 +1366,9 @@ pub(crate) fn remember_misquote_refusal(st: &AppState, caller: &str, input: &Val
         let q: Vec<&str> = q.split_whitespace().collect();
         his.iter().any(|o| common_words(&q, &o.split_whitespace().collect::<Vec<_>>()) * 5 >= q.len() * 4)
     };
-    let bad = spans.iter().find(|sp| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0) || !covered(sp))?;
+    let Some((bad, _)) = spans.iter().find(|(sp, _)| !owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), 0) || !covered(sp)) else {
+        return misdated_fact(&door.messages, &spans);
+    };
     let want = plain_words(bad);
     let want: Vec<&str> = want.split_whitespace().collect();
     let near = door
@@ -1373,6 +1388,35 @@ pub(crate) fn remember_misquote_refusal(st: &AppState, caller: &str, input: &Val
         "{MISQUOTED_IN_FACT} \u{201c}{}\u{201d} — no message of his holds those words.{near} Keep his words exactly as he wrote them, typos too, with the time; or drop the quote marks and say it is your reading, not his.",
         clip(bad, 120),
     ))
+}
+
+/// The head of the refusal for a kept fact that puts the owner's words under a wrong time.
+pub(crate) const MISDATED_IN_FACT: &str = "not kept: the owner's words are right, the time beside them is not:";
+
+/// R1231-23 (12-30, #571: words of 22:14 kept as said at 22:42, the time of a later message): the time a fact gives for
+/// the owner's words is the time of a message that holds them, to two minutes, on home's clock or in UTC (MAIN has
+/// written both). A fact that gives none is not checked.
+fn misdated_fact(door_messages: &[Value], spans: &[(String, Vec<String>)]) -> Option<String> {
+    let minutes = |t: &str| t.split_once(':').and_then(|(h, m)| Some(h.parse::<i32>().ok()? * 60 + m.parse::<i32>().ok()?));
+    let his: Vec<(String, String, String)> = door_messages
+        .iter()
+        .filter(|m| crate::asks::is_owner_turn(m))
+        .map(|m| (plain_words(&message_text(m)), m["info"]["time"]["created"].as_u64().unwrap_or(0)))
+        .map(|(t, at)| (t, crate::provider::local_time(at), format!("{:02}:{:02}", at / 3_600_000 % 24, at / 60_000 % 60)))
+        .collect();
+    for (span, times) in spans.iter().filter(|(_, t)| !t.is_empty()) {
+        let q = plain_words(span);
+        let q: Vec<&str> = q.split_whitespace().collect();
+        let held: Vec<(&str, &str)> = his.iter().filter(|(o, ..)| common_words(&q, &o.split_whitespace().collect::<Vec<_>>()) * 5 >= q.len() * 4).map(|(_, at, utc)| (at.as_str(), utc.as_str())).collect();
+        let near = |at: &str, t: &str| match (minutes(at), minutes(t)) {
+            (Some(a), Some(b)) => (a - b).rem_euclid(1440).min((b - a).rem_euclid(1440)) <= 2,
+            _ => true,
+        };
+        if let Some((last, _)) = held.last().filter(|_| !held.iter().any(|(at, utc)| times.iter().any(|t| near(at.get(11..16).unwrap_or_default(), t) || near(utc, t)))) {
+            return Some(format!("{MISDATED_IN_FACT} \u{201c}{}\u{201d} is from {last}, not {}. Keep the fact with that time.", clip(span, 120), times.join(" or ")));
+        }
+    }
+    None
 }
 
 /// R1225-14 (12-24 #8741: the owner's "can be change to thor or toot name" went to a lead as "can be changed to
@@ -6847,6 +6891,9 @@ mod term_open_1225_tests;
 #[cfg(test)]
 #[path = "memory_1225_tree_tests.rs"]
 mod memory_1225_tree_tests;
+#[cfg(test)]
+#[path = "claims_1231_tests.rs"]
+mod claims_1231_tests;
 #[cfg(test)]
 #[path = "word_guards_1225_tests.rs"]
 mod word_guards_1225_tests;
