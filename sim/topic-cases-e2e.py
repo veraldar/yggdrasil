@@ -816,7 +816,7 @@ def main():
     todo = [(k, arm) for k in a.case.split(",") for arm in arms]
     with ThreadPoolExecutor(a.jobs) as ex:
         got = {(k, arm): s for k, arm, s in ex.map(lambda x: run(*x), todo)}
-    worse = []
+    worse = []  # what the limits broke, and a limit that did not hold (case L, and MAIN's own fixes in J)
     for k in a.case.split(","):
         print(f"\n{k}. {NAMES[k]}")
         for n in range(max(len(got[(k, arm)]) for arm in arms)):
@@ -825,7 +825,7 @@ def main():
             print(f"   {s['did']} → {s['want']}")
             for arm in arms:
                 print(f"      limits {arm:3} {'ok  ' if row[arm]['ok'] else 'FAIL'} {row[arm]['saw'][:200]}")
-            if len(arms) == 2 and not row["on"]["ok"] and (row["off"]["ok"] or k in "JL"):
+            if len(arms) == 2 and not row["on"]["ok"] and (row["off"]["ok"] or k == "L" or (k == "J" and n < 2)):
                 worse.append(f"{k}{n + 1}")
     if a.json:
         json.dump({"names": NAMES, "results": {f"{k}/{arm}": s for (k, arm), s in got.items()}, "bin": BIN, "at": time.strftime("%F %T")}, open(a.json, "w"), indent=1)
