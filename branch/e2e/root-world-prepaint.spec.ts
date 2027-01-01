@@ -475,6 +475,9 @@ test("4. the brain does not answer: the phone's last word paints from the first 
   process.kill(pid, 'SIGSTOP');
   try {
     for (const path of [LAB_MAIN, '/roots/lab']) {
+      // away from the page before, so the clock holds this page alone: leaving a page whose reads the
+      // stopped brain still holds took 1.3 s before this one was even asked for
+      await page.goto('about:blank');
       const t0 = Date.now();
       const resp = await page.goto(path, { waitUntil: 'commit' });
       expect(resp?.status()).toBe(200);
