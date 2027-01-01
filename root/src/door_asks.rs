@@ -19,7 +19,7 @@
 //! with the trunk alerts (R1223-14): a request in the prompt did not hold on the model MAIN runs on.
 
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{AppState, message_text, now_ms};
 
@@ -387,7 +387,8 @@ pub struct Held {
 /// R1226-24: the open questions the sessions under `door` hold for the owner, the longest asked first: every one
 /// that was put to him, and a direct child's that was not yet (a grandchild's goes to its own lead first). As on
 /// the board (`tree::card_line`): one its done report settled is no question, and a session at work asks nothing
-/// new. Work another root asked for is that root's owner's.
+/// new. Work another root asked for is that root's owner's. One that was put to him and is on the card no more is still
+/// here (`tree::still_put`).
 pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
     let sessions = st.sessions.lock().unwrap();
     let running = st.running.lock().unwrap();
@@ -396,7 +397,9 @@ pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
         .filter_map(|id| {
             let s = sessions.get(&id)?;
             let card = &s.info["card"];
-            let q = card["needs"].as_str().filter(|n| !n.trim().is_empty())?;
+            let Some(q) = card["needs"].as_str().filter(|n| !n.trim().is_empty()) else {
+                return left_open(&sessions, door, s).map(|(question, at)| Held { title: s.info["title"].as_str().unwrap_or("a session").to_string(), question, asked_at: Some(at) });
+            };
             let asked_at = card["asked_at"].as_u64().or(card["answered_without_owner"]["told_at"].as_u64());
             let new = || s.info["parentID"] == door && !running.contains_key(&id);
             if crate::tree::is_archived(s) || s.info["report_to"]["root"].is_string() || crate::tree::question_settled(card) || !(asked_at.is_some() || new()) {
@@ -409,13 +412,27 @@ pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
     out
 }
 
+/// `tree::still_put` of an open session of this root's own work under `door`.
+fn left_open(sessions: &HashMap<String, crate::Session>, door: &str, s: &crate::Session) -> Option<(String, u64)> {
+    if !s.info["card"]["put"].is_object() || crate::tree::is_archived(s) || s.info["report_to"]["root"].is_string() {
+        return None;
+    }
+    crate::tree::still_put(door, sessions.get(door).map_or(&[], |d| &d.messages), s)
+}
+
 /// The questions the owner was given and has not answered, of every open session: (question, title).
-fn put_questions(st: &AppState) -> Vec<(String, String)> {
+fn put_questions(st: &AppState, door: &str) -> Vec<(String, String)> {
     let sessions = st.sessions.lock().unwrap();
     sessions
         .values()
-        .filter(|s| !crate::tree::is_archived(s) && s.info["card"]["asked_at"].is_number())
-        .filter_map(|s| s.info["card"]["needs"].as_str().filter(|n| !n.is_empty()).map(|n| (n.to_string(), s.info["title"].as_str().unwrap_or_default().to_string())))
+        .filter(|s| !crate::tree::is_archived(s))
+        .filter_map(|s| {
+            let q = match s.info["card"]["needs"].as_str().filter(|n| !n.is_empty()) {
+                Some(n) => s.info["card"]["asked_at"].is_number().then(|| n.to_string())?,
+                None => left_open(&sessions, door, s)?.0,
+            };
+            Some((q, s.info["title"].as_str().unwrap_or_default().to_string()))
+        })
         .collect()
 }
 
@@ -648,7 +665,7 @@ pub fn re_asked(st: &AppState, door: &str, turn_id: &str, text: &str) -> Option<
     if text.trim().is_empty() || !turn_meta(st, door, turn_id).is_some_and(|(ask, wake)| wake && ask.is_null()) {
         return None;
     }
-    let put = put_questions(st);
+    let put = put_questions(st, door);
     let off = withdrawn_questions(st, door);
     let known = known_questions(st, door, &put);
     let fresh = crate::ledger::owner_calls(st, door, false);

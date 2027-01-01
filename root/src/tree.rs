@@ -734,9 +734,14 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
             _ => (false, Vec::new(), Vec::new()),
         }
     };
+    let decides = st.sessions.lock().unwrap().get(caller).is_some_and(|d| crate::profile_name_of(st, &d.info) == "coordinator");
     with_session(st, target, |s| {
         let card = s.info["card"].clone();
         mark_working(&mut s.info);
+        // the deploy of a fix was MAIN's to decide (`would_keep`): that question is over, put to him or not
+        if decides && !keep && left.is_empty() && card["needs"].as_str().is_some_and(deploy_decision_question) {
+            end_put(&mut s.info["card"], &card["asked_at"]);
+        }
         // asked again after this, it is a new question (`settled_at`)
         if !settled.is_empty() {
             let mut all = s.info["card"]["settled"].as_array().cloned().unwrap_or_default();
@@ -5506,11 +5511,62 @@ fn remember_put(card: &mut Value) {
     card["put"] = json!({ "at": at, "needs": asks[skip..] });
 }
 
+/// The question that was put at `asked_at` is over, and not by his answer (`still_put`).
+pub(crate) fn end_put(card: &mut Value, asked_at: &Value) {
+    if asked_at.is_number() && card["put"]["at"] == *asked_at {
+        card["put"]["over"] = json!(now_ms());
+    }
+}
+
 /// When question `q` was already put to the user: it is one of the card's put question's wordings (or
 /// that question in other words, `same_question`).
 fn put_before(card: &Value, q: &str) -> Option<u64> {
     let at = card["put"]["at"].as_u64()?;
     card["put"]["needs"].as_array()?.iter().filter_map(Value::as_str).any(|n| n == q || same_question(n, q)).then_some(at)
+}
+
+/// The question this session put to the owner (`card.put`) that its card shows no more, and when he was given it. 01-01
+/// 17:48: a lead asked at 16:26; a note of another session's woke it, its report had no question, and `write_card` emptied
+/// the card (a restart does too, `drop_invented_needs`): MAIN's list no longer had it, while the lead still waited. A turn
+/// without a question is no answer and takes nothing back. It ends by:
+/// - his answer: a send that quotes it settles it (`hand_over`), he wrote in that session himself since it asked, or the
+///   door passed on words of his about it (`passed_on_his_words`);
+/// - its session: taken back or settled (`take_back_question`);
+/// - what was MAIN's to decide (`put.over`: the deploy of a fix, a question it answered itself and the work is done).
+///
+/// (A closed session's ends with it: the lists skip those.) Only the lists read this: nothing is held or asked for it.
+pub(crate) fn still_put(door: &str, door_messages: &[Value], s: &Session) -> Option<(String, u64)> {
+    let card = &s.info["card"];
+    let at = card["put"]["at"].as_u64().filter(|_| card["put"]["over"].is_null())?;
+    let q = card["put"]["needs"].as_array()?.iter().rev().filter_map(Value::as_str).find(|q| *q != WAKE_BUDGET_NEEDS)?;
+    let on_card = card["needs"].as_str().is_some_and(|n| n == q || same_question(n, q));
+    if on_card || settled_at(card, q) >= at || taken_back_since(card, q, at) {
+        return None;
+    }
+    let time = |m: &Value, k: &str| m["info"]["time"][k].as_u64().unwrap_or(0);
+    // (he may answer it there before MAIN puts it to him)
+    let asks = |m: &&Value| m["info"]["role"] == "assistant" && time(m, "created") <= at && crate::asks::question_in(&message_text(m)).is_some();
+    let asked = s.messages.iter().rev().find(asks).map_or(at, |m| time(m, "created").min(at));
+    if s.messages.iter().any(|m| time(m, "created") > asked && crate::asks::is_owner_turn(m)) {
+        return None;
+    }
+    let since = door_messages.iter().position(|m| time(m, "created") > asked).unwrap_or(door_messages.len());
+    let id = s.info["id"].as_str().filter(|id| *id != door)?;
+    (!passed_on_his_words(&door_messages[since..], id, q)).then(|| (q.to_string(), at))
+}
+
+/// Did a send of the door's to session `id`, in its record since the question was asked, quote words he wrote since then
+/// and speak of that question (two words of it, or its page)? `hand_over` asks for more before it calls it settled; an
+/// answer it did not take for one ("not important", 01-01 16:40) is still his answer.
+fn passed_on_his_words(since: &[Value], id: &str, question: &str) -> bool {
+    let about = |t: &str| shared(t, question) >= 2 || !crate::door_asks::pages(t).is_disjoint(&crate::door_asks::pages(question));
+    since
+        .iter()
+        .flat_map(|m| m["parts"].as_array().into_iter().flatten())
+        .filter(|p| p["type"] == "tool" && p["tool"].as_str().is_some_and(|t| t.ends_with("session_send")))
+        .filter(|p| p["state"]["output"].as_str().is_some_and(|o| (o.starts_with("SENT") || o.starts_with("QUEUED")) && o.contains(id)))
+        .filter_map(|p| p["state"]["input"]["message"].as_str())
+        .any(|t| about(t) && !quote_hit_spans(since, t, 0, false).is_empty())
 }
 
 /// How many withdrawn questions a card remembers (`card.withdrawn`).
@@ -5603,6 +5659,11 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         }
         // when the question was asked (RY/RZ): a new or no question drops the old one's stamps
         let now_q = card["needs"].as_str().unwrap_or_default().to_string();
+        // MAIN answered it itself and the work is done (`keep_owner_question` let it go)
+        if now_q.is_empty() && card["answered_without_owner"].is_object() {
+            let put = card["asked_at"].clone();
+            end_put(card, &put);
+        }
         // eval 12-18 B5: a re-worded question (the duplex lead's #7 and #11) is the same ask — it keeps
         // the stamps of the one the user was already given
         let reworded = !before.is_empty() && !now_q.is_empty() && now_q != before && same_question(&before, &now_q);
@@ -8022,6 +8083,9 @@ mod report_news_1226_tests;
 #[cfg(test)]
 #[path = "links_ids_1227_tests.rs"]
 mod links_ids_1227_tests;
+#[cfg(test)]
+#[path = "question_stays_tests.rs"]
+mod question_stays_tests;
 
 #[cfg(test)]
 #[path = "claims_1224_tests.rs"]
