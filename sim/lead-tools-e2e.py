@@ -9,8 +9,6 @@ first lead turn is today's (no tools), then cold and resumed turns with them.
 """
 import argparse, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request, uuid
 
-import heavy
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 ROLES = {r: {"harness": "claude", "model": "opus"} for r in ("lead", "build", "fix", "review", "research", "integrator")}
@@ -139,7 +137,6 @@ def main():
     a = argparse.ArgumentParser()
     a.add_argument("--bin", default=os.path.join(REPO, "root", "target", "release", "yggdrasil"))
     a = a.parse_args()
-    heavy.alone()
     r = Rig(os.path.abspath(a.bin))
     try:
         print("switch off: a lead turn is as today")
@@ -190,7 +187,7 @@ def main():
         check("close only suggests", out(parts, 3).startswith("NOT closed") and not r.tree()["Pin fix"]["archived"], out(parts, 3))
         r.idle()
         # the same repair asked again is pointed at the session that did it (a plain post had no such check)
-        brief = "Fix root/src/skins.rs at 6a877a4a (R1222-9): the pin is lost. Reply with exactly: FIXED"
+        brief = "The pin is lost: fix it on branch fix/skin-pin, from commit 6a877a4a. Reply with exactly: FIXED"
         _, parts, _ = r.script(start("Pin runtime", brief))
         r.idle()
         _, parts, _ = r.script(start("Pin runtime again", brief))
