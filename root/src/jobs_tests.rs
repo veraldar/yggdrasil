@@ -133,3 +133,49 @@ fn r1229_29_a_unit_of_its_own_is_a_job() {
         assert_eq!(of(no), None, "{no}");
     }
 }
+
+/// 12-31 23:17, 01:21 and 01:50: a replay job ran copies of real sessions, and each copy that came and went told the real
+/// session "your job ended". A session whose id only shows up inside another's job owns nothing. BASE: it is an owner.
+#[test]
+fn a_job_that_runs_other_sessions_has_one_owner() {
+    let p = |sid: &str, unit: &str, pid: u32| (sid.to_string(), unit.to_string(), pid);
+    let env = |said: &'static [(u32, u64, &'static str)]| move |pid: u32| said.iter().find(|(p, ..)| *p == pid).map(|(_, started, sid)| (*started, sid.to_string()));
+    let mut known = BTreeMap::new();
+    let whose = |found: Vec<(String, String, u32)>, said, known: &mut BTreeMap<String, String>| {
+        let mut o: Vec<(String, String)> = owned(found, env(said), known).into_iter().map(|(s, u, _)| (s, u)).collect();
+        o.sort();
+        o.dedup();
+        o
+    };
+    let one = |sid: &str| vec![(sid.to_string(), UNIT.to_string())];
+    // the job's own process (pid 900: pids wrap), a copy's harness with the session id alone (41), and a script under the
+    // copy that marked itself as the copy's job (42)
+    let job = || vec![p("copied", UNIT, 41), p("copied", UNIT, 42), p("lead", UNIT, 900)];
+    assert_eq!(whose(job(), &[(900, 10, "lead"), (42, 70, "copied")], &mut known), one("lead"));
+    // the unit winds down: its own process is gone, the copy is not
+    assert!(whose(vec![p("copied", UNIT, 41)], &[], &mut known).is_empty());
+    // gone, and the name is used again by another session
+    assert!(whose(vec![], &[], &mut known).is_empty() && known.is_empty());
+    assert_eq!(whose(vec![p("copied", UNIT, 50)], &[(50, 90, "copied")], &mut known), one("copied"));
+    // nobody's ("none"), and a marker in one unit says nothing of another
+    known.clear();
+    let two = vec![p("none", UNIT, 1), p("lead", UNIT, 2), p("lead", "other.service", 3)];
+    assert_eq!(whose(two, &[(1, 5, "none")], &mut known), [one("none"), vec![("lead".to_string(), "other.service".to_string())]].concat().into_iter().rev().collect::<Vec<_>>());
+    // no marker: every id in it, as before
+    known.clear();
+    assert_eq!(whose(vec![p("lead", UNIT, 1), p("copied", UNIT, 2)], &[], &mut known).len(), 2);
+}
+
+/// The marker as a real process carries it, with its start time.
+#[test]
+fn a_process_says_whose_job_it_is() {
+    let start = |key: &str, sid: &str| std::process::Command::new("sleep").arg("30").env_remove(crate::holds::JOB_ENV).env(key, sid).spawn().expect("sleep");
+    let (mut job, mut copy, mut empty) = (start(crate::holds::JOB_ENV, "lead"), start(crate::holds::SESSION_ENV, "copied"), start(crate::holds::JOB_ENV, ""));
+    let said = [&job, &copy, &empty].map(|c| claim(c.id()));
+    for c in [&mut job, &mut copy, &mut empty] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    assert!(said[0].as_ref().is_some_and(|(started, sid)| *started > 0 && sid == "lead"), "{said:?}");
+    assert_eq!((&said[1], &said[2]), (&None, &None));
+}

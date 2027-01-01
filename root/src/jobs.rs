@@ -6,10 +6,11 @@
 //! job that ends without doing so (it crashed first, it was killed, its wake was refused).
 //!
 //! A job is a systemd unit of its own whose processes carry a session's id (`holds::SESSION_ENV`, `holds::JOB_ENV`;
-//! `scripts/detach-job.sh`, `scripts/heavy.sh`, a bare `systemd-run` with the id). Every half minute the brain looks which
-//! ones run. One that is gone is on record as ended, with its result where systemd's journal has it and the log its
-//! output went to. It is read once a turn of its session that began after the end — or was told of it — finished. Until
-//! then the session's line says so; when no message has reached the session after `GRACE_LOOKS`, the brain wakes it, once.
+//! `scripts/detach-job.sh`, `scripts/heavy.sh`, a bare `systemd-run` with the id). It has one owner, the session its
+//! `JOB_ENV` names (`owned`). Every half minute the brain looks which ones run. One that is gone is on record as ended,
+//! with its result where systemd's journal has it and the log its output went to. It is read once a turn of its session
+//! that began after the end — or was told of it — finished. Until then the session's line says so; when
+//! no message has reached the session after `GRACE_LOOKS`, the brain wakes it, once.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -84,22 +85,57 @@ fn unit_of(cgroup: &str, mine: &str) -> Option<String> {
     (!shared && !mine.ends_with(unit)).then(|| unit.to_string())
 }
 
+/// Whose job a process says it is (`holds::JOB_ENV`), with its start time.
+fn claim(pid: u32) -> Option<(u64, String)> {
+    let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let key = format!("{}=", crate::holds::JOB_ENV);
+    let sid = env.split(|b| *b == 0).filter_map(|v| std::str::from_utf8(v).ok()).find_map(|v| v.strip_prefix(key.as_str())).filter(|s| !s.is_empty())?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // field 22 of proc_pid_stat(5); the name (field 2) may hold spaces
+    let started = stat.rsplit_once(") ")?.1.split(' ').nth(19)?.parse().ok()?;
+    Some((started, sid.to_string()))
+}
+
+/// Of the (session, unit, pid) `found`, the ones that are their session's job. A unit has one owner: the session its
+/// `JOB_ENV` names, by the oldest process that has one. Any other id in there belongs to what the job works on: 12-31 a
+/// replay ran copies of real sessions in a brain of its own, and each copy that came and went read as a job of the real
+/// session that ended; five were woken for a job that was not theirs. The harness of such a copy carries no `JOB_ENV`
+/// (`YGG_*` is stripped), so the unit decides, not the process. A unit without the marker is a job of every id in it.
+/// `known` = the owners of the last look: while a unit winds down, what is left of it may not say whose it was.
+fn owned(mut found: Vec<(String, String, u32)>, claim: impl Fn(u32) -> Option<(u64, String)>, known: &mut BTreeMap<String, String>) -> Vec<(String, String, u32)> {
+    known.retain(|unit, _| found.iter().any(|(_, u, _)| u == unit));
+    let mut first: BTreeMap<&str, (u64, u32, String)> = BTreeMap::new();
+    for (_, unit, pid) in &found {
+        let Some((started, sid)) = claim(*pid) else { continue };
+        let c = (started, *pid, sid);
+        if first.get(unit.as_str()).is_none_or(|f| c < *f) {
+            first.insert(unit, c);
+        }
+    }
+    known.extend(first.into_iter().map(|(unit, (_, _, sid))| (unit.to_string(), sid)));
+    found.retain(|(sid, unit, _)| known.get(unit).is_none_or(|owner| owner == sid));
+    found
+}
+
 /// The jobs that run now, as (session, unit, log).
 fn running() -> Vec<(String, String, Option<String>)> {
+    static KNOWN: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
     let read = |pid: &str| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
     let mine = read("self").lines().find_map(|l| l.strip_prefix("0::").map(String::from)).unwrap_or_default();
+    let found = crate::tree::background_jobs(true)
+        .into_iter()
+        .flat_map(|(sid, procs)| procs.into_iter().map(move |(pid, _)| (sid.clone(), pid)))
+        .filter_map(|(sid, pid)| Some((sid, unit_of(&read(&pid.to_string()), &mine)?, pid)))
+        .collect();
     let mut out: Vec<(String, String, Option<String>)> = Vec::new();
-    for (sid, procs) in crate::tree::background_jobs(true) {
-        for (pid, _) in procs {
-            let Some(unit) = unit_of(&read(&pid.to_string()), &mine) else { continue };
-            if out.iter().any(|(s, u, l)| *s == sid && *u == unit && l.is_some()) {
-                continue;
-            }
-            // where its output goes, when that is a file
-            let log = std::fs::read_link(format!("/proc/{pid}/fd/1")).ok().filter(|p| p.is_file()).map(|p| p.display().to_string());
-            out.retain(|(s, u, _)| !(*s == sid && *u == unit));
-            out.push((sid.clone(), unit, log));
+    for (sid, unit, pid) in owned(found, claim, &mut KNOWN.lock().unwrap()) {
+        if out.iter().any(|(s, u, l)| *s == sid && *u == unit && l.is_some()) {
+            continue;
         }
+        // where its output goes, when that is a file
+        let log = std::fs::read_link(format!("/proc/{pid}/fd/1")).ok().filter(|p| p.is_file()).map(|p| p.display().to_string());
+        out.retain(|(s, u, _)| !(*s == sid && *u == unit));
+        out.push((sid, unit, log));
     }
     out
 }

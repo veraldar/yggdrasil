@@ -6,9 +6,11 @@
   stop   a stop somebody meant (SIGTERM) files nothing
   job    a background job of a session ends with "exit 7" and tells nobody: the session is woken once, with the unit,
          the exit and the log; a job that wakes its session itself is not told a second time
+  guest  a job runs something that carries another session's id, as a replay of real sessions does: that session is told
+         nothing, neither when the process goes nor while the unit winds down; the job's own session is told of its end
 
-    restart-told-e2e.py [--bin PATH] [--port-base N]     exit 0 = all green, about 40 s
-A brain from before these two is red on kill and job. Needs systemd (a user manager).
+    restart-told-e2e.py [--bin PATH] [--port-base N]     exit 0 = all green, about 70 s
+A brain from before these is red on kill, job and guest. Needs systemd (a user manager).
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, uuid
 
@@ -133,6 +135,25 @@ def leg_job(b, main_id):
     check("job: one that told its session (self-wake.sh) is not told again", any("the job is done" in text(m) for m in b.msgs(told)) and not notes(told), notes(told))
 
 
+def leg_guest(b, main_id):
+    owner, guest, late = (b.session(t, parentID=main_id, agent="build") for t in ("Replay lead", "Copied session", "Copied late"))
+    for sid in (owner, guest, late):
+        turn = b.send(sid, "Reply with exactly: STARTED")
+        wait(lambda: b.answered(sid, turn), 10)
+    # a copy's harness: the session id, no YGG_JOB_SESSION (the brain strips YGG_* from it). The first goes while the job
+    # runs, the second outlives the job's own process: it ignores the stop for a few seconds
+    copy = lambda sid, cmd: f"env -u YGG_JOB_SESSION YGGDRASIL_SESSION_ID={sid} bash -c '{cmd}'"
+    unit, _ = job(b, owner, "rig-replay", f"{copy(guest, 'sleep 4; true')}; sleep 10; {copy(late, 'trap : TERM; for i in 1 2 3 4 5 6 7 8; do sleep 0.5; done')} & sleep 1; exit 7")
+    notes = lambda sid: [text(m) for m in b.msgs(sid) if m["info"]["role"] == "user" and "[brain note]" in text(m)]
+    time.sleep(12)
+    check("guest: the job still runs", ctl("is-active", unit).stdout.strip() == "active", unit)
+    check("guest: a session whose id was in there for a moment is told nothing", not notes(guest), notes(guest))
+    got = wait(lambda: notes(owner), 30) or [""]
+    check("guest: the job's own session is told of its end", unit in got[0] and "FAILED (exit 7)" in got[0], got)
+    time.sleep(8)
+    check("guest: …and nobody else, also when a copy outlived the job's own process", not notes(guest) and not notes(late), (notes(guest), notes(late)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(YGG, "target", "release", "yggdrasil"))
@@ -144,7 +165,7 @@ def main():
     try:
         b.start()
         main_id = b.session("[MAIN]")
-        for leg in (leg_restart, leg_job):
+        for leg in (leg_restart, leg_job, leg_guest):
             try:
                 leg(b, main_id)
             except Exception as e:
