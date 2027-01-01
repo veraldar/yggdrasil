@@ -162,6 +162,11 @@ export async function standInBrain(count = 90) {
     ask(text: string) {
       return push(message(state.msgs.length, 'user', text, stamp(), true, typed()));
     },
+    /** the run failed: what the brain says of it (a run.line), no reply, no idle */
+    fail(why: string) {
+      state.busy = false;
+      emit({ type: 'run.line', properties: { sid: SID, line: `error|${why}` } });
+    },
     /** one finished exchange: a turn (the owner's — typed on the phone, with its send key — or,
      *  with `meta`, the brain's own wake) and its one reply */
     exchange(ask: string, reply: string, meta?: Record<string, unknown>) {
@@ -176,8 +181,8 @@ export async function standInBrain(count = 90) {
       return push(message(state.msgs.length, 'user', text, stamp(), true, spoken()));
     },
     /** a finished reply lands (several at once = several replies between two polls) */
-    reply(text: string) {
-      const id = push(message(state.msgs.length, 'assistant', text, stamp(), true));
+    reply(text: string, meta?: Record<string, unknown>) {
+      const id = push(message(state.msgs.length, 'assistant', text, stamp(), true, meta ? { meta } : {}));
       emit({ type: 'session.idle', properties: { sessionID: SID } });
       return id;
     },
@@ -350,16 +355,30 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
         });
       };
       wk.__setConv(true);
-      // the tap on the bars asks the agent to commit the turn
+      // the tap on the bars asks the agent to commit the turn; `__commit` makes it slow (the real one waits for
+      // the words' recognition) or dead
+      const wt = window as unknown as { __commitAt: number[]; __commit: { delayMs?: number; answer?: string } };
+      wt.__commitAt = [];
+      wt.__commit = {};
       r.localParticipant.registerRpcMethod('commit_turn', async () => {
         ww.__commits++;
-        return 'ok';
+        wt.__commitAt.push(Date.now());
+        const { delayMs, answer } = wt.__commit;
+        if (delayMs) await new Promise((done) => setTimeout(done, delayMs));
+        return answer || 'ok';
       });
     },
     { url: lk.url, token }
   );
   return {
     close: () => ctx.close(),
+    /** leaves the room first: close() alone leaves it listed (and, once it served, still told) for a while */
+    leave: async () => {
+      await page.evaluate(() => (window as unknown as { __room: import('livekit-client').Room }).__room.disconnect());
+      await ctx.close();
+    },
+    /** the other agents the room still lists (one that was closed stays listed for a while) */
+    otherAgents: () => page.evaluate(() => Array.from((window as unknown as { __room: import('livekit-client').Room }).__room.remoteParticipants.keys()).filter((id) => id.startsWith('agent-'))),
     /** the owner's turn is open (said words, no "over" yet) or closed — what the agent answers */
     setTurnOpen: (open: boolean) => page.evaluate((o) => ((window as unknown as { __turnOpen: boolean }).__turnOpen = o), open),
     /** the agent errors on turn_open (an older agent / a lost RPC): the page must not hold a reply */
@@ -405,13 +424,13 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     loseTurns: (n: number, resend = true) =>
       page.evaluate(([n, resend]) => Object.assign(window, { __loseTurns: n, __noResend: !resend }), [n, resend] as const),
     /** the agent's free_state RPC after a keyword commit ("… over"): today it shuts the phone's mic */
-    freeState: (state: string) =>
+    freeState: (state: string, more: { words?: boolean } = {}) =>
       page.evaluate(
-        ({ state, to }) =>
+        ({ state, more, to }) =>
           (window as unknown as { __room: import('livekit-client').Room }).__room.localParticipant
-            .performRpc({ destinationIdentity: to, method: 'free_state', payload: JSON.stringify({ state }) })
+            .performRpc({ destinationIdentity: to, method: 'free_state', payload: JSON.stringify({ state, ...more }) })
             .catch(() => 'err'),
-        { state, to: `user_${room}` }
+        { state, more, to: `user_${room}` }
       ),
     /** early-start speech (12-23): the agent forwards one completed sentence of the reply being written
      *  (`reply_early`); `done` closes the stream. Returns the phone's answer ("ok", "ignored"). */
@@ -452,6 +471,11 @@ export async function standInAgent(browser: Browser, lk: NonNullable<ReturnType<
     /** every deck_state the phone sent (speaking + the words, for the agent's echo stripping) */
     deckStates: () => page.evaluate(() => (window as unknown as { __deck: { speaking: boolean; text?: string }[] }).__deck),
     commits: () => page.evaluate(() => (window as unknown as { __commits: number }).__commits),
+    /** when each commit_turn reached the agent (its clock, like micPubs) */
+    commitTimes: () => page.evaluate(() => (window as unknown as { __commitAt: number[] }).__commitAt),
+    /** how the next commit_turns answer: slow, or not at all ("not-running") */
+    setCommit: (c: { delayMs?: number; answer?: string }) =>
+      page.evaluate((o) => ((window as unknown as { __commit: unknown }).__commit = o), c),
     /** what the voice agent does when it hears a deck command ("stop", "catch up" …): the phone's
      *  voice_command RPC */
     command: (cmd: string) =>

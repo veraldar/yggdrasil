@@ -1172,7 +1172,7 @@ async def entrypoint(ctx: JobContext) -> None:
     line = turn_fixes.Line() if turn_fixes else None  # F1: when the line to the phone cut
     segs = turn_fixes.Segments() if turn_fixes else None  # F1: the VAD's segments (start, end)
     lost = {"cut": None}  # F1: the cut whose fragment is waiting for the line to be back to be said
-    mic = {"muted": False}  # the phone's mute key: hands-free is on, the mic is off on purpose (phone_mode)
+    mic = {"muted": False}  # hands-free is on, the phone's mic is off on purpose (phone_mode)
     session = AgentSession(
         # turn-taking is keyword-driven in hands-free (see below): turns never
         # auto-commit on silence — speech buffers until "over"/"over and out".
@@ -1930,15 +1930,16 @@ async def entrypoint(ctx: JobContext) -> None:
         _set_muted(mode == "free" and bool(d.get("muted")))
         return "ok"
 
-    # ---- the mute key (hands-free): the phone's mic goes off mid-word, so the silence that ends the last segment
-    # never comes — the owner would "speak" for ever and the last words never reach the STT. The agent brings that
-    # silence itself, once: words said before the tap are recognised and kept in the turn (only a tap on the bars or
-    # their own "over" sends them); a noise gives no words and the turn closes.
+    # ---- the mic off in hands-free (the owner's tap, the mute key, on "classic" a turn just sent): the phone's mic
+    # goes off mid-word, so the silence that ends the last segment never comes — the owner would "speak" for ever and
+    # the last words never reach the STT. The agent brings that silence itself, once: words said before it went off are
+    # recognised and kept in the turn (only a tap on the bars or their own "over" sends them); a noise gives no words
+    # and the turn closes.
     def _set_muted(on: bool) -> None:
         if on == mic["muted"]:
             return
         mic["muted"] = on
-        logger.info("the phone's mic is %s", "muted by the owner" if on else "on again")
+        logger.info("the phone's mic is %s", "off" if on else "on again")
         if on:
             _duck(False, "his mic is muted")
             if meter is not None:
@@ -2048,10 +2049,11 @@ async def entrypoint(ctx: JobContext) -> None:
             response_timeout=PHONE_ANSWER_S, max_round_trip_latency=PHONE_ANSWER_S,
         )
 
-    def _notify_free_state(state: str) -> None:
+    def _notify_free_state(state: str, words: bool = True) -> None:
         async def _send() -> None:
             try:
-                await _ask_phone("free_state", '{"state":"%s"}' % state)
+                # "words": false = a bare "over", nothing was sent: the phone keeps its mic on ("classic")
+                await _ask_phone("free_state", '{"state":"%s"%s}' % (state, "" if words else ',"words":false'))
             except Exception:  # noqa: BLE001 - phone may be gone; cosmetic
                 pass
 
@@ -2477,7 +2479,8 @@ async def entrypoint(ctx: JobContext) -> None:
         oc_llm.written_reply = out  # "over and out": the answer comes in writing (see _run)
         words = turn_text
         runs0 = oc_llm.runs
-        if re.sub(r"\b(over and out|over)\s*$", "", norm).strip():
+        had_words = bool(re.sub(r"\b(over and out|over)\s*$", "", norm).strip())
+        if had_words:
             _send_cue("sent")  # E1: "over" sent a turn that had words (a bare "over" sent nothing)
         if meter is not None:
             meter.over(time.monotonic())  # before the close below: that turn was sent
@@ -2491,8 +2494,8 @@ async def entrypoint(ctx: JobContext) -> None:
             mode_state["mode"] = "free"
         _vlog("keyword commit (%s)", phrase)
         if not out:
-            # the phone shows the working state; since duplex 12-17 this never shuts the mic
-            _notify_free_state("processing")
+            # the phone shows the working state; on "classic" a turn with words also turns its mic off
+            _notify_free_state("processing", had_words)
 
         async def _commit() -> None:
             nonlocal keyword_busy

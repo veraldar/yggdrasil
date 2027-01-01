@@ -519,7 +519,7 @@ async function freeB(b, n) {
       bars: document.querySelectorAll('[data-testid="free-strip"] .oz-bars i, [data-testid="free-strip"] .oz-breathe').length, over: document.documentElement.scrollWidth - innerWidth,
     };
   };
-  const only3 = (g) => JSON.stringify(g.keys) === '["free-exit","free-strip","free-mute"]';
+  const onlyBars = (g) => JSON.stringify(g.keys) === '["free-exit","free-strip"]';
   chk('hands-free on', await goFree(p));
   await p.waitForSelector(`${fig}[data-state="ready"]`, { timeout: 60000 }).catch(() => {});
   await p.waitForTimeout(1500);
@@ -530,7 +530,7 @@ async function freeB(b, n) {
     const g = await p.evaluate(LOOK, fig);
     await p.screenshot({ path: path.join(OUT, `${n}-${w}-freeb.png`) });
     const place = n === 'vanta' ? g.fig && Math.round(g.fig.w) === w && Math.round(g.fig.h) === 640 : g.fig && g.fig.y >= g.head && g.fig.b <= g.dock.y && Math.round(g.fig.w) === w - 24 && g.fig.h >= 350;
-    chk(`${w} px: the footer has only ■, the bars and mute, ${n === 'vanta' ? 'she has the whole page' : 'she stands between the header and the footer'}, no message is seen, nothing hangs over`, only3(g) && g.st === 'ready' && g.figVis === 'visible' && g.chat === 'hidden' && g.inert && place && g.bars > 0 && g.strip.h < 60 && g.over <= 0, JSON.stringify(g));
+    chk(`${w} px: the footer has only ■ and the bars, ${n === 'vanta' ? 'she has the whole page' : 'she stands between the header and the footer'}, no message is seen, nothing hangs over`, onlyBars(g) && g.st === 'ready' && g.figVis === 'visible' && g.chat === 'hidden' && g.inert && place && g.bars > 0 && g.strip.h < 60 && g.over <= 0, JSON.stringify(g));
   }
   await p.setViewportSize({ width: 360, height: 640 });
   // no ground of her own behind Mochi: the corners of her place are the page's own colour
@@ -567,7 +567,7 @@ async function freeB(b, n) {
   await p.waitForTimeout(600);
   const g3 = await p.evaluate(LOOK, fig);
   await p.screenshot({ path: path.join(OUT, `${n}-360-freeb-search.png`) });
-  chk('an open search brings the messages back, the footer stays', g3.chat === 'visible' && !g3.inert && g3.line === null && only3(g3) && (n === 'vanta' || g3.figVis === 'hidden'), JSON.stringify(g3));
+  chk('an open search brings the messages back, the footer stays', g3.chat === 'visible' && !g3.inert && g3.line === null && onlyBars(g3) && (n === 'vanta' || g3.figVis === 'hidden'), JSON.stringify(g3));
   await p.getByTestId('search-key').click({ timeout: 5000 }).catch(async () => { await p.getByRole('button', { name: /search/i }).first().click({ timeout: 5000 }).catch(() => {}); });
   await p.waitForTimeout(600);
   const g4 = await p.evaluate(LOOK, fig);
