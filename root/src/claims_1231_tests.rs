@@ -63,6 +63,19 @@ fn r1231_21_a_session_at_work_excuses_its_own_statement_only() {
             assert!(dispatch_claim_at(other, weak, AtWork::default()).is_none(), "weak={weak}: {other}");
         }
     }
+    // "gave" is a hand-off only with the brief, the order, the task or the work
+    for given in ["I gave the work to the architect.", "I gave the fixer the work.", "I gave the brief to the architect."] {
+        assert!(dispatch_claim(given).is_some(), "{given}");
+    }
+    for own in ["I gave you the link.", "I gave it a try.", "I gave up on the old page.", "I gave the page a new title.", "I gave the map lead your answer at 09:05.", "I gave the map lead your answer.", "I gave the task to you.", "I gave it some work to do."] {
+        assert!(dispatch_claim(own).is_none(), "{own}");
+    }
+    // a statement that names no receiver of its own is read with its sentence
+    let lead = ["Map lead".to_string()];
+    for status in ["I sent it, as you asked, to the map lead.", "The map lead has your brief, I sent it to them.", "I sent the fix on: the map lead has it.", "I started the build on it: the map lead has it."] {
+        assert!(dispatch_claim_at(status, false, AtWork { titles: &lead, turn: "" }).is_none(), "{status}");
+        assert!(dispatch_claim(status).is_some(), "{status}");
+    }
     // a colon or a comma in a session's title does not cut its name off the statement
     for title in ["Fix: tells and roll-ups", "Voice, part two"] {
         let named = [title.to_string()];

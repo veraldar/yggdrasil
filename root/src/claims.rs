@@ -173,11 +173,16 @@ fn plain_claim(sent: &str, excused: impl Fn(&[String], usize) -> bool) -> Option
     (NOW_VERBS.contains(&at(&h, 0)) && GOES_OUT.contains(&at(&h, 1)) && (now || colon) && !h.iter().any(|x| NOT_A_REPORT.contains(&x.as_str())) && !excused(&w, 0)).then_some(0)
 }
 
-/// "I gave the brief to the architect", "I gave the map lead the order". Not "I gave the order of the list some thought".
+/// "I gave the brief to the architect", "I gave the map lead the order", "I gave the work to the fixer". Not "I gave the
+/// order of the list some thought", "I gave the page a new title" or "I gave the task to you".
 fn gave_brief_at(w: &[String], j: usize) -> bool {
     const BRIEFS: &[&str] = &["brief", "order", "task", "instruction", "instructions", "handoff", "hand-off"];
     at(w, j) == "gave"
-        && (j + 2..(j + 7).min(w.len())).any(|k| BRIEFS.contains(&at(w, k)) && (at(w, k + 1) == "to" || (matches!(at(w, k - 1), "the" | "a") && HANDOFF_SUBJECTS.contains(&at(w, k - 2)))))
+        && (j + 2..(j + 7).min(w.len())).any(|k| {
+            // ("work" only as "the work": "I gave it some work to do" hands nothing over)
+            (BRIEFS.contains(&at(w, k)) || (at(w, k) == "work" && at(w, k - 1) == "the"))
+                && ((at(w, k + 1) == "to" && !matches!(at(w, k + 2), "you" | "me")) || (matches!(at(w, k - 1), "the" | "a") && HANDOFF_SUBJECTS.contains(&at(w, k - 2))))
+        })
 }
 
 /// The words of a sentence, each with the number of the piece (between commas, colons and dashes) it stands in.
@@ -271,9 +276,10 @@ impl AtWork<'_> {
         None
     }
 
-    /// R1231-21: does the plain-past claim at word `i` speak of a session at work? Judged by its own statement, from its
-    /// "I" to where that clause ends: in "the UX lead has it, and I gave the brief to the architect" the lead at work
-    /// excuses nothing.
+    /// R1231-21: does the plain-past claim at word `i` speak of a session at work? A statement that names its own
+    /// receiver is judged alone, from its "I" to where its clause ends: in "the UX lead has it, and I gave the brief to
+    /// the architect" the lead at work excuses nothing. One that names none ("I sent it, as you asked, to …", "I sent
+    /// the fix on: …") is read with its whole sentence: a true line marked is worse than a false one missed.
     fn excuses_mine(&self, sent: &str, w: &[String], i: usize) -> bool {
         let (_, b) = self.clause_at(w, &pieces(sent), i);
         let a = (0..=i).rev().find(|&k| at(w, k) == "i").unwrap_or(0);
@@ -282,7 +288,13 @@ impl AtWork<'_> {
             let all = words(t);
             all.len() >= 2 && (a..b).any(|k| w[k..].starts_with(&all))
         };
-        self.names(&w[a..b], i - a) || self.titles.iter().any(begun)
+        // ("the fix", "the build", "the review" are as often the work as who got it)
+        let receiver = |x: &str| HANDOFF_SUBJECTS.contains(&x) && !matches!(x, "fix" | "build" | "review" | "research");
+        if w[a..b].iter().any(|x| x.split('-').any(receiver)) {
+            self.names(&w[a..b], i - a) || self.titles.iter().any(begun)
+        } else {
+            self.names(w, i)
+        }
     }
 
     /// The clause that word `i` stands in, as a range of `w`: its piece of the sentence, cut at an "and" too where
