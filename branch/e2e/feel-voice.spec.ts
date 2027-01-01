@@ -22,19 +22,21 @@ const TURN = process.env.FV_TURN || 'voice';
 const SHOTS = process.env.FV_SHOTS || path.join(__dirname, '..', 'test-results', 'feel-voice');
 fs.mkdirSync(SHOTS, { recursive: true });
 
+// The sample promises nothing: a reply that says "I'll …" and starts nothing gets the brain's own note
+// (claims::mark_promise), which is spoken too, so the voice would not get exactly these words
 const WORDS =
-  "I checked the voice path tonight and the marks travel with the audio. Each sentence now carries its own start, so the caption knows where it is. Then the room road test failed again, which is just great. I'll fix it tonight, and after that everything is green.";
+  "I checked the voice path tonight and the marks travel with the audio. Each sentence now carries its own start, so the caption knows where it is. Then the room road test failed again, which is just great. We fix it tonight, and after that everything is green.";
 const PLAN = `<feel>
 calm
 "Each sentence": focused
 "Then the room road": frustrated
 "just great": frustrated sarcastic
-"I'll fix": determined
+"We fix": determined
 </feel>`;
 // degraded = the plan as a stored reply holds it after the old speech shaping flattened it (unknown words
 // and a stance-only cue included): the phone must still hide it, never speak it, and read it as the plan
 const FLAT =
-  'feel calm "Each sentence": focused, informative "Then the room road": frustrated "just great": sarcastic "I\'ll fix": determined, inviting /feel';
+  'feel calm "Each sentence": focused, informative "Then the room road": frustrated "just great": sarcastic "We fix": determined, inviting /feel';
 // tags: MAIN's reply of 12-08 18:25 (msg_63224e4e…, a typed turn), verbatim — one keyed tag per line; live
 // the bubble showed every tag, the voice said them, one colour (owner's screenshot 18:26)
 const TAG_LINES = [
