@@ -11,7 +11,7 @@
 //!   from home only, and home forwards only a call that carried the door;
 //! - an app that is on **updates by itself** ([`catch_up`]) to the highest later version from the same repo that asks for
 //!   nothing new. One that asks for more waits for the tap, off stays off, no grant is ever added, and a version the
-//!   owner said no to on that root ("not now", or a tap that went back from it) waits for the owner's own tap on it;
+//!   owner said no to on that root ("not now", or a tap that went back from it, also by way of off) waits for the owner's own tap on it;
 //! - **the brain is the broker's one judge** (`POST /mods/{id}/call`): the app is on for that root,
 //!   its card names the permission, a stored grant or a live "allow once" ticket exists — then it
 //!   reads and trims. An app reads roots or a site, never both, and an id never changes kind.
@@ -459,18 +459,32 @@ fn say_no(ix: &mut Map<String, Value>, root: &str, id: &str, version: &Value) {
     }
 }
 
-/// The owner's own tap moved `id` on `root` from the pack `was` to `to`: a yes to that version and, when it went back, a
-/// no to every version passed on the way, the one it left included.
-fn tapped(ix: &mut Map<String, Value>, root: &str, id: &str, was: Option<&str>, to: &str) {
-    let all = section(ix, "packs").clone();
-    let Some(to) = all.get(to) else { return };
+/// The owner's own tap moves `id` on `root` to the pack `to`: a yes to that version and, when it goes back, a no to every
+/// version passed on the way, the one it leaves included. `was`: the pack that is on; when it is off, the one that was on
+/// when it was turned off.
+fn tapped(st: &AppState, root: &str, id: &str, was: Option<&str>, to: &str) -> Result<(), Refusal> {
+    let _g = packs::lock();
+    let mut ix = index(st);
+    let all = section(&mut ix, "packs").clone();
+    let Some(to) = all.get(to) else { return Ok(()) };
     if let Some(no) = ix.get_mut("declined").and_then(|d| d.get_mut(root)).and_then(|r| r.get_mut(id)).and_then(Value::as_array_mut) {
         no.retain(|v| *v != to["version"]);
     }
+    let was = was.or_else(|| ix.get("turned_off").and_then(|o| o[root][id].as_str()));
     if let Some(left) = was.and_then(|w| all.get(w)) {
         for p in all.values().filter(|p| p["id"] == id && p["version"] != to["version"] && later(p, to) && !later(p, left)) {
-            say_no(ix, root, id, &p["version"]);
+            say_no(&mut ix, root, id, &p["version"]);
         }
+    }
+    save_index(st, ix)
+}
+
+/// Home's memory of the pack that was on when `id` was turned off on `root`, kept while it is off.
+fn note_off(ix: &mut Map<String, Value>, root: &str, id: &str, was: Option<&str>) {
+    let off = section(ix, "turned_off").entry(root).or_insert_with(|| json!({}));
+    match was {
+        Some(sha) => off[id] = json!(sha),
+        None => _ = off.as_object_mut().and_then(|o| o.remove(id)),
     }
 }
 
@@ -839,22 +853,30 @@ fn refuse_step_back(st: &AppState, root: &str, id: &str, sha: &str, now_on: Opti
     Err(err(StatusCode::CONFLICT, &format!("{} already runs {id} {}; {} is older and no longer offered", st.config.peers.label(root), v(&running), v(&wanted))))
 }
 
-/// Home's memory after `root` took a change (or answered with its state): which packs it has on,
-/// tickets that no longer hold, the pack now installed, what the owner's tap said. `done`: the app, the change, and the pack
-/// that was on before it.
-fn remember(st: &AppState, root: &str, state: &Value, done: Option<(&str, &Op, Option<&str>)>) {
+/// Home's memory after `root` took a change (or answered with its state): which packs it has on, what was on before an app
+/// was turned off, tickets that no longer hold, the pack now installed. `was`: on home, the pack that was on before it.
+fn remember(st: &AppState, root: &str, state: &Value, done: Option<(&str, &Op)>, was: Option<&str>) {
     let _g = packs::lock();
     let mut ix = index(st);
-    let mine = root == st.config.peers.me;
-    if !mine {
+    if root != st.config.peers.me {
         let on: Map<String, Value> = state["mods"].as_object().map(|m| m.iter().map(|(id, e)| (id.clone(), e["sha256"].clone())).collect()).unwrap_or_default();
-        section(&mut ix, "roots").insert(root.to_string(), Value::Object(on));
+        let before = section(&mut ix, "roots").insert(root.to_string(), Value::Object(on.clone()));
+        // also one that was turned off there, or whose answer was lost: it is off now and was on when home last heard
+        for (id, sha) in before.as_ref().and_then(Value::as_object).into_iter().flatten().filter(|(id, _)| !on.contains_key(*id)) {
+            note_off(&mut ix, root, id, sha.as_str());
+        }
+        for id in on.keys() {
+            note_off(&mut ix, root, id, None);
+        }
+    } else if let Some((id, op @ (Op::On { .. } | Op::Off))) = done {
+        if *op != Op::Off {
+            note_off(&mut ix, root, id, None);
+        } else if was.is_some() {
+            note_off(&mut ix, root, id, was);
+        }
     }
     match done {
-        Some((id, Op::On { sha, from }, was)) => {
-            if from.is_none() {
-                tapped(&mut ix, root, id, was, sha);
-            }
+        Some((id, Op::On { sha, .. })) => {
             if section(&mut ix, "packs").get(sha).is_some_and(|p| p["state"] != "installed") {
                 let seq = next_seq(&mut ix);
                 if let Some(p) = section(&mut ix, "packs").get_mut(sha) {
@@ -869,8 +891,8 @@ fn remember(st: &AppState, root: &str, state: &Value, done: Option<(&str, &Op, O
                 }
             }
         }
-        Some((id, Op::Off, _)) => end_tickets(st, id, root, None),
-        Some((id, Op::Revoke(perm), _)) => end_tickets(st, id, root, Some(perm)),
+        Some((id, Op::Off)) => end_tickets(st, id, root, None),
+        Some((id, Op::Revoke(perm))) => end_tickets(st, id, root, Some(perm)),
         _ => {}
     }
     if let Err(r) = save_index(st, ix) {
@@ -925,7 +947,12 @@ fn change_here(st: &AppState, headers: &HeaderMap, body: &Value) -> Response {
     match apply(st, &id, &op, about.as_ref()) {
         Ok((s, was)) => {
             if home {
-                remember(st, &me, &s, Some((&id, &op, was.as_deref())));
+                if let Op::On { sha, from: None } = &op
+                    && let Err(r) = tapped(st, &me, &id, was.as_deref(), sha)
+                {
+                    eprintln!("apps: {}", r.1);
+                }
+                remember(st, &me, &s, Some((&id, &op)), was.as_deref());
             }
             Json(state_view(&me, &s)).into_response()
         }
@@ -991,7 +1018,7 @@ pub async fn get_peer_mods(State(st): State<AppState>, headers: HeaderMap, Path(
     match ask_root(&st, &name, "GET", "/root/mods", None, 5000).await {
         Ok(v) => {
             if st.config.peers.is_home_root() {
-                remember(&st, &name, &v, None);
+                remember(&st, &name, &v, None, None);
             }
             Json(json!({ "root": name, "rev": v["rev"], "mods": v["mods"] })).into_response()
         }
@@ -1022,28 +1049,36 @@ pub async fn put_peer_mods(State(st): State<AppState>, ConnectInfo(addr): Connec
         Ok(a) => a,
         Err(r) => return r,
     };
-    let mut was = None;
-    if let Op::On { sha, .. } = &op {
+    if matches!(op, Op::On { .. } | Op::Off) {
         // what it runs by its own word: home's memory may be from before a change made there
         let now = match ask_root(&st, &name, "GET", "/root/mods", None, 10_000).await {
             Ok(v) => v,
             Err(r) => return r,
         };
-        remember(&st, &name, &now, None);
-        was = now["mods"][&id]["sha256"].as_str().map(String::from);
-        if let Err(r) = refuse_step_back(&st, &name, &id, sha, was.as_deref()) {
-            return r;
+        remember(&st, &name, &now, None, None);
+        if let Op::On { sha, from } = &op {
+            let was = now["mods"][&id]["sha256"].as_str();
+            if let Err(r) = refuse_step_back(&st, &name, &id, sha, was) {
+                return r;
+            }
+            // before it is sent: that root may take it and its answer be lost. It stays when the call fails: the owner said
+            // it, and all it does is hold back updates without a tap
+            if from.is_none()
+                && let Err(r) = tapped(&st, &name, &id, was, sha)
+            {
+                return r.into_response();
+            }
         }
     }
-    match change_there(&st, &name, &id, &op, about.as_ref(), was.as_deref()).await {
+    match change_there(&st, &name, &id, &op, about.as_ref()).await {
         Ok(v) => Json(json!({ "root": name, "rev": v["rev"], "mods": v["mods"] })).into_response(),
         Err(r) => r,
     }
 }
 
 /// Home sends one change to the joined root `name`, which stores it itself, and remembers its answer. `about`: what the
-/// library says of the pack; `was`: the pack that root said it runs.
-async fn change_there(st: &AppState, name: &str, id: &str, op: &Op, about: Option<&About>, was: Option<&str>) -> Result<Value, Response> {
+/// library says of the pack.
+async fn change_there(st: &AppState, name: &str, id: &str, op: &Op, about: Option<&About>) -> Result<Value, Response> {
     let mut forward = json!({ "id": id });
     match op {
         Op::On { sha, from } => {
@@ -1059,7 +1094,7 @@ async fn change_there(st: &AppState, name: &str, id: &str, op: &Op, about: Optio
         Op::Revoke(p) => (forward["op"], forward["perm"]) = (json!("revoke"), json!(p)),
     }
     let v = ask_root(st, name, "PUT", "/root/mods", Some(forward), 10_000).await?;
-    remember(st, name, &v, Some((id, op, was)));
+    remember(st, name, &v, Some((id, op)), None);
     publish(st, "mods.updated", json!({ "root": name, "rev": v["rev"] }));
     Ok(v)
 }
@@ -1111,7 +1146,7 @@ pub async fn catch_up(st: &AppState, only: Option<&str>) {
         if let Ok(about) = library_says(st, &id, &op)
             && let Ok((s, was)) = apply(st, &id, &op, about.as_ref())
         {
-            remember(st, &me, &s, Some((&id, &op, was.as_deref())));
+            remember(st, &me, &s, Some((&id, &op)), was.as_deref());
         }
     }
     let removed = st.config.peers.removed.lock().unwrap().clone();
@@ -1120,13 +1155,13 @@ pub async fn catch_up(st: &AppState, only: Option<&str>) {
     // each on its own: one that is off holds up no other
     futures::future::join_all(behind.iter().map(|root| async move {
         let Ok(v) = ask_root(st, root, "GET", "/root/mods", None, 5000).await else { return };
-        remember(st, root, &v, None);
+        remember(st, root, &v, None, None);
         if v["knows_from"] != true {
             return;
         }
         for (id, op) in due(root, &v["mods"]) {
             let moved = match library_says(st, &id, &op) {
-                Ok(about) => change_there(st, root, &id, &op, about.as_ref(), None).await,
+                Ok(about) => change_there(st, root, &id, &op, about.as_ref()).await,
                 Err(r) => Err(r),
             };
             match moved {

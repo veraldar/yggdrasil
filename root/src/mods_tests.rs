@@ -1993,3 +1993,175 @@ async fn review_the_highest_free_version_wins_not_the_last_kept() {
     }
     assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.5.0");
 }
+
+// ── second look, at 3a2b3b2f ─────────────────────────────────────────────────
+
+/// 0.3.0 is bad: the owner turns the app off, and later takes 0.2.0 from a card. 0.3.0 was left all the same.
+#[tokio::test]
+async fn second_a_way_back_by_way_of_off_stays() {
+    for root in ["home", "lab"] {
+        let p = pair(&format!("sl-off-{root}")).await;
+        let c = |v: &str| card("kanban", v, &["sessions.read"], &[]);
+        let old = repo("old", &c("0.2.0"));
+        offer(&p.hurl, &old).await;
+        turn_on(&p.hurl, root, "kanban", &sha_of(&old)).await;
+        offered(&p.hurl, &c("0.3.0")).await;
+        assert_eq!(on_now(&p.hurl, root, "kanban").await, "0.3.0");
+        assert_eq!(put_mods(&p.hurl, root, json!({ "op": "off", "id": "kanban" })).await.0, 200);
+        turn_on(&p.hurl, root, "kanban", &sha_of(&old)).await;
+        mods::catch_up(&p.home, None).await;
+        assert_eq!(on_now(&p.hurl, root, "kanban").await, "0.2.0", "{root}");
+    }
+}
+
+/// Home's memory of lab is from before lab went to 0.3.0 (the answer to that change was lost); the owner taps back.
+#[tokio::test]
+async fn second_a_way_back_stays_when_homes_memory_is_old() {
+    let p = pair("sl-stale").await;
+    let c = |v: &str| card("kanban", v, &["sessions.read"], &[]);
+    let old = repo("old", &c("0.2.0"));
+    offer(&p.hurl, &old).await;
+    turn_on(&p.hurl, "lab", "kanban", &sha_of(&old)).await;
+    offered(&p.hurl, &c("0.3.0")).await;
+    assert_eq!(mods::read_state(&p.lab)["mods"]["kanban"]["version"], "0.3.0");
+    // offered again on purpose: without that, a step back is refused
+    req("POST", &format!("{}/mods/offer", p.hurl), &[], Some(json!({ "dir": old.display().to_string(), "for": "lab" }))).await;
+    let file = p.home.data_dir.join("mods/index.json");
+    let mut ix: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    ix["roots"]["lab"]["kanban"] = json!(sha_of(&old));
+    std::fs::write(&file, ix.to_string()).unwrap();
+    turn_on(&p.hurl, "lab", "kanban", &sha_of(&old)).await;
+    mods::catch_up(&p.home, None).await;
+    assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.2.0");
+}
+
+/// The root took the tap back, its answer was lost on the way; the owner sees an error and, a moment later, 0.2.0.
+#[tokio::test]
+async fn second_a_way_back_stays_when_its_answer_was_lost() {
+    use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+    type S = Arc<Mutex<(Value, bool)>>;
+    let far: S = Arc::new(Mutex::new((json!({ "root": "far", "rev": 0, "mods": {}, "knows_from": true }), false)));
+    let app = Router::new()
+        .route(
+            "/root/mods",
+            get(|State(s): State<S>| async move { Json(s.lock().unwrap().0.clone()) }).put(|State(s): State<S>, Json(b): Json<Value>| async move {
+                let mut s = s.lock().unwrap();
+                s.0["mods"][b["id"].as_str().unwrap()] = json!({ "sha256": b["sha256"], "version": b["pack"]["version"], "name": "kanban", "grants": {} });
+                if s.1 { Err(StatusCode::BAD_GATEWAY) } else { Ok(Json(s.0.clone())) }
+            }),
+        )
+        .with_state(far.clone());
+    let (fl, furl) = bind().await;
+    tokio::spawn(async move { axum::serve(fl, app).await.unwrap() });
+    let (hl, url) = bind().await;
+    let st = state("sl-lost", peers_of("home", &format!("far={furl}"), Some(TOKEN)));
+    serve(hl, st.clone()).await;
+    let c = |v: &str| card("kanban", v, &["sessions.read"], &[]);
+    let old = repo("old", &c("0.2.0"));
+    offer(&url, &old).await;
+    turn_on(&url, "far", "kanban", &sha_of(&old)).await;
+    offered(&url, &c("0.3.0")).await;
+    assert_eq!(on_now(&url, "far", "kanban").await, "0.3.0");
+    // offered again on purpose: without that, a step back is refused
+    req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "dir": old.display().to_string(), "for": "far" }))).await;
+    far.lock().unwrap().1 = true;
+    assert_eq!(put_mods(&url, "far", json!({ "op": "on", "id": "kanban", "sha256": sha_of(&old) })).await.0, 502);
+    far.lock().unwrap().1 = false;
+    assert_eq!(on_now(&url, "far", "kanban").await, "0.2.0", "the page reads it again");
+    mods::catch_up(&st, None).await;
+    assert_eq!(on_now(&url, "far", "kanban").await, "0.2.0", "the next look");
+}
+
+/// A root on a pre-release: the final version waits for the tap, and the library offers it.
+#[tokio::test]
+async fn second_a_root_on_a_pre_release_is_offered_the_final_one() {
+    let p = pair("sl-pre").await;
+    let c = |v: &str| card("kanban", v, &["sessions.read"], &[]);
+    let rc = offered(&p.hurl, &c("0.6.0-rc1")).await;
+    turn_on(&p.hurl, "lab", "kanban", &rc).await;
+    let last = offered(&p.hurl, &c("0.6.0")).await;
+    mods::catch_up(&p.home, None).await;
+    assert_eq!((on_now(&p.hurl, "lab", "kanban").await.as_str(), update_of(&p.hurl, "kanban").await), ("0.6.0-rc1", json!("0.6.0")));
+    turn_on(&p.hurl, "lab", "kanban", &last).await;
+    offered(&p.hurl, &c("0.6.1")).await;
+    assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.6.1", "and goes on by itself from there");
+}
+
+/// What ran before "off" counts as left at the next tap, also when home did not see the "off" or had the wrong version in
+/// its memory. After that tap it is forgotten.
+#[tokio::test]
+async fn what_ran_before_off_is_what_the_root_says() {
+    for way in ["off there", "home's memory is old", "the answer was lost"] {
+        let p = pair("off-ways").await;
+        let c = |v: &str| repo("off", &card("kanban", v, &["sessions.read"], &[]));
+        let (old, bad) = (c("0.2.0"), c("0.3.0"));
+        let file = p.home.data_dir.join("mods/index.json");
+        let ix = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+        offer_for(&p.hurl, &old, "lab").await;
+        turn_on(&p.hurl, "lab", "kanban", &sha_of(&old)).await;
+        offer_for(&p.hurl, &bad, "home").await;
+        assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.3.0", "{way}");
+        let off = json!({ "op": "off", "id": "kanban" });
+        if way == "home's memory is old" {
+            let mut was = ix();
+            was["roots"]["lab"]["kanban"] = json!(sha_of(&old));
+            std::fs::write(&file, was.to_string()).unwrap();
+            assert_eq!(put_mods(&p.hurl, "lab", off).await.0, 200);
+        } else {
+            // at lab's own door; for home the same as a change whose answer never came
+            assert_eq!(req("PUT", &format!("{}/root/mods", p.lurl), &DOOR, Some(off)).await.0, 200);
+            if way == "the answer was lost" {
+                assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "off", "the page reads it again");
+            }
+        }
+        turn_on(&p.hurl, "lab", "kanban", &sha_of(&old)).await;
+        assert_eq!((declined(&p.home, "lab"), ix()["turned_off"]["lab"].clone()), (json!(["0.3.0"]), json!({})), "{way}: kept until the tap, then forgotten");
+        mods::catch_up(&p.home, None).await;
+        assert_eq!(on_now(&p.hurl, "lab", "kanban").await, "0.2.0", "{way}");
+    }
+}
+
+/// A tap that never arrives is still what the owner said: the version that runs is declined and what ran before off is
+/// kept for the next tap. An update nobody tapped says nothing.
+#[tokio::test]
+async fn a_tap_that_never_arrives_is_kept() {
+    use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+    let says: Arc<Mutex<Value>> = Arc::new(Mutex::new(Value::Null));
+    let app = Router::new()
+        .route("/root/mods", get(|State(s): State<Arc<Mutex<Value>>>| async move { Json(s.lock().unwrap().clone()) }).put(|| async { StatusCode::BAD_GATEWAY }))
+        .with_state(says.clone());
+    let (fl, furl) = bind().await;
+    tokio::spawn(async move { axum::serve(fl, app).await.unwrap() });
+    let (hl, url) = bind().await;
+    let st = state("tap-lost", peers_of("home", &format!("far={furl}"), Some(TOKEN)));
+    serve(hl, st.clone()).await;
+    let c = |v: &str| repo("lost", &card("kanban", v, &["sessions.read"], &[]));
+    let (one, two, three) = (c("0.1.0"), c("0.2.0"), c("0.3.0"));
+    let runs = |d: Option<&Path>| {
+        let on = d.map(|d| json!({ "kanban": { "sha256": sha_of(d), "grants": {} } })).unwrap_or(json!({}));
+        *says.lock().unwrap() = json!({ "root": "far", "rev": 1, "knows_from": true, "mods": on });
+    };
+    runs(None);
+    for d in [&one, &two, &three] {
+        offer_for(&url, d, "home").await;
+    }
+    let tap = |to: &Path, from: Option<&Path>| {
+        let mut b = json!({ "op": "on", "id": "kanban", "sha256": sha_of(to) });
+        if let Some(f) = from {
+            b["from"] = json!(sha_of(f));
+        }
+        put_mods(&url, "far", b)
+    };
+    runs(Some(&two));
+    assert_eq!((tap(&three, Some(&two)).await.0, declined(&st, "far")), (502, json!(null)), "nobody tapped");
+    runs(Some(&three));
+    assert_eq!((tap(&two, None).await.0, declined(&st, "far")), (409, json!(null)), "refused: nothing was said");
+    offer_for(&url, &two, "far").await;
+    assert_eq!((tap(&two, None).await.0, declined(&st, "far")), (502, json!(["0.3.0"])));
+    // off, and two taps that never arrive: the second knows as well what was left
+    runs(None);
+    assert_eq!(tap(&two, None).await.0, 502);
+    assert_eq!((tap(&one, None).await.0, declined(&st, "far")), (502, json!(["0.2.0", "0.3.0"])));
+    // a yes counts the same
+    assert_eq!((tap(&three, None).await.0, declined(&st, "far")), (502, json!(["0.2.0"])));
+}
