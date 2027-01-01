@@ -542,6 +542,7 @@ test.describe('a tap', () => {
 <section data-comment="A1">${radio('A1', 'yes')}${radio('A1', 'no')}${radio('A1', 'none')}</section>
 <section data-comment="A2">${radio('A2', 'yes', 'checked')}${radio('A2', 'no')}</section>
 <section data-comment="A3">${radio('A3', 'yes')}${radio('A3', 'yes-delete-all')}</section>
+<section data-comment="A5">${radio('A5', 'yes', 'checked')}${radio('A5', 'no')}</section>
 <section data-comment="4">typed</section></body></html>`
     );
     try {
@@ -591,7 +592,7 @@ test.describe('a tap', () => {
       await expect(send(page)).toBeDisabled();
       await tap('A2', 'yes').check();
       await expect(said(page)).toHaveText('A2 yes');
-      // back to no while the yes is on its way: the no waits, it is not lost
+      // a first answer taken back to the page's own while it is on its way: that is news now, not lost
       let go = () => {};
       const held = new Promise<void>((ok) => {
         go = ok;
@@ -604,12 +605,14 @@ test.describe('a tap', () => {
         }
         await route.continue();
       });
+      await tap('A5', 'no').check();
+      await expect(said(page)).toHaveText('A2 yes · A5 no');
       await send(page).click();
       await expect.poll(() => posts).toBe(1);
-      await tap('A2', 'no').check();
+      await tap('A5', 'yes').check();
       await page.waitForTimeout(400); // longer than the view's own look at the keys
       go();
-      await expect(said(page)).toHaveText(/^sent to MAIN .* A2 no$/);
+      await expect(said(page)).toHaveText(/^sent to MAIN .* A5 yes$/);
       await page.unroute('**/api/session/*/messages');
       // words typed on a point before it had keys: in the foot's field, never sent unseen
       await page.evaluate((n) => {
