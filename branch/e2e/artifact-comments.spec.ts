@@ -784,6 +784,8 @@ test.describe('another root’s page', () => {
   let posted: Array<{ session: string; body: string }> = [];
   let brain: http.Server;
   let app: ChildProcess;
+  /** the stand-in does not say whose pages lie here */
+  let copiesDown = false;
   let APP = '';
   let dir = '';
 
@@ -810,6 +812,10 @@ test.describe('another root’s page', () => {
         if (req.method === 'POST' && to) posted.push({ session: to[1], body });
         if (at === '/session') return json(rows);
         if (at === '/root') return json({ name: 'omarchy' });
+        if (at === '/artifacts/copies' && copiesDown) {
+          res.statusCode = 503;
+          return json({ error: 'busy' });
+        }
         if (at === '/artifacts/copies')
           return json({
             root: 'omarchy',
@@ -894,6 +900,48 @@ test.describe('another root’s page', () => {
     await expect(said(page)).toContainText(/sent/);
     return label;
   }
+
+  // first: the app keeps the last answer it got, and here it never had one
+  test('nobody can say whose page it is: not sent; the next tap asks again', async ({
+    context,
+  }) => {
+    copiesDown = true;
+    const open = async (file: string, n = 0) => {
+      const page = await context.newPage();
+      await page.goto(`${APP}/api/artifact/${file}`);
+      const box = file.includes('points') ? opened(page).locator('textarea').nth(n) : field(page);
+      await box.fill(`${file} ${RUN}`);
+      return { page, box, file };
+    };
+    try {
+      const tabs = [
+        await open('copied.html'),
+        await open('copied-points.html', 1),
+        await open('ours.html'),
+      ];
+      for (const { page, box, file } of tabs) {
+        await send(page).click();
+        await expect(said(page)).toContainText('not sent: could not look up who made this page');
+        await expect(box).toHaveValue(`${file} ${RUN}`);
+      }
+      await tabs[0].page.waitForTimeout(1500);
+      expect(posted).toEqual([]);
+
+      copiesDown = false;
+      for (const [i, to] of ['[MAIN] loki', '[MAIN] loki', 'MAIN'].entries()) {
+        await send(tabs[i].page).click();
+        await expect(said(tabs[i].page)).toContainText(`sent to ${to} ·`);
+        await expect.poll(() => posted.length, { timeout: 15_000 }).toBe(i + 1);
+      }
+      expect(posted.map((x) => x.session)).toEqual([
+        'ses_lokimainproxy',
+        'ses_lokimainproxy',
+        'ses_homemain',
+      ]);
+    } finally {
+      copiesDown = false;
+    }
+  });
 
   for (const [how, query] of [
     ['with that root’s own session id', 'root=loki&session=ses_lokisownid'],

@@ -41,9 +41,10 @@ process.env.ARTIFACTS_MAIN_DIR = '';
 
 // the brain the app asks: what it answers is each test's own (`brainRows`)
 let brainRows = null;
+let copiesDown = true; // until its own test, the first to ask, has run
 const brain = createServer((req, res) => {
   const copies = { root: 'home', label: 'home', copies: { 'copied.html': 'rt_lab' } };
-  const said = { '/session': brainRows, '/artifacts/copies': copies }[req.url];
+  const said = { '/session': brainRows, '/artifacts/copies': copiesDown ? null : copies }[req.url];
   res.writeHead(said ? 200 : 404, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(said || { error: 'no' }));
 });
@@ -201,6 +202,14 @@ const put = async (name, body, headers = { 'content-type': 'application/json' })
   );
   return { status: r.status, body: await r.json() };
 };
+
+test("nobody can say whose page it is: that is said, and home's MAIN is not the guess", async () => {
+  const { body } = await load('plan.html');
+  copiesDown = false;
+  assert.deepEqual(body, { store: {}, maker: null, unsure: true });
+  assert.equal(C.goalOf({ unsure: true }, null, null), null);
+  assert.equal(C.goalOf({ unsure: true }, 'main', null), null); // the page's own word is its root's
+});
 
 test('the box keeps a copy: a fresh phone reads back what was written', async () => {
   assert.deepEqual((await load('plan.html')).body, { store: {}, maker: null });

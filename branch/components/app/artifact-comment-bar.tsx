@@ -11,13 +11,15 @@ import {
   FILES_ONLY,
   type Maker,
   type Store,
-  THEIR_MAIN,
   WHOLE,
   type Where,
+  type Whose,
   addressOf,
   commentsMessage,
+  goalLabel,
   goalOf,
   mergeStores,
+  notSent,
   parseStore,
   storeWithin,
   targetLabel,
@@ -63,8 +65,8 @@ export function ArtifactCommentBar({
   const [text, setText] = useState('');
   /** undefined = not known yet: nothing is sent before it is */
   const [maker, setMaker] = useState<Maker | null | undefined>();
-  /** the root whose page it is, when not this one's: a copy that lies here has no root in its link */
-  const [owner, setOwner] = useState(root);
+  /** a copy of another root's page that lies here has no root in its link: the box says whose it is */
+  const [of, setOf] = useState<Whose>({ root });
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<Said>(null);
   const files = useFiles(storeKey(name, at), (text) => setSaid({ tone: 'bad', text }));
@@ -107,7 +109,7 @@ export function ArtifactCommentBar({
     void loadCopy(name, at).then((d) => {
       if (!here) return;
       loaded.current?.();
-      setOwner(d.root ?? at.root);
+      setOf(d.of);
       setMaker(d.maker);
       const mine = store.current;
       store.current = mergeStores(mine, d.store);
@@ -132,8 +134,8 @@ export function ArtifactCommentBar({
     return () => clearTimeout(t);
   }, [text, keep, save]);
 
-  const goal = goalOf({ root: owner }, to, maker);
-  const label = goal ? targetLabel(goal, maker) : THEIR_MAIN;
+  const goal = goalOf(of, to, maker);
+  const label = goalLabel(of, to, maker);
   const words = text.trim();
   const ready =
     (!!words || files.files.length > 0) && files.ready && !sending && maker !== undefined;
@@ -142,22 +144,23 @@ export function ArtifactCommentBar({
     if (!ready) return;
     setSending(true);
     setSaid(null);
-    // another root's MAIN was not found when the page opened (the brain was slow, the line was down): once more
+    // whose page it is, or that root's MAIN, was not found when the page opened (the brain was slow, the line
+    // was down): once more
     let target = goal;
     let where = label;
+    let whose = of;
     if (!target) {
-      const { maker: now } = await loadCopy(name, at);
-      target = goalOf({ root: owner }, to, now);
+      const now = await loadCopy(name, at);
+      whose = now.of;
+      setOf(whose);
+      setMaker(now.maker);
+      target = goalOf(whose, to, now.maker);
       if (!target) {
-        setSaid({
-          tone: 'bad',
-          text: `not sent: ${label} is not known here now. Your words are kept — tap again.`,
-        });
+        setSaid({ tone: 'bad', text: notSent(whose) });
         setSending(false);
         return;
       }
-      setMaker(now);
-      where = targetLabel(target, now);
+      where = goalLabel(whose, to, now.maker);
     }
     const address = addressOf(name, at);
     const { refs } = files;
@@ -170,7 +173,7 @@ export function ArtifactCommentBar({
     };
     let r = await go(target);
     // home's MAIN takes over for a session of home's only
-    if (r.gone && !owner && target !== DEFAULT_TARGET) {
+    if (r.gone && !whose.root && target !== DEFAULT_TARGET) {
       where = targetLabel(DEFAULT_TARGET);
       r = await go(DEFAULT_TARGET, target);
     }

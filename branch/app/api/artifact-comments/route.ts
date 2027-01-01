@@ -2,7 +2,8 @@
  *  the words written under it (lib/artifact-comments-store). Saving is not sending: what reaches a session
  *  is only the message the owner's "send back" posts. A page on another root (?root=) goes to
  *  that root's MAIN and keeps no copy here: its name may be another page's on this one. So does a page that
- *  lies here but is another root's (`GET /artifacts/copies`), opened by its bare name: `root` says whose. */
+ *  lies here but is another root's (`GET /artifacts/copies`), opened by its bare name: `root` says whose.
+ *  `unsure`: the brain did not say, so it may be another root's and nothing is sent before it does. */
 import { NextResponse } from 'next/server';
 import { type Maker, isPage, parseStore, whereOf } from '@/lib/artifact-comments';
 import { STORE_MAX_BYTES, readCopy, takesComments, writeCopy } from '@/lib/artifact-comments-store';
@@ -56,10 +57,11 @@ export async function GET(req: Request) {
   if (at.root && isPage(name))
     return NextResponse.json({ store: {}, maker: await mainOf(at.root) }, fresh);
   if (!(await takesComments(name))) return no('not found', 404);
-  const [store, h] = await Promise.all([readCopy(name), here()]);
-  const root = h && Object.hasOwn(h.copies, name) ? h.copies[name] : null;
+  const [store, h, maker] = await Promise.all([readCopy(name), here(), makerOf(name)]);
+  if (!h) return NextResponse.json({ store, maker: null, unsure: true }, fresh);
+  const root = Object.hasOwn(h.copies, name) ? h.copies[name] : null;
   if (root) return NextResponse.json({ store, maker: await mainOf(root), root }, fresh);
-  return NextResponse.json({ store, maker: await makerOf(name) }, fresh);
+  return NextResponse.json({ store, maker }, fresh);
 }
 
 export async function PUT(req: Request) {

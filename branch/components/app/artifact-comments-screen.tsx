@@ -22,21 +22,23 @@ import {
   type Maker,
   type Point,
   type Store,
-  THEIR_MAIN,
   WHOLE,
   type Where,
+  type Whose,
   answerOf,
   answersLine,
   commentsMessage,
   commentsTarget,
+  goalLabel,
+  goalOf,
   isPage,
   marksPoints,
   mergeStores,
+  notSent,
   parseStore,
   pendingBatches,
   pointId,
   storeWithin,
-  targetLabel,
   targetOf,
   whereOf,
 } from '@/lib/artifact-comments';
@@ -86,10 +88,10 @@ export function ArtifactCommentsScreen() {
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
   const [maker, setMaker] = useState<Maker | null>(null);
-  /** the page lies here but is another root's: whatever session it names is that root's own, so all of it goes to
-   *  that root's MAIN (`maker`), and to nobody while that is not known here */
-  const [owner, setOwner] = useState('');
-  const label = (to: string) => (owner ? (maker?.title ?? THEIR_MAIN) : targetLabel(to, maker));
+  /** a page that lies here but is another root's names sessions of that root: all of it goes to that root's MAIN
+   *  (`maker`), and to nobody while that, or whose page it is, is not known here (goalOf) */
+  const [of, setOf] = useState<Whose>({});
+  const label = (to: string) => goalLabel(of, to, maker);
   const [problem, setProblem] = useState('');
   const [whole, setWhole] = useState<{
     name: string;
@@ -140,8 +142,8 @@ export function ArtifactCommentsScreen() {
         if (!live) return;
         kept.current = copy.store;
         setMaker(copy.maker);
-        setOwner(copy.root ?? '');
-        setMain(copy.root ? DEFAULT_TARGET : to);
+        setOf(copy.of);
+        setMain(to);
         setName(n);
       })
       .catch((e: Error) => live && setProblem(e.message || 'no connection'));
@@ -277,7 +279,7 @@ export function ArtifactCommentsScreen() {
     for (const el of marked) {
       const id = pointId(el.dataset.comment);
       if (!id || boxes.current.has(id) || taps.current.has(id)) continue;
-      const to = owner ? main : targetOf(el.dataset.commentTo, main);
+      const to = targetOf(el.dataset.commentTo, main);
       const radios = [
         ...doc.querySelectorAll<HTMLInputElement>(`input[type=radio][data-answer="${id}"]`),
       ].filter((r) => answerOf(r.value) !== null);
@@ -331,7 +333,7 @@ export function ArtifactCommentsScreen() {
     fit();
     // the place the link named (#…), now that the boxes have their room
     if (location.hash) doc.location.replace(doc.URL.split('#')[0] + location.hash);
-  }, [name, main, owner, read, fit, keep, owe, openWhole]);
+  }, [name, main, read, fit, keep, owe, openWhole]);
 
   useEffect(() => {
     if (!name) return;
@@ -359,38 +361,41 @@ export function ArtifactCommentsScreen() {
 
   async function send() {
     read();
-    const batches = pendingBatches(points.current, store.current);
-    // the files go where the page as a whole goes
     const { refs } = files;
-    if (refs.length && !batches.some((b) => b.to === main))
-      batches.push({ to: main, ids: [], items: [] });
-    if (!batches.length || !files.ready) return;
+    if (!(pendingBatches(points.current, store.current).length || refs.length) || !files.ready)
+      return;
     setSending(true);
     setSaid(null);
-    // another root's MAIN was not found when the page opened: once more
-    let theirs = maker;
-    if (owner && !theirs) {
-      theirs = (await loadCopy(name)).maker;
-      if (!theirs) {
-        setSaid({
-          tone: 'bad',
-          text: `not sent: ${THEIR_MAIN} is not known here now. Your words are kept — tap again.`,
-        });
-        setSending(false);
-        return;
-      }
-      setMaker(theirs);
+    // whose page it is, or that root's MAIN, was not found when the page opened: once more
+    let now = { of, maker };
+    if (!goalOf(of, main, maker)) {
+      now = await loadCopy(name);
+      setOf(now.of);
+      setMaker(now.maker);
     }
-    const label = (to: string) => targetLabel(to, theirs);
+    const goal = goalOf(now.of, main, now.maker);
+    if (!goal) {
+      setSaid({ tone: 'bad', text: notSent(now.of) });
+      setSending(false);
+      return;
+    }
+    const label = (to: string) => goalLabel(now.of, to, now.maker);
+    const batches = pendingBatches(
+      points.current.map((p) => ({ ...p, to: goalOf(now.of, p.to, now.maker) ?? goal })),
+      store.current
+    );
+    // the files go where the page as a whole goes
+    if (refs.length && !batches.some((b) => b.to === goal))
+      batches.push({ to: goal, ids: [], items: [] });
     const done: string[] = [];
     let failed = '';
     for (const b of batches) {
-      let to = (owner && theirs?.session) || b.to;
-      const own = b.to === main ? refs : [];
+      let to = b.to;
+      const own = b.to === goal ? refs : [];
       const words = b.items.length ? b.items : [{ id: WHOLE, text: FILES_ONLY, changed: false }];
       let text = commentsMessage(name, words);
       let r = await post(to, text, sendKey(name, to, text, own), own);
-      if (r.gone && !owner && to !== DEFAULT_TARGET) {
+      if (r.gone && !now.of.root && to !== DEFAULT_TARGET) {
         text = commentsMessage(name, words, to);
         to = DEFAULT_TARGET;
         r = await post(to, text, sendKey(name, to, text, own), own);

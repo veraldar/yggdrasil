@@ -84,9 +84,18 @@ export const targetOf = (v: unknown, or: string = DEFAULT_TARGET): string =>
 
 /** what the foot calls another root's MAIN while it is not known here */
 export const THEIR_MAIN = "that computer's MAIN";
-/** who the comment on a whole page goes to; null = a page on another root whose MAIN is not known here */
-export const goalOf = (at: Where, to: string | null, maker?: Maker | null): string | null =>
-  at.root ? (maker?.session ?? null) : (to ?? maker?.session ?? DEFAULT_TARGET);
+/** whose page it is: another root's, or (`unsure`) nobody could say, as the look-up got no answer */
+export type Whose = { root?: string; unsure?: boolean };
+/** who a comment goes to; null = nobody yet: a page on another root whose MAIN is not known here, or one
+ *  nobody could say whose it is. Home's MAIN is only for a page that is surely home's */
+export const goalOf = (of: Whose, to: string | null, maker?: Maker | null): string | null =>
+  of.unsure ? null : of.root ? (maker?.session ?? null) : (to ?? maker?.session ?? DEFAULT_TARGET);
+export const goalLabel = (of: Whose, to: string | null, maker?: Maker | null): string => {
+  const goal = goalOf(of, to, maker);
+  return goal ? targetLabel(goal, maker) : of.unsure ? 'whoever made it' : THEIR_MAIN;
+};
+export const notSent = (of: Whose): string =>
+  `not sent: ${of.unsure ? 'could not look up who made this page' : `${THEIR_MAIN} is not known here now`}. Your words are kept — tap again.`;
 
 /** the session an opted-in page sends to; null = the page takes no comments */
 export function commentsTarget(html: string): string | null {
