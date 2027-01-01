@@ -107,7 +107,6 @@ pub fn ensure_main_proxy(st: &AppState, root: &str, rid: Option<&str>) -> Option
                 s.info["remote"]["id"] = json!(rid);
                 if s.info["archived"] == true {
                     s.info["archived"] = json!(false);
-                    crate::tree::drop_old_close_time(&mut s.info);
                     s.info["card"]["status"] = json!("idle");
                     s.info["card"]["headline"] = Value::Null;
                 }
