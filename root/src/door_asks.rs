@@ -419,6 +419,19 @@ pub fn withdrawn_questions(st: &AppState, door: &str) -> Vec<(String, String)> {
     out.into_iter().map(|(_, q, t)| (q, t)).collect()
 }
 
+/// R1231-14: the pages both texts name by their file name, in a link or not ("https://…/go.html", "go.html").
+pub(crate) fn same_page(a: &str, b: &str) -> bool {
+    let pages = |t: &str| -> HashSet<String> {
+        t.to_lowercase()
+            .split(|c: char| c.is_whitespace() || "()[]{}<>\"'`“”‘’,;!*|".contains(c))
+            .filter_map(|w| w.split(['?', '#']).next()?.trim_end_matches(['.', ':', '/']).rsplit('/').next())
+            .filter(|w| w.rsplit_once('.').is_some_and(|(stem, ext)| stem.chars().any(char::is_alphabetic) && matches!(ext, "html" | "htm" | "md" | "pdf" | "png" | "jpg" | "svg")))
+            .map(String::from)
+            .collect()
+    };
+    !pages(a).is_disjoint(&pages(b))
+}
+
 /// The files a text names (`~/setup.sh` → `setup.sh`), links left out.
 fn files_named(t: &str) -> HashSet<String> {
     t.to_lowercase()
@@ -456,8 +469,9 @@ const REPEAT_OTHER_WORDS: usize = 4;
 /// How a line says that something waits on the owner.
 const WAITS: &[&str] = &["waiting on you", "waits on you", "wait on you", "waiting for you", "waits for you", "wait for you", "on your desk", "parked on your", "unanswered"];
 /// What may stand before those words when they open the sentence ("What waits on you is unchanged", "Older owner
-/// calls still unanswered").
-const WAITS_LEAD: &[&str] = &["still", "also", "and", "now", "just", "what", "the", "all", "only", "older", "earlier", "same", "again", "open", "owner", "calls", "call", "questions", "question"];
+/// calls still unanswered"; R1231-19, 12-30 21:17 #10795: "It waits on your yes to …" at the end of a wake's reply, for a
+/// question put to him hours before).
+const WAITS_LEAD: &[&str] = &["it", "still", "also", "and", "now", "just", "what", "the", "all", "only", "older", "earlier", "same", "again", "open", "owner", "calls", "call", "questions", "question"];
 /// Its own words that it was said before.
 const SAID_BEFORE: &[&str] = &["still", "unchanged", "again", "same", "already", "unanswered", "earlier", "older", "before"];
 

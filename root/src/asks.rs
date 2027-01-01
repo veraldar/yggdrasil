@@ -194,6 +194,44 @@ pub fn withdraws(text: &str) -> bool {
     })
 }
 
+/// R1231-17 (12-30 14:38 #10672: "This settles my open question about `go.html`." stood in a done report, and the question
+/// came back on every later one): does a report say that its session's own question for the owner is settled? "This
+/// settles my question", "my question to the owner is answered". Not one that will be, and not another session's.
+pub fn settles_own(text: &str) -> bool {
+    text.lines().any(|line| line.split_inclusive(['.', '!', '?', ';']).any(settlement_in))
+}
+
+fn settlement_in(sentence: &str) -> bool {
+    let low = sentence.to_lowercase().replace('’', "'");
+    let w: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|x| !x.is_empty()).collect();
+    let at = |i: usize| w.get(i).copied().unwrap_or_default();
+    const NOT_YET: &[&str] = &["if", "unless", "once", "when", "until", "before", "after", "would", "will", "could", "can", "may", "might", "should", "not", "never", "nothing", "no"];
+    if sentence.trim_end().ends_with('?') || w.iter().take_while(|x| **x != "so").any(|x| NOT_YET.contains(x) || x.ends_with("n't")) {
+        return false;
+    }
+    let question = |from: usize, within: usize| (from..from + within).find(|j| matches!(at(*j), "question" | "questions"));
+    (0..w.len()).any(|i| match at(i) {
+        "this" | "that" | "which" | "it" => {
+            let verb = i + 1 + usize::from(matches!(at(i + 1), "also" | "now"));
+            matches!(at(verb), "settles" | "settled" | "answers" | "answered" | "closes" | "closed") && at(verb + 1) == "my" && question(verb + 2, 3).is_some()
+        }
+        // "my question to the owner is answered" — not "my question to the lead is"
+        "my" => question(i + 1, 3).is_some_and(|q| {
+            let mut k = q + 1;
+            if matches!(at(k), "to" | "for") {
+                k += 1 + usize::from(at(k + 1) == "the");
+                if !matches!(at(k), "owner" | "user") {
+                    return false;
+                }
+                k += 1;
+            }
+            let verb = k + 1 + usize::from(matches!(at(k + 1), "now" | "already"));
+            matches!(at(k), "is" | "are") && matches!(at(verb), "settled" | "answered" | "closed")
+        }),
+        _ => false,
+    })
+}
+
 fn withdrawal_in(sentence: &str) -> bool {
     let low = sentence.to_lowercase().replace('’', "'");
     let w: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|x| !x.is_empty()).collect();
