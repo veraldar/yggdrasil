@@ -22,6 +22,7 @@ import {
   type Maker,
   type Point,
   type Store,
+  THEIR_MAIN,
   WHOLE,
   type Where,
   answerOf,
@@ -85,7 +86,10 @@ export function ArtifactCommentsScreen() {
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
   const [maker, setMaker] = useState<Maker | null>(null);
-  const label = (to: string) => targetLabel(to, maker);
+  /** the page lies here but is another root's: whatever session it names is that root's own, so all of it goes to
+   *  that root's MAIN (`maker`), and to nobody while that is not known here */
+  const [owner, setOwner] = useState('');
+  const label = (to: string) => (owner ? (maker?.title ?? THEIR_MAIN) : targetLabel(to, maker));
   const [problem, setProblem] = useState('');
   const [whole, setWhole] = useState<{
     name: string;
@@ -136,7 +140,8 @@ export function ArtifactCommentsScreen() {
         if (!live) return;
         kept.current = copy.store;
         setMaker(copy.maker);
-        setMain(to);
+        setOwner(copy.root ?? '');
+        setMain(copy.root ? DEFAULT_TARGET : to);
         setName(n);
       })
       .catch((e: Error) => live && setProblem(e.message || 'no connection'));
@@ -272,7 +277,7 @@ export function ArtifactCommentsScreen() {
     for (const el of marked) {
       const id = pointId(el.dataset.comment);
       if (!id || boxes.current.has(id) || taps.current.has(id)) continue;
-      const to = targetOf(el.dataset.commentTo, main);
+      const to = owner ? main : targetOf(el.dataset.commentTo, main);
       const radios = [
         ...doc.querySelectorAll<HTMLInputElement>(`input[type=radio][data-answer="${id}"]`),
       ].filter((r) => answerOf(r.value) !== null);
@@ -326,7 +331,7 @@ export function ArtifactCommentsScreen() {
     fit();
     // the place the link named (#…), now that the boxes have their room
     if (location.hash) doc.location.replace(doc.URL.split('#')[0] + location.hash);
-  }, [name, main, read, fit, keep, owe, openWhole]);
+  }, [name, main, owner, read, fit, keep, owe, openWhole]);
 
   useEffect(() => {
     if (!name) return;
@@ -362,15 +367,30 @@ export function ArtifactCommentsScreen() {
     if (!batches.length || !files.ready) return;
     setSending(true);
     setSaid(null);
+    // another root's MAIN was not found when the page opened: once more
+    let theirs = maker;
+    if (owner && !theirs) {
+      theirs = (await loadCopy(name)).maker;
+      if (!theirs) {
+        setSaid({
+          tone: 'bad',
+          text: `not sent: ${THEIR_MAIN} is not known here now. Your words are kept — tap again.`,
+        });
+        setSending(false);
+        return;
+      }
+      setMaker(theirs);
+    }
+    const label = (to: string) => targetLabel(to, theirs);
     const done: string[] = [];
     let failed = '';
     for (const b of batches) {
-      let to = b.to;
+      let to = (owner && theirs?.session) || b.to;
       const own = b.to === main ? refs : [];
       const words = b.items.length ? b.items : [{ id: WHOLE, text: FILES_ONLY, changed: false }];
       let text = commentsMessage(name, words);
       let r = await post(to, text, sendKey(name, to, text, own), own);
-      if (r.gone && to !== DEFAULT_TARGET) {
+      if (r.gone && !owner && to !== DEFAULT_TARGET) {
         text = commentsMessage(name, words, to);
         to = DEFAULT_TARGET;
         r = await post(to, text, sendKey(name, to, text, own), own);

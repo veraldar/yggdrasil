@@ -82,6 +82,8 @@ export const answersLine = (batches: Batch[], tapped: ReadonlySet<string>): stri
 export const targetOf = (v: unknown, or: string = DEFAULT_TARGET): string =>
   typeof v === 'string' && TARGET_RE.test(v) ? v : or;
 
+/** what the foot calls another root's MAIN while it is not known here */
+export const THEIR_MAIN = "that computer's MAIN";
 /** who the comment on a whole page goes to; null = a page on another root whose MAIN is not known here */
 export const goalOf = (at: Where, to: string | null, maker?: Maker | null): string | null =>
   at.root ? (maker?.session ?? null) : (to ?? maker?.session ?? DEFAULT_TARGET);

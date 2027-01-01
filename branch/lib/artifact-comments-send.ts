@@ -21,19 +21,23 @@ export const storeKey = (name: string, at: Where = {}) =>
 export const copyUrl = (name: string, at: Where = {}) =>
   commentsHref(name, at).replace('/artifacts/comments', '/api/artifact-comments');
 
-/** the box's copy, and the session that made the page */
+/** the box's copy, the session its comments go to, and the root whose page it is when not this one's */
 export async function loadCopy(
   name: string,
   at: Where = {}
-): Promise<{ store: Store; maker: Maker | null }> {
+): Promise<{ store: Store; maker: Maker | null; root?: string }> {
   try {
     const r = await fetch(copyUrl(name, at), {
       cache: 'no-store',
       signal: AbortSignal.timeout(LOAD_MS),
     });
     if (!r.ok) return { store: {}, maker: null };
-    const d = (await r.json()) as { store?: unknown; maker?: Maker | null };
-    return { store: parseStore(JSON.stringify(d.store ?? {})), maker: d.maker ?? null };
+    const d = (await r.json()) as { store?: unknown; maker?: Maker | null; root?: string };
+    return {
+      store: parseStore(JSON.stringify(d.store ?? {})),
+      maker: d.maker ?? null,
+      root: d.root || at.root,
+    };
   } catch {
     return { store: {}, maker: null };
   }
