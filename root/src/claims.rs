@@ -130,7 +130,10 @@ fn claim_in_words(w: &[String]) -> Option<usize> {
 // the same claim went out unmarked (12-30 21:35: "I started the build on it", after seven refused starts).
 
 /// Words that make "starting X now" a thought about X, no report of it: "starting it now would …", "… takes a minute".
-const NOT_A_REPORT: &[&str] = &["is", "was", "are", "were", "would", "could", "should", "may", "might", "will", "can", "needs", "takes", "costs", "means", "if", "once", "when", "after", "before", "until", "unless"];
+const NOT_A_REPORT: &[&str] = &["is", "was", "are", "were", "would", "could", "should", "may", "might", "will", "can", "needs", "takes", "costs", "means", "if", "once", "when", "after", "before", "until", "unless", "works", "goes", "shows"];
+/// What goes out, right after the verb: "Sending it", "Starting a fix session". "Starting point", "Routing fix" and
+/// "Sending pictures" open a heading or a statement.
+const GOES_OUT: &[&str] = &["it", "this", "that", "them", "both", "a", "an", "the", "one", "two", "three", "your"];
 
 /// The hand-off a sentence says in the plain past ("I started the build", "Done, and I sent it on") or with no subject
 /// ("Starting it now", "Sending a fix session:"). Word index of the verb. Of an earlier time ("I sent it at 08:10") it
@@ -147,19 +150,27 @@ fn plain_claim(sent: &str, excused: impl Fn(&[String], usize) -> bool) -> Option
         }
         let j = if matches!(at(&w, i + 1), "just" | "also" | "now") { i + 2 } else { i + 1 };
         let v = at(&w, j);
-        // "I opened it myself" is a look; "I passed the test on" is none of ours
-        if (DONE_VERBS.contains(&v) && v != "opened") || (v == "kicked" && at(&w, j + 1) == "off") || (v == "passed" && matches!(at(&w, j + 1), "it" | "this" | "that" | "them") && at(&w, j + 2) == "on") || gave_brief_at(&w, j) {
+        // "I opened it myself" and "I launched it in a browser" are a look; "I passed the test on" is none of ours; "I
+        // sent you the link" and "I started with the oldest" hand nothing to a session
+        let to_none = matches!(at(&w, j + 1), "you" | "with" | "from" | "on" | "at" | "by" | "nothing");
+        if (DONE_VERBS.contains(&v) && !matches!(v, "opened" | "launched") && !to_none) || (v == "kicked" && at(&w, j + 1) == "off") || (v == "passed" && matches!(at(&w, j + 1), "it" | "this" | "that" | "them") && at(&w, j + 2) == "on") || (gave_brief_at(&w, j) && !to_none) {
             if excused(&w, j) {
                 continue;
             }
             return Some(j);
         }
     }
-    // "**Starting** the page now": the sentence opens with it, and it says now, or what goes out follows its colon
+    // "**Starting** the page now": the sentence opens with it, names what goes out, and its clause ends in "now" ("Starting
+    // a session now works from the phone" does not) or in a colon: one that ends the line after "it" or a session
+    // ("Sending a fix session:"), or one right behind "it" ("Sending it back: …")
     let head = sent.split([':', ',', '—', '–']).next().unwrap_or_default();
     let h = words(head);
-    let announces = h.iter().any(|x| x == "now") || sent[head.len()..].starts_with(':');
-    (NOW_VERBS.contains(&at(&h, 0)) && announces && !h.iter().any(|x| NOT_A_REPORT.contains(&x.as_str())) && !excused(&w, 0)).then_some(0)
+    let rest = sent[head.len()..].strip_prefix(':').filter(|r| !r.starts_with(|c: char| c.is_ascii_digit()));
+    let it = matches!(at(&h, 1), "it" | "this" | "that" | "them" | "both");
+    let bare = |r: &str| !r.contains(char::is_alphanumeric);
+    let colon = rest.is_some_and(|r| it || (bare(r) && h.iter().any(|x| HANDOFF_SUBJECTS.contains(&x.as_str()))));
+    let now = h.last().is_some_and(|x| x == "now") || (phrase_at(&h, 1, &["it", "now"]) && matches!(at(&h, 3), "to" | "with"));
+    (NOW_VERBS.contains(&at(&h, 0)) && GOES_OUT.contains(&at(&h, 1)) && (now || colon) && !h.iter().any(|x| NOT_A_REPORT.contains(&x.as_str())) && !excused(&w, 0)).then_some(0)
 }
 
 /// "I gave the brief to the architect", "I gave the map lead the order". Not "I gave the order of the list some thought".
@@ -174,11 +185,16 @@ fn pieces(sent: &str) -> Vec<usize> {
     sent.split([',', ';', ':', '—', '–']).enumerate().flat_map(|(n, p)| words(p).into_iter().map(move |_| n)).collect()
 }
 
-/// R1231-22: is the hand-off word at `i` a score of a test, "orders handed over 24/24", "started 5 of 5"?
-fn counted_at(w: &[String], i: usize) -> bool {
+/// R1231-22: is the hand-off word at `i` a score of a test, "orders handed over 24/24", "started 5 of 5"? Its numbers end
+/// their clause, or read n/n: "sent 2 of 3 pages" is a hand-off with a count. `w`: the words of `rest`.
+fn counted_at(rest: &str, w: &[String], i: usize) -> bool {
     let n = |j: usize| !at(w, j).is_empty() && at(w, j).bytes().all(|b| b.is_ascii_digit());
     let j = if matches!(at(w, i + 1), "over" | "off" | "on" | "out" | "in") { i + 2 } else { i + 1 };
-    n(j) && (n(j + 1) || (at(w, j + 1) == "of" && n(j + 2)))
+    let m = if at(w, j + 1) == "of" { j + 2 } else { j + 1 };
+    // (the same words as `w`, each with the number of the clause it stands in)
+    let clause: Vec<usize> = rest.split([',', ';', ':', '.', '!', '?', '(', ')', '—', '–']).enumerate().flat_map(|(k, p)| words(p).into_iter().map(move |_| k)).collect();
+    let ends = clause.get(m) != clause.get(m + 1) || matches!(at(w, m + 1), "against" | "vs");
+    n(j) && n(m) && (ends || (at(w, j) == at(w, m) && rest.contains(&format!("{}/{}", at(w, j), at(w, m)))))
 }
 
 /// A line that opens with `→ <title>` (after list marks and bold) and says a hand-off on it.
@@ -186,7 +202,7 @@ fn arrow_line_claim(line: &str) -> bool {
     let rest = line.trim_start_matches(|c: char| c.is_whitespace() || ">*-•.".contains(c) || c.is_ascii_digit());
     let Some(rest) = rest.strip_prefix('→') else { return false };
     let w = words(rest);
-    (0..w.len()).any(|i| (ARROW_LINE_WORDS.contains(&at(&w, i)) && !sent_nothing_at(&w, i) && !counted_at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
+    (0..w.len()).any(|i| (ARROW_LINE_WORDS.contains(&at(&w, i)) && !sent_nothing_at(&w, i) && !counted_at(rest, &w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
 }
 
 // ── R0101-36: "(not sent yet)" under a true status line ──
@@ -210,6 +226,19 @@ fn says_nothing_sent(text: &str) -> bool {
         let w = words(sent);
         let ends = |k: usize| k == w.len() || phrase_at(&w, k + usize::from(at(&w, k) == "in"), &["this", "turn"]);
         (0..w.len()).any(|i| matches!(at(&w, i), "sent" | "started" | "dispatched" | "handed" | "forwarded") && sent_nothing_at(&w, i) && ends(i + 1))
+    })
+}
+
+/// The same in the first person, the other way to say what the retry asks for: "I sent nothing (new) in this turn".
+/// Not "I sent nothing to the tablet".
+fn i_sent_nothing(sent: &str) -> bool {
+    let w = words(sent);
+    (1..w.len()).any(|i| {
+        let k = i + 2 + usize::from(matches!(at(&w, i + 2), "new" | "more"));
+        matches!(at(&w, i), "sent" | "started" | "dispatched" | "handed" | "forwarded")
+            && at(&w, i + 1) == "nothing"
+            && matches!(at(&w, i - 1), "i" | "i've" | "have" | "just")
+            && (k == w.len() || phrase_at(&w, k + usize::from(at(&w, k) == "in"), &["this", "turn"]))
     })
 }
 
@@ -248,7 +277,12 @@ impl AtWork<'_> {
     fn excuses_mine(&self, sent: &str, w: &[String], i: usize) -> bool {
         let (_, b) = self.clause_at(w, &pieces(sent), i);
         let a = (0..=i).rev().find(|&k| at(w, k) == "i").unwrap_or(0);
-        self.names(&w[a..b], i - a)
+        // (a title with a colon or a comma in it is one name, not two pieces: begun in this statement, it is named by it)
+        let begun = |t: &String| {
+            let all = words(t);
+            all.len() >= 2 && (a..b).any(|k| w[k..].starts_with(&all))
+        };
+        self.names(&w[a..b], i - a) || self.titles.iter().any(begun)
     }
 
     /// The clause that word `i` stands in, as a range of `w`: its piece of the sentence, cut at an "and" too where
@@ -505,12 +539,15 @@ pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
 /// `dispatch_claim_with`, where a status-like hand-off is none when its session is `at_work` (R0101-36). Give no one at
 /// work when a send of this turn was refused: "the lead is on it" is then said of work it never got.
 pub fn dispatch_claim_at(text: &str, weak: bool, at_work: AtWork) -> Option<String> {
-    let nothing = says_nothing_sent(text);
+    // (the retry asks for these words: with them, "I started it on your message" is of an earlier turn)
+    let nothing = says_nothing_sent(text) || text.lines().flat_map(claim_sentences).any(i_sent_nothing);
     let weak = weak && !nothing;
     for line in text.lines() {
-        if (arrow_line_claim(line) && !nothing) || claim_in_words(&words(line)).is_some() {
+        if !nothing && (arrow_line_claim(line) || claim_in_words(&words(line)).is_some()) {
             return Some(line.trim().chars().take(160).collect());
         }
+        // the plain past is MAIN's own only outside quotes ("its report says: …", "> …")
+        let own = !nothing && !line.trim_start().starts_with('>') && claim_sentences(&unquoted(line)).into_iter().any(|s| plain_claim(s, |_, _| false).is_some());
         // the passive claims are read one sentence at a time (R1219-9): a condition earlier in the
         // sentence ("a yes … and it's dispatched") makes it no claim, wherever it stands
         for sent in claim_sentences(line) {
@@ -520,7 +557,7 @@ pub fn dispatch_claim_at(text: &str, weak: bool, at_work: AtWork) -> Option<Stri
             }
             let (w, aside, clause) = words_with_asides(sent);
             // (of a session that is at work it is a status: it was started in an earlier turn)
-            let strong = plain_claim(sent, |w, i| at_work.excuses_mine(sent, w, i)).or_else(|| passive_in_words(&w, &aside, &clause, false, 0));
+            let strong = plain_claim(sent, |w, i| at_work.excuses_mine(sent, w, i)).filter(|_| own).or_else(|| passive_in_words(&w, &aside, &clause, false, 0));
             if let Some(i) = strong.or_else(|| if weak { at_work.unexcused(sent, &w, &aside, &clause) } else { None }) {
                 // a long sentence: the stretch around the claim, not its first words
                 let low = sent.to_lowercase().replace('’', "'");

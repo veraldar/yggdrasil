@@ -1464,7 +1464,10 @@ fn fact_attributed_spans(fact: &str) -> Vec<(String, Vec<String>)> {
             let after = start + open.len_utf8();
             let Some(j) = fact[after..].find(close) else { break };
             let span = &fact[after..after + j];
-            let ctx: String = fact[..start].chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
+            // (from a word's start on: cut in half, "22:14" read as "2:14")
+            let from70 = fact[..start].char_indices().rev().nth(69).map_or(0, |(b, _)| b);
+            let whole = from70 == 0 || fact[..from70].ends_with(char::is_whitespace);
+            let ctx = if whole { &fact[from70..start] } else { fact[from70..start].split_once(char::is_whitespace).map_or("", |(_, r)| r) };
             let ctx = ctx.rsplit(['\n', '.', '!', '?', ';']).next().unwrap_or_default().to_string();
             if span.split_whitespace().count() >= 3 && owned(&ctx) {
                 let beside = |t: &str| clock_times(t).into_iter().map(|(_, t)| t).collect::<Vec<_>>();
