@@ -246,6 +246,19 @@ An ask, a \"waiting on you\" or an open item in the lines that is not in this le
     )
 }
 
+/// R0101-17: what the agent has yet to tell the owner or to store (`ledger::still_to_say`), by id alone: its words are of
+/// the day it was filed ("the fix is not started"), and a roll-up read them as the state of things.
+pub fn to_say_note(ids: &[String]) -> String {
+    if ids.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nStill to tell or store — lines the agent has yet to say to the owner or to put in the librarian; no work and not waiting on the \
+owner. Keep them as one line of their own, \"Still to tell or store: <ids>\", with these ids and no words about them: {}.",
+        ids.join(", ")
+    )
+}
+
 /// R1227-27 (12-26 18:18: a roll-up that covered up to 17:08 listed as open a question its session had withdrawn at
 /// 17:09): the questions their sessions took back, whatever the lines below say of them.
 pub fn withdrawn_note(withdrawn: &[String]) -> String {
@@ -270,7 +283,7 @@ pub const ANSWERS: &str = "[The owner's numbered answers of the last week, word 
 
 /// R0101-20 (01-01 00:56): his 19 answers of 12-31 23:07 were in the lines of a roll-up, and it kept none of them. Like
 /// the releases they are the brain's to write, whole, each time anew from the stored messages: `said` = `(when, text)`,
-/// oldest first. What does not fit in `ANSWERS_CHARS` is left out message by message, the oldest first.
+/// oldest first. The newest go in first, `ANSWERS_CHARS` in all; a message with no room left for it is left out.
 pub fn answers_block(said: &[(String, String)]) -> String {
     const ANSWERS_CHARS: usize = 8_000;
     let mut left = ANSWERS_CHARS;
@@ -278,7 +291,7 @@ pub fn answers_block(said: &[(String, String)]) -> String {
     for (when, text) in said.iter().rev() {
         let n = text.chars().count();
         if n > left {
-            break;
+            continue;
         }
         left -= n;
         lines.push(format!("{when} OWNER: {text}"));

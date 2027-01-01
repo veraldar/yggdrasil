@@ -66,21 +66,69 @@ async fn r0101_15_the_retry_of_an_empty_step_thinks_a_little() {
 }
 
 const ALOUD: &str = "The owner asked when the bell rings. The baker said nine, so that is known.\n\nLet me re-read the card. My reply should be short.\n\nThe bell rings at nine.";
-const HALF_ALOUD: &str = "The owner's message is a question, and the baker has not reported yet, so here is what is known:\n\n- The bell rings at nine.";
+/// What the first cut took away and is an answer (the second reader's cases): who reads it is named, and no reply is planned.
+const ANSWERS_THAT_STAY: [&str; 10] = [
+    "The owner said yes on Monday. The order went out to the mill at nine.",
+    "The user table has three columns: name, town and age.",
+    "The owner's page is live: https://bakery.example/bread",
+    "So the user data is safe; nothing was deleted.",
+    "He said nine o'clock, and the baker agreed.",
+    "The owner's yes of Monday covers this.\n\n- the door is mended\n- the oven is next",
+    "The owner asked when the bell rings.\n\nThe owner said nine on Monday, so nine it stands.",
+    "The user guide is ready.\n\nI should answer the second part too: the oven is next.",
+    "Okay. The user asked for two things and both are done.",
+    "At nine.",
+];
 
 /// The retry's text is shown once the step is over, and never when it is the model talking to itself. BASE: streamed.
 #[tokio::test]
 async fn r0101_16_a_retry_that_thinks_aloud_is_not_shown() {
-    for (reply, shown) in [(&[EMPTY, ALOUD], spoken::NO_ANSWER), (&[EMPTY, HALF_ALOUD], "- The bell rings at nine."), (&[EMPTY, "At nine."], "At nine.")] {
-        let (st, dir, id, _) = on(omlx_levels(), reply).await;
-        let (streamed, said) = turn(&st, &id, "when does the bell ring?").await;
-        assert_eq!(said, shown);
-        assert_eq!(streamed.concat(), shown, "{streamed:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    let (st, dir, id, _) = on(omlx_levels(), &[EMPTY, ALOUD]).await;
+    let (streamed, said) = turn(&st, &id, "when does the bell ring?").await;
+    assert_eq!((said.as_str(), streamed.concat().as_str()), (spoken::NO_ANSWER, spoken::NO_ANSWER), "{streamed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
     // a first try that opens the same way is a message passed on: it stays
     let (st, dir, id, _) = on(omlx_levels(), &["The owner's word, verbatim: \"ring it twice\"."]).await;
     assert_eq!(turn(&st, &id, "tell the baker to ring it twice").await.1, "The owner's word, verbatim: \"ring it twice\".");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An ordinary answer of that retry is shown and stored as it came, also one that names the owner. BASE (28a0912a): nine
+/// of the ten were replaced, cut, or shown and then stored empty.
+#[tokio::test]
+async fn r0101_16_an_ordinary_answer_of_the_retry_stays() {
+    for answer in ANSWERS_THAT_STAY {
+        let replies: &'static [&'static str] = Box::leak(Box::new([EMPTY, answer]));
+        let (st, dir, id, _) = on(omlx_levels(), replies).await;
+        let (streamed, said) = turn(&st, &id, "when does the bell ring?").await;
+        assert_eq!((said.as_str(), streamed.concat().as_str()), (answer, answer));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Only that one step is held and read: the next one streams as it comes, whatever its words. BASE (28a0912a): every later
+/// step of the turn was held too, and this one replaced.
+#[tokio::test]
+async fn r0101_16_the_step_after_the_retry_is_not_cut() {
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new().route("/v1/chat/completions", post(move || {
+        let step = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            let call = json!([{ "id": "c1", "type": "function", "function": { "name": "session_list", "arguments": "{}" } }]);
+            Json(json!({ "choices": [{ "finish_reason": "stop", "message": match step {
+                0 => json!({ "role": "assistant", "content": "" }),
+                1 => json!({ "role": "assistant", "content": "", "tool_calls": call }),
+                _ => json!({ "role": "assistant", "content": ALOUD }),
+            } }] }))
+        }
+    }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let (st, dir) = fallback_tests::fb_app(url, profiles::Profiles::load(None), vec!["m".into()]);
+    let id = main_of(&st);
+    let (streamed, said) = turn(&st, &id, "when does the bell ring?").await;
+    assert_eq!((said.as_str(), streamed.concat().as_str()), (ALOUD, ALOUD));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -110,6 +158,37 @@ async fn r0101_17_a_roll_up_lists_no_old_tellings_as_work() {
     let _ = std::fs::remove_dir_all(&m.dir);
 }
 
+/// They stand in the roll-up by id, in a list of their own, and only they: work that has "remember", "librarian_" or "tell
+/// the owner" in it is owed as before. BASE (28a0912a): all six gone from the roll-up.
+#[tokio::test]
+async fn r0101_17_what_is_still_to_tell_or_store_is_named_by_id() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let lines = [
+        "MAIN itself — remember to close the three old mill sessions",
+        "MAIN itself — find out why librarian_search finds nothing",
+        "Other — mend the oven door — tell the owner when it is done",
+        "MAIN itself — tell the owner: the oven door repair was never started",
+        "MAIN itself — remember: the baker wants rye on Fridays — librarian_remember",
+        "MAIN itself — correct #568: the door was mended on Monday — librarian_supersede",
+    ];
+    let body = format!("ROUTE — what MAIN should pass on:\n{}\n\nThe rest.", lines.iter().enumerate().map(|(k, l)| format!("{}. {l}", k + 1)).collect::<Vec<_>>().join("\n"));
+    ledger::on_report(&m.st, &main, &json!({ "id": new_id("evt"), "at": now_ms(), "from": "ses_eval", "title": "Evaluation", "profile": "review", "status": "done",
+        "headline": "evaluation delivered", "summary": "", "needs": "", "relevance": "worth_knowing", "body": body, "delivered": false }));
+    let note = rollup_owner_list(&m.st, &main).unwrap();
+    let id_of = |part: &str| ledger::items(&m.st, &main).into_iter().find(|i| i.text.contains(part)).unwrap_or_else(|| panic!("{part}")).id;
+    let owed = note.lines().find(|l| l.starts_with("Owed by the agent")).unwrap();
+    for work in ["close the three old mill sessions", "finds nothing", "mend the oven door"] {
+        assert!(owed.contains(&id_of(work)) && owed.contains(work), "{work}: {note}");
+    }
+    let said = note.lines().find(|l| l.starts_with("Still to tell or store")).unwrap_or_else(|| panic!("no list: {note}"));
+    for word in ["never started", "rye on Fridays", "mended on Monday"] {
+        assert!(said.contains(&id_of(word)) && !note.contains(word), "{word}: {note}");
+    }
+    assert_eq!(said.rsplit(": ").next().unwrap().split(", ").count(), 3, "three ids and no more: {said}");
+    let _ = std::fs::remove_dir_all(&m.dir);
+}
+
 /// A reply in the shape of a roll-up. BASE: stored as it came.
 #[test]
 fn r0101_18_a_copied_roll_up_is_no_reply() {
@@ -126,6 +205,22 @@ fn r0101_18_a_copied_roll_up_is_no_reply() {
     let quoted = format!("Every roll-up opens with this line:\n{head}\nIt is the brain's.");
     assert_eq!(spoken::without_roll_up(&quoted), quoted);
     assert_eq!(spoken::without_roll_up("The roll-up is fine."), "The roll-up is fine.");
+}
+
+/// A real answer under a copied heading stays: with a line "Open as of this morning", or under the facts line of a copied
+/// roll-up. BASE (28a0912a): both replaced.
+#[test]
+fn r0101_18_an_answer_under_a_copied_heading_stays() {
+    let head = rollup::stamped("01-01 05:06 CET", "");
+    let head = head.trim();
+    let answer = "The door is mended. It closes again.\n\n**Open as of this morning:** the oven.";
+    assert_eq!(spoken::without_roll_up(&format!("{head}\n\n{answer}")), answer);
+    let facts = "[Facts known now — they override any engine, model or release the roll-up above names: you run on root · m.]";
+    let answer = "The door is mended, and Sunday waits on you.";
+    assert_eq!(spoken::without_roll_up(&format!("{head}\n\nAn old list.\n\n**Open as of 01-01 05:06 CET:** the oven.\n\n{facts}\n\n{answer}")), answer);
+    // three whole ones in a row (12-22 #8344) are no answer
+    let whole = format!("{head}\n\nThe bakery has two ovens.\n\n**Open as of 01-01 05:06 CET:** the oven.\n\n{facts}");
+    assert_eq!(spoken::without_roll_up(&format!("{whole}\n{whole}\n{whole}")), spoken::NO_ANSWER);
 }
 
 /// … and that is what is stored.
@@ -210,7 +305,33 @@ async fn r0101_20_his_numbered_answers_stay_word_for_word() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
-const FROM: u64 = 24 * HOUR;
+/// The comments he sends back from a page are kept whatever the points are called and however few; a message too long
+/// for the block is left out alone; and every one has its date. BASE (28a0912a): only points 1, 2, 3 in a row, nothing at
+/// all under a long one, and no date on the day itself.
+#[test]
+fn r0101_20_every_page_he_sent_back_is_kept_with_its_date() {
+    let now = now_ms();
+    let his = |text: &str, ago: u64| {
+        let mut m = make_message("s", "user", vec![text_part(text)]);
+        m["info"]["meta"] = json!({ "key": "k" });
+        m["info"]["time"]["created"] = json!(now - ago);
+        m
+    };
+    let page = |points: &str| format!("Comments on /api/artifact/oven.html\n\n{points}");
+    for points in ["Point 1: yes\n\nPoint 2: no", "Point 3: yes\n\nPoint 5: no", "Point A1: no\n\nPoint A2: no", "Point 1: yes"] {
+        let kept = numbered_answers(&[his(&page(points), 60_000)], now);
+        assert_eq!(kept.len(), 1, "{points}");
+        assert!(kept[0].1.contains(points.lines().last().unwrap()));
+    }
+    for other in ["I have 1 dog and 2 cats", "Comments on the weather: none.", "The Point 1 you made is good."] {
+        assert!(numbered_answers(&[his(other, 60_000)], now).is_empty(), "{other}");
+    }
+    let long = format!("1 the whole plan {} 2 the end", "word ".repeat(1_700));
+    let block = rollup::answers_block(&numbered_answers(&[his("1 yes 2 no", 2 * HOUR), his(&long, HOUR)], now));
+    assert!(block.contains("1 yes 2 no") && !block.contains("the whole plan"), "{block}");
+    let date = provider::local_time(now - 2 * HOUR)[..10].to_string();
+    assert!(block.contains(&format!("\n{date} ")), "{date}: {block}");
+}
 
 /// `main_with` under a good roll-up (30 h ago) and two damaged ones (10 h and 3 h ago).
 fn damaged(st: &AppState) -> String {
@@ -231,6 +352,24 @@ fn damaged(st: &AppState) -> String {
     id
 }
 
+/// The list the brain holds: the damaged roll-ups of `damaged`, by id.
+fn listed(st: &AppState, id: &str) -> Vec<String> {
+    let bad = |m: &&Value| m["info"]["summary"] == true && ["Waiting.", "One line."].contains(&message_text(m).as_str());
+    messages(st, id).iter().filter(bad).map(|m| m["info"]["id"].as_str().unwrap().to_string()).collect()
+}
+
+async fn rebuild(st: &AppState, list: &[String]) {
+    rebuild_memory(st, &list.iter().map(String::as_str).collect::<Vec<_>>()).await
+}
+
+/// A roll-up stored at the end of `id`, as MAIN's own are.
+fn put_roll_up(st: &AppState, id: &str, text: &str) {
+    let ask = make_message(id, "user", vec![json!({ "type": "compaction", "auto": true })]);
+    let mut sum = make_message(id, "assistant", vec![text_part(text)]);
+    sum["info"]["summary"] = json!(true);
+    with_session(st, id, |s| s.messages.extend([ask, sum]));
+}
+
 fn messages(st: &AppState, id: &str) -> Vec<Value> {
     st.sessions.lock().unwrap()[id].messages.clone()
 }
@@ -243,8 +382,8 @@ async fn r0101_19_the_damaged_roll_ups_are_written_again_once() {
     let st = brain("roll-rebuild", "omarchy", &url);
     let id = damaged(&st);
     let before = messages(&st, &id);
-    let from = now_ms() - FROM;
-    rebuild_memory(&st, from).await;
+    let list = listed(&st, &id);
+    rebuild(&st, &list).await;
     let s = summaries(&st, &id);
     assert_eq!(s.len(), 2, "{s:#?}");
     assert!(s[0].starts_with("The good roll-up") && s[1].contains("The whole memory."), "{s:#?}");
@@ -254,7 +393,7 @@ async fn r0101_19_the_damaged_roll_ups_are_written_again_once() {
     let talk = |v: &[Value]| v.iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).map(|m| m["info"]["id"].clone()).collect::<Vec<_>>();
     assert_eq!(talk(&messages(&st, &id)), talk(&before));
     // once
-    rebuild_memory(&st, from).await;
+    rebuild(&st, &list).await;
     assert_eq!(mock.seen.lock().unwrap().len(), 1);
     // the record undoes it
     let rec: Value = serde_json::from_slice(&std::fs::read(st.data_dir.join(format!("rebuilt-r0101-{id}.json"))).unwrap()).unwrap();
@@ -274,15 +413,15 @@ async fn r0101_19_a_model_that_fails_changes_nothing() {
     let st = brain("roll-rebuild-fail", "omarchy", &url);
     let id = damaged(&st);
     let before = messages(&st, &id);
-    let from = now_ms() - FROM;
-    rebuild_memory(&st, from).await;
+    let list = listed(&st, &id);
+    rebuild(&st, &list).await;
     assert_eq!(messages(&st, &id), before);
     assert!(!migration_done(&st.data_dir, REBUILD_MARK));
     assert_eq!(mock.seen.lock().unwrap().len(), 1, "a failed roll-up waits before it is sent again");
     // the next start, its wait over
     std::fs::remove_file(st.data_dir.join("rollup-backoff.json")).unwrap();
     *mock.line.lock().unwrap() = "The whole memory.".into();
-    rebuild_memory(&st, from).await;
+    rebuild(&st, &list).await;
     assert!(migration_done(&st.data_dir, REBUILD_MARK) && summaries(&st, &id)[1].contains("The whole memory."));
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
@@ -294,14 +433,131 @@ async fn r0101_19_an_owner_turn_goes_first() {
     let st = brain("roll-rebuild-owner", "omarchy", &url);
     let id = damaged(&st);
     let his = st.rolls.owner_turn(&id);
-    let (st2, from) = (st.clone(), now_ms() - FROM);
-    let job = tokio::spawn(async move { rebuild_memory(&st2, from).await });
+    let (st2, list) = (st.clone(), listed(&st, &id));
+    let job = tokio::spawn(async move { rebuild(&st2, &list).await });
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(mock.seen.lock().unwrap().is_empty(), "asked the model beside his turn");
     assert!(!st.run_locks.lock().unwrap().get(&id).is_some_and(|g| g.busy()), "holds MAIN's run slot");
     drop(his);
     job.await.unwrap();
     assert!(summaries(&st, &id)[1].contains("The whole memory."));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// A roll-up that read the damaged one never goes in over the rebuilt one: of the two that were written side by side the
+/// second is dropped. BASE (28a0912a): it was stored last, so MAIN's memory started at it, and the rebuild was ticked off.
+#[tokio::test]
+async fn r0101_19_a_roll_up_begun_before_the_rebuild_is_dropped() {
+    let (url, mock) = mock_upstream("The whole memory.").await;
+    *mock.delay_ms.lock().unwrap() = 150;
+    let st = brain("roll-rebuild-race", "omarchy", &url);
+    let id = damaged(&st);
+    with_session(&st, &id, |s| s.messages.extend((0..60).map(|k| {
+        let mut m = make_message(&id, "user", vec![text_part("more")]);
+        m["info"]["meta"] = json!({ "key": format!("m{k}"), "digest": format!("[earlier turn] late {k} => answer") });
+        m
+    })));
+    let (st2, list) = (st.clone(), listed(&st, &id));
+    let job = tokio::spawn(async move { rebuild(&st2, &list).await });
+    let asked = || mock.seen.lock().unwrap().len();
+    for _ in 0..200 {
+        if asked() == 1 { break }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // its pause is over, and MAIN's own begins under the damaged one
+    digest_rollup_uncool(&id);
+    let (tx, _rx) = mpsc::channel::<Event>(64);
+    rollup_after_reply(&st, &id, &tx).await;
+    job.await.unwrap();
+    assert_eq!(asked(), 2, "both were written");
+    let second = mock.seen.lock().unwrap()[1]["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(second.contains("EARLIER ROLL-UP: Waiting."), "the second read the damaged one: {second}");
+    assert_eq!(summaries(&st, &id).len(), 2, "{:#?}", summaries(&st, &id));
+    assert!(migration_done(&st.data_dir, REBUILD_MARK));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// Only the home root, and only while the listed ones are the last of the session, all of them: otherwise nothing is
+/// written, asked or changed. BASE (28a0912a): every roll-up since 12-31 20:00 was replaced, on every root.
+#[tokio::test]
+async fn r0101_19_only_the_listed_roll_ups_of_the_home_root() {
+    let (url, mock) = mock_upstream("The whole memory.").await;
+    for case in ["a joined root", "a healthy one after them", "one of them gone", "none of them there"] {
+        let mut st = brain("roll-rebuild-list", "omarchy", &url);
+        Arc::get_mut(&mut st.config).unwrap().peers.own_main = case == "a joined root";
+        let id = damaged(&st);
+        let mut list = listed(&st, &id);
+        match case {
+            "a healthy one after them" => put_roll_up(&st, &id, "A whole new one."),
+            "one of them gone" => list.insert(1, "msg_gone".into()),
+            "none of them there" => list = vec!["msg_gone".into()],
+            _ => {}
+        }
+        let before = messages(&st, &id);
+        rebuild(&st, &list).await;
+        assert!(messages(&st, &id) == before, "{case}: {:#?}", summaries(&st, &id));
+        assert!(mock.seen.lock().unwrap().is_empty(), "{case}: asked the model");
+        assert!(!st.data_dir.join(format!("rebuilt-r0101-{id}.json")).exists(), "{case}");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+}
+
+/// A range over the size limit is read in parts, whole. BASE (28a0912a): its middle was left out.
+#[tokio::test]
+async fn r0101_19_the_rebuild_leaves_nothing_out() {
+    let (url, mock) = mock_upstream("The whole memory.").await;
+    let mut st = brain("roll-rebuild-long", "omarchy", &url);
+    Arc::get_mut(&mut st.config).unwrap().rollup_tokens = 10_000;
+    let id = damaged(&st);
+    let wide = "flour ".repeat(900);
+    with_session(&st, &id, |s| {
+        for m in s.messages.iter_mut().filter(|m| m["info"]["meta"]["digest"].is_string()) {
+            m["info"]["meta"]["digest"] = json!(format!("{} {wide}", m["info"]["meta"]["digest"].as_str().unwrap()));
+        }
+    });
+    rebuild(&st, &listed(&st, &id)).await;
+    let read: String = mock.seen.lock().unwrap().iter().map(|b| b["messages"][1]["content"].as_str().unwrap().to_string()).collect();
+    assert!(summaries(&st, &id)[1].contains("The whole memory.") && !read.contains("left out"));
+    // everything between the good roll-up and the new one
+    let all = messages(&st, &id);
+    let at: Vec<usize> = (0..all.len()).filter(|&i| all[i]["info"]["summary"] == true).collect();
+    let covered: Vec<&str> = all[at[0]..at[1]].iter().filter_map(|m| m["info"]["meta"]["digest"].as_str()).map(|d| d["[earlier turn] ".len()..].split(" =>").next().unwrap()).collect();
+    assert!(covered.len() >= 10, "{covered:?}");
+    for item in covered {
+        assert!(read.contains(&format!("{item} =>")), "{item} was not read");
+    }
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// Stopped after the swap and before the tick, then started again: the undo file still holds the damaged ones, and the
+/// session is not rebuilt a second time. BASE (28a0912a): rebuilt twice, and the file held only the first rebuild.
+#[tokio::test]
+async fn r0101_19_the_undo_file_is_never_written_over() {
+    let (url, mock) = mock_upstream("The whole memory.").await;
+    let st = brain("roll-rebuild-undo", "omarchy", &url);
+    let id = damaged(&st);
+    let (list, before) = (listed(&st, &id), messages(&st, &id));
+    rebuild(&st, &list).await;
+    let undo = st.data_dir.join(format!("rebuilt-r0101-{id}.json"));
+    let (kept, after) = (std::fs::read(&undo).unwrap(), messages(&st, &id));
+    std::fs::remove_file(st.data_dir.join(".migrations")).unwrap();
+    rebuild(&st, &list).await;
+    assert!(std::fs::read(&undo).unwrap() == kept && messages(&st, &id) == after && mock.seen.lock().unwrap().len() == 1);
+    // ... nor when the damaged ones are there again (undone by hand)
+    with_session(&st, &id, |s| s.messages = before.clone());
+    rebuild(&st, &list).await;
+    assert!(std::fs::read(&undo).unwrap() == kept && messages(&st, &id) == before && mock.seen.lock().unwrap().len() == 1);
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// While the rebuild waits after a failure MAIN's own small roll-ups go on. BASE (28a0912a): each look took their pause.
+#[tokio::test]
+async fn r0101_19_a_rebuild_that_waits_holds_up_no_roll_up() {
+    let (url, _mock) = mock_upstream("").await;
+    let st = brain("roll-rebuild-wait", "omarchy", &url);
+    let id = damaged(&st);
+    rebuild(&st, &listed(&st, &id)).await;
+    assert!(!migration_done(&st.data_dir, REBUILD_MARK) && digest_rollup_cooled(&id));
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
@@ -327,7 +583,7 @@ async fn rebuild_a_copy_of_a_record() {
         all.insert(id.clone(), s);
     }
     let before = messages(&st, &id);
-    rebuild_memory(&st, REBUILD_FROM_MS).await;
+    rebuild_memory(&st, &DAMAGED).await;
     let after = messages(&st, &id);
     let talk = |v: &[Value]| v.iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).cloned().collect::<Vec<_>>();
     assert!(migration_done(&st.data_dir, REBUILD_MARK) && talk(&after) == talk(&before));
@@ -383,7 +639,7 @@ fn replay_the_checks_over_a_record() {
     for (i, m) in all.iter().enumerate().filter(|(_, m)| m["info"]["role"] == "assistant" && m["info"]["summary"] != true) {
         let t = message_text(m);
         n += 1;
-        let (a, b) = (spoken::without_roll_up(&t), spoken::without_self_talk(&t));
+        let (a, b) = (spoken::without_roll_up(&t), if spoken::talks_to_itself(&t) { String::new() } else { t.clone() });
         if a != t {
             heads.push((i, t.len(), a.len()));
         }
