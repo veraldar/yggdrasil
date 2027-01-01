@@ -13,7 +13,7 @@
     restart-told-e2e.py [--bin PATH] [--port-base N]     exit 0 = all green, about 70 s
 A brain from before these is red on kill and job, or on guest. Needs systemd (a user manager).
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, uuid
+import argparse, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 YGG = os.path.join(HERE, "..", "root")
@@ -171,6 +171,9 @@ def main():
     mock = subprocess.Popen(["python3", os.path.join(YGG, "mock", "mock_upstream.py"), str(a.port_base)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     b = Brain(os.path.abspath(a.bin), a.port_base + 1, a.port_base, tmp)
     try:
+        # a brain that is up first has its first request refused: no reply is being written when the kill comes
+        if not wait(lambda: socket.create_connection(("127.0.0.1", a.port_base), 1).close() or True, 20):
+            sys.exit("the mock did not come up")
         b.start()
         main_id = b.session("[MAIN]")
         for leg in (leg_restart, leg_job, leg_guest):
