@@ -129,6 +129,9 @@ mod mac_memory_1226_tests;
 #[path = "claim_conditional_tests.rs"]
 mod claim_conditional_tests;
 #[cfg(test)]
+#[path = "plan_notes_tests.rs"]
+mod plan_notes_tests;
+#[cfg(test)]
 #[path = "route_turn_tests.rs"]
 mod route_turn_tests;
 #[cfg(test)]
@@ -191,6 +194,7 @@ mod mods_tests;
 mod packs;
 mod peers;
 mod perms;
+mod plan_tail;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
 // catalog have no brain caller yet
@@ -701,7 +705,7 @@ fn call_feel(call: &ToolCall) -> Option<&'static str> {
 /// Only the model's own word, and only where the reply (`parts` so far + `text`) has no plan or mood tag of its own.
 fn add_call_feel(text: &mut String, parts: &Value, feel: Option<&str>) {
     let Some(feel) = feel else { return };
-    let planned = |t: &str| !split_feel_blocks(t).1.is_empty() || !shield_mood_tags(t).1.is_empty();
+    let planned = |t: &str| !split_feel_blocks(t).1.is_empty() || plan_tail::closing_plan(t).is_some() || !shield_mood_tags(t).1.is_empty();
     let before = parts.as_array().into_iter().flatten().filter(|p| p["type"] == "text").any(|p| planned(p["text"].as_str().unwrap_or_default()));
     if before || planned(text) || text.trim().is_empty() || is_quiet(text) {
         return;
@@ -1257,12 +1261,15 @@ fn words_left(msg: &Value, text: &str, max: usize) -> usize {
 
 /// `text` with the brain's own sentence `tail` after its words, ahead of its feeling plan.
 fn with_spoken_tail(text: &str, tail: &str) -> String {
-    let (words, plans) = split_feel_blocks(text);
+    let (mut words, plans) = split_feel_blocks(text);
+    // no block: the plan may stand flattened at the end, and stays there byte for byte
+    let flat = if plans.is_empty() { plan_tail::cut_plan(&mut words) } else { String::new() };
     let mut out = [words.trim(), tail].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
     for p in plans {
         out.push_str("\n\n");
         out.push_str(&p);
     }
+    out.push_str(&flat);
     out
 }
 
@@ -5924,21 +5931,54 @@ impl Run {
         parts.len() - 1
     }
 
-    /// Lands the streamed text of the current step as a text part.
-    fn flush_text(&mut self, voice: Option<(bool, usize)>) {
+    /// Lands the streamed text of the current step as a text part. Returns the brain's note when it went into an
+    /// earlier text instead (`flat_line`).
+    fn flush_text(&mut self, voice: Option<(bool, usize)>) -> Option<String> {
         let text = strip_quiet_marker(&strip_brain_said(&std::mem::take(&mut self.text)));
         let tail = std::mem::take(&mut self.tail);
         if text.is_empty() && tail.is_empty() {
-            return;
+            return None;
         }
         let text = match voice {
             Some((true, max)) => sanitize_for_speech(&text, words_left(&self.msg, &text, max)),
             _ => text,
         };
+        if text.is_empty() && !tail.is_empty() && let Some(line) = self.flat_line() {
+            line["text"] = json!(with_spoken_tail(line["text"].as_str().unwrap_or_default(), &tail));
+            return Some(tail);
+        }
         let text = if tail.is_empty() { text } else { with_spoken_tail(&text, &tail) };
         if !text.is_empty() {
             self.push_part(text_part(&text));
         }
+        None
+    }
+
+    /// The reply's last text when a flattened plan closes it. The app reads the texts as one, so a note that has no
+    /// words of its own cannot be a text after that one: the plan would show.
+    fn flat_line(&mut self) -> Option<&mut Value> {
+        let last = self.msg["parts"].as_array_mut()?.iter_mut().rev().find(|p| p["type"] == "text" && p["notice"] != true)?;
+        let text = last["text"].as_str()?;
+        (split_feel_blocks(text).1.is_empty() && plan_tail::closing_plan(text).is_some()).then_some(last)
+    }
+
+    /// The brain's notes under the reply, every one through here: `mark` gets the words and appends, and what it
+    /// appended stands ahead of the feeling plan that closes them. A spoken reply's notes go to the tail, said after
+    /// the cap and never cut by it (R1231-25).
+    fn note_reply(&mut self, mark: impl FnOnce(&str) -> String) {
+        let plan = plan_tail::cut_plan(&mut self.text);
+        let own = self.text.trim_end().to_string();
+        let marked = mark(&own);
+        let voice = answers_voice(&self.msg);
+        match marked.strip_prefix(&own) {
+            Some(notes) if voice || (own.is_empty() && plan.is_empty() && self.flat_line().is_some()) => {
+                let notes = if voice { sanitize_words(notes, usize::MAX, 0) } else { notes.trim().to_string() };
+                self.tail = [notes, std::mem::take(&mut self.tail)].join(" ").trim().to_string();
+                self.text = own;
+            }
+            _ => self.text = marked,
+        }
+        self.text.push_str(&plan);
     }
 
     /// R1231-24: text written beside further calls once the turn has said its line: not spoken, not in the reply.
@@ -5959,9 +5999,10 @@ impl Run {
     /// `flush_text`, and a text that was held back while it was written is streamed now, as it is stored.
     async fn flush_spoken(&mut self, st: &AppState, id: &str, tx: &mpsc::Sender<Event>, voice: Option<(bool, usize)>) {
         let had = self.msg["parts"].as_array().map_or(0, Vec::len);
-        self.flush_text(voice);
-        if self.hold && let Some(p) = self.msg["parts"].as_array().filter(|ps| ps.len() > had).and_then(|ps| ps.last()) {
-            send_delta(st, id, tx, &format!("\n\n{}", p["text"].as_str().unwrap_or_default())).await;
+        let noted = self.flush_text(voice);
+        let new = || self.msg["parts"].as_array().filter(|ps| ps.len() > had).and_then(|ps| ps.last()?["text"].as_str());
+        if self.hold && let Some(said) = noted.as_deref().or_else(new) {
+            send_delta(st, id, tx, &format!("\n\n{said}")).await;
         }
     }
 
@@ -8022,7 +8063,7 @@ async fn agent_loop(
             if answers_voice(&run.msg) {
                 run.tail = claims::say_not_started(&owed.open);
             } else {
-                run.text = owed.mark(&run.text);
+                run.note_reply(|words| owed.mark(words));
             }
         }
         // 12-25: a wake's reply that asks the owner again what he was already given gets ONE retry when nothing else
@@ -8094,27 +8135,25 @@ async fn agent_loop(
                     continue;
                 }
                 eprintln!("TREE claim-without-call session={id} — still unbacked after the retry: marked");
-                let own = run.text.trim_end().to_string();
-                if claim.is_some() || !missing.is_empty() {
-                    run.text = claims::mark_unbacked(&run.text, claim.is_some(), &missing);
-                }
-                if let Some(p) = &promise {
-                    run.text = claims::mark_promise(&run.text, p);
-                }
-                if let Some((_, title, status)) = &unreported {
-                    run.text = claims::mark_unreported(&run.text, title, status);
-                }
-                if let Some((_, title, status)) = &still_open {
-                    run.text = claims::mark_still_open(&run.text, title, status);
-                }
-                if let Some(c) = &not_live {
-                    run.text = live_claims::mark(&run.text, c);
-                }
-                // R1231-25: what is true is said after the cap, never cut by it
-                if answers_voice(&run.msg) && let Some(marks) = run.text.strip_prefix(&own) {
-                    run.tail = [sanitize_words(marks, usize::MAX, 0), std::mem::take(&mut run.tail)].join(" ").trim().to_string();
-                    run.text = own;
-                }
+                run.note_reply(|words| {
+                    let mut text = words.to_string();
+                    if claim.is_some() || !missing.is_empty() {
+                        text = claims::mark_unbacked(&text, claim.is_some(), &missing);
+                    }
+                    if let Some(p) = &promise {
+                        text = claims::mark_promise(&text, p);
+                    }
+                    if let Some((_, title, status)) = &unreported {
+                        text = claims::mark_unreported(&text, title, status);
+                    }
+                    if let Some((_, title, status)) = &still_open {
+                        text = claims::mark_still_open(&text, title, status);
+                    }
+                    if let Some(c) = &not_live {
+                        text = live_claims::mark(&text, c);
+                    }
+                    text
+                });
             }
         }
         if run.first_delta_ms.is_none() && calls.is_empty() {
@@ -8282,7 +8321,8 @@ async fn agent_loop(
                 run.tail = if owed.open.is_empty() { String::new() } else { claims::say_not_started(&owed.open) };
                 run.flush_spoken(st, id, tx, shaped).await;
             } else if !owed.open.is_empty() {
-                run.text = owed.mark("");
+                run.text.clear();
+                run.note_reply(|words| owed.mark(words));
                 run.flush_text(None);
             }
             return Ok(());
