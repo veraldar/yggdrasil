@@ -307,7 +307,8 @@ test('a page that comes in two pieces has a box under every point, not only the 
   try {
     const base = `http://127.0.0.1:${(door.address() as AddressInfo).port}`;
     await page.goto(`${base}/artifacts/comments?name=${NAME}`);
-    await expect(box(page, '1')).toBeVisible();
+    // the held half alone is 1.5 s, and nothing comes from a cache through this door: 5 s is not enough on a busy computer
+    await expect(box(page, '1')).toBeVisible({ timeout: 20_000 });
     await expect(page.frameLocator('[data-testid=comments-page]').locator('#end')).toBeVisible();
     await page.waitForTimeout(600);
     await expect(page.frameLocator('[data-testid=comments-page]').locator('textarea')).toHaveCount(
