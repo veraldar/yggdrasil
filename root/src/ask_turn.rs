@@ -443,7 +443,8 @@ pub(crate) fn refusal(st: &AppState, caller: &str, name: &str, input: &Value) ->
         ideas.clear();
     }
     if let Some(main) = crate::topics::ledger_above(st, caller).filter(|_| !ordered) {
-        ideas.extend(crate::ledger::ideas_named(st, &main, &blob).into_iter().filter(|(_, words)| words.is_none()));
+        let above = crate::ledger::ideas_named(st, &main, &blob).into_iter().filter(|(id, words)| words.is_none() && !came_with_an_order(st, caller, id));
+        ideas.extend(above);
     }
     if !ideas.is_empty() {
         let quoted = {
@@ -486,12 +487,19 @@ pub(crate) fn ordered(st: &AppState, sid: &str) -> bool {
 
 /// A message `caller` sent on from a question turn is one too: the receiver answers it and builds nothing.
 pub(crate) fn mark_sent(st: &AppState, caller: &str, target: &str, turn_id: &Value) {
+    // topic limits: what a lead gets from a turn that answers an order of theirs carries that order, for the lead's
+    // own briefs (a lead has no message of theirs to quote)
+    let order = ordered(st, caller) && crate::topics::ledger_above(st, target).is_some();
     let mut sessions = st.sessions.lock().unwrap();
-    if asked(&sessions, caller).is_none() {
-        return;
-    }
+    let mark = if asked(&sessions, caller).is_some() { "asked" } else if order { "ordered" } else { return };
     if let Some(m) = sessions.get_mut(target).and_then(|s| s.messages.iter_mut().rev().find(|m| &m["info"]["id"] == turn_id)) {
         // not part of what the model reads (cache law holds)
-        m["info"]["meta"]["asked"] = Value::Bool(true);
+        m["info"]["meta"][mark] = Value::Bool(true);
     }
+}
+
+/// Did `sid` get a message naming `id` from a turn that answered an order of the person's?
+fn came_with_an_order(st: &AppState, sid: &str, id: &str) -> bool {
+    let sessions = st.sessions.lock().unwrap();
+    sessions.get(sid).is_some_and(|s| s.messages.iter().any(|m| m["info"]["meta"]["ordered"] == true && crate::ledger::mentions_id(&crate::message_text(m), id)))
 }

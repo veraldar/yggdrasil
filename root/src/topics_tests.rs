@@ -106,6 +106,24 @@ async fn a_pitch_goes_to_a_topic_lead_and_is_built_by_nobody() {
     }
 }
 
+/// An order of theirs about an idea (no "yes" the ledger keeps): the lead that gets it from MAIN may have it built.
+#[tokio::test]
+async fn an_order_travels_to_the_lead_with_the_message() {
+    let st = limited("topics-order");
+    let id = route(&st, &["New — a page that shows each memory with its source — a review pitch"]).remove(0);
+    he_says(&st, "main", "build the memory page now");
+    let out = send_to(&st, "voice", &format!("{id}: build the memory page.")).await;
+    assert!(out.ok && out.output.starts_with("SENT"), "{}", out.output);
+    assert!(!got(&st, "voice").unwrap()["parts"][0]["text"].as_str().unwrap().contains("[brain]"), "no pitch note on an order");
+    let build = json!({ "agent": "build", "title": "Memory page", "brief": format!("{id}: build the page.") });
+    let out = run(&st, "voice", "session_start", &build).await;
+    assert!(out.ok && out.output.starts_with("STARTED"), "{}", out.output);
+    // another lead got no such message
+    let out = run(&st, "evolution", "session_start", &build).await;
+    assert!(!out.ok && out.output.contains("an idea"), "{}", out.output);
+    done(st);
+}
+
 #[tokio::test]
 async fn words_of_an_idea_without_its_id_are_still_no_brief() {
     let st = limited("topics-words");

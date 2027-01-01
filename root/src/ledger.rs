@@ -765,7 +765,7 @@ fn idea_run(brief: &str, text: &str) -> Option<String> {
 }
 
 /// `R1217-2` named in `text` (not a prefix of `R1217-21`).
-fn mentions_id(text: &str, id: &str) -> bool {
+pub(crate) fn mentions_id(text: &str, id: &str) -> bool {
     let (low, id) = (text.to_lowercase(), id.to_lowercase());
     let mut from = 0;
     while let Some(i) = low[from..].find(&id) {
