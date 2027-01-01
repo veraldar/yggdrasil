@@ -19,6 +19,9 @@ The same file tells the brain (root/src/shipped.rs), by the same rule and from t
   route_release  {route id: the release that brought the last of its fix} — its own, not the newest one (R1227-31)
   heads     {commit of a merged branch: the release that brought the last of that branch}, of the last two weeks: a
             branch whose commits name no route id ends its item too, by the head its session reported (R1227-31)
+  part      commits of the last week that run in some of the units they change, not in all: neither live nor NOT LIVE
+  git       the repository all this was read from: a commit it holds and `commits` does not is NOT LIVE, one it does not
+            hold is another project's and nothing is said of it (R0101-33)
 """
 import json, os, re, subprocess, sys, time
 
@@ -117,8 +120,8 @@ def went_live(history, done):
 
 
 def live(tree, done):
-    """What runs now: {route id: its release}, {commit: [live since, committed]} of the last COMMIT_DAYS, and
-    {commit of a merged branch: its release}."""
+    """What runs now: {route id: its release}, {commit: [live since, committed]} of the last COMMIT_DAYS,
+    {commit of a merged branch: its release}, and the commits of the last COMMIT_DAYS that run in part."""
     at, last = {}, done[-1]["sha"]
     for d in done:
         for u in d["units"]:
@@ -129,7 +132,7 @@ def live(tree, done):
     have = {sha: {c[0] for c in history.of(history.under(sha))} for sha in {*at.values(), last}}
     first = went_live(history, done)
     fmt = "--format=%x01%H%x02%ct%x02%B%x02"
-    waits, routes, commits, runs = set(), {}, {}, {}
+    waits, routes, commits, runs, part = set(), {}, {}, {}, []
     for entry in git(tree, "log", since, "--diff-merges=first-parent", "--name-only", fmt, *{*at.values(), last}).split("\x01")[1:]:
         sha, made, message, paths = entry.split("\x02")
         ids = ids_of(message)
@@ -138,6 +141,10 @@ def live(tree, done):
         if any(sha not in have[at[u]] for u in units) or (not units and sha not in have[last]):
             waits |= ids
             runs[sha] = None
+            # (a test of the app needs no new app: with nothing else in it, its release running is enough)
+            need = {u for p in paths.split("\n") if p and not p.startswith("branch/e2e/") for u in units_of(p) if u in at}
+            if int(made) >= recent and (any(sha in have[at[u]] for u in need) or not need):
+                part.append(sha)
             continue
         # the deploy that brought the last of its units
         n = runs[sha] = max(first.get(u, {}).get(sha, 0) for u in units or [None])
@@ -145,7 +152,7 @@ def live(tree, done):
             routes[i] = max(n, routes.get(i, 0))
         if int(made) >= recent and done[n]["at"]:
             commits[sha] = [done[n]["at"], int(made) * 1000]
-    return {i: done[n]["id"] for i, n in sorted(routes.items()) if i not in waits}, commits, heads(tree, history, done, runs, last)
+    return {i: done[n]["id"] for i, n in sorted(routes.items()) if i not in waits}, commits, heads(tree, history, done, runs, last), part
 
 
 def heads(tree, history, done, runs, last):
@@ -209,13 +216,15 @@ def main():
     done = deploys(hub, tree)
     if not done:
         sys.exit("routes-live: no good deploy on record")
-    routes, commits, tips = live(tree, done)
+    routes, commits, tips, part = live(tree, done)
     units = {u: d["id"] for d in done for u in d["units"]}
     week = done[-1]["at"] - COMMIT_DAYS * 86400 * 1000
     deployed = {str(d["at"]): d["id"] for d in done if d["at"] >= week}
+    # (the repository, not this worktree: the one a release was built in is deleted after it)
+    repo = git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     tmp = out + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"release": done[-1]["id"], "at": int(time.time() * 1000), "routes": sorted(routes), "route_release": routes, "heads": tips, "units": units, "releases": releases(tree, done), "deploys": deployed, "commits": commits}, f)
+        json.dump({"release": done[-1]["id"], "at": int(time.time() * 1000), "routes": sorted(routes), "route_release": routes, "heads": tips, "units": units, "releases": releases(tree, done), "deploys": deployed, "commits": commits, "part": part, "git": repo}, f)
     os.replace(tmp, out)
     print(f"-- route items whose fix is live: {len(routes)}")
 

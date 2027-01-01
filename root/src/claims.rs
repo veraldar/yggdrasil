@@ -129,7 +129,64 @@ fn arrow_line_claim(line: &str) -> bool {
     let rest = line.trim_start_matches(|c: char| c.is_whitespace() || ">*-•.".contains(c) || c.is_ascii_digit());
     let Some(rest) = rest.strip_prefix('→') else { return false };
     let w = words(rest);
-    (0..w.len()).any(|i| ARROW_LINE_WORDS.contains(&at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
+    (0..w.len()).any(|i| (ARROW_LINE_WORDS.contains(&at(&w, i)) && !sent_nothing_at(&w, i)) || ARROW_LINE_PHRASES.iter().any(|p| phrase_at(&w, i, p)))
+}
+
+// ── R0101-36: "(not sent yet)" under a true status line ──
+//
+// All five marks from 12-28 to 01-01 (#10213, #10785, #10875, #11601, #11627) were false. Two reasons. "Nothing was sent
+// in this turn", which the retry itself asks for, was read as "sent" on a line that opens with →. And "the Owner UX
+// review lead is on it" was read as a hand-off of this turn (the route ledger had work open) while that lead was at work.
+
+/// Is the hand-off word at `i` said of nothing: "nothing new is sent in this turn", "nothing was started"? Not "nothing
+/// else was sent": something was, then.
+fn sent_nothing_at(w: &[String], i: usize) -> bool {
+    let from = i.saturating_sub(4);
+    w[from..i].iter().rposition(|x| x == "nothing").is_some_and(|n| w[from + n + 1..i].iter().all(|x| matches!(x.as_str(), "new" | "more" | "is" | "was" | "has" | "been" | "being" | "got")))
+}
+
+/// Does the reply say in plain words that this turn sent nothing? Then its status lines are status lines.
+fn says_nothing_sent(text: &str) -> bool {
+    text.lines().any(|l| {
+        let w = words(l);
+        (0..w.len()).any(|i| matches!(at(&w, i), "sent" | "started" | "dispatched" | "handed" | "forwarded") && sent_nothing_at(&w, i))
+    })
+}
+
+/// What a status-like hand-off ("the lead is on it") is read against: the coordinator's sessions that are at work now,
+/// by title, and the message this turn answers (its reports name the session "the lead" means).
+#[derive(Default, Clone, Copy)]
+pub struct AtWork<'a> {
+    pub titles: &'a [String],
+    pub turn: &'a str,
+}
+
+/// A session's status word (tree.rs `status_word`) that means it is at work.
+pub fn at_work(status: &str) -> bool {
+    matches!(status, "running" | "working") || status.starts_with("waiting (")
+}
+
+impl AtWork<'_> {
+    /// Does the status line in the words `w`, whose claim stands at `i`, speak of a session that is at work? By its
+    /// title (whole, or two words of it), by the word before its role ("the news lead"), by a role only it has ("the integrator"), or as the one
+    /// this turn's message reports of ("the lead").
+    fn names(&self, w: &[String], i: usize) -> bool {
+        let halves = |x: &str| x.split('-').map(String::from).collect::<Vec<_>>();
+        let said: Vec<String> = w.iter().flat_map(|x| halves(x)).chain(w.iter().cloned()).collect();
+        let role = (i.saturating_sub(5)..(i + 5).min(w.len())).filter(|&k| HANDOFF_SUBJECTS.contains(&at(w, k))).min_by_key(|k| k.abs_diff(i));
+        self.titles.iter().any(|t| {
+            let all = words(t);
+            let own = title_words(t);
+            let whole = all.len() >= 2 && w.windows(all.len()).any(|x| x == all);
+            if whole || own.iter().filter(|x| said.contains(x)).count() >= 2 {
+                return true;
+            }
+            let Some(k) = role else { return false };
+            let before = if k > 0 { halves(at(w, k - 1)) } else { Vec::new() };
+            let plain = matches!(before.last().map(String::as_str), None | Some("the" | "that" | "its" | "your" | "this" | "a" | "and" | "with"));
+            before.iter().any(|x| own.contains(x)) || (plain && at(w, k) == "integrator" && all.iter().any(|x| x == "integrator")) || (plain && self.turn.contains(&format!("\"{t}\"")))
+        })
+    }
 }
 
 /// Words before a passive claim that make it no claim ("not yet routed", "once it is routed"):
@@ -343,8 +400,16 @@ pub fn dispatch_claim(text: &str) -> Option<String> {
 /// `dispatch_claim`; `weak` also reads "is being written / fixed" as a claim (while the route
 /// ledger has open items — see `passive_in_words`).
 pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
+    dispatch_claim_at(text, weak, AtWork::default())
+}
+
+/// `dispatch_claim_with`, where a status-like hand-off is none when its session is `at_work` (R0101-36). Give no one at
+/// work when a send of this turn was refused: "the lead is on it" is then said of work it never got.
+pub fn dispatch_claim_at(text: &str, weak: bool, at_work: AtWork) -> Option<String> {
+    let nothing = says_nothing_sent(text);
+    let weak = weak && !nothing;
     for line in text.lines() {
-        if arrow_line_claim(line) || claim_in_words(&words(line)).is_some() {
+        if (arrow_line_claim(line) && !nothing) || claim_in_words(&words(line)).is_some() {
             return Some(line.trim().chars().take(160).collect());
         }
         // the passive claims are read one sentence at a time (R1219-9): a condition earlier in the
@@ -355,7 +420,9 @@ pub fn dispatch_claim_with(text: &str, weak: bool) -> Option<String> {
                 continue;
             }
             let (w, aside, clause) = words_with_asides(sent);
-            if let Some(i) = passive_in_words(&w, &aside, &clause, weak) {
+            let strong = passive_in_words(&w, &aside, &clause, false);
+            let status = || passive_in_words(&w, &aside, &clause, true).filter(|&i| !at_work.names(&w, i));
+            if let Some(i) = strong.or_else(|| if weak { status() } else { None }) {
                 // a long sentence: the stretch around the claim, not its first words
                 let low = sent.to_lowercase().replace('’', "'");
                 let pos = low.find(&format!("{} {}", at(&w, i), at(&w, i + 1))).or_else(|| low.find(at(&w, i))).map(|b| low[..b].chars().count()).unwrap_or(0);
