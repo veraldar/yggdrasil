@@ -754,6 +754,8 @@ test.describe('a tap', () => {
 test.describe('another root’s page', () => {
   test.use({ serviceWorkers: 'block' });
   const PAGE_OF_ROOT = `<!doctype html><html><head><meta charset="utf-8"><title>Theirs</title></head><body><h1>A page of another computer</h1></body></html>`;
+  /** its points name sessions as loki knows them: its MAIN, and one of its own */
+  const POINTS_OF_ROOT = `<!doctype html><html><head><meta charset="utf-8"><meta name="ygg-comments" content="main"><title>Theirs</title></head><body><h1>A page of another computer</h1><section data-comment="P1">one</section><section data-comment="P2" data-comment-to="ses_lokisownid">two</section></body></html>`;
   const HASH = 'a'.repeat(64);
   const rows = [
     { id: 'ses_homemain', title: '[MAIN]', time: { created: 1, updated: 4 } },
@@ -765,8 +767,18 @@ test.describe('another root’s page', () => {
       time: { created: 1, updated: 3 },
     },
     // that root's own sessions stand here as rows under ids of this brain
-    { id: 'ses_lokiworkproxy', title: 'work', remote: { root: 'loki' }, time: { created: 1, updated: 2 } },
-    { id: 'ses_thorworkproxy', title: 'work', remote: { root: 'thor' }, time: { created: 1, updated: 1 } },
+    {
+      id: 'ses_lokiworkproxy',
+      title: 'work',
+      remote: { root: 'loki' },
+      time: { created: 1, updated: 2 },
+    },
+    {
+      id: 'ses_thorworkproxy',
+      title: 'work',
+      remote: { root: 'thor' },
+      time: { created: 1, updated: 1 },
+    },
   ];
   /** what the app posted to a session of the stand-in */
   let posted: Array<{ session: string; body: string }> = [];
@@ -798,6 +810,16 @@ test.describe('another root’s page', () => {
         if (req.method === 'POST' && to) posted.push({ session: to[1], body });
         if (at === '/session') return json(rows);
         if (at === '/root') return json({ name: 'omarchy' });
+        if (at === '/artifacts/copies')
+          return json({
+            root: 'omarchy',
+            label: 'omarchy',
+            copies: {
+              'copied.html': 'loki',
+              'copied-points.html': 'loki',
+              'copied-thor.html': 'thor',
+            },
+          });
         if (at === '/file/artifact')
           return json({ hash: HASH, root: JSON.parse(body || '{}').root });
         if (at === `/file/${HASH}`) {
@@ -815,6 +837,10 @@ test.describe('another root’s page', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'ac-root-'));
     for (const f of readdirSync(from))
       if (!/^\.(oc-|diag)/.test(f)) symlinkSync(path.join(from, f), path.join(dir, f));
+    // pages of the other roots that lie in this one's folder too, and one of its own
+    for (const f of ['copied.html', 'copied-thor.html', 'ours.html'])
+      writeFileSync(path.join(dir, f), PAGE_OF_ROOT);
+    writeFileSync(path.join(dir, 'copied-points.html'), POINTS_OF_ROOT);
     const p = await port();
     APP = `http://127.0.0.1:${p}`;
     // a bare environment: no push keys, no home of anyone's
@@ -836,9 +862,15 @@ test.describe('another root’s page', () => {
       },
     });
     await expect
-      .poll(() => fetch(`${APP}/api/ping`).then((r) => r.ok).catch(() => false), {
-        timeout: 60_000,
-      })
+      .poll(
+        () =>
+          fetch(`${APP}/api/ping`)
+            .then((r) => r.ok)
+            .catch(() => false),
+        {
+          timeout: 60_000,
+        }
+      )
       .toBe(true);
   });
   test.afterAll(async () => {
@@ -852,8 +884,8 @@ test.describe('another root’s page', () => {
   });
 
   /** open another root's link, write, send back */
-  async function sendFrom(page: Page, query: string, words: string) {
-    await page.goto(`${APP}/api/artifact/theirs.html?${query}`);
+  async function sendFrom(page: Page, query: string, words: string, file = 'theirs.html') {
+    await page.goto(`${APP}/api/artifact/${file}${query && `?${query}`}`);
     await expect(opened(page).locator('h1')).toHaveText('A page of another computer');
     await expect(target(page)).toHaveAttribute('placeholder', /^comment to /);
     const label = await target(page).getAttribute('placeholder');
@@ -893,5 +925,45 @@ test.describe('another root’s page', () => {
     // above all not to home's MAIN
     expect(tried).toBe(0);
     expect(posted).toEqual([]);
+  });
+
+  test('a copy that lies here, opened by its bare name: to that root’s MAIN', async ({ page }) => {
+    const words = `for the copy ${RUN}`;
+    expect(await sendFrom(page, '', words, 'copied.html')).toBe('comment to [MAIN] loki');
+    await expect(said(page)).toContainText('sent to [MAIN] loki');
+    await expect.poll(() => posted.length, { timeout: 15_000 }).toBeGreaterThan(0);
+    expect(posted.map((x) => x.session)).toEqual(['ses_lokimainproxy']);
+    expect(posted[0].body).toContain(words);
+  });
+
+  test('a copy with points: every point goes to that root’s MAIN', async ({ page }) => {
+    await page.goto(`${APP}/api/artifact/copied-points.html`);
+    const boxes = opened(page).locator('textarea');
+    await expect(boxes).toHaveCount(2);
+    await boxes.nth(0).fill(`point one ${RUN}`);
+    await boxes.nth(1).fill(`point two ${RUN}`);
+    await send(page).click();
+    await expect(said(page)).toContainText('sent to [MAIN] loki');
+    await expect.poll(() => posted.length, { timeout: 15_000 }).toBeGreaterThan(0);
+    expect([...new Set(posted.map((x) => x.session))]).toEqual(['ses_lokimainproxy']);
+    const all = posted.map((x) => x.body).join();
+    expect(all).toContain(`point one ${RUN}`);
+    expect(all).toContain(`point two ${RUN}`);
+  });
+
+  test('a copy of a root with no MAIN here: not sent, nothing is posted', async ({ page }) => {
+    const words = `for the thor copy ${RUN}`;
+    await sendFrom(page, '', words, 'copied-thor.html');
+    await expect(said(page)).toContainText("not sent: that computer's MAIN is not known here");
+    await expect(field(page)).toHaveValue(words);
+    await page.waitForTimeout(1500);
+    expect(posted).toEqual([]);
+  });
+
+  test('a page of this root still goes to home’s MAIN', async ({ page }) => {
+    await sendFrom(page, '', `for home ${RUN}`, 'ours.html');
+    await expect(said(page)).toContainText('sent to MAIN');
+    await expect.poll(() => posted.length, { timeout: 15_000 }).toBeGreaterThan(0);
+    expect(posted.map((x) => x.session)).toEqual(['ses_homemain']);
   });
 });

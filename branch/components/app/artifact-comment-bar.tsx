@@ -11,6 +11,7 @@ import {
   FILES_ONLY,
   type Maker,
   type Store,
+  THEIR_MAIN,
   WHOLE,
   type Where,
   addressOf,
@@ -62,6 +63,8 @@ export function ArtifactCommentBar({
   const [text, setText] = useState('');
   /** undefined = not known yet: nothing is sent before it is */
   const [maker, setMaker] = useState<Maker | null | undefined>();
+  /** the root whose page it is, when not this one's: a copy that lies here has no root in its link */
+  const [owner, setOwner] = useState(root);
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<Said>(null);
   const files = useFiles(storeKey(name, at), (text) => setSaid({ tone: 'bad', text }));
@@ -104,6 +107,7 @@ export function ArtifactCommentBar({
     void loadCopy(name, at).then((d) => {
       if (!here) return;
       loaded.current?.();
+      setOwner(d.root ?? at.root);
       setMaker(d.maker);
       const mine = store.current;
       store.current = mergeStores(mine, d.store);
@@ -128,8 +132,8 @@ export function ArtifactCommentBar({
     return () => clearTimeout(t);
   }, [text, keep, save]);
 
-  const goal = goalOf(at, to, maker);
-  const label = goal ? targetLabel(goal, maker) : "that computer's MAIN";
+  const goal = goalOf({ root: owner }, to, maker);
+  const label = goal ? targetLabel(goal, maker) : THEIR_MAIN;
   const words = text.trim();
   const ready =
     (!!words || files.files.length > 0) && files.ready && !sending && maker !== undefined;
@@ -143,7 +147,7 @@ export function ArtifactCommentBar({
     let where = label;
     if (!target) {
       const { maker: now } = await loadCopy(name, at);
-      target = goalOf(at, to, now);
+      target = goalOf({ root: owner }, to, now);
       if (!target) {
         setSaid({
           tone: 'bad',
@@ -166,7 +170,7 @@ export function ArtifactCommentBar({
     };
     let r = await go(target);
     // home's MAIN takes over for a session of home's only
-    if (r.gone && !at.root && target !== DEFAULT_TARGET) {
+    if (r.gone && !owner && target !== DEFAULT_TARGET) {
       where = targetLabel(DEFAULT_TARGET);
       r = await go(DEFAULT_TARGET, target);
     }
