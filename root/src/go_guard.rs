@@ -305,12 +305,16 @@ pub(crate) fn own_words(m: &str) -> String {
 /// for his yes", "the yes/no") is none; so is "go ahead with <other work>" (replay #8948: "Go ahead with the header
 /// … hold the two open questions" orders the work around the question, it answers nothing). The caller refuses it only to a session whose question for the owner stays
 /// open after the send.
+///
+/// R0101-24 (12-31 14:25 #11193: "… Go ahead on that." after his words, to a lead whose question stayed open, was
+/// delivered with a mere note): with "that" or "it", and nothing named after it, the go is to what was asked.
 pub(crate) fn own_yes(m: &str) -> Option<String> {
     let mine = own_words(m);
     if let Some(g) = interpretive_grant(&mine.to_lowercase()) {
         return Some(g);
     }
     const HEDGES: &[&str] = &["suggest", "suggests", "suggested", "say", "says", "wait", "waiting", "for", "until", "if", "once", "whether", "no", "not", "without", "need", "needs", "ask", "asks", "asked", "put", "a", "his", "their", "your", "the", "when", "before"];
+    let waits = leaves_it_to_him(&mine);
     for clause in mine.split(['.', '!', '?', ';', '\n', '—', '–', ':', ',', '(', ')']) {
         let sp = spans(clause);
         let w: Vec<&str> = sp.iter().map(|x| x.0.as_str()).collect();
@@ -322,13 +326,13 @@ pub(crate) fn own_yes(m: &str) -> Option<String> {
         match (w[0], w.get(1).copied()) {
             ("yes" | "yep" | "yeah" | "approved", next) if !matches!(next, Some("no" | "or")) => return Some(said(0, 0)),
             ("go", None) => return Some(said(0, 0)),
-            ("go", Some("ahead")) if !matches!(w.get(2), Some(&"with" | &"on" | &"for")) => return Some(said(0, 1)),
+            ("go", Some("ahead")) if !other_work(&w, 2) && !(waits && of_it(&w, 2)) => return Some(said(0, 1)),
             _ => {}
         }
         for i in 0..w.len() {
             let hedged = w[i.saturating_sub(3)..i].iter().any(|x| HEDGES.contains(x));
             // "you can go ahead", "the go-ahead is given"
-            if w[i] == "go" && w.get(i + 1) == Some(&"ahead") && !hedged && !matches!(w.get(i + 2), Some(&"with" | &"on" | &"for")) {
+            if w[i] == "go" && w.get(i + 1) == Some(&"ahead") && !hedged && !other_work(&w, i + 2) && !(waits && of_it(&w, i + 2)) {
                 return Some(said(i, i + 1));
             }
             // "the answer is yes", "that's a yes", "it is yes"
@@ -341,6 +345,26 @@ pub(crate) fn own_yes(m: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// "go ahead with it" / "on that" (`w[at..]` follows "go ahead").
+fn of_it(w: &[&str], at: usize) -> bool {
+    matches!(w.get(at), Some(&("with" | "on" | "for"))) && matches!(w.get(at + 1), Some(&("it" | "that" | "this")))
+}
+
+/// Does the message itself say that something waits for the owner ("Draw the sign first. Go ahead with it; the lock waits
+/// for the owner.")? Then "it" is the work it orders, not the question.
+fn leaves_it_to_him(m: &str) -> bool {
+    let low = m.to_lowercase();
+    ["waits for the ", "waits on the ", "stays with the ", "is still with the ", "stays open for the ", "until the "].iter().any(|p| low.match_indices(p).any(|(i, _)| low[i + p.len()..].starts_with("owner") || low[i + p.len()..].starts_with("user")))
+}
+
+/// After "go ahead" (`w[at..]` follows it): does it go to other work ("with the header", "on that second page"), not to
+/// what was asked ("go ahead", "go ahead on that", "go ahead with it and report")?
+fn other_work(w: &[&str], at: usize) -> bool {
+    const ENDS: &[&str] = &["and", "then", "now", "please", "too", "as", "today", "tonight", "tomorrow", "right", "when", "once", "but"];
+    let word = |k: usize| w.get(at + k).copied();
+    matches!(word(0), Some("with" | "on" | "for")) && !(word(1) == Some("it") || (matches!(word(1), Some("that" | "this")) && word(2).is_none_or(|x| ENDS.contains(&x))))
 }
 
 /// Does `span` — words of the owner — itself say go? "yes", "go", "go ahead", "proceed", "approved",

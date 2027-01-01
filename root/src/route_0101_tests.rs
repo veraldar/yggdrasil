@@ -169,6 +169,7 @@ async fn r0101_31_an_outdated_tell_closes_on_its_reason() {
         tell("the comment field on every artifact was not started; both tries were refused"),
         tell("the models page was never started, whatever was said at 21:35"),
         tell(TELL),
+        "Broken — the gate latch sticks when it rains — one fix session".to_string(),
     ];
     let (main, ids) = filed(&m, &lines.iter().map(String::as_str).collect::<Vec<_>>());
     ledger::carried(&m.st, &main, &[], "msg_turn");
@@ -191,9 +192,14 @@ async fn r0101_31_an_outdated_tell_closes_on_its_reason() {
     assert!(out.starts_with("closed"), "{out}");
     ledger::turn_ended(&m.st, &main, "msg_turn", "The release went out at 22:30.");
     assert_eq!(item(&m, &main, &ids[2]).state, "skipped");
-    // it is owed no more: not in the turn's line, not in the roll-up's list of owed work
+    // it is owed no more: not in the turn's line, not in the roll-up's list of owed work. An open telling stays on that
+    // line and is no work in a roll-up (R0101-17), so the list's own control is the repair beside it
     let (_, owed, _) = ledger::rollup_lists(&m.st, &main).unwrap();
-    assert!(owed.iter().any(|l| l.contains(&ids[1])) && !owed.iter().any(|l| l.contains(&ids[0]) || l.contains(&ids[2])), "{owed:?}");
+    assert!(owed.iter().any(|l| l.contains(&ids[3])) && !owed.iter().any(|l| ids[..3].iter().any(|id| l.contains(id))), "{owed:?}");
+    // the roll-up still names the open telling by id, in its own list, and neither closed one
+    assert_eq!(ledger::still_to_say(&m.st, &main), vec![ids[1].clone()]);
+    let line = ledger::open_line(&m.st, &main).unwrap();
+    assert!(line.contains(&ids[1]) && line.contains(&ids[3]) && !line.contains(&ids[0]) && !line.contains(&ids[2]), "{line}");
     let view = tree::snapshot(&m.st, &main);
     assert!(view.contains("\"outdated: "), "the line names the way: {view}");
     let _ = std::fs::remove_dir_all(&m.dir);

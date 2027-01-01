@@ -14,11 +14,16 @@ const FLAT: &str = "feel calm \"The voice path\": focused, informative \"both us
 const TAGGED: &str = "<feel>\ncalm\n\"The voice path\": focused\n\"both use\": determined\n</feel>";
 
 async fn rig(voice: bool) -> (Scripted, String) {
+    capped(voice, 300).await
+}
+
+/// `rig` with the spoken reply's word cap at `max_words`.
+async fn capped(voice: bool, max_words: usize) -> (Scripted, String) {
     let mut m = scripted().await;
     if voice {
         let cfg = Arc::get_mut(&mut m.st.config).expect("nobody else holds the config yet");
         cfg.voice = true;
-        cfg.voice_max_words = 300;
+        cfg.voice_max_words = max_words;
     }
     let main = m.session("[MAIN]", "coordinator", None);
     (m, main)
@@ -156,6 +161,19 @@ async fn a_note_for_an_earlier_line_goes_ahead_of_its_plan() {
         }
         // a spoken note is streamed, once (it is said from the stream); a written one is only stored
         assert_eq!(streamed.matches(note).count(), usize::from(voice), "voice={voice}: {streamed:?}");
+        let _ = std::fs::remove_dir_all(&m.dir);
+    }
+}
+
+/// R1231-25: a spoken reply's note is said after the word cap and never cut by it, with a plan or without one. The cap
+/// here leaves room for the first sentence only.
+#[tokio::test]
+async fn a_spoken_note_is_said_whole_past_the_word_cap() {
+    let first = "The voice path is done.";
+    for plan in ["".to_string(), format!("\n\n{TAGGED}")] {
+        let (m, main) = capped(true, 12).await;
+        let reply = answer(&m, &main, true, vec![says(&format!("{WORDS}{plan}"))]).await;
+        assert_eq!(reply, format!("{first} {NOTE}{plan}"));
         let _ = std::fs::remove_dir_all(&m.dir);
     }
 }

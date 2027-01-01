@@ -188,6 +188,10 @@ const painted = async (page, loc) => {
 };
 
 // ── a: nothing changes while there is no app ──
+// What a later release changed on purpose in the app under test, allowed exactly as it is: the chat's paper clip moved
+// into a part it shares with the comment line under a page, and that part says type="button". Same pixels. This one
+// opening tag, once: the same attribute elsewhere, or anything more on this button, is still a difference.
+const PAPER_CLIP = ['<button type="button" aria-label="attach" class="oz-k">', '<button aria-label="attach" class="oz-k">'];
 async function groupA() {
   const g = 'a';
   if (!BASE) return check(g, 'the rig has the app from before apps (BASE_APP)', false, 'none');
@@ -213,7 +217,7 @@ async function groupA() {
     const png = await page.screenshot({ animations: 'disabled', caret: 'hide', mask: [page.locator('.oz-band'), page.locator('[data-testid="settings-about"]')] });
     await ctx.close();
     // what may differ between two looks a few seconds apart: ages, generated ids
-    return { dom: dom.replace(/reachable \d+ ?ms/g, 'reachable MS').replace(/\b\d+\.\d+\.\d+-[\w.-]+/g, 'VERSION').replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png, added };
+    return { dom: (origin === APP ? dom.replace(...PAPER_CLIP) : dom).replace(/reachable \d+ ?ms/g, 'reachable MS').replace(/\b\d+\.\d+\.\d+-[\w.-]+/g, 'VERSION').replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png, added };
   };
   for (const [name, url] of pages) {
     let before = await look(BASE, url);
@@ -227,6 +231,8 @@ async function groupA() {
       let i = 0;
       while (before.dom[i] === after.dom[i]) i++;
       at = `dom differs at ${i}: …${before.dom.slice(i - 80, i + 80)}… vs …${after.dom.slice(i - 80, i + 80)}…`;
+      // both whole, for the rest of the difference
+      for (const [side, x] of [['before', before], ['after', after]]) fs.writeFileSync(path.join(OUT, `a-${name.replace(/\W+/g, '-')}-${side}.html`), x.dom);
     }
     check(g, `${name}: <main> is the same as before apps`, before.dom === after.dom && after.dom.length > 500, at || `${after.dom.length} chars`);
     const same = before.png.equals(after.png);

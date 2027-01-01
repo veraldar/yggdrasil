@@ -413,10 +413,13 @@ pub(crate) fn retry_text(c: &NotLive) -> String {
     )
 }
 
-/// The reply as the user gets it when the retry still says it.
-pub(crate) fn mark(text: &str, c: &NotLive) -> String {
-    if release_head(&c.name).is_some() {
-        return format!("{}\n\n(not live: no unit runs release {})", text.trim_end(), c.name);
+/// The reply as the user gets it when the retry still says it. `spoken`: it is read out, so no id of a commit or a release.
+pub(crate) fn mark(text: &str, c: &NotLive, spoken: bool) -> String {
+    let text = text.trim_end();
+    match (release_head(&c.name).is_some(), spoken) {
+        (true, true) => format!("{text}\n\n(not live: that release does not run here)"),
+        (true, false) => format!("{text}\n\n(not live: no unit runs release {})", c.name),
+        (false, true) => format!("{text}\n\n(not live yet: \"{}\")", c.name),
+        (false, false) => format!("{text}\n\n(not live yet: \"{}\", commit {})", c.name, c.commit),
     }
-    format!("{}\n\n(not live yet: \"{}\", commit {})", text.trim_end(), c.name, c.commit)
 }
