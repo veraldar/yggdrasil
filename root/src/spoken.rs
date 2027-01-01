@@ -38,7 +38,7 @@ pub fn without_roll_up(text: &str) -> String {
     let from = all.iter().rposition(|l| bare(l).starts_with(crate::rollup::FACTS)).map_or(0, |i| all[i..].iter().position(|l| l.trim_end().ends_with(".]")).map_or(all.len(), |n| i + n + 1));
     let lines = &all[from..];
     let lists: Vec<String> = all.iter().filter(|l| heads(l)).filter_map(|l| l.trim_start()[crate::rollup::HEADING.len()..].split(';').next()).map(|t| format!("Open as of {t}")).collect();
-    let whole = |l: &&str| [crate::rollup::ANSWERS, crate::shipped::KEPT].iter().any(|m| bare(l).starts_with(m)) || lists.iter().any(|m| bare(l).starts_with(m.as_str()));
+    let whole = |l: &&str| [crate::rollup::WAITING, crate::rollup::ANSWERS, crate::shipped::KEPT].iter().any(|m| bare(l).starts_with(m)) || lists.iter().any(|m| bare(l).starts_with(m.as_str()));
     if lines.iter().any(whole) {
         return NO_ANSWER.to_string();
     }

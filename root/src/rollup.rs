@@ -307,10 +307,88 @@ pub fn answers_block(said: &[(String, String)]) -> String {
     format!("\n\n{ANSWERS}\n{}", lines.join("\n"))
 }
 
-/// A stored roll-up without what the brain wrote under it: the answers, the releases.
+/// Heads what waits on the owner under a roll-up (`waiting_block`).
+pub const WAITING: &str = "[What waits on the owner, written by the brain from the route ledger at ";
+
+/// 01-01 23:19: MAIN's roll-up listed eleven questions as waiting that the owner had answered up to a day before. The
+/// request named the three that did wait and said "ONLY these"; the model copied the others from the roll-up before it.
+/// So this list too is the brain's to write, each time anew from the ledger (`ledger::rollup_lists`), and the
+/// model's goes (`without_waiting`). It is right as of `at`; the line every turn carries is newer (`ledger::owner_now_line`).
+pub fn waiting_block(at: &str, waiting: &[String]) -> String {
+    let items = if waiting.is_empty() { "nothing".to_string() } else { waiting.iter().map(|w| format!("- {w}")).collect::<Vec<_>>().join("\n") };
+    format!("\n\n{WAITING}{at}; your sessions' own questions, and what was answered since, are in the line \"Owner's list now\" of each turn:]\n{items}")
+}
+
+/// `summary` without the list of what waits on the owner that the model wrote: the line that opens it ("Waiting on the
+/// owner …", as a heading, a bold line or a line with a colon) and the list under it. A line that says it all by itself
+/// ("Waiting on the owner: nothing.") goes alone. Everything else stays as it is.
+pub fn without_waiting(summary: &str) -> String {
+    let bare = |l: &str| l.trim_start_matches(|c: char| c.is_whitespace() || "#*_->•\"".contains(c)).to_lowercase();
+    let opens = |l: &str| ["waiting on the owner", "waiting on the user", "waiting for the owner", "waits on the owner"].iter().any(|w| bare(l).starts_with(w));
+    // `## …` = its depth, `**…**` alone on its line = below them all
+    let heading = |l: &str| {
+        let t = l.trim();
+        let depth = t.chars().take_while(|c| *c == '#').count();
+        if depth > 0 { Some(depth) } else { (t.len() > 4 && t.starts_with("**") && t.trim_end_matches(':').ends_with("**")).then_some(7) }
+    };
+    let item = |l: &str| {
+        let t = l.trim_start();
+        t.len() < l.len() || ["- ", "* ", "• "].iter().any(|b| t.starts_with(b)) || t.split_once(['.', ')']).is_some_and(|(n, r)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && r.starts_with(' '))
+    };
+    let lines: Vec<&str> = summary.lines().collect();
+    let (mut out, mut i): (Vec<&str>, usize) = (Vec::new(), 0);
+    while i < lines.len() {
+        let l = lines[i];
+        if !opens(l) {
+            out.push(l);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let depth = heading(l);
+        let (point, indent) = (item(l), |l: &str| l.len() - l.trim_start().len());
+        // not a heading, and it goes on after its colon (or has none and is a point of a list): the line is the whole list
+        let end = l.trim_end().trim_end_matches(['*', '_']);
+        if depth.is_none() && !end.ends_with(':') && (point || end.contains(": ") || end.contains(":** ")) {
+            continue;
+        }
+        // `held`: a line of it was read; `listed`: one of them was a point
+        let (mut held, mut listed, mut gap) = (false, false, false);
+        while i < lines.len() {
+            let n = lines[i];
+            if n.trim().is_empty() {
+                gap = held;
+                i += 1;
+                continue;
+            }
+            // a deeper heading belongs to it; after a list or a gap only more of the list does
+            let on = match (heading(n), depth) {
+                (Some(h), Some(d)) => h > d,
+                (Some(_), None) => false,
+                // (a point of a list holds only what is set under it)
+                (None, _) if point => indent(n) > indent(l),
+                (None, _) => item(n) || !(listed || gap),
+            };
+            if !on {
+                break;
+            }
+            let sub = heading(n).is_some();
+            (held, listed, gap) = (!sub, !sub && (listed || item(n)), false);
+            i += 1;
+        }
+        // what follows stands apart, as it did
+        if i < lines.len() && out.last().is_some_and(|o| !o.trim().is_empty()) {
+            out.push("");
+        }
+    }
+    out.join("\n").trim_end().to_string()
+}
+
+/// A stored roll-up without what the brain wrote under it: what waits on the owner, his answers, the releases.
 pub fn summary_alone(stored: &str) -> &str {
     let s = crate::shipped::without_kept(stored);
-    s.split_once(ANSWERS).map_or(s, |(s, _)| s.trim_end())
+    let s = s.split_once(ANSWERS).map_or(s, |(s, _)| s.trim_end());
+    s.split_once(WAITING).map_or(s, |(s, _)| s.trim_end())
 }
 
 /// The stored summary: its cutoff first, so the reader knows where it stops.

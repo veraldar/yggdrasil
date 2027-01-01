@@ -171,6 +171,9 @@ mod rollup_1224_tests;
 #[path = "rollup_memory_tests.rs"]
 mod rollup_memory_tests;
 #[cfg(test)]
+#[path = "rollup_waiting_tests.rs"]
+mod rollup_waiting_tests;
+#[cfg(test)]
 #[path = "rollup_not_told_tests.rs"]
 mod rollup_not_told_tests;
 #[cfg(test)]
@@ -8888,6 +8891,14 @@ async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate
     let cutoff_ms = live[..cut].iter().rev().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).find_map(|m| m["info"]["time"]["created"].as_u64());
     let cutoff = cutoff_ms.map(rollup::cutoff_label).unwrap_or_default();
     let owner_list = rollup_owner_list(st, id);
+    // what waits on the owner is the brain's to write where there is a ledger: the model neither reads the old list nor
+    // keeps one of its own
+    if ledger::rollup_lists(st, id).is_some()
+        && let Some(at) = covered.iter().position(|m| m["content"] == rollup::COMPACTION_ASK)
+        && let Some(old) = covered.get_mut(at + 1).filter(|m| m["role"] == "assistant")
+    {
+        old["content"] = json!(rollup::without_waiting(rollup::summary_alone(old["content"].as_str().unwrap_or_default())));
+    }
     // R1224-15: what MAIN stored as a correction overrides the earlier roll-up it reads
     let corrections = stored_corrections(messages, now_ms());
     let system = |cutoff: &str| rollup::with_corrections(rollup::prompt_for(digests, cutoff, owner_list.as_deref()), &corrections);
@@ -8909,7 +8920,11 @@ async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate
     let ask = make_message(id, "user", vec![json!({ "type": "compaction", "auto": true })]);
     // R1227-17: what shipped is written into MAIN's roll-up by the brain, never left to the summary
     let shipped = if session_profile(st, id).name == "coordinator" { shipped::load(&st.data_dir).kept() } else { String::new() };
-    let mut sum = make_message(id, "assistant", vec![text_part(&(rollup::stamped(&cutoff, &summary) + &rollup::answers_block(&numbered_answers(&messages[..start + cut], now_ms())) + &shipped))]);
+    let (summary, waiting) = match ledger::rollup_lists(st, id) {
+        Some((waiting, _, _)) => (rollup::without_waiting(&summary), rollup::waiting_block(&rollup::cutoff_label(now_ms()), &waiting)),
+        None => (summary, String::new()),
+    };
+    let mut sum = make_message(id, "assistant", vec![text_part(&(rollup::stamped(&cutoff, &summary) + &waiting + &rollup::answers_block(&numbered_answers(&messages[..start + cut], now_ms())) + &shipped))]);
     sum["info"]["summary"] = json!(true);
     sum["info"]["mode"] = json!("compaction");
     sum["info"]["time"]["completed"] = json!(now_ms());
