@@ -782,6 +782,9 @@ test.describe('another root’s page', () => {
   ];
   /** what the app posted to a session of the stand-in */
   let posted: Array<{ session: string; body: string }> = [];
+  /** each session's log, as a brain keeps it: the app looks there after a send, and sends once more when
+   *  its message is not in it (lib/oc-forward runVerified) */
+  const log: Record<string, unknown[]> = {};
   let brain: http.Server;
   let app: ChildProcess;
   /** the stand-in does not say whose pages lie here */
@@ -809,7 +812,13 @@ test.describe('another root’s page', () => {
           res.end(JSON.stringify(v));
         };
         const to = /^\/session\/([^/]+)\/(message|prompt_async)$/.exec(at);
-        if (req.method === 'POST' && to) posted.push({ session: to[1], body });
+        if (req.method === 'POST' && to) {
+          posted.push({ session: to[1], body });
+          (log[to[1]] ??= []).push(
+            { info: { role: 'user' }, parts: JSON.parse(body || '{}').parts || [] },
+            { info: { role: 'assistant' }, parts: [{ type: 'text', text: 'ok' }] }
+          );
+        }
         if (at === '/session') return json(rows);
         if (at === '/root') return json({ name: 'omarchy' });
         if (at === '/artifacts/copies' && copiesDown) {
@@ -833,6 +842,7 @@ test.describe('another root’s page', () => {
           return res.end(PAGE_OF_ROOT);
         }
         if (req.method === 'POST' && to) return json({ parts: [{ type: 'text', text: 'ok' }] });
+        if (to) return json(log[to[1]] || []);
         if (at.endsWith('/message')) return json([]);
         return json({});
       });
