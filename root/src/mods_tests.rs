@@ -770,6 +770,155 @@ async fn g11_a_card_comes_from_the_record_and_says_what_the_pack_says() {
     }
 }
 
+// ── an offer that is over ────────────────────────────────────────────────────
+
+/// `version state` of each offer for `root`, oldest first.
+async fn offers_of(url: &str, root: &str) -> Vec<String> {
+    let all = req("GET", &format!("{url}/mods/offers?root={root}"), &[], None).await.1;
+    all["offers"].as_array().unwrap().iter().map(|o| format!("{} {}", o["version"].as_str().unwrap(), o["state"].as_str().unwrap())).collect()
+}
+
+async fn offer_for(url: &str, dir: &Path, root: &str) -> Value {
+    let r = req("POST", &format!("{url}/mods/offer"), &[], Some(json!({ "dir": dir.display().to_string(), "for": root }))).await;
+    assert_eq!(r.0, 200, "{:?}", r.1);
+    r.1["offer"].clone()
+}
+
+/// The version `root` runs, by its own word.
+async fn runs(url: &str, root: &str) -> String {
+    req("GET", &format!("{url}/root/{root}/mods"), &[], None).await.1["mods"]["releases"]["version"].as_str().unwrap_or("off").to_string()
+}
+
+fn release(version: &str) -> PathBuf {
+    repo("release", &card("releases", version, &["sessions.read"], &[]))
+}
+
+fn on(dir: &Path) -> Value {
+    json!({ "op": "on", "id": "releases", "sha256": sha_of(dir) })
+}
+
+fn stored_offers(st: &AppState) -> Value {
+    serde_json::from_slice::<Value>(&std::fs::read(st.data_dir.join("mods/index.json")).unwrap()).unwrap()["offers"].clone()
+}
+
+/// A root runs the offered version, also when it was turned on by its settings and not by the card: no card is open.
+#[tokio::test]
+async fn an_offer_is_over_while_the_root_runs_that_version() {
+    let p = pair("offer-same").await;
+    let one = release("0.1.0");
+    for root in ["home", "lab"] {
+        offer_for(&p.hurl, &one, root).await;
+        turn_on(&p.hurl, root, "releases", &sha_of(&one)).await;
+        assert_eq!(offers_of(&p.hurl, root).await, ["0.1.0 on"], "{root}");
+        // asked again while it runs: still no card
+        assert_eq!(offer_for(&p.hurl, &one, root).await["state"], "on", "{root}");
+    }
+}
+
+/// A version nobody took stayed a card in MAIN while that root already ran a later one. The later one comes here with no
+/// offer of its own for that root, so only what the root runs can end the old card.
+#[tokio::test]
+async fn an_offer_is_over_once_the_root_runs_a_later_version_that_came_after_it() {
+    let p = pair("offer-later").await;
+    for (root, other) in [("home", "lab"), ("lab", "home")] {
+        let v = |n: u8| release(&format!("0.{}.{n}", if root == "home" { 1 } else { 2 }));
+        let (one, two, three) = (v(1), v(2), v(10));
+        offer_for(&p.hurl, &one, root).await;
+        turn_on(&p.hurl, root, "releases", &sha_of(&one)).await;
+        offer_for(&p.hurl, &two, root).await;
+        offer_for(&p.hurl, &three, other).await;
+        assert!(offers_of(&p.hurl, root).await.last().unwrap().ends_with(".2 open"), "{root}: it runs the older one still");
+        let before = stored_offers(&p.home);
+        turn_on(&p.hurl, root, "releases", &sha_of(&three)).await;
+        assert!(offers_of(&p.hurl, root).await.last().unwrap().ends_with(".2 dismissed"), "{root}: .10 is later than .2");
+        assert_eq!(stored_offers(&p.home), before, "{root}: decided when read, no record is rewritten");
+    }
+}
+
+/// A root on a version that came later and is lower does not end the offer of a higher one.
+#[tokio::test]
+async fn a_lower_version_that_came_later_ends_no_offer() {
+    let p = pair("offer-lower").await;
+    let (two, one) = (release("0.2.0"), release("0.1.5"));
+    offer_for(&p.hurl, &two, "home").await;
+    offer_for(&p.hurl, &one, "lab").await;
+    turn_on(&p.hurl, "home", "releases", &sha_of(&one)).await;
+    assert_eq!(offers_of(&p.hurl, "home").await, ["0.2.0 open"]);
+    turn_on(&p.hurl, "home", "releases", &sha_of(&two)).await;
+}
+
+/// The newest offer of an app for a root is the only card, whatever became of it; another root's offers do not count.
+#[tokio::test]
+async fn an_offer_is_over_once_a_newer_one_was_made() {
+    let p = pair("offer-newer").await;
+    let (one, two) = (release("0.1.0"), release("0.2.0"));
+    for root in ["home", "lab"] {
+        offer_for(&p.hurl, &one, root).await;
+    }
+    let oid = offer_for(&p.hurl, &two, "home").await["oid"].as_str().unwrap().to_string();
+    assert_eq!(offers_of(&p.hurl, "home").await, ["0.1.0 dismissed", "0.2.0 open"]);
+    assert_eq!(offers_of(&p.hurl, "lab").await, ["0.1.0 open"], "nothing newer was offered there");
+    let other = repo("other", &card("kanban", "9.0.0", &["sessions.read"], &[]));
+    offer_for(&p.hurl, &other, "lab").await;
+    assert_eq!(offers_of(&p.hurl, "lab").await, ["0.1.0 open", "9.0.0 open"], "another app is not a newer offer of this one");
+    // "not now" to the newer one does not bring the older card back
+    assert_eq!(req("PUT", &format!("{}/mods/offers/{oid}", p.hurl), &DOOR, Some(json!({ "state": "dismissed" }))).await.0, 200);
+    assert_eq!(offers_of(&p.hurl, "home").await, ["0.1.0 dismissed", "0.2.0 dismissed"]);
+}
+
+/// A page that was open before still has the old card. Its tap is refused at both doors, and nothing moves. The same version
+/// offered again afterwards is the way back: it shows and it turns on, until it is over again.
+#[tokio::test]
+async fn a_step_back_needs_a_live_offer_of_that_version() {
+    let p = pair("offer-back").await;
+    let (one, two) = (release("0.1.0"), release("0.2.0"));
+    for root in ["home", "lab"] {
+        for d in [&one, &two] {
+            offer_for(&p.hurl, d, root).await;
+        }
+        turn_on(&p.hurl, root, "releases", &sha_of(&two)).await;
+    }
+    let before = (mods_file(&p.home), mods_file(&p.lab));
+    // "" = PUT /root/mods, "home" and "lab" = PUT /root/{name}/mods
+    for door in ["", "home", "lab"] {
+        let (root, r) = (if door.is_empty() { "home" } else { door }, put_mods(&p.hurl, door, on(&one)).await);
+        assert_eq!((r.0, r.1["error"].as_str()), (409, Some(format!("{root} already runs releases 0.2.0; 0.1.0 is older and no longer offered").as_str())), "door {door:?}: {:?}", r.1);
+        assert!(r.1["needs_update"].is_null(), "not the words for a root that is too old: {:?}", r.1);
+    }
+    assert_eq!((mods_file(&p.home), mods_file(&p.lab)), before, "nothing moved");
+
+    // offered again on home only: a live offer for one root is none for the other
+    assert_eq!(offer_for(&p.hurl, &one, "home").await["state"], "open");
+    assert_eq!(offers_of(&p.hurl, "home").await, ["0.2.0 on", "0.1.0 open"]);
+    assert_eq!((put_mods(&p.hurl, "lab", on(&one)).await.0, runs(&p.hurl, "lab").await.as_str()), (409, "0.2.0"));
+    turn_on(&p.hurl, "home", "releases", &sha_of(&one)).await;
+    assert_eq!(runs(&p.hurl, "home").await, "0.1.0");
+    assert_eq!(offer_for(&p.hurl, &one, "lab").await["state"], "open");
+    turn_on(&p.hurl, "lab", "releases", &sha_of(&one)).await;
+    assert_eq!(runs(&p.hurl, "lab").await, "0.1.0");
+    // forward is never refused
+    for root in ["home", "lab"] {
+        turn_on(&p.hurl, root, "releases", &sha_of(&two)).await;
+        assert_eq!(put_mods(&p.hurl, root, on(&one)).await.0, 409, "{root}: that offer was taken and left: over");
+    }
+}
+
+/// What a joined root runs is asked, not remembered: home had it on the older version still.
+#[tokio::test]
+async fn a_step_back_is_judged_by_what_the_joined_root_says_it_runs() {
+    let p = pair("offer-stale").await;
+    let (one, two) = (release("0.1.0"), release("0.2.0"));
+    offer_for(&p.hurl, &one, "lab").await;
+    offer_for(&p.hurl, &two, "home").await;
+    let pack = json!({ "name": "releases", "version": "0.2.0", "wants": ["sessions.read"], "sites": [] });
+    let mut there = on(&two);
+    there["pack"] = pack;
+    assert_eq!(req("PUT", &format!("{}/root/mods", p.lurl), &DOOR, Some(there)).await.0, 200, "changed on lab itself, home was not told");
+    assert_eq!(offers_of(&p.hurl, "lab").await, ["0.1.0 open"]);
+    assert_eq!((put_mods(&p.hurl, "lab", on(&one)).await.0, runs(&p.hurl, "lab").await.as_str()), (409, "0.2.0"));
+    assert_eq!(offers_of(&p.hurl, "lab").await, ["0.1.0 dismissed"], "home knows now, the card goes");
+}
+
 // ── G13 · roots or a site, never both (the brain's half) ─────────────────────
 
 #[tokio::test]
