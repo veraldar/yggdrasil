@@ -402,11 +402,15 @@ async fn forward_offer(st: &AppState, mut body: Value) -> Response {
 }
 
 /// An offer record as the app reads it; `on` is what that root has now.
-fn offer_view(o: &Value, now_on: Option<&str>) -> Value {
+/// `o` as shown: `on` while its version is the one that root runs. It is over when that root has moved on since: the
+/// version it runs came into the library after this offer was made (01-01: a card still asked to turn on releases 0.2.0
+/// with 0.3.0 running). An older version offered again after that is a new offer, and shows.
+fn offer_view(ix: &Map<String, Value>, o: &Value, now_on: Option<&str>) -> Value {
     let stored = o["state"].as_str().unwrap_or("open");
+    let came = now_on.and_then(|s| ix.get("packs").and_then(|p| p[s]["seq"].as_u64()));
     let state = if now_on == o["sha256"].as_str() {
         "on"
-    } else if stored == "on" {
+    } else if stored == "on" || came > o["seq"].as_u64() {
         "dismissed"
     } else {
         stored
@@ -434,7 +438,7 @@ fn record_offer(st: &AppState, sha: &str, card: &Card, built_by: &str, by: &str,
     let on = on_at(st, &ix, for_root, &card.id);
     let rec = match section(&mut ix, "offers").get(&oid).cloned() {
         // the same offer again is the same record; asking again brings back a dismissed one
-        Some(mut o) if offer_view(&o, on.as_deref())["state"] != "dismissed" => {
+        Some(mut o) if offer_view(&ix, &o, on.as_deref())["state"] != "dismissed" => {
             if o["by"] != by {
                 o["by"] = json!(by);
                 section(&mut ix, "offers").insert(oid.clone(), o.clone());
@@ -457,7 +461,7 @@ fn record_offer(st: &AppState, sha: &str, card: &Card, built_by: &str, by: &str,
             o
         }
     };
-    Ok(offer_view(&rec, on.as_deref()))
+    Ok(offer_view(&index(st), &rec, on.as_deref()))
 }
 
 /// `POST /mods/offer` — `{line: {id, kind: "mod", repo, commit, sha256}, for?}` or `{id, for}`
@@ -553,7 +557,7 @@ pub async fn get_offers(State(st): State<AppState>, Query(q): Query<HashMap<Stri
     all.sort_by_key(|o| o["seq"].as_u64().unwrap_or(0));
     let offers: Vec<Value> = all
         .iter()
-        .map(|o| offer_view(o, on_at(&st, &ix, o["for"].as_str().unwrap_or_default(), o["id"].as_str().unwrap_or_default()).as_deref()))
+        .map(|o| offer_view(&ix, o, on_at(&st, &ix, o["for"].as_str().unwrap_or_default(), o["id"].as_str().unwrap_or_default()).as_deref()))
         .collect();
     Json(json!({ "offers": offers })).into_response()
 }
@@ -583,11 +587,12 @@ pub async fn put_offer(State(st): State<AppState>, headers: HeaderMap, Path(oid)
     o["state"] = json!("dismissed");
     let o = o.clone();
     let on = on_at(&st, &ix, o["for"].as_str().unwrap_or_default(), o["id"].as_str().unwrap_or_default());
+    let shown = offer_view(&ix, &o, on.as_deref());
     if let Err(r) = save_index(&st, ix) {
         return r.into_response();
     }
     publish(&st, "mods.updated", json!({ "offer": oid }));
-    Json(json!({ "offer": offer_view(&o, on.as_deref()) })).into_response()
+    Json(json!({ "offer": shown })).into_response()
 }
 
 // ── a root's choice (data/mods.json) ─────────────────────────────────────────

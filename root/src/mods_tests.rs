@@ -807,6 +807,24 @@ async fn a_new_version_that_asks_for_more_waits_for_the_tap() {
     }
 }
 
+/// 01-01: a version nobody took stayed on offer in MAIN ("turn on…") while that root already ran a later one.
+#[tokio::test]
+async fn an_offer_is_over_once_the_root_runs_a_later_version() {
+    let (_st, url, _) = home("offer-over").await;
+    let c = |v: &str, wants: &[&str]| card("releases", v, wants, &[]);
+    let first = offered(&url, &c("0.1.0", &["sessions.read"])).await;
+    turn_on(&url, "home", "releases", &first).await;
+    let second = repo("second", &c("0.2.0", &["sessions.read", "usage.read"]));
+    assert_eq!(offer(&url, &second).await.1["offer"]["state"], "open", "it asks for more: the tap is wanted");
+    let third = offered(&url, &c("0.3.0", &["sessions.read", "usage.read"])).await;
+    assert_eq!((offer_state(&url, "home", "0.2.0").await, offer_state(&url, "home", "0.3.0").await), ("open".into(), "open".into()));
+    turn_on(&url, "home", "releases", &third).await;
+    assert_eq!((offer_state(&url, "home", "0.2.0").await, offer_state(&url, "home", "0.3.0").await), ("dismissed".into(), "on".into()));
+    // the way back is offered on purpose, afterwards: that one shows, and nothing takes it by itself
+    assert_eq!(offer(&url, &second).await.1["offer"]["state"], "open");
+    assert_eq!((offer_state(&url, "home", "0.2.0").await.as_str(), on_now(&url, "home", "releases").await.as_str()), ("open", "0.3.0"));
+}
+
 #[tokio::test]
 async fn an_update_by_itself_never_turns_on_goes_back_or_changes_where_it_comes_from() {
     let p = pair("auto-edges").await;
