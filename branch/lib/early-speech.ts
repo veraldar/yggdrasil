@@ -158,6 +158,11 @@ export class EarlyReply {
     if (!this.active()) return false;
     return !this.finished || this.playing || this.queue.length > 0 || this.open.length > 0;
   }
+  /** R1231-27: every sentence that came was said and the deck is done with them, but the finished reply was never
+   *  matched (the page missed that the run ended). Nothing of it is being said: it does not hold the next turn. */
+  saidOut(): boolean {
+    return !this.dead && this.started && !this.finished && !this.playing && !this.queue.length && !this.open.length;
+  }
   /** the early reply has said everything of the finished reply */
   complete(): boolean {
     return this.finished && !this.busy();
@@ -191,8 +196,9 @@ export class EarlyReply {
   /** one `reply_early` RPC. Returns false when it was refused (another reply is still being said). */
   feed(turn: string, seq: number, text: string, done: boolean): boolean {
     if (this.turn && turn !== this.turn) {
-      // a new turn: the last early reply must be over (said, or dead) — else this one waits for the full path
-      if (this.busy()) return false;
+      // a new turn: the last early reply must be over (said, or dead) — else this one waits for the full path.
+      // The brain answers one turn at a time: a sentence of this one means the last one's run is over
+      if (this.busy() && !this.saidOut()) return false;
       this.reset();
     }
     if (!this.turn) this.turn = turn;
