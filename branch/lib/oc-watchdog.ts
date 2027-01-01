@@ -240,6 +240,11 @@ function connect() {
             if (rl) emitRunLine(rl.sid, rl.line);
             continue;
           }
+          // a kept to-do list changed: the open page of that session reads it again (lib/todo.ts)
+          if (block.includes('"type":"todo.updated"')) {
+            const t = /"sessionID":"(ses_[A-Za-z0-9]+)"/.exec(block);
+            if (t) emitRunLine(t[1], 'todo');
+          }
           // regex the raw block instead of JSON.parse: version-proof against
           // event envelope changes, and cheap at stream volume
           const m = /"sessionID":"(ses_[A-Za-z0-9]+)"/.exec(block);

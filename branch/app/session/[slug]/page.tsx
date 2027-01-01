@@ -101,6 +101,7 @@ import '@/lib/labmic';
 import { clearAsked, ensureNotifyPermission, markAsked, notifyReply } from '@/lib/notify';
 import { PENDING_TTL_MS } from '@/lib/pending-ttl';
 import { openRunEvents } from '@/lib/run-events-client';
+import { TodoList, useTodo } from '@/components/app/todo-list';
 import { useSkinScope, useWornSkin } from '@/components/skin/skin-provider';
 import {
   HeadFace,
@@ -1278,6 +1279,17 @@ export default function SessionView({
       ? tree.find((r) => r.id === pinRef.current)
       : bySlug(tree, slug);
   const card = me?.card?.status ? me.card : null;
+  // a lead's kept to-do list, one list that changes in place above the chat (components/app/todo-list.tsx);
+  // folded on every visit. MAIN is the owner's own conversation: none there
+  const todoSid = isMainSlug(slug) ? undefined : pinRef.current || me?.id;
+  const { items: todoItems, ping: todoPing } = useTodo(slug, todoSid, me?.todo, `${total}|${brainBusy}`);
+  const [todoOpenFor, setTodoOpenFor] = useState('');
+  const todoOpen = !!todoSid && todoOpenFor === todoSid;
+  // the chat gives the list its room from below: a reader at the newest message stays there
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [todoItems, todoOpen]);
   // Decision 3: a session that lives on another computer names it, and wears its world when one
   // was picked for it (none picked: the app's own world, like every page — lib/worlds.ts)
   const [homeRoot, setHomeRoot] = useState('');
@@ -3783,6 +3795,7 @@ export default function SessionView({
     resetRunSignals();
     const onRunEvent = (ev: { data: string }) => {
       // the new lines a brain with `caps` sends (tree|…, file|in|…, file|out|…): the skin feed's, nobody else's
+      if (ev.data === 'todo') return todoPing();
       if (feedRunLine(ev.data)) return;
       // failure channel: a dead run must never hold "working…" while the
       // server already knows (2026-09-30: 15 minutes of held busy state)
@@ -5662,6 +5675,8 @@ export default function SessionView({
           }}
         />
       )}
+
+      <TodoList items={todoItems} open={todoOpen} onToggle={() => setTodoOpenFor(todoOpen ? '' : todoSid || '')} />
 
       {/* transcript. In hands-free with a figure it keeps its place and its scroll, unseen: the figure stands there */}
       <div className="relative flex min-h-0 flex-1 flex-col">

@@ -35,6 +35,8 @@ export type TreeRow = {
   depth?: number;
   /** what effectively runs it, as the brain says (12-01) */
   runs?: Runs | null;
+  /** a lead's kept to-do list (lib/todo.ts); the key is absent on a brain without it */
+  todo?: unknown;
 };
 
 /** what runs a session, as the brain answers it on every /tree and /session row (12-01):

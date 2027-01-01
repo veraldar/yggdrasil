@@ -8,7 +8,7 @@ import { treeFields } from '@/lib/session-tree-fields';
 
 export const dynamic = 'force-dynamic';
 
-type Closed = Pickable & { time?: { archived?: number }; engine?: unknown; harness?: unknown };
+type Closed = Pickable & { time?: { archived?: number }; engine?: unknown; harness?: unknown; todo?: unknown };
 
 async function readClosed() {
   const all = (await ocFetch('/session')) as Closed[];

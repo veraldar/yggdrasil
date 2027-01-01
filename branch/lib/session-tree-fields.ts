@@ -1,5 +1,6 @@
 import { engineOf } from '@/lib/agents';
 import type { Runs } from '@/lib/card';
+import { todoCount } from '@/lib/todo';
 
 /** root-coord tree fields off a brain session info — absent on opencode */
 export function treeFields(s: {
@@ -9,6 +10,7 @@ export function treeFields(s: {
   archived?: unknown;
   harness?: unknown;
   runs?: unknown;
+  todo?: unknown;
 }) {
   const h =
     s.harness && typeof s.harness === 'object' ? (s.harness as Record<string, unknown>) : null;
@@ -25,5 +27,7 @@ export function treeFields(s: {
     harness: h && h.attached === true && typeof h.kind === 'string' ? h.kind : null,
     card: s.card && typeof s.card === 'object' ? s.card : null,
     archived: s.archived === true,
+    // how far a lead's kept to-do list is; absent without one (and on a brain without the lead tools)
+    todo: todoCount(s.todo) ?? undefined,
   };
 }

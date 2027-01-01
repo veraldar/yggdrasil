@@ -486,6 +486,26 @@
   .oz-card[aria-expanded='true'] > span { white-space: pre-wrap; overflow-wrap: anywhere; }
   .oz-card[aria-expanded='true'] .s { max-height: 30vh; overflow-y: auto; color: var(--oz-text); }
 
+  /* a lead's kept to-do list (lib/todo.ts): "2 of 5" on its row; above its chat one line until tapped, then the
+     whole list, which scrolls inside itself */
+  .oz-todo-n { flex: none; font-size: 10px; color: var(--oz-dim); white-space: nowrap; }
+  .oz-todo { flex: none; margin-top: 8px; overflow: hidden; font-size: 12px; }
+  .oz-todo-key { display: flex; width: 100%; align-items: center; gap: 10px; min-height: 34px; padding: 6px 12px; text-align: left; }
+  .oz-todo-key .n, .oz-todo-key .tw { flex: none; }
+  .oz-todo-key .now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--oz-dim); }
+  .oz-todo-key .tw { font-size: 10px; color: var(--oz-dim); }
+  .oz-todo ol { max-height: 45dvh; overflow-y: auto; overscroll-behavior: contain; padding: 2px 12px 6px; border-top: 1px var(--oz-rule) var(--oz-border); }
+  .oz-todo li { display: flex; gap: 8px; padding: 5px 0; line-height: 1.45; }
+  .oz-todo li .m { flex: none; width: 12px; text-align: center; color: var(--oz-dim); }
+  .oz-todo li:is([data-status='work'], [data-status='done']) .m { color: var(--oz-success); }
+  .oz-todo li .b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .oz-todo li[data-status='done'] .c { color: var(--oz-dim); }
+  .oz-todo li .s { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; font-size: 11px; color: var(--oz-dim); }
+  /* who has it: a link like a sender's name in the chat, tall enough for a thumb */
+  .oz-todo-who { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 28px; color: var(--oz-info); }
+  .oz-todo-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .oz-todo-who i { flex: none; font-style: normal; }
+
   /* undo toast — timed escape, the bar is the mercy window */
   .oz-toast {
     position: relative; display: flex; align-items: center; gap: 12px; padding: 10px 12px; overflow: hidden;

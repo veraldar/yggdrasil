@@ -128,7 +128,7 @@ export const CALLS: Row[] = [
   ['POST', /^\/api\/session$/, 'route', 'post'],
   ['POST', /^\/api\/session\/[^/]+\/(messages|abort|switch-line)$/, 'session', 'post'],
   ['POST', /^\/api\/session\/[^/]+\/close$/, 'session', 'patch'],
-  ['GET', /^\/api\/session\/[^/]+(\/(messages|context))?$/, 'session'],
+  ['GET', /^\/api\/session\/[^/]+(\/(messages|context|todo))?$/, 'session'],
   ['PATCH DELETE', /^\/api\/session\/[^/]+$/, 'session'],
   ['GET', /^\/api\/(run-events|notify)$/, 'slug'],
   ['PUT', /^\/api\/notify$/, 'own'],

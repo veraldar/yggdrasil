@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { ContinueTerminal } from '@/components/app/continue-claude';
 import { HomeBand, HomeHead, ListHead, listSub } from '@/components/app/home-parts';
 import { type Swipe, SwipeRow } from '@/components/app/swipe-row';
+import { TodoCountTag } from '@/components/app/todo-list';
 import { ColdSeed } from '@/components/cold-seed';
 import { LineIcon } from '@/components/line-icon';
 import { MainBar } from '@/components/main-bar';
@@ -27,6 +28,7 @@ import { CLOSED_PAGE, type Suggested } from '@/lib/session-close';
 import { topicAt } from '@/lib/session-list-pick';
 import { useNewHeader } from '@/lib/skin/header';
 import { slugify } from '@/lib/slug';
+import type { TodoCount } from '@/lib/todo';
 import { DOOR_KEY, MAIN_SLUG, isMainSlug, isOnboardPrompt } from '@/lib/tree-first';
 import { VOICE_TEST_SLUG, voiceTestOn } from '@/lib/voice-test';
 import { cacheTreeThemes, cachedRootTheme, chosenWorld } from '@/lib/worlds';
@@ -67,6 +69,8 @@ type Sess = {
   runs?: Runs | null;
   /** MAIN suggests closing it: who, when, why */
   suggested?: Suggested | null;
+  /** a lead's kept to-do list: how far it is */
+  todo?: TodoCount;
   /** a closed row: how many sub-sessions closed with it */
   closedBelow?: number;
 };
@@ -886,7 +890,7 @@ export default function SessionsPage() {
             )}
             <time>{fmtListTime((!depth && topicTime.get(s.id)) || byOwner(s))}</time>
           </div>
-          {(sub || !depth || modelTag(s)) && (
+          {(sub || !depth || modelTag(s) || s.todo) && (
             <div className="oz-r2w">
               <div className="oz-r2">
                 {sub || '\u00a0'}
@@ -894,6 +898,7 @@ export default function SessionsPage() {
                   !kids.length &&
                   ` · with ${s.closedBelow} sub-session${s.closedBelow === 1 ? '' : 's'}`}
               </div>
+              <TodoCountTag todo={s.todo} />
               <ModelTag row={s} />
             </div>
           )}

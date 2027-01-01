@@ -75,6 +75,7 @@ type BrainSession = {
   runs?: unknown;
   remote?: unknown;
   close_suggested?: unknown;
+  todo?: unknown;
 };
 
 /** a list row from the brain's session info alone: its transcript could not be read */

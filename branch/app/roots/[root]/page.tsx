@@ -16,6 +16,8 @@
  *  A computer that is off keeps its world, its last known rows (greyed, read-only) and says
  *  when it was last seen in its MAIN bar. Nothing is queued. */
 import { ModelTag } from '@/components/model-tag';
+import { TodoCountTag } from '@/components/app/todo-list';
+import type { TodoCount } from '@/lib/todo';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from 'next-themes';
 import { useRouter } from 'next/navigation';
@@ -75,6 +77,8 @@ type RootSess = {
   lastAt?: number;
   lastHasQ?: boolean;
   proxy?: string | null;
+  /** a lead's kept to-do list: how far it is (the home root's rows) */
+  todo?: TodoCount;
 };
 
 type RootMain = {
@@ -667,9 +671,10 @@ function RootHome({ rootId }: { rootId: string }) {
             )}
             <time>{fmtListTime((!depth && topicTime.get(s.id)) || byOwner(s))}</time>
           </div>
-          {(sub || !depth || modelTag(s)) && (
+          {(sub || !depth || modelTag(s) || s.todo) && (
             <div className="oz-r2w">
               <div className="oz-r2">{sub || '\u00a0'}</div>
+              <TodoCountTag todo={s.todo} />
               <ModelTag row={s} />
             </div>
           )}
