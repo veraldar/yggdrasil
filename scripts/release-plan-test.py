@@ -452,6 +452,109 @@ with tempfile.TemporaryDirectory() as t:
     check("taken back: the integrator hears it once, the piece waits for the night again", len(posts) == n + 2 and "took" in posts[-1][1] and v["run"] is None and items["feat/three"]["group"] == "tonight", posts[n:])
     run("drop", "feat/three", "a test")
 
+    # ── a turn that ended is not the end of the work ──
+    usual, was = brain["/session"], clock[0]
+    ago = lambda s: {"updated": 1, "created": int((clock[0] - s) * 1000)}
+
+    def jobs(*rows):
+        """What the brain has on record: (session, unit, seen so many seconds ago, ended?)."""
+        book = {f"{i} {unit}": {"session": i, "unit": unit, "since": 1, "seen": int((clock[0] - s) * 1000), **({"ended": int((clock[0] - s) * 1000)} if over else {})} for i, unit, s, over in rows}
+        with open(f"{data}/jobs.json", "w") as f:
+            json.dump(book, f)
+
+    def early(name="fix/early"):
+        """Is the branch in the plan, and what does the integrator hear?"""
+        n = len(posts)
+        items = scan()[1]
+        return name in items, [words for _, words in posts[n:]]
+
+    early_sha = branch("fix/early", "root/early.rs")
+    boss = S("ses_boss", "Early lead", "lead", {"headline": "fix/early is built", "status": "stalled"}, time=ago(7200))
+    probe = S("ses_probe", "Fix: does it hold", "fix", {"headline": "probed fix/early and feat/early", "status": "stalled"}, parentID="ses_boss", time=ago(1800))
+    reader = S("ses_reader", "Review", "review", {}, parentID="ses_boss", time=ago(1800))
+    brain["/session"] = [probe, reader, boss, *usual]
+    brain["/session/status"] = {"ses_boss": {"type": "busy"}}
+    got = early()
+    check("a sub-session that began after the last commit did not build it: while its lead is at work, nothing is told", got == (False, []), got)
+    brain["/session/status"] = {"ses_reader": {"type": "busy"}}
+    got = early()
+    check("the lead's turn is over, a sub-session still works: nothing is told", got == (False, []), got)
+    brain["/session/status"] = {}
+    jobs(("ses_boss", "gate9.service", 20, False))
+    got = early()
+    check("…it waits for its own job: nothing is told", got == (False, []), got)
+    jobs(("ses_boss", "gate9.service", 90, True))
+    got = early()
+    check("…the job has just ended, its result is not read yet: nothing is told", got == (False, []), got)
+    jobs(("ses_reader", "tests.service", 20, False))
+    got = early()
+    check("…a sub-session waits for its job: nothing is told", got == (False, []), got)
+    jobs()
+    there, heard = early()
+    check("all of them are done: told, once", there and len(heard) == 1 and "fix/early" in heard[0] and early() == (True, []), heard)
+    branch("fix/other", "root/other.rs")
+    other = S("ses_other", "Fix: another thing", "fix", {"headline": "at fix/other", "status": "working"}, parentID="ses_boss", time=ago(1800))
+    brain["/session"] = [other, *brain["/session"]]
+    check("a sub-session on another branch does not keep it back", early()[0])
+    brain["/session"].remove(other)
+    run("drop", "fix/other", "a test")
+    jobs(("ses_boss", "gate9.service", 3600, False), ("ses_boss", "gate8.service", 3600, True), ("ses_else", "x.service", 5, False))
+    check("nor a job that is long over, nor another session's", early()[0])
+    ships = S("ses_ships", "Release train", "lead", {"headline": "fix/early is in the next train", "status": "stalled"}, time=ago(9000))
+    brain["/session"] = [ships, *brain["/session"]]
+    run("integrator", "ses_ships")
+    jobs(("ses_ships", "gates.service", 5, False))
+    i = scan()[1].get("fix/early", {})
+    check("the integrator's card names what it merges: its checks keep nothing back", i.get("session") == "ses_boss", i)
+    run("integrator", "ses_int")
+    brain["/session"].remove(ships)
+    jobs(("ses_boss", "next.service", 5, False))
+    run("train", early_sha, f"{t}/not-begun-either")
+    check("in a registered train it was handed over: the next job of its session does not take it out", early()[0])
+    run("drop", "fix/early", "a test")
+    # a sub-session that was there before the last commit, on a branch its lead began
+    clock[0] += 60
+    branch("fix/joined", "root/joined.rs", at=clock[0] - 6000)
+    git("checkout", "-q", "fix/joined")
+    commit("root/joined.rs", "the lead goes on", at=clock[0] - 1200)
+    git("checkout", "-q", "tree-next")
+    boss["card"]["headline"] = probe["card"]["headline"] = "fix/joined"
+    jobs(("ses_boss", "gate10.service", 5, False))
+    got = early("fix/joined")
+    check("a sub-session joined the branch of its lead: the lead's job counts", got == (False, []), got)
+    jobs()
+    there, heard = early("fix/joined")
+    check("…and when that is over it is told", there and len(heard) == 1, heard)
+    run("drop", "fix/joined", "a test")
+    # new work
+    branch("feat/early", "root/early2.rs")
+    boss["card"]["headline"], probe["card"]["headline"] = "its parts are ready", "probed feat/early"
+    jobs(("ses_boss", "gate11.service", 5, False))
+    got = early("feat/early")
+    check("the lead's card does not name the branch: it is still the lead's", got == (False, []), got)
+    jobs()
+    i = scan()[1].get("feat/early", {})
+    check("new work is no repair because a fix session has tested it", (i.get("kind"), i.get("group"), i.get("session")) == ("batch", "found", "ses_boss"), i)
+    probe["time"] = boss["time"]
+    i = scan()[1].get("feat/early", {})
+    check("…nor because one has built it", (i.get("kind"), i.get("session")) == ("batch", "ses_probe"), i)
+    probe["time"] = ago(1800)
+    # a lead always has some job: the night names what waits
+    clock[0] = DAYTIME + 86400 + 8 * 3600 + 60
+    jobs(("ses_boss", "gate12.service", 5, False))
+    there, heard = early("feat/early")
+    check("at night the integrator hears what only waits, and why, outside the batch", not there and len(heard) == 1 and "Nothing is in the batch" in heard[0] and "feat/early at " in heard[0].split("Not handed over")[-1] and "waits for its own job gate12" in heard[0], heard)
+    run("add", "feat/early", "--kind", "batch")
+    i = scan()[1].get("feat/early", {})
+    check("put in the plan by hand while it waits: being built, not in the batch", (i.get("group"), i.get("waits")) == ("building", "its session waits for its own job gate12"), i)
+    clock[0] += 4 * 86400
+    jobs(("ses_boss", "gate13.service", 5, False))
+    scan()
+    jobs()
+    check("however long it waited, it comes", scan()[1]["feat/early"]["group"] == "tonight")
+    run("drop", "feat/early", "a test")
+    brain["/session"], clock[0] = usual, was
+
     # ── the same changes under another commit are live ──
     branch("fix/picked", "root/p.rs")
     git("cherry-pick", "fix/picked", at=clock[0])
