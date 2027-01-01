@@ -12,7 +12,12 @@
 //! process's environment or post to the brain.
 
 use crate::{AppState, harness::Kind, profiles, tree};
-use axum::{Json, extract::State, http::HeaderMap};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -210,6 +215,92 @@ pub fn progress(todos: &[Value]) -> Option<Value> {
     let live: Vec<&Value> = todos.iter().filter(|t| t["status"] != "cancelled").collect();
     let now = ["in_progress", "pending"].iter().find_map(|st| live.iter().find(|t| t["status"] == *st)).map(|t| t["content"].clone());
     (!live.is_empty()).then(|| json!({ "done": live.iter().filter(|t| t["status"] == "completed").count(), "total": live.len(), "now": now }))
+}
+
+/// A session's list is kept where it runs, and every copy of the session on another machine gets it at each change:
+/// the one that asked for the work (`report_to`) and home's, when the work was placed between two others. (The live
+/// feed is followed only while a turn posted from there runs, and a lead's later turns are its own.)
+pub(crate) fn share_list(st: &AppState, id: &str, list: &Value) {
+    let home = st.config.peers.home.clone();
+    let mut copies: Vec<(String, String)> = {
+        let sessions = st.sessions.lock().unwrap();
+        let Some(s) = sessions.get(id) else { return };
+        let asked = s.info["report_to"]["root"].as_str().zip(s.info["report_to"]["session"].as_str());
+        asked.map(|(r, p)| (r.to_string(), p.to_string())).into_iter().chain(home.zip(s.info["home_proxy"].as_str().map(String::from))).collect()
+    };
+    copies.dedup();
+    for (root, proxy) in copies {
+        let (st, mut body) = (st.clone(), list.clone());
+        body["proxy"] = json!(proxy);
+        tokio::spawn(async move {
+            for attempt in 1..=3u64 {
+                match crate::peers::call(&st, &root, "POST", "/tree/list", Some(body.clone()), 15).await {
+                    Ok(_) => return,
+                    // a machine from before the list: it has nowhere to keep it
+                    Err(e) if e.contains(": 404 ") => return,
+                    Err(e) => eprintln!("list to {root} failed ({attempt}/3): {e}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5 * attempt)).await;
+            }
+        });
+    }
+}
+
+/// An item's session is one of the other machine's: its copy here when there is one, else its title alone.
+pub(crate) fn localize(st: &AppState, root: &str, proxy: &str, todos: &mut [Value]) {
+    let sessions = st.sessions.lock().unwrap();
+    for item in todos {
+        let Some(there) = item["session"]["id"].as_str().filter(|id| *id != proxy).map(String::from) else { continue };
+        match sessions.iter().find(|(_, s)| s.info["remote"]["root"] == root && s.info["remote"]["id"] == there.as_str()) {
+            Some((here, _)) => item["session"]["id"] = json!(here),
+            None => {
+                item["session"].as_object_mut().map(|o| o.remove("id"));
+            }
+        }
+    }
+}
+
+/// The copy here of another machine's session takes its list and how far it is. `false`: no such copy.
+pub(crate) fn keep_copy(st: &AppState, proxy: &str, list: &Value) -> bool {
+    let Some((root, _)) = crate::peers::remote_of(st, proxy) else { return false };
+    // held by home as well: it gets what was sent, and reads it as this machine does
+    share_list(st, proxy, list);
+    let mut todos = list["todos"].as_array().cloned().unwrap_or_default();
+    localize(st, &root, proxy, &mut todos);
+    let summary = list["todo"].clone();
+    let info = crate::with_session(st, proxy, |s| {
+        s.todo = todos.clone();
+        if let Some(info) = s.info.as_object_mut() {
+            match summary.is_object() {
+                true => info.insert("todo".into(), summary.clone()),
+                false => info.remove("todo"),
+            };
+        }
+        s.info.clone()
+    });
+    let Some(info) = info else { return false };
+    crate::publish(st, "todo.updated", json!({ "sessionID": proxy, "todos": todos }));
+    crate::publish(st, "session.updated", json!({ "info": info }));
+    true
+}
+
+/// `POST /tree/list` — the to-do list of a session another machine runs, for the copy of it here.
+pub async fn post_list(State(st): State<AppState>, headers: HeaderMap, Json(mut body): Json<Value>) -> Response {
+    if !st.config.peers.authorized(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "peer token" }))).into_response();
+    }
+    let Some(proxy) = body["proxy"].as_str().map(String::from) else { return (StatusCode::BAD_REQUEST, Json(json!({ "error": "proxy required" }))).into_response() };
+    if let crate::peers::Caller::Root(name) = st.config.peers.caller(&headers) {
+        if name.is_some_and(|n| !crate::roots::runs_or_placed(&st, &proxy, &n)) {
+            return (StatusCode::FORBIDDEN, Json(json!({ "error": "that session is not yours to report on" }))).into_response();
+        }
+        crate::sender::defuse_all(&mut body);
+    }
+    match keep_copy(&st, &proxy, &body) {
+        true => Json(true).into_response(),
+        // (not "404": the caller reads that as a machine without this route)
+        false => (StatusCode::GONE, Json(json!({ "error": "no such session here" }))).into_response(),
+    }
 }
 
 /// `todowrite` from a run: the whole list, each item with the session that does it (one of this session's own, so that

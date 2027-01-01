@@ -1982,6 +1982,7 @@ pub(crate) mod tests {
             .route("/artifacts/maker", get(crate::artifact_edit::maker))
             .route("/root/{name}/sessions", get(get_sessions))
             .route("/tree/report", post(crate::tree_report))
+            .route("/tree/list", post(crate::lead_tools::post_list))
             .route("/event/feed", post(crate::relay::feed))
             .route("/tree/placed", post(post_placed))
             .route("/root/peers/{name}", delete(delete_peer))

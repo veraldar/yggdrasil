@@ -424,7 +424,14 @@ fn on_event(st: &AppState, proxy: &str, w: &mut Watch, mut ev: Value, after: &mu
             }
             publish(st, "error", props);
         }
-        "todo.updated" | "session.compacted" => publish(st, &kind, props),
+        "todo.updated" => {
+            let mut props = props;
+            if let Some(todos) = props["todos"].as_array_mut() {
+                crate::lead_tools::localize(st, &w.root, proxy, todos);
+            }
+            publish(st, &kind, props);
+        }
+        "session.compacted" => publish(st, &kind, props),
         _ => {}
     }
 }

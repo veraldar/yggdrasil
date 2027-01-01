@@ -739,7 +739,7 @@ pub fn need<'a>(method: &str, path: &'a str) -> Need<'a> {
         ("GET" | "PATCH", ["permissions"]) | ("GET" | "PATCH", ["root", _, "permissions"]) => Need::Permissions,
         ("GET", ["root", _, "sessions"]) => Need::HomesRule(Sessions, Get, Thing::Any),
         ("GET", ["root", _, "artifacts"]) => Need::HomesRule(Artifacts, Get, Thing::Any),
-        ("POST", ["tree", "report"]) => Need::Report,
+        ("POST", ["tree", "report" | "list"]) => Need::Report,
         ("POST", ["event", "feed"]) => Need::Feed,
         ("GET", ["session"] | ["session", "status"]) => Rule(Sessions, Get, Thing::Any),
         ("GET", ["tree"] | ["event"] | ["asks"] | ["harness", "claude", "sessions"]) => Need::HomesRule(Sessions, Get, Thing::Any),

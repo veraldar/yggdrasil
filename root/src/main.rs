@@ -3416,11 +3416,12 @@ async fn delete_session(State(st): State<AppState>, Path(id): Path<String>) -> R
 /// The session's to-do list is `todos` from now on. With the lead tools on, the session's info carries how far it is
 /// (`todo: {done, total, now}`), so a list row can say "2 of 5" without reading the list.
 fn set_todo(st: &AppState, id: &str, todos: Vec<Value>) {
-    let summary = lead_tools::on(&st.data_dir).then(|| lead_tools::progress(&todos));
+    let on = lead_tools::on(&st.data_dir);
+    let summary = on.then(|| lead_tools::progress(&todos)).flatten();
     let info = with_session(st, id, |s| {
         s.todo = todos.clone();
         if let Some(info) = s.info.as_object_mut() {
-            match summary.flatten() {
+            match summary.clone() {
                 Some(v) => info.insert("todo".into(), v),
                 None => info.remove("todo"),
             };
@@ -3430,6 +3431,9 @@ fn set_todo(st: &AppState, id: &str, todos: Vec<Value>) {
     publish(st, "todo.updated", json!({ "sessionID": id, "todos": todos }));
     if let Some(info) = info {
         publish(st, "session.updated", json!({ "info": info }));
+    }
+    if on {
+        lead_tools::share_list(st, id, &json!({ "todos": todos, "todo": summary }));
     }
 }
 
@@ -10437,6 +10441,7 @@ async fn main() {
         .route("/event", get(events))
         .route("/tree", get(get_tree))
         .route("/tree/report", post(tree_report))
+        .route("/tree/list", post(lead_tools::post_list))
         .route("/asks", get(asks::get_asks))
         .route("/asks/{id}", post(asks::set_ask))
         .route("/root", get(get_root))

@@ -6,6 +6,16 @@ use super::*;
 use crate::profiles::{LEAD_LITE, LEAD_PROMPT, LEAD_TOOLS_LITE, LEAD_TOOLS_PROMPT};
 use crate::roots::tests::{bind, peers_of, state};
 
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("never happened");
+}
+
 fn switch(st: &AppState, on: bool) {
     std::fs::write(st.data_dir.join("lead-tools.json"), json!({ "on": on }).to_string()).unwrap();
 }
@@ -444,6 +454,44 @@ async fn the_home_copy_of_another_roots_session_follows_its_rename() {
     crate::with_session(&st, &proxy, |s| s.info["nameByUser"] = json!(true));
     assert!(tree::accept_report(&st, &proxy, report("Skins 9", json!(["Skins everywhere"]))));
     assert_eq!(title(&st), "Skins everywhere", "the user's name for it stays");
+}
+
+#[tokio::test]
+async fn the_home_copy_of_another_roots_session_keeps_its_list() {
+    let (home, lab) = crate::roots::tests::two_roots().await;
+    switch(&lab, true);
+    let proxy = make(&home, "Skins", "lead", None);
+    let lead = make(&lab, "Skins", "lead", None);
+    let (known, unknown) = (make(&lab, "Pin fix", "fix", Some(&lead)), make(&lab, "Colour part", "build", Some(&lead)));
+    let known_here = make(&home, "Pin fix", "fix", None);
+    crate::with_session(&home, &proxy, |s| s.info["remote"] = json!({ "root": "lab", "id": lead }));
+    crate::with_session(&home, &known_here, |s| s.info["remote"] = json!({ "root": "lab", "id": known }));
+    crate::with_session(&lab, &lead, |s| s.info["report_to"] = json!({ "root": "home", "session": proxy }));
+    let row = || home.sessions.lock().unwrap()[&proxy].info["todo"].clone();
+    let kept = || home.sessions.lock().unwrap()[&proxy].todo.clone();
+
+    let list = json!({ "todos": [{ "content": "arguments", "status": "completed", "session": known }, { "content": "config", "status": "in_progress", "session": unknown }] });
+    assert!(keep_list(&lab, &lead, &list).0);
+    until(|| row().is_object()).await;
+    assert_eq!(row(), json!({ "done": 1, "total": 2, "now": "config" }));
+    let items = kept();
+    assert_eq!(items[0]["session"]["id"], known_here.as_str(), "the copy of that session here");
+    assert!(items[1]["session"]["id"].is_null() && items[1]["session"]["title"] == "Colour part", "no copy here: the title alone — {items:?}");
+
+    assert!(keep_list(&lab, &lead, &json!({ "todos": [] })).0);
+    until(|| row().is_null()).await;
+    assert!(kept().is_empty());
+
+    // placed between two other machines: the one in between passes it on to home
+    let between = make(&lab, "Far work", "lead", None);
+    crate::with_session(&lab, &between, |s| {
+        s.info["remote"] = json!({ "root": "mac", "id": "ses_mac" });
+        s.info["home_proxy"] = json!(proxy);
+    });
+    crate::with_session(&home, &proxy, |s| s.info["remote"] = json!({ "root": "mac", "id": "ses_mac" }));
+    assert!(keep_copy(&lab, &between, &json!({ "todos": [{ "content": "far", "status": "pending" }], "todo": { "done": 0, "total": 1, "now": "far" } })));
+    until(|| row().is_object()).await;
+    assert_eq!(row()["now"], "far");
 }
 
 #[tokio::test]
