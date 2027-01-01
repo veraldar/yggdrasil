@@ -123,6 +123,26 @@ fn says(clause: &str, w: &[String]) -> Vec<usize> {
     (1..w.len()).filter(|&i| here(i) && !unsaid(i)).collect()
 }
 
+/// Does a sentence that called something live in `after`'s first word go on to say that it was taken back ("was deployed
+/// at 20:47 and rolled back at 20:50")? `next`: the clause behind it ("…; it was rolled back at 20:50").
+fn taken_back(after: &[String], next: &[String]) -> bool {
+    let back = |w: &[String], k: usize| {
+        let at = |i: usize| w.get(i).map_or("", String::as_str);
+        let end = match at(k) {
+            "rolled" | "taken" | "pulled" if at(k + 1) == "back" => k + 2,
+            "reverted" | "replaced" => k + 1,
+            _ => return false,
+        };
+        // "… and replaced the old one" did it to another; "… and rolled back if a check fails" has not happened
+        !matches!(at(end), "the" | "a" | "an" | "its" | "your" | "that" | "this" | "every" | "all") && !w[end..].iter().any(|x| matches!(x.as_str(), "if" | "when" | "unless"))
+    };
+    // said of the same thing: nothing but "it was", "then", "3 minutes later" stands before it
+    let same = |x: &String| BE.contains(&x.as_str()) || x.chars().all(|c| c.is_ascii_digit()) || matches!(x.as_str(), "it" | "then" | "later" | "again" | "since" | "soon" | "at" | "after" | "minute" | "minutes" | "min" | "hour" | "hours" | "an" | "a" | "few" | "but" | "and" | ",");
+    let opens = |w: &[String], from: usize| (from..w.len()).take_while(|&k| k == from || same(&w[k - 1])).any(|k| back(w, k));
+    let goes_on = (1..after.len()).filter(|&k| matches!(after[k].as_str(), "," | "and" | "but" | "then")).any(|k| opens(after, k + 1));
+    goes_on || opens(next, 0)
+}
+
 /// A chunk with one of these is a statement of its own, not the first half of a list ("… is merged, and the fix is live").
 const VERBS: &[&str] = &["is", "are", "was", "were", "has", "have", "had", "got", "who", "passed", "went", "runs", "run", "reports", "says", "said", "waits", "it", "holds", "merged", "pushed", "built", "fixed", "found"];
 
@@ -180,9 +200,9 @@ pub(crate) fn works(log: &Shipped, said: &[Said], branches: &[(String, String, u
     }
     // (a branch left lying ties by one common word, "film", "listen": a claim about news is not about that)
     let newest = branches.iter().map(|b| b.2).max().unwrap_or(0);
-    for (name, head, _) in branches {
+    for (name, head, touched) in branches {
         let stand = log.stand(head);
-        if matches!(stand, Stand::NotLive { made } if made + RECENT_MS < newest) {
+        if matches!(stand, Stand::NotLive { .. }) && touched + RECENT_MS < newest {
             continue;
         }
         let leaf = topic(name.split_once('/').map_or(name.as_str(), |x| x.1));
@@ -216,8 +236,10 @@ pub(crate) fn not_live(log: &Shipped, text: &str, works: &[Work], branches: &[(S
         }
         let plain = line.replace(['*', '`'], "");
         let mut named_before: Vec<String> = Vec::new();
-        for clause in clauses(&plain) {
-            let w = words(&clause);
+        let all = clauses(&plain);
+        for (n, clause) in all.iter().enumerate() {
+            let w = words(clause);
+            let next = all.get(n + 1).map(|c| words(c)).unwrap_or_default();
             // (the head inside a release's id is no commit it names beside it)
             let releases = w.iter().filter(|x| release_head(x).is_some()).map(|x| (x.clone(), x.clone()));
             let named: Vec<(String, String)> = commit_words(&clause)
@@ -227,14 +249,15 @@ pub(crate) fn not_live(log: &Shipped, text: &str, works: &[Work], branches: &[(S
                 .chain(releases)
                 .chain(branch_words(&clause, branches).into_iter().filter_map(|b| branches.iter().find(|x| x.0 == b).map(|x| (b.to_string(), x.1.clone()))))
                 .collect();
-            let here = !w.iter().any(|x| ELSEWHERE.contains(&x.as_str()) || places.iter().any(|p| p == x));
+            let copy = w.windows(2).any(|x| x[0] == "test" && matches!(x[1].as_str(), "copy" | "copies"));
+            let here = !copy && !w.iter().any(|x| ELSEWHERE.contains(&x.as_str()) || places.iter().any(|p| p == x));
             let said = |name: &str, commit: &str| {
                 let commit = release_head(commit).unwrap_or(commit);
                 NotLive { sentence: clause.chars().take(160).collect(), name: name.to_string(), commit: commit[..commit.len().min(8)].to_string() }
             };
             let stands = |ids: &[String]| ids.iter().map(|c| (c.clone(), log.stand(c))).filter(|s| s.1 != Stand::Unknown).collect::<Vec<_>>();
             let mut from = 0;
-            for i in says(&clause, &w).into_iter().filter(|_| here) {
+            for i in says(clause, &w).into_iter().filter(|&i| here && !taken_back(&w[i..], &next)) {
                 // what it names past the next comma or "and" is another matter ("… is live, and the switch (fix/x) is queued")
                 // or a "while" and the like ("… is live, without abc")
                 let ends = |k: usize| w[k..].iter().position(|x| matches!(x.as_str(), "," | "and" | "while" | "without" | "but" | "ahead" | "before")).map_or(w.len(), |n| k + n);

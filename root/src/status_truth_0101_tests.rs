@@ -48,6 +48,22 @@ impl Ship {
         self.git(&["checkout", "-q", "main"]);
         id
     }
+    /// The branch `name` takes main in, which is the trunk here.
+    fn take_trunk(&self, name: &str) -> String {
+        self.git(&["branch", "-f", "tree-next", "main"]);
+        self.git(&["checkout", "-q", name]);
+        self.git(&["merge", "-q", "--no-ff", "-m", "Merge tree-next", "tree-next"]);
+        let head = self.git(&["rev-parse", "--short=8", "HEAD"]);
+        self.git(&["checkout", "-q", "main"]);
+        head
+    }
+    /// One more commit on the branch `name`.
+    fn goes_on(&self, name: &str) -> String {
+        self.git(&["checkout", "-q", name]);
+        let id = (0..40).map(|n| self.commit(&format!("{name} later {n}"))).find(|c| shipped::reads_as_commit(c)).unwrap();
+        self.git(&["checkout", "-q", "main"]);
+        id
+    }
     fn merge(&self, name: &str) {
         self.git(&["merge", "-q", "--no-ff", "-m", &format!("Merge {name}"), name]);
     }
@@ -463,6 +479,91 @@ async fn r0101_32_a_name_that_running_work_has_too_is_no_proof() {
     s.deploy("hub-app");
     assert_eq!(s.stopped("The rollup is live."), None, "fix/rollup-order runs");
     assert_eq!(s.stopped("The rollup check (fix/rollup-check) is live."), Some(check), "its own name is its own");
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32 (fix/settings-no-account-row: its fix ran since 23:49, its head was a later merge of the trunk that no release
+/// took): a branch is as live as its own commits.
+#[tokio::test]
+async fn r0101_32_a_merge_of_the_trunk_does_not_make_a_branch_not_live() {
+    let s = Ship::new().await;
+    s.branch("fix/settings-no-account-row");
+    s.merge("fix/settings-no-account-row");
+    s.deploy("hub-brain hub-app");
+    let other = s.branch("fix/one-more-thing");
+    s.merge("fix/one-more-thing");
+    let head = s.take_trunk("fix/settings-no-account-row");
+    let claims = ["The settings row fix (fix/settings-no-account-row) is live since 23:49.", "The settings account row is live."];
+    for (turn, claim) in claims.iter().chain(&claims).enumerate() {
+        // (the head asked for by its own id in between changes nothing)
+        assert_eq!(s.stopped(claim), None, "{turn} {claim}");
+        let _ = s.stopped(&format!("`{head}` is live."));
+    }
+    assert_eq!(s.stopped("fix/one-more-thing is live."), Some(other), "what the trunk brought is another's");
+    // its own later commit waits, under a newer merge too
+    let later = s.goes_on("fix/settings-no-account-row");
+    assert_eq!(s.stopped(claims[0]), Some(later.clone()));
+    s.branch("fix/third");
+    s.merge("fix/third");
+    s.take_trunk("fix/settings-no-account-row");
+    assert_eq!(s.stopped(claims[0]), Some(later));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a branch that took in another one, not the trunk, is not live before that one is.
+#[tokio::test]
+async fn r0101_32_a_branch_merged_into_another_counts_as_its_own() {
+    let s = Ship::new().await;
+    let waits = s.branch("fix/waits");
+    s.git(&["branch", "-f", "tree-next", "main"]);
+    s.git(&["checkout", "-qb", "fix/train"]);
+    s.merge("fix/waits");
+    s.git(&["checkout", "-q", "main"]);
+    assert_eq!(s.stopped("`fix/train` is live."), Some(waits.clone()));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: who says that it was taken back claims nothing.
+#[tokio::test]
+async fn r0101_32_deployed_and_rolled_back_is_no_claim() {
+    let (s, fix) = row_fix().await;
+    for told in [
+        "The settings-button removal was deployed at 20:47 and rolled back at 20:50.",
+        "The settings-button removal was deployed at 20:47, then reverted.",
+        "The settings-button removal went live at 20:47 but was taken back 3 minutes later.",
+        "The settings-button removal was deployed at 20:47; it was rolled back at 20:50.",
+        "The settings-button removal was deployed at 20:47 — rolled back at 20:50.",
+        "`FIX` was deployed at 20:47 and has since been replaced.",
+    ] {
+        assert_eq!(s.stopped(&told.replace("FIX", &fix)), None, "{told}");
+    }
+    for claim in [
+        "The settings-button removal is live and replaced the old row.",
+        "The settings-button removal is live, and the other fix was rolled back.",
+        "The settings-button removal is live and never rolled back.",
+        "The settings-button removal is live; it is rolled back if a check fails.",
+    ] {
+        assert_eq!(s.stopped(claim), Some(fix.clone()), "{claim}");
+    }
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a test copy is not this root, as a twin is not.
+#[tokio::test]
+async fn r0101_32_live_on_the_test_copy_is_another_place() {
+    let (s, fix) = row_fix().await;
+    assert_eq!(s.stopped("The settings-button removal is live on the test copy."), None);
+    assert_eq!(s.stopped("The settings-button removal is live, tests pass."), Some(fix));
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0101-32: a question that is gone from a list is no work a release holds.
+#[tokio::test]
+async fn r0101_32_a_question_gone_from_the_list_is_no_release() {
+    let s = Ship::new().await;
+    let ledger = s.branch("fix/route-ledger");
+    assert_eq!(s.stopped("The route ledger question is gone from your list."), None);
+    assert_eq!(s.stopped("The route ledger fix is live."), Some(ledger));
     let _ = std::fs::remove_dir_all(&s.m.dir);
 }
 
