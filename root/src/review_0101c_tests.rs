@@ -295,3 +295,43 @@ async fn third_review_l_a_page_answer_after_the_chat_wins() {
         done(st);
     }
 }
+
+/// The last three (red on a4d6ecd9): one word of his is not two, a question of his is no answer, and a slip keeps its first
+/// letter.
+#[tokio::test]
+async fn third_review_m_one_word_is_not_two_and_a_question_is_no_answer() {
+    // "mill" stands in two names of the question
+    let mills = "Should either flour go live: mill-rye.gguf or mill-oat.gguf? I suggest yes.";
+    for (ask, wrote, ok) in [
+        (mills, "mill live?", false), (mills, "the mill is loud today", false),
+        // two words of his, and a longer form of one
+        (mills, "mill-rye goes live, the flour too", true), (LOCK, "she can turn on the night locks", true),
+    ] {
+        let st = world("rvc-m", asked(ask), &[("main", ask), ("his", wrote)], &[]);
+        assert_eq!(settles(&st, wrote), ok, "{ask} / {wrote}");
+        done(st);
+    }
+}
+
+#[tokio::test]
+async fn third_review_n_a_yes_that_asks_is_no_answer() {
+    for (wrote, ok) in [("yes? which one do you mean. tell me first", false), ("yes but is it safe? tell me first", false), ("yes, tonight", true)] {
+        let st = world("rvc-n", asked(LOCK), &[("main", LOCK), ("his", wrote)], &[]);
+        assert_eq!(settles(&st, wrote), ok, "{wrote}");
+        done(st);
+    }
+    // the "?" of a link is the app's, not his
+    let st = world("rvc-n2", asked(LOCK), &[("main", &format!("{LOCK} [plan]({PLAN})")), ("his", &format!("{PLAN}?root=home yes, tonight"))], &[]);
+    assert!(settles(&st, "yes, tonight"));
+    done(st);
+}
+
+#[tokio::test]
+async fn third_review_o_a_slip_keeps_its_first_letter() {
+    // MAIN has not used the word "light": only its first letter tells it from "night"
+    for (wrote, ok) in [("yes the store light is nice", false), ("she broke the light at the store", false), ("put on the nihgt one at the store", true), ("put on the nihgt one for the fluor", true)] {
+        let st = world("rvc-o", asked(LOCK), &[("main", LOCK), ("main", "The oven is clean."), ("his", wrote)], &[]);
+        assert_eq!(settles(&st, wrote), ok, "{wrote}");
+        done(st);
+    }
+}
