@@ -1,6 +1,6 @@
 """The browser page /layer: four views, rendered here, complete without JavaScript.
 It travels through the public door, so it carries no question text and no session title (not even in a
-link): per root only how many wait, since when, and the link to the root.
+link): per root only how many wait, since when, and the link to the root's MAIN (its address says the root's name).
 Every string from a root goes through `e` (HTML escape); every address through `href`."""
 import base64
 import hashlib
@@ -157,7 +157,7 @@ class Page:
             f'<details class="lr {kind}" data-k="{e(r["id"])}"><summary><b>{e(r["name"])}{dot}</b>'
             f'<span class="ls">{self.state_word(r)}</span><small>{e(" · ".join(line))}</small></summary>'
             f'<dl class="pk">{dl}</dl>'
-            f'<a class="ob" href="{self.href(r["url"])}">open {e(r["name"])} in browser ↗</a></details>'
+            f'<a class="ob" href="{self.href(r.get("main_url") or r["url"])}">open {e(r["name"])} in browser ↗</a></details>'
         )
 
     def hardware(self, c):

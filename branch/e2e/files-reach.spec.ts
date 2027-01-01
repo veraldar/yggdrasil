@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from 'fs/promises';
 import path from 'path';
 import { deflateSync } from 'zlib';
 import { type Page, type Request, expect, test } from '@playwright/test';
+import { FRAME, opened, openedUrl } from './opened';
 
 /** Package 2 — files are files (contract §C), the way a person does it on a Pixel 7: tap the
  *  paperclip, pick a PDF and a photo, they go to the brain in pieces, the sent message shows
@@ -210,26 +211,25 @@ test('paperclip: a PDF and a photo go up in pieces, the message shows both, the 
   });
   await shot(page, 'sent');
 
-  // a tap on the chip opens the PDF: a new tab on /api/file/<hash>, the bytes we picked
+  // a tap on the chip opens the PDF in this window (a new tab on the phone holds none of the app's
+  // cookies): /api/file/<hash>, the bytes we picked
   const href = (await chip.getAttribute('href')) || '';
   expect(href).toMatch(new RegExp(`^/api/file/${sha(report)}\\?`));
   expect(new URL(href, 'http://x').searchParams.get('name')).toBe('report.pdf');
-  const opened = page
-    .context()
-    .waitForEvent('request', (r) => r.url().includes(`/api/file/${sha(report)}`));
-  const tab = page.context().waitForEvent('page');
+  const session = page.url();
+  const asked = page.waitForRequest((r) => r.url().includes(`/api/file/${sha(report)}`));
   await chip.tap();
-  const res = await (await opened).response();
+  const res = await (await asked).response();
   expect(res?.status()).toBe(200);
   expect(res?.headers()['content-type']).toMatch(/^application\/pdf/);
-  await (await tab).close();
+  expect(page.context().pages()).toHaveLength(1);
   const got = await page.request.get(href);
   expect(got.status()).toBe(200);
   expect(got.headers()['content-type']).toMatch(/^application\/pdf/);
   expect(sha(await got.body())).toBe(sha(report));
 
   // a reload reads it back from the brain alike (no echo involved)
-  await page.reload();
+  await page.goto(session);
   const again = page.locator('[data-from=you]').filter({ hasText: 'the report and a photo' });
   await expect(again.locator('img[src*="/api/file/"]')).toBeVisible();
   await expect(again.getByTestId('msg-file')).toContainText('report.pdf');
@@ -292,66 +292,69 @@ test('a pasted picture goes up like a picked one', async ({ page }) => {
   await expect(mine.locator(`img[src*="/api/file/${sha(photo)}"]`)).toBeVisible();
 });
 
-test('a file a session on another root made opens here', async ({ page }) => {
-  const md = `e2e-lab-plan-${TAG}.md`;
-  const html = `e2e-lab-page-${TAG}.html`;
-  const local = `e2e-home-page-${TAG}.html`;
-  await mkdir(LAB_DIR, { recursive: true });
-  await mkdir(HOME_DIR, { recursive: true });
-  await writeFile(path.join(LAB_DIR, md), '## Lab plan\n\nmade on the lab root\n');
-  await writeFile(path.join(LAB_DIR, html), '<html><body><h1>Lab Page</h1></body></html>');
-  await writeFile(path.join(HOME_DIR, local), '<html><body><h1>Home Page</h1></body></html>');
-  try {
-    const q = `?root=${LAB}&session=ses_e2elab`;
-    // the transcript of a proxy session: the brain gives its links with the root they live on
-    await page.route('**/api/session/*/messages*', (route) =>
-      route.fulfill({
-        contentType: 'application/json',
-        headers: {
-          'X-Total-Count': '2',
-          'X-Run-State': 'none|1|assistant',
-          'X-Run-Live': '0',
-          'Cache-Control': 'no-store',
-        },
-        body: JSON.stringify([
-          { role: 'user', text: 'show me what you made', images: [], time: Date.now() - 60_000 },
-          {
-            role: 'assistant',
-            text: `The plan: [plan](/api/artifact/${md}${q})\nThe page: [page](/api/artifact/${html}${q})`,
-            images: [],
-            time: Date.now() - 30_000,
-            done: true,
+test.describe('a mocked transcript', () => {
+  // the mock must see every read of the transcript: the app's worker would fetch past it
+  test.use({ serviceWorkers: 'block' });
+  test('a file a session on another root made opens here', async ({ page }) => {
+    const md = `e2e-lab-plan-${TAG}.md`;
+    const html = `e2e-lab-page-${TAG}.html`;
+    const local = `e2e-home-page-${TAG}.html`;
+    await mkdir(LAB_DIR, { recursive: true });
+    await mkdir(HOME_DIR, { recursive: true });
+    await writeFile(path.join(LAB_DIR, md), '## Lab plan\n\nmade on the lab root\n');
+    await writeFile(path.join(LAB_DIR, html), '<html><body><h1>Lab Page</h1></body></html>');
+    await writeFile(path.join(HOME_DIR, local), '<html><body><h1>Home Page</h1></body></html>');
+    try {
+      const q = `?root=${LAB}&session=ses_e2elab`;
+      // the transcript of a proxy session: the brain gives its links with the root they live on
+      await page.route('**/api/session/*/messages*', (route) =>
+        route.fulfill({
+          contentType: 'application/json',
+          headers: {
+            'X-Total-Count': '2',
+            'X-Run-State': 'none|1|assistant',
+            'X-Run-Live': '0',
+            'Cache-Control': 'no-store',
           },
-        ]),
-      })
-    );
-    await page.goto(`/session/e2e-files-lab-${TAG}?id=mock-lab`);
-    // inline: the md is read through the other root and rendered; the page shows in its frame
-    await expect(page.getByRole('heading', { name: 'Lab plan' })).toBeVisible();
-    const frame = page.locator(`iframe[src*="${html}"]`);
-    await expect(frame).toHaveAttribute('src', `/api/artifact/${html}${q}`);
-    await expect(frame.contentFrame().getByRole('heading', { name: 'Lab Page' })).toBeVisible();
-    // a tap on the link opens it in a tab of its own, as a local file opens
-    const tab = page.context().waitForEvent('page');
-    await page.getByRole('link', { name: 'plan' }).tap();
-    const t = await tab;
-    await expect(t.locator('body')).toContainText('made on the lab root');
-    await t.close();
-    // the same headers a local artifact of that kind gets (type, sandbox when opened alone)
-    const doc = { 'sec-fetch-dest': 'document' };
-    const remote = await page.request.get(`/api/artifact/${html}${q}`, { headers: doc });
-    const home = await page.request.get(`/api/artifact/${local}`, { headers: doc });
-    expect(remote.status()).toBe(200);
-    expect(home.status()).toBe(200);
-    for (const h of ['content-type', 'content-security-policy', 'cache-control'])
-      expect(remote.headers()[h], h).toBe(home.headers()[h]);
-    // a name only the other root has is not found here without its root
-    expect((await page.request.get(`/api/artifact/${html}`)).status()).toBe(404);
-  } finally {
-    await rm(path.join(LAB_DIR, md), { force: true });
-    await rm(path.join(LAB_DIR, html), { force: true });
-    await rm(path.join(HOME_DIR, local), { force: true });
-  }
+          body: JSON.stringify([
+            { role: 'user', text: 'show me what you made', images: [], time: Date.now() - 60_000 },
+            {
+              role: 'assistant',
+              text: `The plan: [plan](/api/artifact/${md}${q})\nThe page: [page](/api/artifact/${html}${q})`,
+              images: [],
+              time: Date.now() - 30_000,
+              done: true,
+            },
+          ]),
+        })
+      );
+      await openSession(page, 'lab'); // a session the brain has: the app calls any other one gone
+      // inline: the md is read through the other root and rendered; the page shows in its frame
+      await expect(page.getByRole('heading', { name: 'Lab plan' })).toBeVisible();
+      const frame = page.locator(`iframe[src*="${html}"]`);
+      await expect(frame).toHaveAttribute('src', `/api/artifact/${html}${q}`);
+      await expect(frame.contentFrame().getByRole('heading', { name: 'Lab Page' })).toBeVisible();
+      // a tap on the link opens it in this window, as a local file opens
+      await page.getByRole('link', { name: 'plan', exact: true }).tap();
+      await page.waitForURL(openedUrl(md));
+      await expect(opened(page).locator('body')).toContainText('made on the lab root');
+      // the same headers a local artifact of that kind gets (type, sandbox in the view's frame)
+      const doc = FRAME;
+      const remote = await page.request.get(`/api/artifact/${html}${q}&plain=1`, { headers: doc });
+      const home = await page.request.get(`/api/artifact/${local}?plain=1`, { headers: doc });
+      expect(remote.status()).toBe(200);
+      expect(home.status()).toBe(200);
+      expect(home.headers()['content-security-policy']).toBe('sandbox allow-same-origin');
+      for (const h of ['content-type', 'content-security-policy', 'cache-control'])
+        expect(remote.headers()[h], h).toBe(home.headers()[h]);
+      // a name only the other root has is not found here without its root
+      expect((await page.request.get(`/api/artifact/${html}`)).status()).toBe(404);
+    } finally {
+      await rm(path.join(LAB_DIR, md), { force: true });
+      await rm(path.join(LAB_DIR, html), { force: true });
+      await rm(path.join(HOME_DIR, local), { force: true });
+    }
+  });
 });
 
 /** The real thing, two real brains (home + lab; e2e/fixtures/real-brains.sh): MAIN starts a
@@ -404,11 +407,10 @@ test('a session on another root: its file opens here, a picked PDF reaches it', 
     expect(await link.getAttribute('href')).toMatch(
       new RegExp(`^/api/artifact/${md.replace(/\./g, '\\.')}\\?root=${LAB}&session=\\S+$`)
     );
-    const tab = page.context().waitForEvent('page');
     await link.tap();
-    const t = await tab;
-    await expect(t.locator('body')).toContainText('written by the session on lab');
-    await t.close();
+    await page.waitForURL(openedUrl(md));
+    await expect(opened(page).locator('body')).toContainText('written by the session on lab');
+    await page.goBack();
 
     // a PDF picked inside it goes to lab — the same bytes — and opens from the message
     const report = pdf(2 * MiB + 4321);

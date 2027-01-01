@@ -16,7 +16,8 @@ export type ModInfo = {
   icon: string;
   page: string;
   update: ModUpdate | null;
-  roots: Record<string, { sha256: string }>;
+  /** the roots that have it on, each with the version it has (its words from a brain of 12-31 on) */
+  roots: Record<string, { sha256: string } & Partial<Omit<ModUpdate, 'sha256'>>>;
 };
 export type Grants = Record<string, { at: number }>;
 /** what one root has on (`GET /root/{name}/mods`) */
@@ -53,7 +54,10 @@ export type RootApp = {
   icon: string;
   page: string;
   grants: Grants;
+  /** a newer version this root is not on yet, with only what it asks for that this one does not */
+  next?: NextPack;
 };
+export type NextPack = ModUpdate;
 
 export const fileUrl = (sha: string, p: string) => `/api/mod/${sha}/${p.split('/').map(encodeURIComponent).join('/')}`;
 
@@ -68,7 +72,7 @@ export function permForCall(call: string, args: unknown): string | null {
   if (call === 'roots.sessions') return 'sessions.read.all';
   if (call === 'usage.get') return 'usage.read';
   if (call === 'releases.get') return 'releases.read';
-  if (call === 'releases.choose') return 'releases.choose';
+  if (call === 'releases.choose' || call === 'releases.run') return 'releases.choose';
   if (call === 'net.get') {
     const site = (args as { site?: unknown } | null)?.site;
     return typeof site === 'string' ? `net.read:${site}` : null;
@@ -133,7 +137,7 @@ export function askWords(app: string, perm: string, root: string): { what: strin
           : perm === 'releases.read'
             ? 'what ships and when, its checks, each root’s version · never messages'
             : perm === 'releases.choose'
-              ? 'now, tonight or hold, for one line at a time · never past a red check, never a yes in your name'
+              ? 'now, tonight or hold, for one line or for all that waits · never past a red check, never a yes in your name'
               : '';
   return {
     what: readWhat(perm, root),
@@ -177,15 +181,30 @@ export function draftWithAsk(draft: string): string {
   return `${draft.replace(/\n+$/, '')}\n${ASK}`;
 }
 
-/** D1: a newer pack was offered and some root that has the app on is still on an older one */
-export const updatable = (m: ModInfo): boolean =>
-  !!m.update && Object.values(m.roots).some((r) => r.sha256 !== m.update!.sha256);
-/** what the newer pack wants that the current one does not */
-export function updateNews(m: ModInfo): string[] {
-  if (!m.update) return [];
-  const now = new Set(permsOf(m));
-  return permsOf(m.update).filter((p) => !now.has(p));
+/** the newest version there is: one that was offered, or the one some root has on already */
+export const newestOf = (m: ModInfo): ModInfo | ModUpdate => m.update ?? m;
+/** the roots still on an older one. Not only when a newer pack waits: a root that took it alone makes it the library's
+ *  version, and the others are behind all the same (12-31: they read "up to date") */
+export const behind = (m: ModInfo): string[] => Object.keys(m.roots).filter((r) => m.roots[r].sha256 !== newestOf(m).sha256);
+/** D1: some root that has the app on is on an older version */
+export const updatable = (m: ModInfo): boolean => behind(m).length > 0;
+/** the words of the version `root` has on; null = nobody has them */
+export function packAt(m: ModInfo, root: string, sha256: string): { wants: string[]; sites: string[] } | null {
+  const r = m.roots[root];
+  return packOn(m, sha256) ?? (r?.sha256 === sha256 && r.wants ? { wants: r.wants, sites: r.sites ?? [] } : null);
 }
+/** the newest version as the update of one root; undefined when it has it. Unknown words count as asking for nothing yet,
+ *  so everything the new one wants is named */
+export function nextFor(m: ModInfo, root: string, sha256: string): NextPack | undefined {
+  const to = newestOf(m), from = packAt(m, root, sha256);
+  if (to.sha256 === sha256) return undefined;
+  const more = (now: string[] | undefined, then: string[]) => then.filter((x) => !now?.includes(x));
+  return { sha256: to.sha256, version: to.version, wants: more(from?.wants, to.wants), sites: more(from?.sites, to.sites) };
+}
+/** what the newest version wants that a root behind it does not have yet */
+export const updateNews = (m: ModInfo): string[] => [
+  ...new Set(behind(m).flatMap((r) => permsOf(nextFor(m, r, m.roots[r].sha256)!))),
+];
 
 /** the apps on for a root: each in the version that root has, from the library (an app the library lost is left out) */
 export function appsOn(root: RootMods | null, library: ModInfo[]): RootApp[] {
@@ -194,11 +213,11 @@ export function appsOn(root: RootMods | null, library: ModInfo[]): RootApp[] {
   for (const [id, on] of Object.entries(root.mods)) {
     const m = library.find((x) => x.id === id);
     if (!m) continue;
-    const pack = m.update && on.sha256 === m.update.sha256 ? m.update : m;
+    const pack = packAt(m, root.root, on.sha256) ?? m;
     out.push({
       id,
       name: on.name || m.name,
-      version: on.version || pack.version,
+      version: on.version || m.version,
       sha: on.sha256,
       builtBy: m.built_by,
       wants: pack.wants,
@@ -206,6 +225,7 @@ export function appsOn(root: RootMods | null, library: ModInfo[]): RootApp[] {
       icon: fileUrl(on.sha256, m.icon),
       page: fileUrl(on.sha256, m.page),
       grants: on.grants ?? {},
+      next: nextFor(m, root.root, on.sha256),
     });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));

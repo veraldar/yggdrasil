@@ -88,3 +88,51 @@ async fn a_link_that_opens_nothing_says_so_and_none_leaks() {
     assert!(u["info"]["meta"]["linked"].is_null(), "{u}");
     let _ = std::fs::remove_dir_all(&m.dir);
 }
+
+/// The owner writes under the open release schedule: MAIN gets the plan in front of his words, on both kinds of engine,
+/// and what the brain reads as his words has neither the plan nor the app's first line in it.
+#[tokio::test]
+async fn a_question_from_the_release_schedule_brings_the_plan() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    let ask = format!("{}\n\nwhy is the icon on hold?", crate::releases::FROM_PLAN);
+    let u = send(&m, &main, &ask, None).await;
+    assert!(u["info"]["meta"]["linked"].as_str().unwrap().contains("could not be read here"), "no plan is said, not guessed: {u}");
+    let dir = m.st.data_dir.join("release-plan");
+    std::fs::create_dir_all(&dir).unwrap();
+    let view = |brief: &str| std::fs::write(dir.join("view.json"), json!({ "at": now_ms(), "brief": brief, "machine": { "free": 70, "test": 30 }, "items": [{ "id": "fix/x", "title": "The icon", "goes": "now", "held": "queue" }] }).to_string()).unwrap();
+    view("1. The icon\n   held because: another check run is going");
+    let got = crate::releases::get(&m.st).unwrap();
+    assert_eq!((got["machine"]["free"].clone(), got["items"][0]["held"].clone(), got["brief"].clone()), (json!(70), json!("queue"), Value::Null));
+    crate::releases::choose(&m.st, &json!({ "id": "fix/x", "choice": "hold" })).unwrap();
+    let u = send(&m, &main, &ask, None).await;
+    let hist = vec![u.clone()];
+    for c in [upstream_history(&hist)[0]["content"].as_str().unwrap().to_string(), harness_prompt(&hist, u["info"]["id"].as_str().unwrap(), false)] {
+        let (before, his) = c.split_once(USER_MESSAGE_LINE).expect("his words under their own line");
+        assert!(before.contains("another check run is going") && before.contains("Just chosen by the user: The icon → hold"), "{c}");
+        assert!(his.ends_with(&ask) && !his.contains("another check run"), "{c}");
+    }
+    assert_eq!(message_text(&u), ask, "the chat shows his words, not the plan");
+    view("changed");
+    assert!(last_user(&m, &main).contains("another check run is going"), "frozen on the turn");
+    // only his own message, only with that first line
+    let from = Some(json!({ "session": "ses_x", "title": "a session" }));
+    assert!(send(&m, &main, &ask, from).await["info"]["meta"]["linked"].is_null());
+    for t in ["From the release schedule I saw it is late", "why? From the release schedule"] {
+        assert!(send(&m, &main, t, None).await["info"]["meta"]["linked"].is_null(), "{t}");
+    }
+    // the app's line is not his: the same words are read as they are anywhere else
+    use crate::ask_turn::{Kind, bare, kind};
+    assert_eq!(bare(&ask).trim(), "why is the icon on hold?");
+    for (t, k) in [("why is it held?", Kind::Question), ("push the icon now", Kind::Order), ("yes", Kind::Order)] {
+        assert_eq!(kind(&format!("{}\n\n{t}", crate::releases::FROM_PLAN)), k, "{t}");
+    }
+    // a wish for a change is told as not done; a question is not
+    for (t, order) in [("push the icon now", true), ("hold the icon", true), ("cancel everything", true), ("ship it all now", true), ("why is it held?", false), ("what if I push it now?", false), ("what goes out tonight?", false)] {
+        let l = crate::releases::told(&m.st, &format!("{}\n\n{t}", crate::releases::FROM_PLAN)).unwrap();
+        assert_eq!(l.contains("It has NOT been done"), order, "{t}");
+    }
+    // the app writes the same line
+    assert!(include_str!("../../branch/lib/schedule-note.ts").contains(&format!("'{}'", crate::releases::FROM_PLAN)));
+    let _ = std::fs::remove_dir_all(&m.dir);
+}

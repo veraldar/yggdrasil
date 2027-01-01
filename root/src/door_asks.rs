@@ -151,7 +151,14 @@ fn ask_in_flight(messages: &[Value]) -> bool {
 pub const ASK_OPENS: &str = "Waiting on you";
 
 /// How a question's own wake ends, before the line itself.
-pub const ASK_ALONE: &str = "This turn is about that question only. If the user already answered it in this conversation, or it is yours to decide (routing, a fix, a merge, a release), settle it now with session_send — the user's answer goes as their own quoted words — and say so in one sentence. Otherwise reply with exactly this line and nothing else: no other news, no other question, no choices of your own:";
+///
+/// R1229-26: it offered "or it is yours to decide (routing, a fix, a merge, a release)", and four of the twenty questions
+/// from 12-25 to 12-29 were settled by MAIN with no answer of the owner's behind them.
+pub const ASK_ALONE: &str = "This turn is about that question only, and only the user's own words settle it. If they already answered it in this conversation, send that answer now with session_send, as their own quoted words, and say so in one sentence. Otherwise reply with exactly this line and nothing else: no other news, no other question, no choices of your own:";
+
+/// The same for a question that is no question for the owner: whether a finished fix is deployed or merged is MAIN's
+/// (`tree::deploy_decision_question`).
+pub const ASK_YOURS: &str = "This turn is about that question only. Releasing a finished fix is yours to decide: settle it now with session_send, in your own name, and say so in one sentence. If something in it is the user's after all, reply with exactly this line and nothing else:";
 
 /// The same when MAIN already answered it without the owner: it is theirs, only the line is left.
 pub const ASK_STILL_THEIRS: &str = "This turn is about that question only, and it is the user's to answer: reply with exactly this line and nothing else — no other news, no other question, no choices of your own:";

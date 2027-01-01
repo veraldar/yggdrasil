@@ -96,7 +96,10 @@ def test_keys():
         d.key("space"); at("ash")
         assert d.opened_urls() == [], "Space opens nothing"
         d.key("Return"); at("ash")
-        assert d.opened_urls() == ["1|https://home.example/roots/ash"]
+        assert d.opened_urls() == ["1|https://home.example/session/main-ash?id=ses_ash"]  # its MAIN, not its list
+        d.key("j", "Return"); at("elm")
+        assert d.opened_urls()[1:] == ["1|https://home.example/roots/elm"]  # no MAIN known: its page
+        d.key("k"); at("ash")
         d.key("Tab")
         d.until(lambda s: s["switched"] == [1])
         d.key("Escape")
@@ -137,7 +140,7 @@ def test_mouse():
         d.click(*spot(d, "browser page ↗"))
         d.click(*spot(d, "trunk ↗"))
         assert d.opened_urls()[1:] == [
-            "1|https://home.example/roots/ash",
+            "1|https://home.example/session/main-ash?id=ses_ash",
             "1|https://home.example/layer",
             "1|https://home.example/trunk",
         ]

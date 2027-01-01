@@ -4,11 +4,12 @@
  *  the switch that turns the app off on this root. */
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { AppUpdate } from '@/components/apps/app-update';
 import { IncognitoMark } from '@/components/perms/incognito';
 import { useRootIdentity } from '@/components/root-identity';
 import { useSkinScope } from '@/components/skin/skin-provider';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
-import { notYet, packOn, permRow, since } from '@/lib/mods';
+import { nextFor, notYet, packAt, permRow, since } from '@/lib/mods';
 import { type RootAnswer, getRootMods, putRootMods, rememberGranted, useLibrary } from '@/lib/mods-client';
 
 export default function RootAppPage() {
@@ -32,13 +33,14 @@ export default function RootAppPage() {
   const load = useCallback(async () => setMine(await getRootMods(root)), [root]);
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, lib]);
 
   const m = lib?.mods.find((x) => x.id === id);
   const on = mine?.ok ? (mine.data.mods[id] ?? null) : null;
   const name = on?.name || m?.name || id;
   // what it asks for and does not have yet, in the version that is on here
-  const pack = on && m ? packOn(m, on.sha256) : null;
+  const pack = on && m ? packAt(m, root, on.sha256) : null;
+  const next = on && m ? nextFor(m, root, on.sha256) : undefined;
   const wait = on && pack ? notYet(pack, on) : [];
 
   async function change(op: { op: 'revoke'; id: string; perm: string } | { op: 'off'; id: string }) {
@@ -77,6 +79,11 @@ export default function RootAppPage() {
             {name}
             {on ? ` · ${on.version}` : ''}
           </h2>
+          {next && (
+            <p className="note">
+              <AppUpdate root={root} label={ident.label} id={id} name={name} next={next} />
+            </p>
+          )}
           {on && Object.keys(on.grants).length + wait.length > 0 ? (
             <ul className="oz-app-list">
               {Object.entries(on.grants).map(([perm, g]) => (

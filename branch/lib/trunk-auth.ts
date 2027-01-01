@@ -31,7 +31,7 @@ import {
   sign as edSign,
   verify as edVerify,
 } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readStateText, stateStamp } from '@/lib/trunk-state-file';
 
 export type Why = 'missing' | 'invalid' | 'expired' | 'region' | 'revoked';
 export type Reauth = 'refresh' | 'login';
@@ -378,7 +378,8 @@ export const STATE_CHECK_MS = Number(process.env.BIFROST_TRUNK_STATE_CHECK_MS) |
 
 /**
  * The bridge's trunk-state.json (BIFROST_TRUNK_STATE), re-read only when its stamp (inode, mtime,
- * size) changes — the bridge replaces it by an atomic rename, at least every 10 s. Missing or not a
+ * size) changes, or its `.now` copy's (lib/trunk-state-file.ts: a removal is there before the disk
+ * sync is done) — the bridge replaces it by an atomic rename, at least every 10 s. Missing or not a
  * C5 file: no keys (every token `invalid`, fail closed); a file that turns unreadable after a good
  * one keeps the good one (a torn write cannot unlock anything: it never grants more than the last).
  */
@@ -390,15 +391,14 @@ export function trunkState(path = process.env.BIFROST_TRUNK_STATE || '', now = D
   if (!path) return (c.state = null);
   let stamp = '';
   try {
-    const st = statSync(path);
-    stamp = `${st.ino}:${st.mtimeMs}:${st.size}`;
+    stamp = stateStamp(path);
   } catch {
     c.stamp = '';
     return (c.state = null);
   }
   if (stamp === c.stamp) return c.state;
   try {
-    const parsed = parseState(readFileSync(path, 'utf8'));
+    const parsed = parseState(readStateText(path));
     if (parsed || !c.state) c.state = parsed;
     c.stamp = stamp;
   } catch {

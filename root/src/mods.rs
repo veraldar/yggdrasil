@@ -307,6 +307,15 @@ fn row_of(packs_: &Map<String, Value>, id: &str) -> Option<(String, Value, Optio
     Some(((*sha).clone(), (*rec).clone(), newer))
 }
 
+/// The version a root has on, in the library row: with its own words, so a root that stayed behind can be told from the
+/// others and an update can name what it asks for that this one does not.
+fn on_root(st: &AppState, sha: &str) -> Value {
+    match kept_card(st, sha) {
+        Some(c) => json!({ "sha256": sha, "version": c.version, "wants": c.wants, "sites": c.sites }),
+        None => json!({ "sha256": sha }),
+    }
+}
+
 /// `GET /mods` → the library: one row per app id.
 pub async fn get_mods(State(st): State<AppState>) -> Response {
     let mine = read_state(&st);
@@ -325,11 +334,11 @@ pub async fn get_mods(State(st): State<AppState>) -> Response {
             let mut roots = Map::new();
             for (root, apps) in &seen {
                 if let Some(s) = apps[id.as_str()].as_str().filter(|_| !removed.contains(root) && *root != st.config.peers.me) {
-                    roots.insert(root.clone(), json!({ "sha256": s }));
+                    roots.insert(root.clone(), on_root(&st, s));
                 }
             }
             if let Some(s) = mine["mods"][id.as_str()]["sha256"].as_str() {
-                roots.insert(st.config.peers.me.clone(), json!({ "sha256": s }));
+                roots.insert(st.config.peers.me.clone(), on_root(&st, s));
             }
             let update = newer.and_then(|s| kept_card(&st, &s).map(|c| json!({ "sha256": s, "version": c.version, "wants": c.wants, "sites": c.sites })));
             Some(json!({ "id": id, "name": card.name, "version": card.version, "sha256": sha, "state": rec["state"], "built_by": rec["built_by"], "scope": "all",
@@ -1092,7 +1101,7 @@ async fn broker(st: &AppState, id: &str, body: &Value, wire: &modnet::Wire) -> R
         "roots.sessions" => Some("sessions.read.all".into()),
         "usage.get" => Some("usage.read".into()),
         "releases.get" => Some("releases.read".into()),
-        "releases.choose" => Some("releases.choose".into()),
+        "releases.choose" | "releases.run" => Some("releases.choose".into()),
         "net.get" => {
             let site = args["site"].as_str().filter(|s| !s.is_empty() && s.len() <= 253).ok_or_else(|| No::new("bad_args", "site required"))?;
             Some(format!("net.read:{site}"))
@@ -1131,6 +1140,7 @@ async fn broker(st: &AppState, id: &str, body: &Value, wire: &modnet::Wire) -> R
         // the plan is home's, whichever root the app is on for
         "releases.get" => releases::get(st).ok_or_else(|| No::new("offline", "home keeps no release plan")),
         "releases.choose" => releases::choose(st, args).map_err(|e| No::new("bad_args", e)),
+        "releases.run" => releases::run_all(st, args).map_err(|e| No::new("bad_args", e)),
         "net.get" => {
             let (site, path) = (args["site"].as_str().unwrap_or_default(), args["path"].as_str().ok_or_else(|| No::new("bad_args", "path required"))?);
             let key = format!("{}|{id}", st.data_dir.display());

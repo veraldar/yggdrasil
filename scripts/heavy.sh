@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# heavy.sh [-m MEM] [-s SWAP] [-n NAME] [--] CMD [ARGS…] — a heavy job (a test gate, a rig, board routing) runs ALONE on
+# heavy.sh [-m MEM] [-s SWAP] [-n NAME] [-f] [--] CMD [ARGS…] — a heavy job (a test gate, a rig, board routing) runs ALONE on
 # this machine and inside a memory limit. Exit code = the job's.
 #
 # Why (R1227-9): 12-25 17:05 ten voice tests side by side, 12-26 18:05 three Java board routers beside test gates and
@@ -17,23 +17,26 @@
 #                      does not close it. Set here from the session id of this shell or of one above it, on everything
 #                      the job starts, so a gate may unset YGGDRASIL_SESSION_ID. A bare `systemd-run` starts with no
 #                      id at all: there the job is refused until it says whose it is ("none" = nobody's).
+#   -f / YGG_HEAVY_FIRST=1   to the front of the line: after the job that runs now, before the ones that wait. For the
+#                      release gate of a run the owner asked for ("run everything now" in the schedule), nothing else.
 #   nested (a gate that runs another gate)     no second lock: it is inside the first one's limit already
 #   no user systemd (CI, a VM, macOS)          no limit to give: the job runs as it is, said on stderr
 # When the job ends, what it left running in the scope is stopped: a rig that must stay up does not go through here.
 # In a script, first line after `set`:   [ -n "${YGG_HEAVY:-}" ] || exec "<repo>/scripts/heavy.sh" -n "${0##*/}" bash "$0" "$@"
 set -uo pipefail
-MEM=${YGG_HEAVY_MEM:-6G} SWAP=${YGG_HEAVY_SWAP:-1G} NAME=""
+MEM=${YGG_HEAVY_MEM:-6G} SWAP=${YGG_HEAVY_SWAP:-1G} NAME="" FIRST=${YGG_HEAVY_FIRST:-}
 while [ $# -gt 0 ]; do
   case $1 in
     -m) MEM=${2:?-m needs a size}; shift 2 ;;
     -s) SWAP=${2:?-s needs a size}; shift 2 ;;
     -n) NAME=${2:?-n needs a name}; shift 2 ;;
+    -f) FIRST=1; shift ;;
     --) shift; break ;;
     -*) echo "heavy: unknown option $1" >&2; exit 64 ;;
     *) break ;;
   esac
 done
-[ $# -gt 0 ] || { echo "usage: heavy.sh [-m MEM] [-s SWAP] [-n NAME] [--] CMD [ARGS…]" >&2; exit 64; }
+[ $# -gt 0 ] || { echo "usage: heavy.sh [-m MEM] [-s SWAP] [-n NAME] [-f] [--] CMD [ARGS…]" >&2; exit 64; }
 SLICE=app-heavy.slice SCOPE=ygg-heavy.scope
 [ -n "$NAME" ] || NAME=$(basename "$1")
 say() { echo "heavy: $*" >&2; }
@@ -71,15 +74,30 @@ holder() {
   done
   echo "a job that left no name"
 }
-exec 9>>"$LOCK"
-if ! flock -n 9; then
+exec 9>>"$LOCK" 8>>"$LOCK.first" 7>>"$LOCK.next"
+# a job that goes first holds .first (shared) from here until it has its turn. The others stand in a line of their own
+# (.next): only its head asks for the lock, gives it back while one goes first, and asks again. It keeps its place in the
+# line meanwhile, so nobody can swap with it (12-31: they all gave it back and slept, and two swapped on a busy machine)
+[ -z "$FIRST" ] || flock -s 8
+turn() { # [-n]: the lock, unless one goes first
+  [ -n "$FIRST" ] || flock "$@" 7 || return 1
+  while flock "$@" 9; do
+    if [ -n "$FIRST" ] || flock -n 8; then flock -u 8; flock -u 7; return 0; fi
+    flock -u 9
+    [ $# = 0 ] || { flock -u 7; return 1; }
+    sleep 0.2
+  done
+  flock -u 7
+  return 1
+}
+if ! turn -n; then
   t0=$SECONDS
   say "$NAME waits: one heavy job at a time. Running now: $(holder)"
   # (the ticker's sleep outlives it: it must not hold the caller's pipe open)
   # one blocking wait keeps this job's place in the line (a wait with a timeout goes to the back at each round)
-  (while sleep 60 </dev/null >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do say "$NAME still waits ($(((SECONDS - t0) / 60)) min) for: $(holder)"; done) 9>&- &
+  (while sleep 60 </dev/null >/dev/null 2>&1 && kill -0 $$ 2>/dev/null; do say "$NAME still waits ($(((SECONDS - t0) / 60)) min) for: $(holder)"; done) 9>&- 8>&- 7>&- &
   tick=$!
-  flock 9 || { say "the lock $LOCK cannot be taken"; exit 1; }
+  turn || { say "the lock $LOCK cannot be taken"; exit 1; }
   kill $tick 2>/dev/null; wait $tick 2>/dev/null
   say "$NAME starts after $((SECONDS - t0)) s"
 fi
@@ -93,7 +111,7 @@ systemctl --user set-property --runtime $SLICE MemoryMax="$MEM" MemorySwapMax="$
 # 9>&- : the lock stays with this wrapper, a child that outlives the job cannot hold it. OOMPolicy=stop: over the limit
 # the whole job ends, not one process of it with the rest hanging.
 systemd-run --user --scope -q --unit=$SCOPE --slice=$SLICE -p MemoryMax="$MEM" -p MemorySwapMax="$SWAP" -p OOMPolicy=stop \
-  env YGG_HEAVY=1 "$@" <&0 9>&- &
+  env YGG_HEAVY=1 "$@" <&0 9>&- 8>&- 7>&- &
 job=$!
 trap 'kill -TERM $job 2>/dev/null' TERM INT HUP
 wait $job; rc=$?

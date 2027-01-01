@@ -45,7 +45,7 @@
  "path": "raw/ari/report/20261008T123002Z.html",
  "report_generated": "2026-10-08T04:25:27+00:00",
  "request_headers": {
-  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org; dweeb.xyz@gmail.com)"
+  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org)"
  },
  "retrieved_at": "2026-10-08T12:30:02Z",
  "schema": "worldtree.prov/1",

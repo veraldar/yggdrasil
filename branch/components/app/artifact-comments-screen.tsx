@@ -11,7 +11,9 @@
  *  other address of the app — shows them again. A page that marks no points of its own gets the bar alone
  *  (components/app/artifact-comment-whole). */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Typed } from '@/components/app/artifact-comment-bar';
 import { ArtifactCommentWhole } from '@/components/app/artifact-comment-whole';
+import { CommentFoot } from '@/components/app/comment-foot';
 import {
   type Batch,
   COMMENT_MAX,
@@ -80,7 +82,19 @@ export function ArtifactCommentsScreen() {
     at: Where;
     to: string | null;
     ask?: string;
+    typed?: Typed;
   } | null>(null);
+  /** the other view takes over the field: what was typed in this one goes along */
+  const openWhole = useCallback(
+    (w: { name: string; at: Where; to: string | null; ask?: string }) => {
+      const f = wholeBox.current;
+      setWhole({
+        ...w,
+        typed: { words: f?.value ?? '', focus: !!f && document.activeElement === f },
+      });
+    },
+    []
+  );
   /** the page's own ground, for a page shorter than the screen */
   const [ground, setGround] = useState('');
   const [waiting, setWaiting] = useState<Batch[]>([]);
@@ -97,14 +111,14 @@ export function ArtifactCommentsScreen() {
     // only a page of this box that runs nothing marks points of its own; the server may have said it does
     // not (lib/artifact-comments, commentsBounce)
     if (q.get('whole') || at.root || !/\.html$/i.test(n) || /\.live\.html$/i.test(n))
-      return setWhole({ name: n, at, to: null, ask: q.get('ask') || '' });
+      return openWhole({ name: n, at, to: null, ask: q.get('ask') || '' });
     let live = true;
     fetch(`/api/artifact/${n}?plain=1`, { headers: { accept: '*/*' }, cache: 'no-store' })
       .then(async (r) => {
         if (!r.ok) throw new Error(r.status === 404 ? 'no such page' : `error ${r.status}`);
         const text = await r.text();
         const to = commentsTarget(text);
-        if (!to || !marksPoints(text)) return live && setWhole({ name: n, at, to });
+        if (!to || !marksPoints(text)) return live && openWhole({ name: n, at, to });
         const copy = await loadCopy(n);
         if (!live) return;
         kept.current = copy.store;
@@ -116,7 +130,7 @@ export function ArtifactCommentsScreen() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [openWhole]);
 
   /** the store into localStorage */
   const keep = useCallback(() => {
@@ -207,7 +221,7 @@ export function ArtifactCommentsScreen() {
     if (doc.URL === 'about:blank' || doc.querySelector('.ygg-c')) return; // not the page yet, or done
     // it says it marks points and none of them is one: the field for the whole page
     if (!marked.some((el) => pointId(el.dataset.comment)))
-      return setWhole({ name, at: {}, to: main });
+      return openWhole({ name, at: {}, to: main });
     store.current = mergeStores(parseStore(localStorage.getItem(storeKey(name))), kept.current);
     keep();
     // words this phone holds and the box does not (written before the box kept any, or offline)
@@ -251,7 +265,7 @@ export function ArtifactCommentsScreen() {
     }
     read();
     fit();
-  }, [name, main, read, fit, keep, owe]);
+  }, [name, main, read, fit, keep, owe, openWhole]);
 
   useEffect(() => {
     if (!name) return;
@@ -363,37 +377,27 @@ export function ArtifactCommentsScreen() {
       {/* the same bar as under any other artifact, always on the screen: its field is for the page as a
           whole, its key sends that and every box */}
       <div
-        className="sticky bottom-0 mt-auto border-t border-[var(--oz-border)] bg-[var(--oz-bg)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] text-[var(--oz-text)]"
+        className="sticky bottom-0 mt-auto border-t border-[var(--oz-border)] bg-[var(--oz-bg)] px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] text-[var(--oz-text)]"
         data-testid="comment-bar"
       >
-        <div className="flex items-end gap-2">
+        <CommentFoot
+          id="comments"
+          to={targets.join(', ')}
+          n={n}
+          ready={!sending && n > 0}
+          sending={sending}
+          onSend={() => void send()}
+          said={said}
+        >
           <textarea
             ref={wholeBox}
             rows={1}
             maxLength={COMMENT_MAX}
-            placeholder="your comment"
+            placeholder={`comment to ${targets.join(', ')}`}
             aria-label={`comment on ${name}`}
             data-testid="comment-field"
-            className="block max-h-40 min-h-12 min-w-0 flex-1 resize-none border border-[var(--oz-border)] bg-transparent px-3 py-2.5 text-[16px]"
           />
-          <button
-            type="button"
-            onClick={() => void send()}
-            disabled={sending || n === 0}
-            data-testid="comments-send"
-            className="min-h-12 shrink-0 border border-current px-3 text-[15px] font-bold disabled:opacity-50"
-          >
-            {sending ? 'sending…' : n > 1 ? `send back ${n}` : 'send back'}
-          </button>
-        </div>
-        <p
-          className="mt-1 truncate text-[12px] opacity-70 data-[tone]:whitespace-normal data-[tone]:opacity-100"
-          data-testid="comments-said"
-          data-tone={said?.tone}
-          role="status"
-        >
-          {said?.text ?? `to ${targets.join(', ')}`}
-        </p>
+        </CommentFoot>
       </div>
     </main>
   );

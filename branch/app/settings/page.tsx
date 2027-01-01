@@ -1,7 +1,7 @@
 'use client';
 
 /** /settings — home's own settings, ONE page for the root (rev 3.1, owner 12-24 14:02), in this order: about · skin (the SkinPicker: one row
- *  per installed skin, its own themes as cards) · voice · account & devices › (behind a v1 trunk) · harnesses › · roles › (Settings v2: both live
+ *  per installed skin, its own themes as cards) · voice · harnesses › · roles › (Settings v2: both live
  *  under the home root, /roots/<home>/harnesses and /roots/<home>/roles) · walk-through · voice tests · MAIN (MAIN's own session settings,
  *  the same component as /session/main/settings, which now lands here at #main). The header is the title only: no key of any kind (the
  *  phone's back is the way out). Picking a world applies at once via next-themes — one data-theme attribute on <html>. */
@@ -11,6 +11,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MainBlock } from '@/components/app/main-block';
 import { AppsBlock } from '@/components/apps/apps-block';
+import { HomeTrustBlock } from '@/components/home-trust';
 import { IncognitoMark } from '@/components/perms/incognito';
 import { PermsRow } from '@/components/perms/perms-row';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
@@ -24,7 +25,7 @@ import { chosenWorld } from '@/lib/worlds';
 
 export default function SettingsPage() {
   const router = useRouter();
-  // v1 (trunk mode): the account, its 2FA and the devices live on the trunk — one link there
+  // behind a v1 trunk: home's own list of trusted devices has its block here
   const trunk = useTrunkMode();
   const { setTheme } = useTheme();
   // voice tests in their own room (lib/voice-test.ts) — device-local
@@ -132,16 +133,10 @@ export default function SettingsPage() {
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle
           their own room */}
+      {trunk && <HomeTrustBlock />}
+
       <section className="oz-blk" data-testid="settings-rows">
         <ul className="plist">
-          {trunk && (
-            <li className="prow">
-              {/* the trunk's own page (same origin, not this app's): a full navigation */}
-              <a href="/account" data-testid="account-link" className="oz-k bar">
-                <span className="truncate">account &amp; devices ›</span>
-              </a>
-            </li>
-          )}
           <li className="prow">
             {homeBase ? (
               <Link

@@ -14,6 +14,7 @@
  * `login`, or a refused refresh → /login (the trunk's sign-in page).
  */
 import { useEffect } from 'react';
+import { HOME_DOOR, isHomeHint, proveHome } from '@/lib/home-proof';
 
 let inflight: Promise<boolean> | null = null;
 
@@ -52,7 +53,8 @@ const isV1 = (hint: unknown): hint is { why: string; reauth: 'refresh' | 'login'
   typeof hint === 'object' &&
   !('error' in hint) &&
   typeof (hint as { why?: unknown }).why === 'string' &&
-  ((hint as { reauth?: unknown }).reauth === 'refresh' || (hint as { reauth?: unknown }).reauth === 'login');
+  ((hint as { reauth?: unknown }).reauth === 'refresh' ||
+    (hint as { reauth?: unknown }).reauth === 'login');
 
 /** this page came through a v1 trunk's door (lib/gate.ts TRUNK_MODE_COOKIE): its refresh is the trunk's
  *  /t/auth/refresh and its way back is /login — the v0.9 /api/pair/refresh does not exist there */
@@ -82,8 +84,18 @@ export function DeviceAuth() {
         .clone()
         .json()
         .catch(() => null);
+      // home's own list (lib/home-proof.ts): show this browser's key and ask again; a device home does
+      // not know waits on the door page for the owner's yes, then comes back here
+      if (isHomeHint(hint)) {
+        if (await proveHome(orig)) return orig(input, init);
+        location.assign(
+          `${HOME_DOOR}?next=${encodeURIComponent(location.pathname + location.search)}`
+        );
+        return res;
+      }
       if (isV1(hint) || (trunkPage() && hint?.reauth)) {
-        if (hint.reauth === 'refresh' && (await refreshOnce(orig, '/t/auth/refresh'))) return orig(input, init);
+        if (hint.reauth === 'refresh' && (await refreshOnce(orig, '/t/auth/refresh')))
+          return orig(input, init);
         location.assign('/login');
         return res;
       }

@@ -39,7 +39,8 @@ approves anything or changes a root. No part of it holds an owner credential.
 - Every string is plain text, cut to the schema's length, control and
   bidirectional override characters removed. Readers must never treat
   one as markup, a path or a command. Ids match `^[A-Za-z0-9._-]{1,80}$`; links are built by the service from the
-  configured door and an id, never copied from data.
+  configured door and an id, never copied from data. No door configured: the user's trunk, whose address the app
+  gives (`/api/build`); the app itself when there is no trunk.
 - `counts.asking` counts the roots known to ask, not questions. It is `null` when no root is known to ask and some
   answering root's questions are not known; `counts.asking_unknown` counts those roots. While anything is unknown the
   mark is never dim and gets no amber dot for it; tooltip, row, browser page and menu say "questions not known".
@@ -78,7 +79,8 @@ approves anything or changes a root. No part of it holds an owner credential.
   "n sessions working · time", then the roots as a plain list grouped by computer, this computer first. No header
   row, no switch, no root chips: the owner had them removed.
 - A row: name, amber dot if it asks you, state word, one line. Click or Space opens its details: computer, release,
-  network, world, models, the questions waiting (count and age), and the button "open <root> in browser".
+  network, world, models, the questions waiting (count and age), and the button "open <root> in browser", which opens that root's own MAIN
+  (its page while the home root knows no MAIN of it).
 - Footer: tokens today for all computers, `layer fresh n s · x/y checks`, and two links: browser page, trunk.
 - Keys: arrows and j/k move, Space details, Enter opens in the browser, 1–9 picks a root, r refreshes, Tab goes to
   the next panel, Esc closes. IPC: open, close, toggle, refresh, as Omarchy's own panels have.

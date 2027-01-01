@@ -29,6 +29,7 @@
  * did not match: a man in the middle — nothing is sent, nothing falls back).
  */
 import { useSyncExternalStore } from 'react';
+import { HOME_DOOR, PROVE, isHomeHint, proveHome } from '@/lib/home-proof';
 import { type Pin, PinMismatch, assertPinned, loadPin, normFp } from '@/lib/p2p';
 
 export type PinState = 'off' | 'connecting' | 'pinned' | 'fallback' | 'reconnecting' | 'refused';
@@ -38,7 +39,13 @@ export const PIN_CHANGED_ALARM = "this computer's key changed — the channel is
 export const TRUNK_PIN_KEY = 'bifrost.trunk.pin';
 export const TRUNK_PINS_KEY = 'bifrost.trunk.pins';
 
-export type TrunkPin = { fp: string; rootId?: string; rootName?: string; savedAt: string; door?: boolean };
+export type TrunkPin = {
+  fp: string;
+  rootId?: string;
+  rootName?: string;
+  savedAt: string;
+  door?: boolean;
+};
 
 export function loadTrunkPins(): Record<string, TrunkPin> {
   const out: Record<string, TrunkPin> = {};
@@ -59,7 +66,9 @@ export function loadTrunkPins(): Record<string, TrunkPin> {
       }
     }
     // Migrate legacy single-entry bifrost.trunk.pin if present
-    const legacy = JSON.parse(localStorage.getItem(TRUNK_PIN_KEY) || 'null') as Partial<TrunkPin> | null;
+    const legacy = JSON.parse(
+      localStorage.getItem(TRUNK_PIN_KEY) || 'null'
+    ) as Partial<TrunkPin> | null;
     if (legacy && typeof legacy.fp === 'string' && legacy.fp) {
       const key = typeof legacy.rootId === 'string' && legacy.rootId ? legacy.rootId : '_door';
       if (!out[key]) {
@@ -153,7 +162,10 @@ const dec = new TextDecoder();
 /** paths that ride the pinned channel (everything else is the app shell or first contact) */
 export function tunnelled(path: string): boolean {
   return (
-    (path.startsWith('/api/') && !path.startsWith('/api/pair')) ||
+    (path.startsWith('/api/') &&
+      !path.startsWith('/api/pair') &&
+      path !== PROVE &&
+      path !== HOME_DOOR) ||
     path === '/rtc' ||
     path.startsWith('/rtc/')
   );
@@ -301,6 +313,8 @@ let link: Link | null = null;
 let opening: Promise<void> | null = null;
 /** this page had the channel up once: a later failure is a loss (reconnecting), never a fallback */
 let wasPinned = false;
+/** an answer to this page's /offer carried the pinned key (assertPinned) */
+let keyOk = false;
 let retryMs = RETRY_FIRST_MS;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 /** when this page lost its channel (0: not lost now), and when it last became visible */
@@ -317,8 +331,10 @@ const listeners = new Set<(s: PinState, why: string) => void>();
 const waiters: Array<() => void> = [];
 let origFetch: typeof fetch | null = null;
 
-type PinSnap = { state: PinState; why: string };
-const OFF: PinSnap = { state: 'off', why: '' };
+/** `missed`: a try failed and this page never had the channel: its requests take the trunk's TLS until
+ *  it opens (public/sw.js) */
+type PinSnap = { state: PinState; why: string; missed: boolean };
+const OFF: PinSnap = { state: 'off', why: '', missed: false };
 /** the current state as one object, replaced on every change (a stable snapshot for React) */
 let snap: PinSnap = OFF;
 
@@ -328,7 +344,12 @@ let snap: PinSnap = OFF;
 function noteToken(body: unknown): number {
   // v0.9's refresh says expiresIn (seconds left); a v1 trunk's /t/auth/refresh says exp (unix seconds)
   const o = body as { expiresIn?: unknown; exp?: unknown } | null;
-  const s = typeof o?.expiresIn === 'number' ? o.expiresIn : typeof o?.exp === 'number' ? o.exp - Date.now() / 1000 : NaN;
+  const s =
+    typeof o?.expiresIn === 'number'
+      ? o.expiresIn
+      : typeof o?.exp === 'number'
+        ? o.exp - Date.now() / 1000
+        : NaN;
   if (typeof s !== 'number' || !(s > 0)) return 0;
   const life = s * 1000;
   const at = Date.now() + life - Math.min(RENEW_LEAD_MS, life / 5);
@@ -349,7 +370,9 @@ function renew(): Promise<void> {
   renewing ??= (async () => {
     try {
       // a v1 trunk's door has no /api/pair/refresh (404 on every page load): its refresh is /t/auth/refresh
-      const r = await origFetch!(trunkPage() ? '/t/auth/refresh' : '/api/pair/refresh', { method: 'POST' });
+      const r = await origFetch!(trunkPage() ? '/t/auth/refresh' : '/api/pair/refresh', {
+        method: 'POST',
+      });
       const b = r.ok ? await r.json().catch(() => null) : null;
       const at = noteToken(b);
       const t = b?.accessToken ?? b?.access_token;
@@ -399,7 +422,7 @@ function setState(s: PinState, w = '') {
   if (s !== state) stateAt = Date.now();
   state = s;
   why = w;
-  snap = { state, why };
+  snap = { state, why, missed: !wasPinned && (s === 'reconnecting' || (s === 'connecting' && snap.missed)) };
   for (const l of listeners) l(s, w);
   if (s !== 'connecting' && s !== 'reconnecting') waiters.splice(0).forEach((f) => f());
   tellWorker();
@@ -460,7 +483,9 @@ export function usePinState(): PinSnap {
 
 function tellWorker() {
   try {
-    navigator.serviceWorker?.controller?.postMessage({ bifrostPin: state, at: stateAt });
+    // `opened`: had this page the channel, ever? `keyOk`: the box's answer carried the right key — what
+    // the worker needs to know of a channel that never opens (public/sw.js)
+    navigator.serviceWorker?.controller?.postMessage({ bifrostPin: state, at: stateAt, opened: wasPinned, keyOk });
   } catch {
     /* no worker: nothing to tell */
   }
@@ -551,25 +576,32 @@ async function openLinkSteps(
         signal: ac.signal,
       });
     let r = await post();
-    if (r.status === 401) {
+    let hint = r.status === 401 ? await r.json().catch(() => ({})) : null;
+    if (hint && !isHomeHint(hint)) {
       // an expired access cookie: one refresh (first contact), then once more
-      const hint = await r.json().catch(() => ({}));
       if (hint?.reauth !== 'refresh')
         throw new BoxRefused(`the box refused this phone (${hint?.why || 401})`);
-      const f = await origFetch!(
-        opts?.trunk ? '/t/auth/refresh' : '/api/pair/refresh',
-        { method: 'POST', signal: ac.signal }
-      );
+      const f = await origFetch!(opts?.trunk ? '/t/auth/refresh' : '/api/pair/refresh', {
+        method: 'POST',
+        signal: ac.signal,
+      });
       if (!f.ok) throw new BoxRefused('the box refused this phone (refresh)');
       noteToken(await f.json().catch(() => null));
       r = await post();
-      if (r.status === 401) throw new BoxRefused('the box refused this phone');
+      hint = r.status === 401 ? await r.json().catch(() => ({})) : null;
     }
+    // home's own list (lib/home-proof.ts): this browser's key opens it, for 15 minutes
+    if (isHomeHint(hint) && (await proveHome(origFetch!))) r = await post();
+    if (r.status === 401) throw new BoxRefused('the box refused this phone');
     if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) {
       throw new Error(`no pinned channel here (${r.status})`);
     }
     const answer = (await r.json()) as RTCSessionDescriptionInit;
     assertPinned(answer.sdp || '', pin); // a swapped key ends it HERE: PinMismatch
+    if (!keyOk) {
+      keyOk = true;
+      tellWorker();
+    }
     await pc.setRemoteDescription(answer);
     await new Promise<void>((done, fail) => {
       if (dc.readyState === 'open') return done();
@@ -604,7 +636,9 @@ function connect(pin: Pin, opts?: { trunk?: boolean }): Promise<void> {
         clearTimeout(retryTimer);
         retryTimer = setTimeout(() => void connect(pin, opts), retryMs);
       };
-      const back = lostAt ? `again after ${attempts} attempt(s), ${Math.round((Date.now() - lostAt) / 1000)} s` : '';
+      const back = lostAt
+        ? `again after ${attempts} attempt(s), ${Math.round((Date.now() - lostAt) / 1000)} s`
+        : '';
       wasPinned = true;
       retryMs = RETRY_FIRST_MS;
       attempts = 0;
@@ -1362,7 +1396,12 @@ async function bootTrunkPinned(): Promise<void> {
         setState('refused', PIN_CHANGED_ALARM);
         return;
       }
-      if (!id && entry.door === true && remembered._door?.fp && normFp(fp) !== normFp(remembered._door.fp)) {
+      if (
+        !id &&
+        entry.door === true &&
+        remembered._door?.fp &&
+        normFp(fp) !== normFp(remembered._door.fp)
+      ) {
         wireChannelHooks();
         setState('refused', PIN_CHANGED_ALARM);
         return;

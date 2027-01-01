@@ -1,5 +1,6 @@
 """The running service against the fake brain."""
 import json
+import re
 import stat
 import sys
 import time
@@ -8,6 +9,7 @@ import urllib.request
 from html import unescape
 from html.parser import HTMLParser
 
+import pytest
 from conftest import CONTRACT, script, until, validate
 from fake_brain import root, session
 from ygglayer import menu, model, page, reader, service
@@ -383,6 +385,8 @@ def test_host_check_and_read_only(fake, start):
     assert get(start.port, "/layer/../../etc/passwd")[0] == 404
     code, _, headers = get(start.port, "/roots/oak")
     assert (code, headers["Location"]) == (302, "https://home.example/roots/oak")
+    code, _, headers = get(start.port, "/session/main-ash?id=ses_ash")
+    assert (code, headers["Location"]) == (302, "https://home.example/session/main-ash?id=ses_ash")
     code, body, headers = get(start.port, "/layer", method="HEAD")
     assert code == 200 and body == b"" and "script-src 'sha256-" in headers["Content-Security-Policy"]
 
@@ -448,9 +452,13 @@ def test_every_fixture_renders_and_stays_on_the_door():
     assert "Not fresh: these numbers are 46 s old." in old and 'class="grey"' in old
 
 
-def leaks(out, asked):
-    """Question texts and titles found in a page: as written, escaped, or as the slug of a session link."""
+def leaks(out, asked, roots):
+    """Question texts and titles found in a page: as written, escaped, or as the slug of a session link.
+    The one session link a page may carry is a root's own MAIN."""
     out = unescape(out)
+    for r in roots:
+        if r["main_url"]:
+            out = out.replace(f'href="{r["main_url"].removeprefix("https://home.example")}"', "")
     words = {w for q in asked for v in (q["title"], q["text"]) for w in (v, v[:24], model.slugify(v)) if len(w) > 3}
     return sorted(w for w in words if w in out) + (["/session/"] if "/session/" in out else [])
 
@@ -465,7 +473,7 @@ def test_no_question_text_or_title_is_in_any_view_of_any_fixture():
         original = [q for r in json.loads(path.read_text())["roots"] for q in r["questions"]]
         for view in page.VIEWS:
             for data in (json.loads(path.read_text()), snapshot):
-                assert leaks(page.render(data, view, "https://home.example", now=data["at"]), original + asked) == [], (path.name, view)
+                assert leaks(page.render(data, view, "https://home.example", now=data["at"]), original + asked, data["roots"]) == [], (path.name, view)
         seen += len(asked)
     assert seen  # the fixtures do ask something
 
@@ -480,9 +488,45 @@ def test_the_served_page_carries_no_texts_and_the_snapshot_does(fake, start):
     assert [x["title"] for x in asked] == ["Task s1", "Task e1"]
     for view in page.VIEWS:  # what a browser gets, and what the page's script fetches: its own address
         out = get(start.port, "/layer" + (f"/{view}" if view else ""))[1].decode()
-        assert leaks(out, asked) == [], view
+        assert leaks(out, asked, snapshot["roots"]) == [], view
     roots = get(start.port, "/layer")[1].decode()
-    assert roots.count("1, oldest ") == 2 and 'href="/roots/elm"' in roots
+    assert roots.count("1, oldest ") == 2 and 'href="/session/main-elm?id=ses_proxy_elm"' in roots
+
+
+def test_open_in_browser_leads_to_the_roots_own_main():
+    """12-31: "open <root> in browser" opened that root's session list."""
+    snapshot = json.loads((CONTRACT / "fixtures/running.json").read_text())
+    out = page.render(snapshot, "", "https://home.example", now=snapshot["at"])
+    links = re.findall(r'<a class="ob" href="([^"]*)">open (\w+) in browser', out)
+    assert links == [("/session/ses_main", "oak"), ("/session/main-ash?id=ses_ash", "ash"), ("/roots/elm", "elm")]
+
+
+def test_without_a_door_in_the_config_links_go_through_the_trunk(fake, start):
+    """12-31: the desktop opened the roots on the computer's own address, not on the trunk's."""
+    fake.build = {"id": "b1", "trunkUrl": "https://trunk.example/"}
+    run = start(door="")
+    snapshot = until(run.snapshot)
+    assert [r["main_url"] for r in snapshot["roots"]] == [
+        "https://trunk.example/session/main",
+        "https://trunk.example/session/main-ash?id=ses_proxy_ash",
+        "https://trunk.example/session/main-elm?id=ses_proxy_elm",
+    ]
+    assert snapshot["links"]["trunk"] == "https://trunk.example/trunk"
+    fake.fail.add("/api/build")  # the app restarts: the address known stays
+    at = snapshot["at"]
+    assert until(lambda: run.snapshot()["at"] > at + 1000 and run.snapshot())["roots"][0]["url"] == "https://trunk.example/roots/oak"
+
+
+@pytest.mark.parametrize("build", [None, {"id": "b1"}, {"trunkUrl": "javascript:alert(1)"}, {"trunkUrl": 7}])
+def test_without_a_trunk_links_go_to_the_app(fake, start, build):
+    fake.build = build
+    run = start(door="")
+    assert until(run.snapshot)["roots"][0]["main_url"] == f"{fake.url}/session/main"
+
+
+def test_a_door_in_the_config_is_kept(fake, start):
+    fake.build = {"trunkUrl": "https://trunk.example"}
+    assert until(start().snapshot)["roots"][0]["main_url"] == "https://home.example/session/main"
 
 
 def test_script_is_small():

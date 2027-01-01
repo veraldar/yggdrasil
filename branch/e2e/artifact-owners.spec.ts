@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { type Page, expect, test } from '@playwright/test';
+import { opened, openedUrl } from './opened';
 
 /** R1227-33 on sim/roots-page-e2e.sh (two real brains, home and lab), 360 px: each root's list has its own files only,
  *  every file names its root, "all roots" has them all, and a copy's old link still opens. */
@@ -87,8 +88,9 @@ test('each root lists its own artifacts, all roots lists every one with its root
   await shot(page, 'owners-3-all-rows');
   // a lab page opens from the lab, and back is the view it was opened from
   await page.locator(`[data-name="${N.bench}"]`).click();
-  await expect(page).toHaveURL(new RegExp(`/api/artifact/${N.bench}\\?root=lab`));
-  await expect(page.getByRole('heading', { name: N.bench })).toBeVisible();
+  await expect(page).toHaveURL(openedUrl(N.bench));
+  expect(new URL(page.url()).searchParams.get('root')).toBe('lab');
+  await expect(opened(page).getByRole('heading', { name: N.bench })).toBeVisible();
   await page.goBack();
   await expect(page.getByTestId('artifacts-all-roots')).toHaveAttribute('aria-pressed', 'true');
 

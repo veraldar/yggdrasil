@@ -80,8 +80,27 @@ with tempfile.TemporaryDirectory() as t:
         brain["/root"]["build"]["commit"] = git("rev-parse", "tree-next")
         return rid
 
+    # a machine of its own: the ticks since the start, the memory, who holds the heavy lock and who waits for it
+    proc, runtime, slice_ = (f"{t}/{d}" for d in ("proc", "runtime", "slice"))
+    for d in (proc, runtime, slice_):
+        os.makedirs(d)
+    open(f"{runtime}/ygg-heavy.lock", "w").close()
+    ino, ticks = os.stat(f"{runtime}/ygg-heavy.lock").st_ino, [100000, 50000]
+
+    def box(free, holder=0, waiting=0, mem=20, spent=0):
+        """The next look sees `free` percent idle since the last one."""
+        ticks[0] += 1000
+        ticks[1] += free * 10
+        for path, text in ((f"{proc}/stat", f"cpu  {ticks[0] - ticks[1]} 0 0 {ticks[1]} 0 0 0 0 0 0\ncpu0 1\n"), (f"{proc}/meminfo", f"MemTotal: 9 kB\nMemAvailable:   {mem * 1048576} kB\n"),
+                           (f"{proc}/locks", "1: POSIX  ADVISORY  WRITE 7 00:4e:1 0 EOF\n" + (f"2: FLOCK  ADVISORY  WRITE {holder} 00:4e:{ino} 0 EOF\n" if holder else "") + f"2: -> FLOCK  ADVISORY  WRITE 9 00:4e:{ino} 0 EOF\n" * waiting),
+                           (f"{slice_}/cpu.stat", f"usage_usec {spent}\nuser_usec 1\n")):
+            with open(path, "w") as f:
+                f.write(text)
+
+    box(80)
+
     def run(*a, ok=True):
-        env = {**os.environ, "HUB_HOME": hub, "RELEASE_PLAN_DATA": data, "RELEASE_PLAN_TREE": tree, "RELEASE_PLAN_ART": art, "YGG_BRAIN_URL": url, "RELEASE_PLAN_APP": url, "RELEASE_PLAN_NOW": str(clock[0])}
+        env = {**os.environ, "RELEASE_PLAN_PROC": proc, "RELEASE_PLAN_SLICE": slice_, "XDG_RUNTIME_DIR": runtime, "HUB_HOME": hub, "RELEASE_PLAN_DATA": data, "RELEASE_PLAN_TREE": tree, "RELEASE_PLAN_ART": art, "YGG_BRAIN_URL": url, "RELEASE_PLAN_APP": url, "RELEASE_PLAN_NOW": str(clock[0])}
         r = subprocess.run([sys.executable, "-B", f"{HERE}/release-plan.py", *a], env=env, capture_output=True, text=True)
         if ok and r.returncode:
             sys.exit(f"{a}: {r.stderr}")
@@ -116,7 +135,11 @@ with tempfile.TemporaryDirectory() as t:
     # ── what is in the plan ──
     v, items = scan()
     check("finished work is found, unfinished, old and backup branches are not", set(items) == {"fix/icon", "feat/think", "feat/lost"}, set(items))
-    check("a repair goes now, in its session's words", (items["fix/icon"]["group"], items["fix/icon"]["title"]) == ("now", "The icon"), items["fix/icon"])
+    check("a repair goes now, and its title is what its commit says it does", (items["fix/icon"]["group"], items["fix/icon"]["title"]) == ("now", "Work on fix/icon"), items["fix/icon"])
+    run("title", "fix/icon", "The icon")
+    run("title", "feat/lost", "Lost, named only")
+    _, items = scan()
+    check("a title in the owner's words wins, and puts nothing in the plan", (items["fix/icon"]["title"], items["feat/lost"]["title"], items["feat/lost"]["group"]) == ("The icon", "Lost, named only", "found"), items["feat/lost"])
     check("new work with an open question waits for the owner's yes", (items["feat/think"]["group"], items["feat/think"]["waits"]) == ("yes", "Put it live? I suggest yes."), items["feat/think"])
     check("finished work nobody passed on is said, not queued", items["feat/lost"]["group"] == "found", items["feat/lost"])
     check("the integrator is woken for the repair, and for nothing else", len(posts) == 1 and posts[0][0] == "ses_int" and "fix/icon" in posts[0][1] and "feat/" not in posts[0][1], posts)
@@ -126,6 +149,64 @@ with tempfile.TemporaryDirectory() as t:
     _, items = scan()
     check("noticed work stays in the plan, however old", set(items) == {"fix/icon", "feat/think", "feat/lost"}, set(items))
     clock[0] -= 5 * 86400
+
+    # ── a pause of a session is not a pause of what was begun after it ──
+    lead = S("ses_lead", "Machines", "lead", {"headline": f"its fix says: done on fix/icon {fix[:8]}", "status": "done"})
+    kid = S("ses_kid", "The icon's fix", "fix", {"headline": "done on fix/icon", "status": "done"}, parentID="ses_lead")
+    usual = brain["/session"]
+    brain["/session"] = [lead, kid, *[s for s in usual if s["id"] != "ses_a"]]
+
+    def pause(who, at):
+        with open(f"{data}/holds.json", "w") as f:
+            json.dump({"holds": [{"id": who, "at": int(at * 1000), "reason": "pause this: the other thing"}]}, f)
+        return scan()[1]["fix/icon"]
+
+    began = DAYTIME - 3600
+    i = pause("ses_lead", began - 86400)
+    check("a lead's card that repeats its sub-session: the work is the sub-session's", i["session"] == "ses_kid", i)
+    check("a pause from before the work began does not stop it, and its words are not its reason", i["group"] == "now" and "pause this" not in i["waits"], i)
+    check("…the one who ships it is told of the pause", "pause this" in i.get("beside", ""), i)
+    i = pause("ses_lead", began + 60)
+    check("a pause given after it began stops it, also from the lead above", (i["group"], i["waits"]) == ("hold", "stopped: pause this: the other thing"), i)
+    check("…and from the session itself", pause("ses_kid", began + 60)["group"] == "hold")
+    check("another session's pause does not", pause("ses_b", began + 60)["group"] == "now")
+    os.remove(f"{data}/holds.json")
+    brain["/session"] = usual
+    posts.clear()
+    with open(f"{data}/release-plan/records.json") as f:
+        r = json.load(f)
+    with open(f"{data}/release-plan/records.json", "w") as f:
+        json.dump({**r, "told": {"fix/icon": f"{fix} now"}}, f)
+
+    # ── why a check has not started, and what the machine has left ──
+    def look(*a, **k):
+        clock[0] += 60
+        box(*a, **k)
+        v, items = scan()
+        return v["machine"], items["fix/icon"].get("held"), items["fix/icon"]["waits"], v
+    look(80)
+    m, why, words, v = look(80)
+    check("room and nobody ahead: next in line", (m["free"], m["test"], m["running"], why) == (80, 30, False, "next") and "integrator" not in words, (m, why, words))
+    m, why, words, v = look(12, holder=5, waiting=2)
+    check("not enough CPU is said, also when a check runs", (m["free"], why) == (12, "cpu") and "CPU" in words, (m, why))
+    m, why, words, v = look(70, holder=5, waiting=2)
+    check("another check runs: so many wait", (m["running"], m["waiting"], why) == (True, 2, "queue"), (m, why))
+    check("not enough memory is said", look(70, mem=3)[1] == "memory")
+    check("the plan as text has the numbers and the reason", all(x in v["brief"] for x in ("CPU free now: 70 %", "check run started now: 40 %", "Waiting in line: 2", "held because: another check run is going", "The icon")), v["brief"])
+    cores, spent = os.cpu_count() or 1, 0
+    for i in range(13):
+        spent += int(60e6 * cores * (0.1 if i % 4 == 0 else 0.5))
+        m = look(70, holder=5, spent=spent)[0]
+    check("what a run takes is measured while it runs", m["test"] == 50, m)
+    m = look(70, holder=6, spent=spent * 9)[0]
+    check("the first look at another run measures nothing", m["test"] == 50, m)
+    os.rename(f"{proc}/stat", f"{proc}/stat.off")
+    clock[0] += 60
+    v, items = scan()
+    check("a machine that cannot be read is not guessed", v["machine"] is None and items["fix/icon"]["held"] == "next", v["machine"])
+    os.rename(f"{proc}/stat.off", f"{proc}/stat")
+    box(80)
+    clock[0] = DAYTIME
 
     # ── the checks ──
     mid = merge("fix/icon", "the icon is black and white")
@@ -198,6 +279,9 @@ with tempfile.TemporaryDirectory() as t:
     check("the moment: a root is off", {"kind": "off", "title": "Two", "line": "its update waits · it is missing: The icon has no colours; Second"} in v["moments"], v["moments"])
 
     # ── the night ──
+    run("add", "feat/lost", "--title", "Lost and found", "--kind", "repair")
+    v, items = scan()
+    check("a repair goes when it is green: it is not counted for the night", (items["feat/lost"]["group"], v["night"]["line"]) == ("now", "nothing waits for tonight"), v["night"])
     run("add", "feat/lost", "--title", "Lost and found", "--kind", "batch")
     n = len(posts)
     v, items = scan()
@@ -218,6 +302,155 @@ with tempfile.TemporaryDirectory() as t:
     check("in the morning what did not ship says why", v["night"]["late"] == ["Lost and found: goes with tonight’s batch, then its checks start"] and len(posts) == n + 1, v["night"])
     run("drop", "feat/lost", "an experiment")
     check("dropped is gone", "feat/lost" not in scan()[1])
+
+    # ── the integrator hears of a commit once ──
+    again = branch("fix/again", "root/again.rs")
+    usual = brain["/session"]
+
+    def news():
+        """What the integrator hears from one more scan."""
+        n = len(posts)
+        scan()
+        return [words for _, words in posts[n:]]
+
+    fixer = S("ses_f", "Fix: again", "fix", {"headline": "done on fix/again", "status": "done"})
+    brain["/session"] = [*usual, fixer]
+    heard = news()
+    check("a new repair is told", len(heard) == 1 and "fix/again" in heard[0], heard)
+    fixer["card"]["status"] = "working"
+    check("its session is at work again: the line is away", "fix/again" not in scan()[1])
+    fixer["card"]["status"] = "done"
+    heard = news()
+    check("…and back with the same commit it is not told again", not heard, heard)
+    with open(f"{data}/holds.json", "w") as f:
+        json.dump({"holds": [{"id": "ses_f", "at": int(clock[0] * 1000), "reason": "pause this"}]}, f)
+    heard = news()
+    check("its session is put on hold after that: told", len(heard) == 1 and "take it out" in heard[0] and "fix/again" in heard[0], heard)
+    os.remove(f"{data}/holds.json")
+    heard = news()
+    check("…and that it may go again", len(heard) == 1 and "Ready now" in heard[0], heard)
+    git("checkout", "-q", "fix/again")
+    more = commit("root/again.rs", "a second commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    run("train", more, f"{t}/not-begun")
+    heard = news()
+    check("a commit in a train that is registered is no news", not heard, heard)
+    choose(fix_again="hold")
+    heard = news()
+    check("…a hold on it is", len(heard) == 1 and "take it out" in heard[0], heard)
+    choose()
+    heard = news()
+    check("…and letting it go", len(heard) == 1 and "Ready now" in heard[0], heard)
+    git("checkout", "-q", "fix/again")
+    commit("root/again.rs", "a third commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    heard = news()
+    check("a commit the train does not have is told", len(heard) == 1, heard)
+    git("branch", "fix/begun", "fix/again")
+    heard, items = news(), scan()[1]
+    check("a branch just begun from another has no work of its own: not told, not in the list", not heard and "fix/begun" not in items and "fix/again" in items, heard)
+    git("checkout", "-q", "fix/begun")
+    commit("root/begun.rs", "its own commit", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    heard = news()
+    check("…its first commit is told, by its own title", len(heard) == 1 and "Its own commit: fix/begun" in heard[0], heard)
+    git("checkout", "-q", "--detach", "fix/begun")
+    loose = commit("root/loose.rs", "made on no branch", at=clock[0] - 3600)
+    git("branch", "fix/loose")
+    git("checkout", "-q", "tree-next")
+    git("branch", "release-x", loose)
+    heard = news()
+    check("work made before its branch is told, also when a train has it since", len(heard) == 1 and "fix/loose" in heard[0], heard)
+    fixer["card"].update(headline="done on fix/ask", ask=["Shall we also do another thing? I suggest yes."])
+    branch("fix/ask", "root/ask.rs")
+    heard, i = news(), scan()[1]["fix/ask"]
+    check("a repair does not wait for a question of its session: the one who ships it reads the question", i["group"] == "now" and len(heard) == 1 and "Shall we also do another thing?" in heard[0], (i, heard))
+    run("add", "fix/ask", "--ask", "Ship it? I suggest yes.")
+    check("…it does when the question was put on it", scan()[1]["fix/ask"]["group"] == "yes")
+    for name in ("fix/again", "fix/begun", "fix/loose", "fix/ask"):
+        run("drop", name, "a test")
+    brain["/session"] = usual
+
+    # ── run everything now ──
+    clock[0] = DAYTIME + 86400
+    branch("fix/one", "root/one.rs", at=clock[0] - 60)
+    branch("feat/two", "root/two.rs")
+    run("add", "feat/two", "--title", "Two")
+    v, items = scan()
+    check("by day: a fresh repair settles first, a batch waits, and there is no run", v["run"] is None and items["feat/two"]["group"] == "tonight" and "fix/one" not in posts[-1][1], posts[-1])
+
+    def tap(at, off=False, **c):
+        choose(**c)
+        with open(f"{data}/release-plan/run.json", "w") as f:
+            json.dump({"at": at, "items": [{"id": "fix/one", "title": "One"}, {"id": "feat/two", "title": "Two"}], "was": {}, **({"off": at + 1} if off else {})}, f)
+
+    n, tapped = len(posts), int(clock[0] * 1000)
+    tap(tapped, fix_one="now", feat_two="now")
+    deaf.append(1)
+    v, _ = scan()
+    check("not handed over while the integrator does not answer", v["run"]["handed"] is False and v["run"]["state"] == "line", v["run"])
+    deaf.clear()
+    v, _ = scan()
+    text = posts[-1][1]
+    check("the tap hands all of it over at once, in one message, with the way to the front of the line", len(posts) == n + 1 and all(x in text for x in ("run everything now", "fix/one", "feat/two", "heavy.sh -f", "BEFORE the checks start", "A red check still ships nothing")) and v["run"]["handed"], posts[n:])
+    scan()
+    check("…once", len(posts) == n + 1, posts[n:])
+    merge("fix/one", "one")
+    both = merge("feat/two", "two")
+    late = f"{t}/not-there-yet"
+    run("train", both, late)
+    v, items = scan()
+    check("registered before it began: in line, not red", (v["run"]["state"], items["feat/two"]["checks"]["line"], items["feat/two"]["checks"]["state"]) == ("line", "its checks are in line", "none"), items["feat/two"])
+    check("…and it ships nothing", run("may-ship", both, ok=False).returncode == 1)
+
+    def late_gates(text):
+        with open(late, "w") as f:
+            f.write(text)
+        os.utime(late, (clock[0], clock[0]))
+
+    late_gates("head x 14:59:00\n")
+    check("begun, nothing green yet: still in line", scan()[0]["run"]["state"] == "line")
+    late_gates("head x 14:59:00\nok  cargo 1 15:00:00\nok  node 1 15:01:00\n")
+    v, _ = scan()
+    check("the checks run: how many are done", (v["run"]["state"], v["run"]["done"], [x["step"] for x in v["run"]["items"]]) == ("testing", 2, ["testing", "testing"]), v["run"])
+    late_gates("head x 14:59:00\nok  cargo 1 15:00:00\nRED node 1 rc=1 15:01:00\n")
+    check("a red check shows on the run", scan()[0]["run"]["state"] == "red")
+    run("check", both, "node 1", "repeating", "two tests met on one port")
+    v, _ = scan()
+    check("…tried again, it is testing, not lost", (v["run"]["state"], [x["step"] for x in v["run"]["items"]]) == ("testing", ["testing", "testing"]), v["run"])
+    check("…and still ships nothing", run("may-ship", both, ok=False).returncode == 1)
+    run("check", both, "node 1", "red", "red again")
+    check("…red again, it is red", scan()[0]["run"]["state"] == "red")
+    run("check", both, "node 1", "green", "alone it passes")
+    late_gates("head x 23:10:00\nok  cargo 1 23:50:00\nok  node 1 23:55:00\nok  tree 1 00:20:00\nGATES DONE red=0 00:20:00\n")
+    v, _ = scan()
+    check("green, and how long the checks took is known from now on, over midnight too", (v["run"]["state"], v["took"]) == ("green", {"minutes": 70, "checks": 3}), (v["run"], v["took"]))
+    check("the plan as text says how far each piece is", "RUN EVERYTHING NOW" in v["brief"] and "Two: checks green, goes live next" in v["brief"], v["brief"])
+    deploy("hub-brain hub-app", clock[0])
+    v, _ = scan()
+    check("live: the page still says so for an hour", (v["run"]["state"], bool(v["run"]["ended"])) == ("live", True), v["run"])
+    clock[0] += 3700
+    check("…then it is over", scan()[0]["run"] is None)
+    # taken back
+    clock[0] += 60
+    branch("feat/three", "root/three.rs")
+    run("add", "feat/three")
+    tap(int(clock[0] * 1000), feat_three="now")
+    with open(f"{data}/release-plan/run.json") as f:
+        r = json.load(f)
+    r["items"] = [{"id": "feat/three", "title": "Three"}]
+    with open(f"{data}/release-plan/run.json", "w") as f:
+        json.dump(r, f)
+    n = len(posts)
+    scan()
+    r["off"] = r["at"] + 5
+    with open(f"{data}/release-plan/run.json", "w") as f:
+        json.dump(r, f)
+    choose()
+    v, items = scan()
+    scan()
+    check("taken back: the integrator hears it once, the piece waits for the night again", len(posts) == n + 2 and "took" in posts[-1][1] and v["run"] is None and items["feat/three"]["group"] == "tonight", posts[n:])
+    run("drop", "feat/three", "a test")
 
     # ── the same changes under another commit are live ──
     branch("fix/picked", "root/p.rs")

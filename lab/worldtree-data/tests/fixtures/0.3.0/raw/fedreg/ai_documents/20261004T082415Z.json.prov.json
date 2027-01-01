@@ -9,7 +9,7 @@
  "license_url": "https://www.federalregister.gov/reader-aids/developer-resources/rest-api",
  "path": "raw/fedreg/ai_documents/20261004T082415Z.json",
  "request_headers": {
-  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org; dweeb.xyz@gmail.com)"
+  "User-Agent": "worldtree-data/0.1 (+https://veraldar.org)"
  },
  "retrieved_at": "2026-10-04T08:24:15Z",
  "schema": "worldtree.prov/1",

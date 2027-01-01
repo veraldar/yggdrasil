@@ -45,6 +45,24 @@ const SAY: Record<PinState, string> = {
   reconnecting: 'reconnecting — nothing sent meanwhile',
   refused: 'box key mismatch — nothing sent',
 };
+/** the channel never opened on this page: the worker sends its requests over the trunk's TLS meanwhile */
+const SAY_MISSED = "no channel yet — via the trunk's TLS";
+/** only with the worker in charge: without it the page itself holds its requests (lib/pinned.ts inPage) */
+const byWorker = () => typeof navigator !== 'undefined' && !!navigator.serviceWorker?.controller;
+
+const wordsOf = (s: ReturnType<typeof usePinState>) =>
+  s.state === 'refused' && s.why === PIN_CHANGED_ALARM
+    ? PIN_CHANGED_ALARM
+    : s.missed && byWorker()
+      ? SAY_MISSED
+      : SAY[s.state];
+
+/** what is wrong with the road, or nothing: a page whose foot says it itself (components/app/comment-foot) */
+export function usePinFault(): string {
+  const s = usePinState();
+  const fault = ['refused', 'reconnecting', 'fallback'].includes(s.state) || (s.missed && byWorker());
+  return fault ? wordsOf(s) : '';
+}
 
 export function PinStateLine() {
   const s = usePinState();
@@ -56,8 +74,7 @@ export function PinStateLine() {
     window.addEventListener('bifrost:unpaired', on);
     return () => window.removeEventListener('bifrost:unpaired', on);
   }, []);
-  const text =
-    s.state === 'refused' && s.why === PIN_CHANGED_ALARM ? PIN_CHANGED_ALARM : SAY[s.state];
+  const text = wordsOf(s);
   return (
     // the look and the place are styles/brand.css § pin (a caption like the band's, and a spot
     // no page's chrome uses — on the front page, the roots' top-right corner)

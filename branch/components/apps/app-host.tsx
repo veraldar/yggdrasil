@@ -7,10 +7,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AppSheet } from '@/components/apps/app-sheet';
+import { AppUpdate } from '@/components/apps/app-update';
+import { ScheduleNote } from '@/components/apps/schedule-note';
 import { type Answer, createBroker } from '@/lib/mod-broker';
 import { modEnvelope } from '@/lib/mod-envelope';
 import { type RootApp, askWords, permShort, permsOf } from '@/lib/mods';
 import {
+  appsChanged,
   callApp,
   endTicket,
   grantedSeen,
@@ -20,6 +23,7 @@ import {
 } from '@/lib/mods-client';
 import { closeApp } from '@/lib/mods-open';
 import { consumeOverlayMarker } from '@/lib/overlay-history';
+import { showsPlan } from '@/lib/schedule-note';
 import { cacheSessionRoot } from '@/lib/worlds';
 import { openedAsMain } from '@/lib/skin/nav';
 import { slugify } from '@/lib/slug';
@@ -75,6 +79,8 @@ export function AppHost({
   const heard = useRef(0);
   // the phone's back closes the page (D7)
   useOverlayEntry(true, closeApp);
+  // a chat stays open for days: whether a newer version waits is asked when the app is opened
+  useEffect(() => void appsChanged(), []);
 
   const envelope = useMemo(() => (typeof location === 'undefined' ? '' : modEnvelope(location.origin, app.page)), [app.page]);
 
@@ -82,14 +88,19 @@ export function AppHost({
     frame.current?.contentWindow?.postMessage(m, location.origin);
   }, []);
 
+  /** another page of bifrost's instead of this one */
+  const go = useCallback(
+    (url: string) => {
+      closeApp();
+      if (consumeOverlayMarker()) router.replace(url);
+      else router.push(url);
+    },
+    [router]
+  );
+
   /** `ui.open`: a session the app was given, opened as from any list */
   const openSession = useCallback(
     async (r: string, id: string, title: string) => {
-      const go = (url: string) => {
-        closeApp();
-        if (consumeOverlayMarker()) router.replace(url);
-        else router.push(url);
-      };
       const tree = (await fetch('/api/roots', { cache: 'no-store' })
         .then((x) => (x.ok ? x.json() : null))
         .catch(() => null)) as { home?: { name?: string } } | null;
@@ -108,7 +119,7 @@ export function AppHost({
       cacheSessionRoot(t, r);
       go(`/session/${t}?id=${encodeURIComponent(p.proxy)}`);
     },
-    [router]
+    [go]
   );
 
   // one broker per opening: its "allow once" tickets live exactly as long
@@ -268,6 +279,7 @@ export function AppHost({
         <div className="oz-app-bar" data-testid="app-bar">
           <b>{app.name}</b>
           <span className="oz-app-tag">app</span>
+          {app.next && <AppUpdate root={root} label={label} id={app.id} name={app.name} next={app.next} />}
           <small>
             {['built by ' + app.builtBy, app.version, 'sealed', ...(state === 'dead' ? ['stopped'] : perms)].join(' · ')}
           </small>
@@ -303,6 +315,7 @@ export function AppHost({
             />
           </div>
         )}
+        {showsPlan(app) && <ScheduleNote onOpenMain={() => go(`/session/${MAIN_SLUG}`)} />}
       </section>
       {asking && words && (
         <AppSheet label={`${app.name} asks`} testId="app-ask" onClose={() => asking.done('no')}>

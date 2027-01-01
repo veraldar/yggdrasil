@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Step 1: re-prove the four core sources from this host (27 URLs, one line each).
 set -u
-UA='worldtree-data/0.1 (+https://veraldar.org; dweeb.xyz@gmail.com)'
+UA='worldtree-data/0.1 (+https://veraldar.org)'
 END=$(date -u -d "$(date -u +%Y-%m-01) -1 day" +%Y%m%d)   # last day of previous month
 q='?v=1&csvType=full&useColumnShortNames=true'
 p() { curl -sSL -A "$UA" --max-time 30 --retry 2 -o /dev/null -w "%{http_code} $2\n" "$1" || echo "000 $2"; }

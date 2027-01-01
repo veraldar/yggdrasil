@@ -8,7 +8,7 @@
  *  looks as it does alone. A page's frame runs nothing; a sealed live page (.live.html) stays in the app's
  *  envelope, which is what keeps it from walking its frame to another address (lib/live-artifact). */
 import { useCallback, useEffect, useState } from 'react';
-import { ArtifactCommentBar } from '@/components/app/artifact-comment-bar';
+import { ArtifactCommentBar, type Typed } from '@/components/app/artifact-comment-bar';
 import { type Where, addressOf } from '@/lib/artifact-comments';
 import { kindOf } from '@/lib/artifact-kind';
 
@@ -22,6 +22,7 @@ export function ArtifactCommentWhole({
   at,
   to = null,
   ask = '',
+  typed,
 }: {
   name: string;
   at: Where;
@@ -29,6 +30,7 @@ export function ArtifactCommentWhole({
   to?: string | null;
   /** a live page's own query */
   ask?: string;
+  typed?: Typed;
 }) {
   /** the file did not come: asked once more when the box has answered, as that renews a run-out sign-in,
    *  which a frame's own load cannot do */
@@ -56,8 +58,8 @@ export function ArtifactCommentWhole({
       ) : (
         <Shown key={tries} name={name} at={at} ask={ask} onFail={() => setFailed(true)} />
       )}
-      <div className="border-t border-[var(--oz-border)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-        <ArtifactCommentBar name={name} at={at} to={to} onLoaded={onLoaded} />
+      <div className="border-t border-[var(--oz-border)] px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
+        <ArtifactCommentBar name={name} at={at} to={to} onLoaded={onLoaded} typed={typed} />
       </div>
     </main>
   );

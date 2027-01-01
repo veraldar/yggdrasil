@@ -1,6 +1,7 @@
 import { type APIRequestContext, type Page, devices, expect, test } from '@playwright/test';
 import { gotoHome } from './home';
 import { openMainSessionSettings, openSessionSettings, tapMore } from './more-menu';
+import { opened, openedUrl } from './opened';
 
 /** ROOT-COORD UI fixes (11-13), driven like a person on a phone (Pixel 7, taps, no reloads)
  *  against a root-coord brain on a real upstream: E2E_OC_URL = that brain, PW_BASE_URL = this
@@ -203,14 +204,14 @@ test('artifacts: an html artifact opens rendered — corner key and card, both i
     const opener = page.getByRole('button', { name: `open ${name}`, exact: true });
     await expect(opener).toBeVisible({ timeout: 20_000 });
     await opener.tap();
-    await page.waitForURL(new RegExp(`/api/artifact/${name}`));
-    await expect(page.locator('#e2e-rendered')).toHaveText('rendered, not source');
-    expect(await page.locator('body').innerText()).not.toContain('<h1');
+    await page.waitForURL(openedUrl(name));
+    await expect(opened(page).locator('#e2e-rendered')).toHaveText('rendered, not source');
+    expect(await opened(page).locator('body').innerText()).not.toContain('<h1');
     await page.goBack();
     // the card itself opens the page in place
     await page.getByRole('button', { name, exact: true }).tap();
-    await page.waitForURL(new RegExp(`/api/artifact/${name}`));
-    await expect(page.locator('#e2e-rendered')).toHaveText('rendered, not source');
+    await page.waitForURL(openedUrl(name));
+    await expect(opened(page).locator('#e2e-rendered')).toHaveText('rendered, not source');
   } finally {
     unlinkSync(file);
   }
