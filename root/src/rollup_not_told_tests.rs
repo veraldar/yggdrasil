@@ -43,7 +43,7 @@ fn a_list_in_a_roll_up_is_not_the_list_he_answered() {
             reply("1. paint the front door\n2. delete the old tile pages", summary, T + 1000, ""),
             user("1 yes", json!({ "person": "owner" }), T + 2000),
         ];
-        crate::tree::item_is_about(&msgs, 2, 1, ASK, "Tile pages", "ses_a")
+        crate::tree::item_is_about(&msgs, 2, 1, &crate::tree::ask_of(ASK, "Tile pages", "ses_a"))
     };
     assert_eq!((read(true), read(false)), (true, false));
 }
@@ -93,7 +93,7 @@ fn a_cited_roll_up_did_not_put_the_question_to_him() {
     let read = |summary| {
         let msgs = [reply("The tile work is open.", summary, T, ""), user(&format!("msg_a{T} that one then"), json!({ "person": "owner" }), T + 1000)];
         // `named`: a bare yes or no counts for nothing here, only what his words and the cited message say
-        crate::tree::plain_is_about(&msgs, 1, "that one then", 0, true, &crate::tree::Asks { question: ASK, title: "Tile pages", target: "ses_a" })
+        crate::tree::plain_is_about(&msgs, 1, "that one then", 0, true, &crate::tree::ask_of(ASK, "Tile pages", "ses_a"))
     };
     assert_eq!((read(true), read(false)), (false, true));
 }

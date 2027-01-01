@@ -9,17 +9,17 @@ use super::ask_turn_tests::done;
 use super::tests::{owner_msg, sess, tree_state};
 use super::*;
 
-const MIN: u64 = 60_000;
-const HOUR: u64 = 60 * MIN;
-const LOCK: &str = "May I turn on the night lock for the flour store's back door? I suggest yes.";
+pub(super) const MIN: u64 = 60_000;
+pub(super) const HOUR: u64 = 60 * MIN;
+pub(super) const LOCK: &str = "May I turn on the night lock for the flour store's back door? I suggest yes.";
 const LAMP: &str = "Is this the lamp plan for the front window? I suggest yes.";
 
 /// What one point of a page asks, by its name.
-type Points<'a> = &'a [(&'a str, &'a str)];
-const SHOP: Points = &[("1", "Shall every drawer get a label?"), ("2", "Shall the menu show the prices?"), ("3", "Shall we turn on the night lock at the flour store?")];
+pub(super) type Points<'a> = &'a [(&'a str, &'a str)];
+pub(super) const SHOP: Points = &[("1", "Shall every drawer get a label?"), ("2", "Shall the menu show the prices?"), ("3", "Shall we turn on the night lock at the flour store?")];
 
 /// MAIN and one lead with `card`; `record` = MAIN's record, two hours ago and later: `(who, text)`, a minute apart.
-fn world(tag: &str, card: Value, record: &[(&str, &str)], page: Points) -> AppState {
+pub(super) fn world(tag: &str, card: Value, record: &[(&str, &str)], page: Points) -> AppState {
     let st = tree_state(tag);
     let dir = st.data_dir.join("artifacts");
     std::fs::create_dir_all(&dir).unwrap();
@@ -37,7 +37,7 @@ fn world(tag: &str, card: Value, record: &[(&str, &str)], page: Points) -> AppSt
     st
 }
 
-fn his(st: &AppState, text: &str, at: u64) -> Value {
+pub(super) fn his(st: &AppState, text: &str, at: u64) -> Value {
     let mut m = owner_msg(text, at);
     if let Some(p) = crate::points::asked(st, "main", text) {
         m["info"]["meta"]["points"] = p;
@@ -45,28 +45,28 @@ fn his(st: &AppState, text: &str, at: u64) -> Value {
     m
 }
 
-fn told_him(text: &str, at: u64) -> Value {
+pub(super) fn told_him(text: &str, at: u64) -> Value {
     let mut m = crate::make_message("main", "assistant", vec![text_part(text)]);
     m["info"]["time"] = json!({ "created": at, "completed": at });
     m
 }
 
 /// The card of a session that asked `q` three hours ago, and was put to him then.
-fn asked(q: &str) -> Value {
+pub(super) fn asked(q: &str) -> Value {
     let at = now_ms() - 3 * HOUR;
     json!({ "status": "blocked", "needs": q, "needs_at": at, "asked_at": at, "updated": at, "put": { "at": at, "needs": [q] } })
 }
 
-fn card(st: &AppState) -> Value {
+pub(super) fn card(st: &AppState) -> Value {
     st.sessions.lock().unwrap()["kid"].info["card"].clone()
 }
 
-fn to_kid(st: &AppState, message: &str) -> Out {
+pub(super) fn to_kid(st: &AppState, message: &str) -> Out {
     send(st, "main", &json!({ "id": "kid", "message": message }))
 }
 
 /// MAIN passes `quote` on as his answer: is the lead's question settled by it? One that is not settled is refused.
-fn settles(st: &AppState, quote: &str) -> bool {
+pub(super) fn settles(st: &AppState, quote: &str) -> bool {
     let out = to_kid(st, &format!("The owner's answer, word for word: \"{quote}\""));
     let closed = card(st)["needs"] == "";
     assert_eq!(out.ok, closed, "{quote}: {}", out.output);

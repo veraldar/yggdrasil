@@ -603,7 +603,7 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
                 s.info["asked_by"] = json!(caller); // a proxy with no parent: its answer goes to the asker
             });
             match crate::peers::send(st, &target, &root, &rid, parts, caller, hops).await {
-                Ok(()) => ok(format!("SENT, NOT DONE YET: id={target} on root {lbl} reports back when finished. Tell the user it is on its way; never say it is done.{}", if kept { kept_note_for(st, caller, &target, msg) } else { String::new() })),
+                Ok(()) => ok(format!("SENT, NOT DONE YET: id={target} on root {lbl} reports back when finished. Tell the user it is on its way; never say it is done.{}", if kept { kept_note_for(st, caller, &target, msg) } else { left_note(st, caller, &target) })),
                 Err(e) => err(e),
             }
         }
@@ -710,12 +710,12 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
     let keep = would_keep(st, caller, target, message);
     let by = st.sessions.lock().unwrap().get(caller).map(title_of).unwrap_or_default();
     // the questions his words settle: the one on the card, and the one it put to him before (R1223-20: that put is spent)
-    let (spent, settled) = {
+    let (spent, settled, left) = {
         let sessions = st.sessions.lock().unwrap();
         match (sessions.get(target), sessions.get(caller)) {
             (Some(t), Some(door)) => {
                 let (card, title) = (&t.info["card"], title_of(t));
-                let asks = |question| Asks { question, title: &title, target };
+                let asks = |question| ask_on(&sessions, caller, question, &title, target);
                 let put = card["put"]["needs"].as_array().into_iter().flatten().filter_map(Value::as_str);
                 let mut settled: Vec<String> = match card["put"]["at"].as_u64() {
                     Some(at) => put.filter(|n| settles_since(&door.messages, message, at.max(settled_at(card, n)), false, &asks(n))).map(String::from).collect(),
@@ -723,9 +723,15 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
                 };
                 let spent = !settled.is_empty();
                 settled.extend(card["needs"].as_str().filter(|q| !q.is_empty() && !settled.iter().any(|s| s == q) && answers_card(&door.messages, message, card, &asks(q))).map(String::from));
-                (spent, settled)
+                // it asked two things and his quoted words answer one of them by its number: the other stays his
+                let (done, left) = card["needs"].as_str().filter(|q| settled.iter().any(|s| s == q)).map(|q| parts_left(&door.messages, message, card, &asks(q))).unwrap_or_default();
+                if !left.is_empty() {
+                    settled.retain(|s| card["needs"] != **s);
+                    settled.extend(done);
+                }
+                (spent, settled, left)
             }
-            _ => (false, Vec::new()),
+            _ => (false, Vec::new(), Vec::new()),
         }
     };
     with_session(st, target, |s| {
@@ -741,6 +747,15 @@ fn hand_over(st: &AppState, caller: &str, target: &str, message: &str) -> bool {
         if spent {
             if let Some(c) = s.info["card"].as_object_mut() {
                 c.remove("put");
+            }
+        }
+        if !keep && !left.is_empty() {
+            s.info["card"]["needs"] = json!(one_line(&left.join(" QUESTION: "), 300));
+            s.info["card"]["ask"] = json!(left);
+            for k in ["needs_at", "asked_at", "reworded"] {
+                if !card[k].is_null() {
+                    s.info["card"][k] = card[k].clone();
+                }
             }
         }
         if keep {
@@ -777,7 +792,7 @@ fn would_keep(st: &AppState, caller: &str, target: &str, message: &str) -> bool 
     !q.is_empty()
         && q != WAKE_BUDGET_NEEDS
         && crate::profile_name_of(st, &door.info) == "coordinator"
-        && !answers_card(&door.messages, message, card, &Asks { question: q, title: &title_of(t), target })
+        && !answers_card(&door.messages, message, card, &ask_on(&sessions, caller, q, &title_of(t), target))
         // eval 12-16 F1: MAIN may decide a fix's deploy itself — unless it credits the owner with words it does not quote
         && !(deploy_decision_question(q) && !credits_owner(message))
 }
@@ -801,14 +816,42 @@ fn would_keep(st: &AppState, caller: &str, target: &str, message: &str) -> bool 
 /// wrote nothing more about it since that the message leaves out (`read_quote`).
 #[allow(dead_code)] // the tests ask it this way
 pub(crate) fn settles_question(door_messages: &[Value], message: &str, since: u64, question: &str, title: &str, target: &str) -> bool {
-    settles_since(door_messages, message, since, false, &Asks { question, title, target })
+    settles_since(door_messages, message, since, false, &ask_of(question, title, target))
 }
 
 /// The question an answer is for: its words, and the title and id of the session that asks it.
 pub(crate) struct Asks<'a> {
-    pub(crate) question: &'a str,
-    pub(crate) title: &'a str,
-    pub(crate) target: &'a str,
+    question: &'a str,
+    title: &'a str,
+    target: &'a str,
+    /// one by one, when the session asks several at once: the brain numbers them in its line (`door_asks::ask_line`)
+    parts: Vec<String>,
+    /// what the other sessions have asked him and he has not answered, and when it was put to him
+    others: Vec<(String, u64)>,
+}
+
+pub(crate) fn ask_of<'a>(question: &'a str, title: &'a str, target: &'a str) -> Asks<'a> {
+    Asks { question, title, target, parts: crate::door_asks::parts_of(question), others: Vec::new() }
+}
+
+/// `ask_of`, with what the cards of the sessions under `door` say.
+fn ask_on<'a>(sessions: &HashMap<String, Session>, door: &str, question: &'a str, title: &'a str, target: &'a str) -> Asks<'a> {
+    let mut q = ask_of(question, title, target);
+    // (`needs` is cut at 300 characters, `ask` holds each question whole)
+    if let Some(card) = sessions.get(target).map(|t| &t.info["card"]).filter(|c| c["needs"] == question) {
+        let whole: Vec<String> = card["ask"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+        if whole.len() > 1 {
+            q.parts = whole;
+        }
+    }
+    q.others = descendants(sessions, door)
+        .into_iter()
+        .filter(|id| id != target)
+        .filter_map(|id| sessions.get(&id))
+        .filter(|s| !is_archived(s) && !question_settled(&s.info["card"]))
+        .filter_map(|s| Some((s.info["card"]["needs"].as_str().filter(|n| !n.is_empty())?.to_string(), s.info["card"]["asked_at"].as_u64()?)))
+        .collect();
+    q
 }
 
 /// `settles_question`; `named`: only by a quote that names what was asked (a bare "yes" was to whatever he was asked then).
@@ -828,6 +871,21 @@ fn settles_since(door_messages: &[Value], message: &str, since: u64, named: bool
 fn answers_card(door_messages: &[Value], message: &str, card: &Value, q: &Asks) -> bool {
     let (asked, put) = asked_since(card, q.question);
     settles_since(door_messages, message, asked, false, q) || put.is_some_and(|put| settles_since(door_messages, message, put, true, q))
+}
+
+/// A card that asks several things, and a quote that answers by number: which of them it settles, and which it leaves open.
+/// Both empty when it does not tell them apart (a plain "yes" to all of it).
+fn parts_left(door_messages: &[Value], message: &str, card: &Value, q: &Asks) -> (Vec<String>, Vec<String>) {
+    let numbers = |sp: &String| told(&strip_links(sp)).iter().any(|w| w.parse::<usize>().is_ok_and(|n| (1..=q.parts.len()).contains(&n)));
+    if q.parts.len() < 2 || !crate::go_guard::quoted_spans(message).iter().any(numbers) {
+        return Default::default();
+    }
+    let (asked, put) = asked_since(card, q.question);
+    let (done, left): (Vec<String>, Vec<String>) = q.parts.iter().cloned().partition(|p| {
+        let one = ask_of(p, "", q.target);
+        settles_since(door_messages, message, asked, false, &one) || put.is_some_and(|put| settles_since(door_messages, message, put, true, &one))
+    });
+    if done.is_empty() { Default::default() } else { (done, left) }
 }
 
 /// Since when his words can answer `question` of `card`: since it was asked, and since he was first given the same words.
@@ -867,20 +925,24 @@ fn read_quote(door_messages: &[Value], message: &str, at: usize, span: &str, sin
     // on a page: its points say what he answered, never a list in the chat
     let (about, left) = if let Some((_, points)) = crate::points::comments(&text) {
         let Some(hit) = items_quoted(&points, &["point"], span) else { return Read::Cut };
-        let about = hit.iter().any(|&k| !says_nothing(&points[k].1) && point_is_about(m, &points[k].0, q));
+        let about = hit.iter().any(|&k| !says_nothing(&points[k].1, q.question) && point_is_about(m, &points[k].0, q));
+        if let Some((k, _)) = newer_point(door_messages, at, span, q).filter(|_| about) {
+            return Read::More(k);
+        }
         (about, Vec::new())
     } else if let Some((heading, items)) = numbered_answer(&text) {
         let whole = same_text(&told(&strip_links(span)), &told(&strip_links(&text)));
         let Some(hit) = (if whole { Some((0..items.len()).collect()) } else { items_quoted(&items, heading.as_slice(), span) }) else { return Read::Cut };
-        let about = hit.iter().any(|&k: &usize| !says_nothing(&items[k].1) && item_is_about(door_messages, at, k + 1, q.question, q.title, q.target));
+        let about = hit.iter().any(|&k: &usize| !says_nothing(&items[k].1, q.question) && item_is_about(door_messages, at, k + 1, q));
         (about || (whole && plain_is_about(door_messages, at, span, since, true, q)), Vec::new())
     } else if let Some((cited, own)) = replies_to(door_messages, at, &text) {
-        let Some(left) = whole_sentences(own, span) else { return Read::Cut };
+        // (the whole message is a whole quote, MAIN's words in front and all)
+        let Some(left) = whole_sentences(own, span).or_else(|| same_text(&told(&strip_links(span)), &told(&strip_links(&text))).then(Vec::new)) else { return Read::Cut };
         let n = shared(cited, q.question);
         let cites = crate::door_asks::asks_it(cited, q.question) || (n >= 2 && n * 2 >= topic(cited).len().min(topic(q.question).len()) && !other_thing(cited, q.question));
         // (an answer, not a remark on the question: "it should have been on the page")
-        let answers = told(own).first().is_some_and(|w| BARE_ANSWER.contains(&w.as_str()) && !matches!(w.as_str(), "it" | "that" | "this" | "them" | "the" | "a" | "and" | "or"));
-        ((cites && answers && !says_nothing(span)) || (shared(own, q.question) >= 2 && plain_is_about(door_messages, at, span, since, true, q)), left)
+        let answers = told(own).first().is_some_and(|w| opens_answer(w));
+        ((cites && answers && !says_nothing(own, q.question)) || (shared(own, q.question) >= 2 && plain_is_about(door_messages, at, span, since, true, q)), left)
     } else {
         let Some(left) = whole_sentences(&text, span) else { return Read::Cut };
         (plain_is_about(door_messages, at, span, since, named, q), left)
@@ -889,6 +951,26 @@ fn read_quote(door_messages: &[Value], message: &str, at: usize, span: &str, sin
         false => Read::Other,
         true => said_more(door_messages, at, &left, q.question, message).map_or(Read::Settles, Read::More),
     }
+}
+
+/// The point of a page that `span` quotes from his message at `at`, the one `q` is about, when he has answered that very
+/// point in other words since ("Point 3: yes", later "Point 3 (changed): no"): the index of his last message on it, and
+/// the point as he left it.
+fn newer_point(door_messages: &[Value], at: usize, span: &str, q: &Asks) -> Option<(usize, String)> {
+    // (`comments` gives the page's name; "?root=" and "/roots/<root>/" say whose page it is)
+    let page = |t: &str| t.trim_start().strip_prefix("Comments on ").and_then(|r| r.split_whitespace().next()).map(|w| w.split_once("://").map_or(w, |(_, a)| a.find('/').map_or(a, |i| &a[i..])).to_string());
+    let text = message_text(&door_messages[at]);
+    let (_, points) = crate::points::comments(&text)?;
+    let hit = items_quoted(&points, &["point"], span)?;
+    hit.into_iter().filter(|&k| point_is_about(&door_messages[at], &points[k].0, q)).find_map(|k| {
+        let (name, words) = &points[k];
+        let (i, now) = door_messages.iter().enumerate().skip(at + 1).rev().filter(|(_, m)| crate::asks::is_owner_turn(m)).find_map(|(i, m)| {
+            let t = message_text(m);
+            let (_, later) = crate::points::comments(&t).filter(|_| page(&t) == page(&text))?;
+            later.into_iter().rev().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, w)| (i, w))
+        })?;
+        (!same_text(&told(&strip_links(&now)), &told(&strip_links(words)))).then(|| (i, format!("Point {name}: {now}")))
+    })
 }
 
 /// The words of a text as he meant them: `plain_words`, every "n't" written out ("dont", "cannot"), hyphens gone.
@@ -1016,22 +1098,46 @@ fn items_quoted(items: &[(String, String)], heading: &[&str], span: &str) -> Opt
 }
 
 /// Words on a point that answer nothing: a question back, "later", "I donno".
-fn says_nothing(t: &str) -> bool {
+fn says_nothing(t: &str, question: &str) -> bool {
     let w = told(t);
     let first = w.first().map_or("", String::as_str);
     let verdict = w.len() > 1 && matches!(first, "yes" | "yeah" | "yep" | "no" | "nope" | "ok" | "okay" | "go");
     if w.is_empty() || (!verdict && (t.trim_end().ends_with('?') || matches!(first, "why" | "what" | "how" | "who" | "whose" | "where" | "which"))) {
         return true;
     }
-    puts_off(&w)
+    puts_off(t, question)
 }
 
-/// "later", "I donno", "maybe", "not sure": said to it, and no answer.
-fn puts_off(w: &[String]) -> bool {
+/// "later", "I donno", "maybe", "not sure": said to it, and no answer. An "I donno" about something else ("yes turn on the
+/// night lock, I donno about the lamp") puts nothing off when he says what he wants beside it; one that names nothing, or
+/// the thing asked about, does.
+fn puts_off(t: &str, question: &str) -> bool {
     const OPEN: &[&str] = &["later", "maybe", "perhaps", "donno", "dunno", "idk", "unsure", "know", "idea", "sure"];
-    const ROUND: &[&str] = &["i", "am", "im", "do", "not", "no", "hmm", "about", "that", "this", "it", "yet", "really", "ask", "me", "again"];
+    const ROUND: &[&str] = &["i", "am", "im", "do", "not", "no", "hmm", "about", "that", "this", "it", "yet", "really", "ask", "me", "again", "but", "and", "just", "why", "how", "what", "when", "which"];
+    // words that say what he wants ("turn it on", "its good"), beside the answers themselves
+    const WANTS: &[&str] = &["turn", "put", "take", "use", "start", "add", "make", "want", "like", "leave", "is", "are", "its", "can", "should", "must", "will", "looks", "works"];
+    let w = told(t);
     let has = |x: &str| w.iter().any(|y| y == x);
-    has("donno") || has("dunno") || has("idk") || w.join(" ").contains("do not know") || (w.iter().all(|x| OPEN.contains(&x.as_str()) || ROUND.contains(&x.as_str())) && w.iter().any(|x| OPEN.contains(&x.as_str())) && (!has("sure") || has("not")))
+    if w.iter().all(|x| OPEN.contains(&x.as_str()) || ROUND.contains(&x.as_str())) && w.iter().any(|x| OPEN.contains(&x.as_str())) && (!has("sure") || has("not")) {
+        return true;
+    }
+    let (mut unknown, mut wants) = (false, false);
+    for clause in t.split([',', '.', ';', '!', '?', '\n', '(', ')', '—', '–']).map(told) {
+        let at = (0..clause.len()).find_map(|i| match clause[i].as_str() {
+            "donno" | "dunno" | "idk" => Some((i, i + 1)),
+            "do" if clause[i + 1..].starts_with(&["not".into(), "know".into()]) => Some((i, i + 3)),
+            _ => None,
+        });
+        let (said, of) = at.map_or((&clause[..], None), |(a, b)| (&clause[..a], Some(&clause[b..])));
+        wants |= said.iter().any(|x| opens_answer(x) || WANTS.contains(&x.as_str()));
+        if let Some(of) = of {
+            if of.iter().all(|x| ROUND.contains(&x.as_str())) || shared(&of.join(" "), question) > 0 {
+                return true;
+            }
+            unknown = true;
+        }
+    }
+    unknown && !wants
 }
 
 /// The sentences of his text, his links and the app's "[image 1]" left out.
@@ -1157,6 +1263,15 @@ fn shared(a: &str, b: &str) -> usize {
     topic(a).intersection(&topic(b)).count()
 }
 
+/// How many words of the question his own text holds, a slip of the finger in a word of five letters or more forgiven
+/// ("nigth"). Only where a whole quote of his is tied to the question: in `shared` it would let a word pass for another
+/// lead's.
+fn shared_typed(his: &str, question: &str) -> usize {
+    let his = topic(his);
+    let slipped = |a: &str, b: &str| a.chars().count().min(b.chars().count()) >= 5 && a.chars().count().abs_diff(b.chars().count()) <= 1 && !a.chars().chain(b.chars()).any(|c| c.is_ascii_digit()) && alike(a, b);
+    topic(question).iter().filter(|w| his.contains(*w) || his.iter().any(|h| slipped(h, w))).count()
+}
+
 /// Do two texts name two things of one kind: "the front door" and "the back door", "turn on" and "turn off"?
 fn other_thing(a: &str, b: &str) -> bool {
     let words = |t: &str| plain_words(t).split_whitespace().map(stem).collect::<Vec<String>>();
@@ -1174,6 +1289,11 @@ const BARE_ANSWER: &[&str] = &[
     "both", "neither", "none", "all", "first", "second", "third", "last", "one", "two", "three", "option", "a", "b", "c", "the", "not", "dont", "now", "later", "wait", "hold", "stop", "keep", "skip", "and", "or", "too",
     "agreed", "approved", "proceed", "right", "correct", "good", "great", "thanks", "thx",
 ];
+
+/// Does a sentence that opens with this word answer ("yes", "no", "go"), and not merely go on ("and", "it")?
+fn opens_answer(w: &str) -> bool {
+    BARE_ANSWER.contains(&w) && !matches!(w, "it" | "that" | "this" | "them" | "the" | "a" | "and" | "or")
+}
 
 /// Words that thank or nod: to what MAIN said last, and no yes to a question put before that.
 const NODS: &[&str] = &["ok", "okay", "k", "sure", "fine", "right", "correct", "good", "great", "thanks", "thx", "please", "pls", "plz", "and", "too", "it", "that", "this", "the"];
@@ -1194,10 +1314,10 @@ pub(crate) fn plain_is_about(door_messages: &[Value], at: usize, span: &str, sin
     if quoted.contains(q.target) {
         return true;
     }
-    if puts_off(&told(&quoted)) {
+    if puts_off(&strip_links(span), q.question) {
         return false;
     }
-    if shared(span, q.question) >= 2 && !other_thing(&strip_links(span), q.question) {
+    if shared_typed(span, q.question) >= 2 && !other_thing(&strip_links(span), q.question) {
         return true;
     }
     // R1225-8 (12-24 13:48 #8782: his reply about leads cited MAIN's 13:13 leads list, and a relay of it settled both
@@ -1209,16 +1329,13 @@ pub(crate) fn plain_is_about(door_messages: &[Value], at: usize, span: &str, sin
     // R1231-14 (12-30 14:36 #10671: a link and "can go", to "May I take <that page> off the site?": without its link the
     // quote was about nothing): his words on a page answer the question whether that page goes or stays, and no other
     if crate::door_asks::page_answer(span, q.question) {
-        return true;
+        return two_addresses(door_messages, at, q.question).is_none();
     }
     // R1225-10 (12-24 13:51 #8784 "…can try 2, I guess 1. is possible…" to MAIN's 13:38 list, 1 early-start speech, 2
     // three sounds): an item named by its number, in any order, anywhere in the quote
     let numbers: HashSet<usize> = quoted.split_whitespace().filter_map(|w| w.parse::<usize>().ok()).filter(|n| (1..=20).contains(n)).collect();
-    if numbers.into_iter().any(|n| item_is_about(door_messages, at, n, q.question, q.title, q.target)) {
+    if numbers.into_iter().any(|n| item_is_about(door_messages, at, n, q)) {
         return true;
-    }
-    if !crate::door_asks::pages(span).is_empty() {
-        return false;
     }
     // (d) an answer's head ("yes", "no", "ok", "not yet", "blue" to "Which colour?"), and nothing else, or a word
     // of the question after it ("ok re-pin it, keep the old file"; "not yet, first show me mochi …")
@@ -1226,7 +1343,90 @@ pub(crate) fn plain_is_about(door_messages: &[Value], at: usize, span: &str, sin
     let bare = |w: &str| BARE_ANSWER.contains(&w) || w.chars().all(|c| c.is_ascii_digit()) || theirs.contains(w);
     let Some(head) = quoted.split_whitespace().next() else { return false };
     let nod = quoted.split_whitespace().all(|w| NODS.contains(&w));
-    !named && bare(head) && (shared(span, q.question) >= 1 || (quoted.split_whitespace().all(bare) && asked_last(door_messages, at, q.question, nod)))
+    // the page he wrote it on says which question it answers; "thanks" is for whatever he read there
+    let on = match on_page(door_messages, at, span, q) {
+        OnPage::This if quoted.split_whitespace().all(|w| THANKS.contains(&w)) => OnPage::Unknown,
+        on => on,
+    };
+    let last = || match on {
+        OnPage::This => true,
+        OnPage::NoLink | OnPage::Unknown => asked_last(door_messages, at, q.question, nod),
+        OnPage::Other | OnPage::Two(_) | OnPage::Either(..) => false,
+    };
+    // (a remark on a page that no question is about, "and the lamp in full screen", is no answer for one word it shares)
+    let ties = match on {
+        OnPage::NoLink | OnPage::This | OnPage::Two(_) => true,
+        OnPage::Other | OnPage::Either(..) => false,
+        OnPage::Unknown => opens_answer(head) && asked_last(door_messages, at, q.question, false),
+    };
+    // ("the" of "the thing with the door" is no word picked from the question; "the blue one" picks "blue")
+    let picked = quoted.split_whitespace().find(|w| !matches!(*w, "the" | "a" | "an")).is_some_and(bare);
+    !named && bare(head) && ((shared(span, q.question) >= 1 && picked && ties) || (quoted.split_whitespace().all(bare) && last()))
+}
+
+/// Words that only thank or ask nicely.
+const THANKS: &[&str] = &["thanks", "thx", "please", "pls", "plz", "and", "too", "it", "that", "this", "the"];
+
+/// What the page he wrote a short answer on says of the question.
+enum OnPage {
+    /// no link in front of his words
+    NoLink,
+    /// a page that no question is about
+    Unknown,
+    /// it is the page this question is about
+    This,
+    /// it is the page of something else MAIN asked, or not the one this question names
+    Other,
+    /// this other open question is about that page as well
+    Two(String),
+    /// the question names the page by its file name only, and these two addresses end in it
+    Either(String, String),
+}
+
+/// A question that names a page by its file name alone ("Can I take old-menu.html off the site?"), when two addresses in
+/// the talk before his message end in that name: which of them it means, nobody can say.
+fn two_addresses(door_messages: &[Value], at: usize, question: &str) -> Option<(String, String)> {
+    use crate::door_asks::pages;
+    let name = pages(question).into_iter().find(|p| !p.contains('/')).map(|n| format!("/{n}"))?;
+    let seen = door_messages[..=at].iter().rev().filter(|m| shown(m) || crate::asks::is_owner_turn(m)).take(200);
+    let mut of: Vec<String> = seen.flat_map(|m| pages(&message_text(m))).filter(|p| p.ends_with(&name)).collect();
+    of.sort();
+    of.dedup();
+    (of.len() > 1).then(|| (of[0].clone(), of[1].clone()))
+}
+
+/// The page whose link the app put in front of his words (or that stands in the quote) is the one `q` is about when the
+/// question names it, or the last message of MAIN's that asked something and links that page put this question.
+fn on_page(door_messages: &[Value], at: usize, span: &str, q: &Asks) -> OnPage {
+    use crate::door_asks::{asks_any, asks_else, pages, same_pages};
+    let text = message_text(&door_messages[at]);
+    let front: Vec<&str> = text.split_whitespace().take_while(|w| w.contains("://") || w.starts_with("msg_") || !pages(w).is_empty()).collect();
+    let his: HashSet<String> = pages(&front.join(" ")).into_iter().chain(pages(span)).collect();
+    if his.is_empty() {
+        return OnPage::NoLink;
+    }
+    let links = |t: &str| !his.is_disjoint(&pages(t));
+    let named = pages(q.question);
+    let names_it = links(q.question) || same_pages(&his, &named);
+    if !named.is_empty() && !names_it {
+        return OnPage::Other;
+    }
+    if let Some((a, b)) = two_addresses(door_messages, at, q.question) {
+        return OnPage::Either(a, b);
+    }
+    let puts = |t: &str, q: &str| shared(t, q) >= topic(q).len().clamp(1, 2);
+    let before: Vec<String> = door_messages[..at].iter().rev().filter(|m| shown(m)).map(message_text).filter(|t| links(t)).take(40).collect();
+    let this = match before.iter().find(|t| asks_any(t)) {
+        Some(t) => puts(t, q.question) && !asks_else(t, q.question),
+        None if named.is_empty() => return OnPage::Unknown,
+        None => true,
+    };
+    if !this {
+        return OnPage::Other;
+    }
+    let wrote = door_messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0);
+    let two = q.others.iter().find(|(o, put)| *put <= wrote && (links(o) || (pages(o).is_empty() && before.iter().any(|t| asks_any(t) && puts(t, o)))));
+    two.map_or(OnPage::This, |(o, _)| OnPage::Two(o.clone()))
 }
 
 /// When he wrote his message at `at`, was `question` the last one MAIN had put to him, and no other with it? `said_last`: the last thing MAIN
@@ -1293,6 +1493,43 @@ pub(crate) fn numbered_lines(text: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// The items of a list written in one line, as the brain puts two questions of a session ("Waiting on you — **lead**: 1) May
+/// I …? 2) Shall …?", `door_asks::ask_line`): each number opens the line or follows the end of a sentence, so that "1) brass
+/// or 2) steel?" stays one question. Empty for any other line.
+fn items_in_line(line: &str) -> Vec<(usize, String)> {
+    let mut starts: Vec<usize> = Vec::new();
+    for (i, _) in line.match_indices(|c: char| c.is_ascii_digit()) {
+        let n = starts.len() + 1;
+        let before = line[..i].trim_end_matches([' ', '*', '_', '"', '”', ')']);
+        let opens = if n == 1 { before.is_empty() || before.ends_with(':') } else { before.ends_with(['.', '!', '?', '…', ':']) };
+        if opens && line[i..].starts_with(&format!("{n}) ")) && (i == 0 || line[..i].ends_with([' ', '*', '_'])) {
+            starts.push(i);
+        }
+    }
+    if starts.len() < 2 || numbered_lines(line).first().is_some_and(|(n, _)| *n != 1) {
+        return Vec::new();
+    }
+    let ends = starts.iter().skip(1).copied().chain(std::iter::once(line.len()));
+    starts.iter().zip(ends).enumerate().map(|(k, (&a, b))| (k + 1, line[a..b].split_once(')').map_or("", |(_, t)| t).trim().to_string())).collect()
+}
+
+/// The lists of a message: each one written in one line, and its numbered lines — those only when they ask as well, if
+/// there is one of the first kind (a list of news above the questions is not what he answers by number).
+fn lists_of(text: &str) -> Vec<Vec<(usize, String)>> {
+    let (mut lists, mut rest) = (Vec::new(), String::new());
+    for line in text.lines() {
+        match items_in_line(line) {
+            l if l.is_empty() => rest.push_str(&format!("{line}\n")),
+            l => lists.push(l),
+        }
+    }
+    let lines = numbered_lines(&rest);
+    if lists.is_empty() || (lines.len() >= 2 && lines.iter().any(|(_, t)| t.contains('?'))) {
+        lists.push(lines);
+    }
+    lists
+}
+
 /// Words that say nothing about WHICH question (a numbered item is tied to a question by the rest).
 const TIE_STOP: &[&str] = &[
     "which", "should", "would", "could", "with", "that", "this", "what", "your", "from", "have", "want", "about", "there", "them", "then", "just", "please", "suggest", "suggested", "owner", "user", "also", "into", "need", "needs", "does", "when", "will", "their", "they", "more", "most", "some", "than", "been", "were", "yes", "item", "items",
@@ -1301,19 +1538,20 @@ const TIE_STOP: &[&str] = &[
 /// Was item `n` of the numbered list MAIN put to the owner (the nearest message of MAIN's before his
 /// answer at `owner_at` that has an item `n`) about `question` / the session `title` / `target`, and more than any other
 /// item of that list (`the_one_about`)?
-pub(crate) fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, question: &str, title: &str, target: &str) -> bool {
+pub(crate) fn item_is_about(door_messages: &[Value], owner_at: usize, n: usize, q: &Asks) -> bool {
     // R0101-21: his comments on a page answer the page's points, never a list in the chat
     if door_messages.get(owner_at).is_some_and(|m| crate::points::comments(&message_text(m)).is_some()) {
         return false;
     }
-    let list = door_messages[..owner_at.min(door_messages.len())]
+    let lists = door_messages[..owner_at.min(door_messages.len())]
         .iter()
         .rev()
         .filter(|m| m["info"]["role"] == "assistant" && m["info"]["summary"] != true)
         .take(8)
-        .map(|m| numbered_lines(&message_text(m)))
-        .find(|lines| lines.len() >= 2 && lines.iter().any(|(k, _)| *k == n));
-    list.is_some_and(|l| the_one_about(l.iter().map(|(k, t)| (k.to_string(), t.as_str())), &n.to_string(), &Asks { question, title, target }))
+        .map(|m| lists_of(&message_text(m)).into_iter().filter(|l| l.len() >= 2 && l.iter().any(|(k, _)| *k == n)).collect::<Vec<_>>())
+        .find(|lists| !lists.is_empty());
+    // (two lists in one message that both ask: his number says which of them to nobody)
+    lists.is_some_and(|l| l.len() == 1 && the_one_about(l[0].iter().map(|(k, t)| (k.to_string(), t.as_str())), &n.to_string(), q))
 }
 
 /// Is point `n` of the page that his message `m` comments on the one this question is about? A page that could not be read
@@ -1328,19 +1566,27 @@ fn point_is_about(m: &Value, n: &str, q: &Asks) -> bool {
 /// as close. The session's id or its whole title in it ties it too — R1225-10: not the title's words, which MAIN's items
 /// about a lead all carry ("The lead suggests yes", "lowers its voice").
 fn the_one_about<'a>(items: impl Iterator<Item = (String, &'a str)>, n: &str, q: &Asks) -> bool {
-    let of = topic(q.question);
-    let scored: Vec<(bool, (bool, usize))> = items
-        .map(|(k, t)| {
-            let low = t.to_lowercase();
-            let named = low.contains(q.target) || (q.title.chars().count() >= 5 && low.contains(&q.title.to_lowercase()));
-            let it = topic(t);
-            let n_shared = it.intersection(&of).count();
-            let close = n_shared >= 2 && n_shared * 3 >= it.len().min(of.len()) && !other_thing(t, q.question);
-            (k.eq_ignore_ascii_case(n), (named, if close { n_shared } else { 0 }))
-        })
-        .collect();
-    let Some((_, best)) = scored.iter().find(|(it, _)| *it).copied() else { return false };
-    best > (false, 0) && scored.iter().all(|(it, s)| *it || *s < best)
+    let items: Vec<(String, &str)> = items.collect();
+    // one of two questions asked at once: the item is that one of them
+    q.parts.iter().any(|question| {
+        let of = topic(question);
+        let words = plain_words(question);
+        let scored: Vec<(bool, (bool, usize))> = items
+            .iter()
+            .map(|(k, t)| {
+                let low = t.to_lowercase();
+                // (the brain writes the question into its line as it stands on the card)
+                let same = words.contains(' ') && plain_words(t) == words;
+                let named = same || low.contains(q.target) || (q.title.chars().count() >= 5 && low.contains(&q.title.to_lowercase()));
+                let it = topic(t);
+                let n_shared = it.intersection(&of).count();
+                let close = n_shared >= 2 && n_shared * 3 >= it.len().min(of.len()) && !other_thing(t, question);
+                (k.eq_ignore_ascii_case(n), (named, if close { n_shared } else { 0 }))
+            })
+            .collect();
+        let Some((_, best)) = scored.iter().find(|(it, _)| *it).copied() else { return false };
+        best > (false, 0) && scored.iter().all(|(it, s)| *it || *s < best)
+    })
 }
 
 /// Phrases that say the owner ANSWERED (a subset of `credits_owner`'s: not "per the owner", which names a rule).
@@ -1529,14 +1775,16 @@ fn owner_answer_claim_refusal(st: &AppState, caller: &str, target: &str, message
         let sessions = st.sessions.lock().unwrap();
         match (sessions.get(caller), sessions.get(target)) {
             (Some(door), Some(t)) => {
-                let card = &t.info["card"];
-                unsettled_reason(&door.messages, message, asked_since(card, &question).0, &question)
+                let (card, title) = (&t.info["card"], title_of(t));
+                let q = ask_on(&sessions, caller, &question, &title, target);
+                unsettled_reason(&door.messages, message, card, &q)
             }
             _ => String::new(),
         }
     };
     Some(format!(
-        "{OWNER_ANSWER_REFUSED} (your words: “{said}”) — that session's QUESTION for the user is still open: {why}. {next} A new order of his goes as his own message, never as an answer: each message of his in its own quote, under its own time; when he answers by number, give the item of your list he named, marked as your words, beside his quote."
+        "{OWNER_ANSWER_REFUSED} (your words: “{said}”) — that session's QUESTION for the user is still open: {why}{} {next} A new order of his goes as his own message, never as an answer: each message of his in its own quote, under its own time; when he answers by number, give the item of your list he named, marked as your words, beside his quote.",
+        if why.ends_with(UNCLEAR) { ":" } else { "." }
     ))
 }
 
@@ -1601,14 +1849,40 @@ fn answers_their_question(message: &str) -> Option<String> {
 
 /// Why the quotes of `message` settle no question asked at `since` (R1225-11): no words of his since then, his
 /// words only ask, or what they say is about something else — naming his message by its time.
-fn unsettled_reason(door_messages: &[Value], message: &str, since: u64, question: &str) -> String {
+///
+/// It never sends MAIN round in a circle: it names the quote that goes through (`passing_quote`), and when his words are
+/// there and none of them does, it says that (`UNCLEAR`) instead of "quote the whole".
+fn unsettled_reason(door_messages: &[Value], message: &str, card: &Value, q: &Asks) -> String {
+    let why = unsettled_by(door_messages, message, card, q);
+    match passing_quote(door_messages, card, q) {
+        Some(quote) => format!("{why}: quote the whole sentence, or the whole point with its number, and all he wrote about it. {quote}"),
+        None if quote_hit_spans(door_messages, message, asked_since(card, q.question).0, true).is_empty() => why,
+        None => format!("{why}. {UNCLEAR}"),
+    }
+}
+
+/// What the refusal says when he wrote, and no quote of it settles the question (12-16 #7379: MAIN's own words in quotes,
+/// and a few of his behind them that say neither yes nor no).
+const UNCLEAR: &str = "No quote of his words settles it. If he meant them as his answer, their answer is unclear on this; ask once, short, with the choices. If not";
+
+fn unsettled_by(door_messages: &[Value], message: &str, card: &Value, q: &Asks) -> String {
+    let (since, question) = (asked_since(card, q.question).0, q.question);
     let at_time = |at: usize| door_messages.get(at).and_then(|m| m["info"]["time"]["created"].as_u64()).map(crate::usage::short_time).unwrap_or_default();
     let said = |at: usize| clip(&strip_links(&message_text(&door_messages[at])), 70);
     let answers = quote_hit_spans(door_messages, message, since, true);
     if let Some((at, hit, span)) = answers.first() {
-        match read_quote(door_messages, message, *at, span, since, false, &Asks { question, title: "", target: "ses_" }) {
-            Read::Cut => return format!("your quote is a part of what he wrote there ({}: “{}”): quote the whole sentence, or the whole point with its number, with every “but” and “except” in it", at_time(*at), said(*at)),
-            Read::More(k) => return format!("he wrote more about it than your message says ({}: “{}”): quote that as well", at_time(k), said(k)),
+        match read_quote(door_messages, message, *at, span, since, false, q) {
+            Read::Cut => return format!("your quote is a part of what he wrote there, or not as he wrote it ({}: “{}”)", at_time(*at), said(*at)),
+            Read::More(k) if crate::points::comments(&message_text(&door_messages[*at])).is_some() => {
+                let now = newer_point(door_messages, *at, span, q).map(|(_, p)| clip(&p, 120)).unwrap_or_default();
+                return format!("he changed his answer to that point afterwards ({}: “{now}”), and the last one counts", at_time(k));
+            }
+            Read::More(k) => return format!("he wrote more about it than your message says ({}: “{}”)", at_time(k), said(k)),
+            _ => {}
+        }
+        match on_page(door_messages, *at, span, q) {
+            OnPage::Two(other) => return format!("his “{}” ({}) is on a page that two open questions are about (“{}” and “{}”), and does not say which", clip(&strip_links(span), 60), at_time(*at), clip(question, 90), clip(&other, 90)),
+            OnPage::Either(a, b) => return format!("the question names the page by its file name only, and two addresses end in it ({a} and {b}): nobody can say which of them he was asked about"),
             _ => {}
         }
         return match hit {
@@ -1625,6 +1899,53 @@ fn unsettled_reason(door_messages: &[Value], message: &str, since: u64, question
     format!("your message quotes no message of his written after the question was put ({})", crate::usage::short_time(since))
 }
 
+/// How many of his last messages `passing_quote` looks through, and how much of the record before them it reads.
+const PASSING_LOOKS: usize = 20;
+const PASSING_BEFORE: usize = 60;
+
+/// The quote that WOULD settle `card`'s question, when he has answered it: the sentence that refuses a quote names it, so
+/// that MAIN need not guess, nor ask him again. Each is tried as MAIN would send it; the last of his that passes is it.
+fn passing_quote(door_messages: &[Value], card: &Value, q: &Asks) -> Option<String> {
+    let (asked, put) = asked_since(card, q.question);
+    let since = put.map_or(asked, |p| p.min(asked));
+    let from = door_messages.iter().position(|m| m["info"]["time"]["created"].as_u64().unwrap_or(0) > since)?;
+    let record = &door_messages[from.saturating_sub(PASSING_BEFORE)..];
+    let his = |m: &&Value| crate::asks::is_owner_turn(m) && m["info"]["time"]["created"].as_u64().unwrap_or(0) > since;
+    // (words that hold quotation marks go on a line of their own, where a mark ends nothing)
+    let sent = |t: &String| if t.contains(['"', '“', '”', '«', '»']) { format!("> {t}") } else { format!("\"{t}\"") };
+    let time = |m: &Value| m["info"]["time"]["created"].as_u64().map(crate::usage::short_time).unwrap_or_default();
+    let one = record.iter().rev().filter(his).take(PASSING_LOOKS).find_map(|m| {
+        let text = message_text(m);
+        let mut tries: Vec<String> = Vec::new();
+        if let Some((_, points)) = crate::points::comments(&text) {
+            tries.extend(points.iter().map(|(n, t)| format!("Point {n}: {t}")));
+        } else {
+            let items = numbered_answer(&text).map(|(_, items)| items.iter().map(|(n, t)| format!("{n} {t}")).collect::<Vec<_>>()).unwrap_or_default();
+            let whole = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let own = replies_to(door_messages, door_messages.len(), &text).map(|(_, own)| own.to_string());
+            tries.extend(own);
+            // (two things asked at once: the whole of it answers both)
+            if q.parts.len() > 1 {
+                tries.push(strip_links(&whole));
+            }
+            tries.extend(items);
+            tries.extend([strip_links(&whole), whole]);
+            // ("yes. And what is new?": his first sentence is the answer; of any other message only the whole is)
+            tries.extend(his_sentences(&text).first().filter(|s| says_yes_or_no_first(&text, s)).map(|s| s.trim().to_string()));
+        }
+        let quote = tries.iter().filter(|t| !t.trim().is_empty()).map(sent).find(|t| answers_card(record, t, card, q))?;
+        Some(format!("If his words of {} are his answer to it, they go through just like this: {quote}", time(m)))
+    });
+    // none alone: an answer and what he added to it, together
+    one.or_else(|| {
+        let last: Vec<(&Value, String)> = record.iter().rev().filter(his).take(PASSING_LOOKS).map(|m| (m, message_text(m).split_whitespace().collect::<Vec<_>>().join(" "))).filter(|(m, t)| !t.is_empty() && crate::points::comments(&message_text(m)).is_none()).collect();
+        last.windows(2).find_map(|w| {
+            let quote = format!("{}\n\n{}", sent(&w[1].1), sent(&w[0].1));
+            answers_card(record, &quote, card, q).then(|| format!("If his words of {} and {} are his answer to it, they go through just like this: {quote}", time(w[1].0), time(w[0].0)))
+        })
+    })
+}
+
 /// The head of the refusal for a yes / go said, in the sender's words, to a session whose question stays the owner's.
 pub(crate) const OWN_YES_REFUSED: &str = "not sent: that session's QUESTION for the user stays open after this message, and the message says yes / go in your own words:";
 
@@ -1637,9 +1958,16 @@ fn own_yes_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> 
     if !would_keep(st, caller, target, message) {
         return None;
     }
-    let q = st.sessions.lock().unwrap().get(target).and_then(|t| t.info["card"]["needs"].as_str().map(|q| clip(q, 120))).unwrap_or_default();
+    let (q, quote) = {
+        let sessions = st.sessions.lock().unwrap();
+        let (door, t) = (sessions.get(caller)?, sessions.get(target)?);
+        let (card, title) = (&t.info["card"], title_of(t));
+        let q = card["needs"].as_str().unwrap_or_default();
+        (clip(q, 120), passing_quote(&door.messages, card, &ask_on(&sessions, caller, q, &title, target)))
+    };
     Some(format!(
-        "{OWN_YES_REFUSED} \u{201c}{said}\u{201d}. Its question (\u{201c}{q}\u{201d}) is the user's: only their own answer, quoted, settles it. Send the work without a yes or go of yours, or put the question to the user."
+        "{OWN_YES_REFUSED} \u{201c}{said}\u{201d}. Its question (\u{201c}{q}\u{201d}) is the user's: only their own answer, quoted, settles it. Send the work without a yes or go of yours, or put the question to the user.{}",
+        quote.map(|q| format!(" {q}")).unwrap_or_default()
     ))
 }
 
@@ -2380,7 +2708,7 @@ pub(crate) fn recheck_queued_send(st: &AppState, id: &str, turn_id: &str, origin
         let q = one_line(q, 300);
         // (asked again: his answer since he was first given it counts, R0101-23)
         let card = json!({ "needs_at": asked_at, "put": t.info["card"]["put"], "settled": t.info["card"]["settled"] });
-        if answers_card(&door.messages, &message_text(turn), &card, &Asks { question: &q, title: &title_of(t), target: id }) {
+        if answers_card(&door.messages, &message_text(turn), &card, &ask_of(&q, &title_of(t), id)) {
             return false;
         }
         (q, asked_at, title_of(door))
@@ -2423,18 +2751,30 @@ fn kept_note_for(st: &AppState, caller: &str, target: &str, message: &str) -> St
     let fix = {
         let sessions = st.sessions.lock().unwrap();
         sessions.get(caller).zip(sessions.get(target)).and_then(|(door, t)| {
-            let q = t.info["card"]["needs"].as_str()?;
-            let since = asked_since(&t.info["card"], q).0;
-            let asks = Asks { question: q, title: &title_of(t), target };
-            let half = quote_hit_spans(&door.messages, message, since, true).iter().any(|(at, _, span)| match read_quote(&door.messages, message, *at, span, since, false, &asks) {
-                Read::Cut => shared(span, q) >= 2,
+            let (card, title) = (&t.info["card"], title_of(t));
+            let q = ask_on(&sessions, caller, card["needs"].as_str()?, &title, target);
+            let since = asked_since(card, q.question).0;
+            let hits = quote_hit_spans(&door.messages, message, since, true);
+            let half = hits.iter().any(|(at, _, span)| match read_quote(&door.messages, message, *at, span, since, false, &q) {
+                Read::Cut => shared(span, q.question) >= 2,
                 Read::More(_) => true,
-                _ => false,
+                _ => matches!(on_page(&door.messages, *at, span, &q), OnPage::Two(_) | OnPage::Either(..)),
             });
-            half.then(|| unsettled_reason(&door.messages, message, since, q))
+            half.then(|| unsettled_reason(&door.messages, message, card, &q))
         })
     };
-    kept_note(st, target) + &fix.map(|f| format!(" If you meant those words as the answer: {f}.")).unwrap_or_default()
+    kept_note(st, target) + &fix.map(|f| format!(" If you meant those words as the answer: {}.", f.trim_end_matches(". If not").trim_end_matches(" If not"))).unwrap_or_default()
+}
+
+/// The tool's word to MAIN after a send that answered one of two questions asked at once: what is still open, and his words
+/// on it when he has answered that too.
+fn left_note(st: &AppState, caller: &str, target: &str) -> String {
+    let sessions = st.sessions.lock().unwrap();
+    let Some((door, t)) = sessions.get(caller).zip(sessions.get(target)) else { return String::new() };
+    let (card, title) = (&t.info["card"], title_of(t));
+    let Some(left) = card["needs"].as_str().filter(|q| !q.is_empty()) else { return String::new() };
+    let quote = passing_quote(&door.messages, card, &ask_on(&sessions, caller, left, &title, target)).unwrap_or_else(|| "It waits for the user's own words.".into());
+    format!(" That settles one of the questions it asked; this one stays open: “{}”. {quote}", clip(left, 160))
 }
 
 /// The same, for a question the user was already asked (12-18 B2): do not ask again.
@@ -2557,6 +2897,17 @@ fn quote_hit_spans(door_messages: &[Value], message: &str, since: u64, answers_o
         }
     }
     spans.extend(message.lines().filter_map(|l| l.trim_start().strip_prefix('>')).map(String::from));
+    // a message of his that holds quotation marks, quoted whole: the marks inside it end no quote
+    let one_mark = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").replace(['“', '”', '«', '»'], "\"");
+    let sent = one_mark(message);
+    for (at, ..) in &owner {
+        let text = message_text(&door_messages[*at]);
+        for t in [strip_links(&text), text] {
+            if t.contains(['"', '“', '”', '«', '»']) && sent.contains(&format!("\"{}\"", one_mark(&t))) && !spans.contains(&t) {
+                spans.push(t);
+            }
+        }
+    }
     // 12-14 (friction 6804): a quote is 3+ words of his, or the whole of a shorter message of his
     // ("yes"). Any quoted word found anywhere in what he ever wrote ("root", #6730) quoted nobody.
     // 12-19 R1219-16 (#7741/#7742: item 6 of a numbered answer, "not good enough", settled a send that
@@ -3954,12 +4305,12 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
                 return ok(format!(
                     "QUEUED — \"{title}\" (id={target}) is mid-turn{} and will not read this until that turn ends; it is NOT stopped. To stop it now: session_hold. If that turn ends with a QUESTION for the user, this message is read again when it is delivered: it never settles that question unless it quotes the user's answer (the child is told, and the session's next report says so to you).{}",
                     running_for(st, &target).map(|m| format!(" (running {m})")).unwrap_or_default(),
-                    if kept { kept_note_for(st, caller, &target, message) } else { String::new() }
+                    if kept { kept_note_for(st, caller, &target, message) } else { left_note(st, caller, &target) }
                 ));
             }
             ok(format!(
             "SENT, NOT DONE YET: \"{title}\" (id={target}) has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{}",
-            if kept { kept_note_for(st, caller, &target, message) } else { String::new() }
+            if kept { kept_note_for(st, caller, &target, message) } else { left_note(st, caller, &target) }
             ))
         }
         Err(e) => err(format!("send failed ({:?})", e.status())),
@@ -7581,6 +7932,10 @@ mod questions_1231_tests;
 #[cfg(test)]
 #[path = "review_0101_tests.rs"]
 mod review_0101_tests;
+
+#[cfg(test)]
+#[path = "review_0101b_tests.rs"]
+mod review_0101b_tests;
 
 #[cfg(test)]
 #[path = "ask_turn_tests.rs"]
