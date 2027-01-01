@@ -8,6 +8,11 @@
 //!   roll-up replaced, and an app-only deploy was invisible. The releases now stand in MAIN's stored roll-up (`kept`),
 //!   the newer ones beside it (`facts`), and each unit's release in its [tree] (`units_line`).
 //!
+//! - R0101-33 (evaluation 01-01): a card whose commits run nowhere got no line at all, so MAIN's "gone from the settings page"
+//!   (#11529, live 95 minutes later) had nothing against it. Such a card now says "NOT LIVE" and the commit. Only for a
+//!   commit of the repository the releases are built from (`Shipped::stand`): a skin's or an app's own commit is in no
+//!   deploy log and says nothing. R0101-32 (live_claims.rs) checks MAIN's replies by the same rule.
+//!
 //! The source is the deploy log, never a session's words: `hub-units.sh deploy` runs scripts/routes-live.py once a release
 //! passed its health check, and that leaves `<data>/routes-live.json`. A root that is not deployed that way (a joined
 //! root) has no such file, and nothing here says anything.
@@ -30,6 +35,48 @@ pub struct Shipped {
     deploys: BTreeMap<String, String>,
     /// full commit id → (live since, committed), ms; sorted, so a short id is a range
     commits: BTreeMap<String, (u64, u64)>,
+    /// full ids of the commits that run in some of their units, not in all
+    part: Vec<String>,
+    /// when the file was written, ms
+    at: u64,
+    /// the repository the releases are built from ("" in a file from before 01-01: then nothing is called NOT LIVE)
+    git: String,
+}
+
+/// Where a commit stands, by the deploy log.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Stand {
+    Live { since: u64, made: u64 },
+    /// of this repository, and in none of the units it changes
+    NotLive { made: u64 },
+    /// another project's, one older than the log tells of, or no commit at all
+    Unknown,
+}
+
+/// How far back `commits` goes (COMMIT_DAYS in scripts/routes-live.py): an older commit it does not have is no news.
+const LOG_MS: u64 = 7 * DAY_MS;
+/// How long "this repository has no such commit" holds.
+const MISS_MS: u64 = 10 * 60 * 1000;
+
+/// (repository, commit word) → when it was made (`None`: not there), and when that was asked.
+type Made = HashMap<(String, String), (Option<u64>, u64)>;
+fn made() -> &'static Mutex<Made> {
+    static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
+    MADE.get_or_init(Mutex::default)
+}
+
+/// What git prints for `args` in `repo`, with `input` on its stdin; `None` when it fails.
+fn git(repo: &str, args: &[&str], input: &str) -> Option<Vec<u8>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new("git").arg("--git-dir").arg(repo).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdin = c.stdin.take()?;
+    // (written beside the read: a long list would fill both pipes)
+    let text = input.to_string();
+    let feed = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
+    let out = c.wait_with_output().ok()?;
+    let _ = feed.join();
+    out.status.success().then_some(out.stdout)
 }
 
 #[derive(Deserialize, Default)]
@@ -101,6 +148,84 @@ pub(crate) fn reads_as_commit(w: &str) -> bool {
 }
 
 impl Shipped {
+    /// Asks the repository once which of the commit words in `texts` are its own, and when each was made: one git call
+    /// for all that are not known yet (30 ms for 270 words), none when all are. Never call it with the sessions locked.
+    pub(crate) fn learn<'a>(&self, texts: impl IntoIterator<Item = &'a str>) {
+        if self.git.is_empty() {
+            return;
+        }
+        let now = crate::now_ms();
+        let mut ask: Vec<&str> = texts.into_iter().flat_map(commit_words).filter(|w| reads_as_commit(w) && self.commit(w).is_none()).collect();
+        ask.sort_unstable();
+        ask.dedup();
+        {
+            let known = made().lock().unwrap();
+            ask.retain(|w| known.get(&(self.git.clone(), w.to_string())).is_none_or(|(m, at)| m.is_none() && now.saturating_sub(*at) > MISS_MS));
+        }
+        if ask.is_empty() {
+            return;
+        }
+        let input: String = ask.iter().map(|w| format!("{w}^{{commit}}\n")).collect();
+        let Some(out) = git(&self.git, &["cat-file", "--batch"], &input) else { return };
+        let mut known = made().lock().unwrap();
+        let mut rest = &out[..];
+        for w in ask {
+            let Some(end) = rest.iter().position(|b| *b == b'\n') else { break };
+            let head = String::from_utf8_lossy(&rest[..end]).to_string();
+            rest = &rest[end + 1..];
+            // `<sha> commit <size>`, the commit, a line end; or `<word> missing` / `<word> ambiguous`
+            let mut at = None;
+            if let [_, "commit", size] = head.split(' ').collect::<Vec<_>>()[..] {
+                let size = size.parse::<usize>().unwrap_or(0).min(rest.len());
+                let body = String::from_utf8_lossy(&rest[..size]);
+                at = body.lines().find_map(|l| l.strip_prefix("committer ")?.rsplit(' ').nth(1)?.parse::<u64>().ok()).map(|s| s * 1000);
+                rest = &rest[(size + 1).min(rest.len())..];
+            }
+            known.insert((self.git.clone(), w.to_string()), (at, now));
+        }
+    }
+
+    /// Does the file say which repository it was read from?
+    pub(crate) fn knows_git(&self) -> bool {
+        !self.git.is_empty()
+    }
+
+    /// Where the commit `word` stands. Reads only what `learn` asked before.
+    pub(crate) fn stand(&self, word: &str) -> Stand {
+        if let Some((since, made)) = self.commit(word) {
+            return Stand::Live { since, made };
+        }
+        if self.git.is_empty() || !reads_as_commit(word) || self.part.iter().any(|c| c.starts_with(word)) {
+            return Stand::Unknown;
+        }
+        // the release a unit runs is named by its head, and that can be a commit no unit needed (a test, 01-01 6a877a4a)
+        let head = |id: &str| id.rsplit('-').next().is_some_and(|h| h.len() >= 7 && (word.starts_with(h) || h.starts_with(word)));
+        if let Some(since) = self.deploys.iter().filter(|(_, id)| head(id)).filter_map(|(at, _)| at.parse().ok()).max() {
+            return Stand::Live { since, made: since };
+        }
+        let at = made().lock().unwrap().get(&(self.git.clone(), word.to_string())).and_then(|(m, _)| *m);
+        match at {
+            Some(made) if made + LOG_MS > self.at => Stand::NotLive { made },
+            _ => Stand::Unknown,
+        }
+    }
+
+    /// The repository's branches of the last week, newest first: name, head, when its last commit was made (ms).
+    pub(crate) fn branches(&self) -> Vec<(String, String, u64)> {
+        if self.git.is_empty() {
+            return Vec::new();
+        }
+        let out = git(&self.git, &["for-each-ref", "--sort=-committerdate", "--count=300", "--format=%(refname:short) %(objectname) %(committerdate:unix)", "refs/heads"], "").unwrap_or_default();
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split(' ');
+                Some((f.next()?.to_string(), f.next()?.to_string(), f.next()?.parse::<u64>().ok()? * 1000))
+            })
+            .filter(|b| b.2 + LOG_MS > self.at)
+            .collect()
+    }
+
     fn commit(&self, word: &str) -> Option<(u64, u64)> {
         self.commits.range(word.to_string()..).next().filter(|(c, _)| c.starts_with(word)).map(|(_, v)| *v)
     }
@@ -108,6 +233,7 @@ impl Shipped {
     /// `LIVE since 12-26 09:40 in 20261226-0929-569cf86d (commit 5a4c6954)` for the newest commit `text` names that runs
     /// now and was made after the session began (`born`): a report names the release it was cut from too, and that one was live all along. The other
     /// commit ids in `text` that are not known to run are named, so one live half never reads as all of it.
+    /// None of them runs: `NOT LIVE: commit abe30f21 …` for the newest ones this repository has (R0101-33).
     fn live_since(&self, text: &str, born: u64) -> Option<String> {
         let (mut live, mut rest): (Vec<(u64, u64, &str)>, Vec<&str>) = (Vec::new(), Vec::new());
         for w in commit_words(text) {
@@ -118,8 +244,17 @@ impl Shipped {
                 None => {}
             }
         }
-        let (_, since, word) = live.into_iter().max()?;
         let short = |w: &str| w[..w.len().min(8)].to_string();
+        let Some((_, since, word)) = live.into_iter().max() else {
+            let mut not: Vec<(u64, &str)> = rest.iter().filter_map(|w| match self.stand(w) {
+                Stand::NotLive { made } if made >= born => Some((made, *w)),
+                _ => None,
+            }).collect();
+            not.sort_by(|a, b| b.cmp(a));
+            let named: Vec<String> = not.iter().take(3).map(|(_, w)| short(w)).collect();
+            let (s, run) = if named.len() == 1 { ("", "runs") } else { ("s", "run") };
+            return (!named.is_empty()).then(|| format!("NOT LIVE: commit{s} {} {run} nowhere on this root yet (from the deploy log)", named.join(", ")));
+        };
         let rest = if rest.is_empty() { String::new() } else { format!("; not seen live: {}", rest.iter().take(3).map(|w| short(w)).collect::<Vec<_>>().join(", ")) };
         let release = self.deploys.get(&since.to_string()).map(|r| format!(" in {r}")).unwrap_or_default();
         Some(format!("LIVE since {}{release} (commit {}{rest}, from the deploy log)", crate::usage::short_time(since), short(word)))
@@ -175,6 +310,16 @@ impl Shipped {
         let each: Vec<String> = self.releases.iter().enumerate().map(|(i, r)| r.line(if i < old { OLD_PIECES } else { usize::MAX })).collect();
         format!("\n\n{KEPT}\n{}", each.join("\n"))
     }
+}
+
+/// `Shipped::learn` for the sessions of this root still open. Before the sessions are locked for a view of their cards.
+pub(crate) fn learn_cards(st: &AppState) {
+    let shipped = load(&st.data_dir);
+    if shipped.git.is_empty() {
+        return;
+    }
+    let said: Vec<String> = st.sessions.lock().unwrap().values().filter(|s| s.info["card"].is_object() && !crate::tree::is_archived(s)).map(last_words).collect();
+    shipped.learn(said.iter().map(String::as_str));
 }
 
 /// What the deploy log says of the work `s` reports: its card and its last answer name the commit.

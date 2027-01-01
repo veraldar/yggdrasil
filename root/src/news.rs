@@ -116,7 +116,7 @@ fn sentences(line: &str) -> Vec<String> {
     out.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
-fn says_live(sentence: &str) -> bool {
+pub(crate) fn says_live(sentence: &str) -> bool {
     if sentence.ends_with('?') {
         return false;
     }
