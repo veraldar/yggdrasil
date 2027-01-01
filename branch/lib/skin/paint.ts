@@ -13,12 +13,14 @@
  *  app's own. The script exposes its
  *  own `scope(pathname)` as window.__ozSkinScope so the provider keys the entry exactly as the script reads it. */
 import { SKIN_KEY } from './flag';
+import { WAIT_DEFAULT, WAIT_LOOKS } from './wait-look';
 
 export const SKIN_PAINT_KEY = 'oz-skin-paint';
 /** on <html> while the server's default header keys wait for this device's own layout (slice H; CSS keeps them invisible, in place) */
 export const HDR_WAIT = 'data-hdr-wait';
 
-/** on <html> while a page that wears a skin is still being dressed (R1230-2, lib/skin/dress.ts): the loading screen stands over it */
+/** on <html> while a page that wears a skin is still being dressed (R1230-2, lib/skin/dress.ts): the loading screen stands over it. Its value is the
+ *  drawing that screen shows: one per skin (lib/skin/wait-look.ts) */
 export const SKIN_WAIT = 'data-skin-wait';
 /** the script's own way out, for a page whose app never starts; the app's cap (DRESS_MAX_MS) is shorter */
 const WAIT_MS = 10_000;
@@ -33,7 +35,8 @@ export type PaintEntry = {
 };
 
 /* ES5, as it runs in the page. `a` = { k: this key, ks: slug → computer cache, hk: the home root's name, ok: the device's skin
- * key (a device turned off paints nothing: lib/skin/flag.ts), w: the header's wait mark, sw / sm: the skin's and its timer }.
+ * key (a device turned off paints nothing: lib/skin/flag.ts), w: the header's wait mark, sw / sm: the skin's and its timer,
+ * sl / sd: the skins with a loading drawing of their own, and the drawing of every other one }.
  *
  * The wait mark (slice H): the server's HTML holds the header keys in the DEFAULT order, and the app reads this device's own layout
  * only once it has mounted. So, on a page whose header can be edited (a session, a root's list, the home list) and only when this
@@ -71,13 +74,13 @@ for(var n in e.vars){if(n.indexOf('--oz-')===0&&typeof e.vars[n]==='string'){d.s
 if(e.scheme==='dark'||e.scheme==='light'){d.style.setProperty('color-scheme',e.scheme);names.push('color-scheme')}
 if(e.ui==='soft'||e.ui==='edge'){d.setAttribute('data-ui',e.ui);names.push('data-ui')}
 window.__ozSkinPainted=names;
-if(e.skin){d.setAttribute(a.sw,'1');if(window.setTimeout)window.setTimeout(function(){d.removeAttribute(a.sw)},a.sm)}
+if(e.skin){d.setAttribute(a.sw,a.sl.indexOf(e.skin)<0?a.sd:e.skin);if(window.setTimeout)window.setTimeout(function(){d.removeAttribute(a.sw)},a.sm)}
 var t=document.querySelector('meta[name="theme-color"]'),b=e.vars['--oz-bg'];if(t&&b)t.setAttribute('content',b)
 }catch(e){}}`;
 
 /** the inline script of the root layout */
 export function skinPaintScript(homeKey: string, sessionRootsKey: string): string {
-  const arg = JSON.stringify({ k: SKIN_PAINT_KEY, ks: sessionRootsKey, hk: homeKey, ok: SKIN_KEY, w: HDR_WAIT, sw: SKIN_WAIT, sm: WAIT_MS })
+  const arg = JSON.stringify({ k: SKIN_PAINT_KEY, ks: sessionRootsKey, hk: homeKey, ok: SKIN_KEY, w: HDR_WAIT, sw: SKIN_WAIT, sm: WAIT_MS, sl: WAIT_LOOKS, sd: WAIT_DEFAULT })
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');

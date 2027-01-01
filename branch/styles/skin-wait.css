@@ -1,13 +1,107 @@
 /* § one page (R1230-2): the loading screen over a page whose skin is not complete yet (lib/skin/dress.ts). The mark on <html> is there
-   from the first frame (lib/skin/paint.ts), so this has to work without the app: no class of it is ever added later. The dots wait a
-   moment, so a page that is dressed at once shows no flicker. The page behind it goes on loading, and the figure draws there. */
+   from the first frame (lib/skin/paint.ts), so this has to work without the app: no class of it is ever added later. The drawing waits a
+   moment, so a page that is dressed at once shows no flicker. The page behind it goes on loading, and the figure draws there.
+   One drawing per skin (lib/skin/wait-look.ts): the mark's value is the drawing. Only transform and opacity ever move. */
 .oz-pagewait { display: none; }
-html[data-skin-wait] .oz-pagewait { position: fixed; inset: 0; z-index: 2000; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--oz-bg); }
-html[data-skin-wait] .oz-pagewait i { width: 10px; height: 10px; border-radius: 50%; background: var(--oz-info); animation: oz-pagewait-in .2s ease-out .15s backwards, oz-lb-bead 1.4s ease-in-out infinite; }
-html[data-skin-wait] .oz-pagewait i:nth-child(2) { animation-delay: .15s, .18s; }
-html[data-skin-wait] .oz-pagewait i:nth-child(3) { animation-delay: .15s, .36s; }
-html[data-skin-wait][data-ui='edge'] .oz-pagewait { gap: 6px; }
-html[data-skin-wait][data-ui='edge'] .oz-pagewait i { width: 4px; height: 20px; border-radius: 0; animation-name: oz-pagewait-in, oz-lb-bar; }
+html[data-skin-wait] .oz-pagewait { position: fixed; inset: 0; z-index: 2000; display: flex; align-items: center; justify-content: center; background: var(--oz-bg); }
 /* no fade of the figure under the screen: it is there when the screen goes */
 html[data-skin-wait] .oz-skin-stage { transition: none !important; }
-@keyframes oz-pagewait-in { from { opacity: 0; } }
+
+.oz-pagewait .oz-wd { display: none; position: relative; width: 120px; height: 120px; animation: oz-wait-in .2s ease-out .15s backwards; }
+.oz-pagewait .oz-wd i { position: absolute; display: block; box-sizing: border-box; }
+html[data-skin-wait='yggdrasil'] .oz-wd[data-wait='yggdrasil'],
+html[data-skin-wait='blob'] .oz-wd[data-wait='blob'],
+html[data-skin-wait='akari'] .oz-wd[data-wait='akari'],
+html[data-skin-wait='vanta'] .oz-wd[data-wait='vanta'] { display: block; }
+@keyframes oz-wait-in { from { opacity: 0; } }
+
+/* yggdrasil: the tree. `rotate` stands still, the animation only stretches each limb from its own foot */
+.oz-wd[data-wait='yggdrasil'] { --d: 2.8s; }
+.oz-wd[data-wait='yggdrasil'] i { width: 6px; border-radius: 3px; background: var(--oz-info); transform-origin: 50% calc(100% - 3px); animation: var(--d) cubic-bezier(.3, .7, .3, 1) infinite both; }
+.oz-wd[data-wait='yggdrasil'] .t { left: 57px; top: 62px; height: 50px; animation-name: oz-wait-limb1; }
+.oz-wd[data-wait='yggdrasil'] .b { left: 57px; top: 29px; height: 40px; animation-name: oz-wait-limb2; }
+.oz-wd[data-wait='yggdrasil'] .b.l { rotate: -45deg; }
+.oz-wd[data-wait='yggdrasil'] .b.r { rotate: 45deg; }
+.oz-wd[data-wait='yggdrasil'] .u { top: 14px; height: 32px; animation-name: oz-wait-limb3; }
+.oz-wd[data-wait='yggdrasil'] .u.l { left: 31px; }
+.oz-wd[data-wait='yggdrasil'] .u.r { left: 83px; }
+.oz-wd[data-wait='yggdrasil'] .w { top: 32px; height: 22px; animation-name: oz-wait-limb3; }
+.oz-wd[data-wait='yggdrasil'] .w.l { left: 44px; rotate: 0deg; }
+.oz-wd[data-wait='yggdrasil'] .w.r { left: 70px; }
+.oz-wd[data-wait='yggdrasil'] .f { width: 14px; height: 14px; border-radius: 50%; background: var(--oz-success); transform-origin: 50% 50%; animation-name: oz-wait-leaf; }
+.oz-wd[data-wait='yggdrasil'] .f.a { left: 27px; top: 6px; }
+.oz-wd[data-wait='yggdrasil'] .f.b2 { left: 40px; top: 24px; animation-delay: .1s; }
+.oz-wd[data-wait='yggdrasil'] .f.c { left: 66px; top: 24px; animation-delay: .2s; }
+.oz-wd[data-wait='yggdrasil'] .f.d { left: 79px; top: 6px; background: var(--oz-active); animation-delay: .3s; }
+@keyframes oz-wait-limb1 { 0% { transform: scaleY(0); opacity: 1; } 18%, 88% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes oz-wait-limb2 { 0%, 14% { transform: scaleY(0); opacity: 0; } 15% { transform: scaleY(0); opacity: 1; } 30%, 88% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes oz-wait-limb3 { 0%, 26% { transform: scaleY(0); opacity: 0; } 27% { transform: scaleY(0); opacity: 1; } 42%, 88% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes oz-wait-leaf { 0%, 38% { transform: scale(0); opacity: 1; } 48% { transform: scale(1.25); } 54%, 76% { transform: none; opacity: 1; } 84%, 100% { transform: none; opacity: 0; } }
+
+/* blob (Mochi) */
+.oz-wd[data-wait='blob'] { --d: 1.5s; --c: #8ee4a6; --ink: #2a2146; }
+.oz-wd[data-wait='blob'] .sh { left: 24px; top: 99px; width: 72px; height: 11px; border-radius: 50%; background: var(--oz-text); opacity: .16; animation: oz-wait-shade var(--d) ease-in-out infinite; }
+.oz-wd[data-wait='blob'] .bd { left: 14px; top: 36px; width: 92px; height: 68px; border-radius: 50% 50% 48% 48% / 56% 56% 44% 44%; background: var(--c); box-shadow: inset -5px -7px 10px #3fa87066, inset 4px 5px 8px #ffffff66; transform-origin: 50% 100%; animation: oz-wait-hop var(--d) infinite; }
+.oz-wd[data-wait='blob'] .gl { left: 17px; top: 9px; width: 19px; height: 10px; border-radius: 50%; rotate: -28deg; background: #ffffffc0; }
+.oz-wd[data-wait='blob'] .ey { top: 29px; width: 8px; height: 11px; border-radius: 50%; background: var(--ink); animation: oz-wait-blink 3s linear infinite; }
+.oz-wd[data-wait='blob'] .ey.l { left: 26px; }
+.oz-wd[data-wait='blob'] .ey.r { right: 26px; }
+.oz-wd[data-wait='blob'] .ck { top: 41px; width: 13px; height: 7px; border-radius: 50%; background: #ff8fae; opacity: .85; }
+.oz-wd[data-wait='blob'] .ck.l { left: 12px; }
+.oz-wd[data-wait='blob'] .ck.r { right: 12px; }
+.oz-wd[data-wait='blob'] .mo { left: 41px; top: 39px; width: 10px; height: 6px; border-radius: 0 0 10px 10px; background: var(--ink); }
+.oz-wd[data-wait='blob'] .dr { left: 109px; top: 62px; width: 11px; height: 12px; border-radius: 50%; background: #4cb56c; animation: oz-wait-drop var(--d) ease-in-out infinite; }
+@keyframes oz-wait-hop {
+  0%, 100% { transform: scale(1.1, .86); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  20% { transform: translateY(-12px) scale(.94, 1.07); animation-timing-function: cubic-bezier(.3, .6, .5, 1); }
+  42% { transform: translateY(-30px) scale(1, 1); animation-timing-function: cubic-bezier(.5, 0, .8, .4); }
+  66% { transform: translateY(-4px) scale(.95, 1.06); animation-timing-function: ease-out; }
+  76% { transform: scale(1.14, .82); animation-timing-function: ease-in-out; }
+  88% { transform: scale(.98, 1.03); animation-timing-function: ease-in-out; }
+}
+@keyframes oz-wait-shade { 0%, 100%, 76% { transform: scaleX(1.08); } 42% { transform: scaleX(.66); } }
+@keyframes oz-wait-blink { 0%, 44%, 52%, 100% { transform: none; } 48% { transform: scaleY(.1); } }
+@keyframes oz-wait-drop { 0%, 100% { transform: translateY(20px) scale(.9); } 50% { transform: translateY(-26px) scale(1.05); } }
+
+/* akari */
+.oz-wd[data-wait='akari'] { --d: 3.2s; }
+.oz-wd[data-wait='akari'] .rg { inset: 4px; border-radius: 50%; border: 2.5px solid var(--oz-text); opacity: .9; animation: oz-wait-ring var(--d) ease-in-out infinite; }
+.oz-wd[data-wait='akari'] .sky { inset: 12px; border-radius: 50%; overflow: hidden; }
+.oz-wd[data-wait='akari'] .sun { inset: 0; border-radius: 50%; overflow: hidden; background: linear-gradient(#ffd64a 12%, #ff9a3d 58%, #ff5f45 92%); animation: oz-wait-rise var(--d) cubic-bezier(.25, .7, .3, 1) infinite both; }
+/* the sun's dark bands: they thicken toward the bottom and drift down by one band (24 px), so the loop has no seam */
+.oz-wd[data-wait='akari'] .st { left: 0; right: 0; top: 24px; height: 96px; background: repeating-linear-gradient(transparent 0 18px, var(--oz-bg) 18px 24px); animation: oz-wait-bands 1.6s linear infinite; -webkit-mask: linear-gradient(transparent 20%, #000 60%); mask: linear-gradient(transparent 20%, #000 60%); }
+.oz-wd[data-wait='akari'] .hz { left: 0; right: 0; top: 113px; height: 2.5px; border-radius: 2px; background: var(--oz-text); opacity: .9; animation: oz-wait-horizon var(--d) ease-in-out infinite; }
+.oz-wd[data-wait='akari'] .sp { width: 12px; height: 12px; background: var(--oz-active); clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%); animation: oz-wait-spark 1.6s ease-in-out infinite; }
+.oz-wd[data-wait='akari'] .sp.a { right: 0; top: 6px; }
+.oz-wd[data-wait='akari'] .sp.b2 { left: 2px; top: 20px; scale: .7; animation-delay: -.8s; }
+@keyframes oz-wait-rise { 0% { transform: translateY(100%); } 34%, 84% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes oz-wait-bands { to { transform: translateY(24px); } }
+@keyframes oz-wait-ring { 0%, 100% { transform: scale(.95); } 50% { transform: none; } }
+@keyframes oz-wait-horizon { 0%, 100% { transform: scaleX(.5); } 50% { transform: none; } }
+@keyframes oz-wait-spark { 0%, 100% { transform: scale(0) rotate(0); } 50% { transform: scale(1) rotate(45deg); } }
+
+/* vanta */
+.oz-wd[data-wait='vanta'] { --d: 3s; }
+.oz-wd[data-wait='vanta'] .lid { left: 24px; top: 36px; width: 72px; height: 48px; background: var(--oz-text); clip-path: path('M0 31C12 14 30 3 48 5C58 6 65 11 72 13C69 27 56 42 37 42C20 42 8 37 0 31Z'); animation: oz-wait-lid var(--d) cubic-bezier(.3, .8, .3, 1) infinite; }
+.oz-wd[data-wait='vanta'] .ir { left: 21px; top: 6px; width: 34px; height: 34px; border-radius: 50%; background: radial-gradient(var(--oz-bg) 24%, var(--oz-info) 30% 62%, var(--oz-bg) 72%); animation: oz-wait-look var(--d) cubic-bezier(.6, 0, .3, 1) infinite; }
+.oz-wd[data-wait='vanta'] .pu { left: 8px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: #fff; }
+.oz-wd[data-wait='vanta'] .ln { left: 18px; top: 59px; width: 84px; height: 2px; background: var(--oz-info); animation: oz-wait-line var(--d) cubic-bezier(.3, .8, .3, 1) infinite; }
+.oz-wd[data-wait='vanta'] .ar { top: 30px; width: 60px; height: 60px; border-radius: 50%; border: 2px solid var(--oz-info); clip-path: polygon(0 18%, 18% 18%, 18% 82%, 0 82%); opacity: 0; animation: oz-wait-sound var(--d) ease-out infinite; }
+.oz-wd[data-wait='vanta'] .ar.l { left: 8px; }
+.oz-wd[data-wait='vanta'] .ar.r { right: 8px; scale: -1 1; }
+.oz-wd[data-wait='vanta'] .ar.b2 { width: 84px; height: 84px; top: 18px; animation-delay: .16s; }
+.oz-wd[data-wait='vanta'] .ar.b2.l { left: -4px; }
+.oz-wd[data-wait='vanta'] .ar.b2.r { right: -4px; }
+@keyframes oz-wait-line { 0% { transform: scaleX(0); opacity: 1; } 14% { transform: none; opacity: 1; } 20%, 90% { transform: none; opacity: 0; } 94% { transform: none; opacity: 1; } 100% { transform: scaleX(0); opacity: 1; } }
+@keyframes oz-wait-lid { 0%, 14% { transform: scaleY(0); } 28%, 58% { transform: none; } 62% { transform: scaleY(.06); } 66%, 86% { transform: none; } 94%, 100% { transform: scaleY(0); } }
+@keyframes oz-wait-look { 0%, 32% { transform: none; } 38%, 48% { transform: translateX(-11px); } 54%, 72% { transform: translateX(10px); } 80%, 100% { transform: none; } }
+@keyframes oz-wait-sound { 0%, 28% { transform: translateX(8px); opacity: 0; } 38% { transform: none; opacity: .9; } 56%, 100% { transform: translateX(-6px); opacity: 0; } }
+
+/* less motion: the finished drawing stands still and only breathes */
+@media (prefers-reduced-motion: reduce) {
+  .oz-pagewait .oz-wd i { animation: none !important; }
+  .oz-pagewait .oz-wd { animation: oz-wait-breathe 2.4s ease-in-out infinite; }
+  .oz-wd[data-wait='vanta'] .ar { opacity: .7; }
+  .oz-wd[data-wait='vanta'] .ln { opacity: 0; }
+}
+@keyframes oz-wait-breathe { 50% { opacity: .55; } }

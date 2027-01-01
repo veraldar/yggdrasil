@@ -151,3 +151,11 @@ test("the skin's mark takes itself off when the app never starts", () => {
   timers[0][0]();
   assert.ok(!(SKIN_WAIT in r.attrs));
 });
+
+test("the loading screen's drawing is the one of the skin worn last, in the first frame; a skin without one gets yggdrasil's", () => {
+  const mark = (skin) => run('/omarchy', { ...store, 'oz-skin-paint': JSON.stringify({ home: { ...entry, skin } }) }).attrs[SKIN_WAIT];
+  assert.equal(mark('blob'), 'blob');
+  assert.equal(mark('akari'), 'akari');
+  assert.equal(mark('vanta'), 'vanta');
+  assert.equal(mark('duo'), 'yggdrasil');
+});
