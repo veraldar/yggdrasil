@@ -57,15 +57,15 @@ fn plain(html: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(KEPT).collect()
 }
 
-/// What each point he answers in `said` asks, for `meta.points`. `None` = no such message, or the page cannot be read.
+/// How many points of a page are kept.
+const KEPT_POINTS: usize = 80;
+
+/// What the points of the page that `said` comments on ask, for `meta.points`: all of them, so that an answer is tied to the
+/// one point its question is closest to. `None` = no such message, or the page cannot be read.
 pub(crate) fn asked(st: &AppState, door: &str, said: &str) -> Option<Value> {
     let (name, points) = comments(said)?;
     let page = crate::ledger::page_text(st, door, name)?;
-    let kept: serde_json::Map<String, Value> = points.into_iter().filter_map(|(n, _)| section(&page, &n).map(plain).map(|t| (n, json!(t)))).collect();
+    let all = page.split("data-comment=\"").skip(1).filter_map(|p| p.split('"').next()).map(String::from).take(KEPT_POINTS);
+    let kept: serde_json::Map<String, Value> = points.into_iter().map(|(n, _)| n).chain(all).filter_map(|n| section(&page, &n).map(plain).map(|t| (n, json!(t)))).collect();
     (!kept.is_empty()).then_some(Value::Object(kept))
-}
-
-/// What point `n` of the page that owner message `m` comments on asks (`n` in any case: "a1").
-pub(crate) fn text<'a>(m: &'a Value, n: &str) -> Option<&'a str> {
-    m["info"]["meta"]["points"].as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(n))?.1.as_str()
 }

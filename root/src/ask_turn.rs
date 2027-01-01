@@ -312,6 +312,15 @@ pub(crate) struct Asked {
     pub reports: String,
 }
 
+/// The report lines without the state each one adds (`inbox_line`): a commit named only there is not the report's result.
+fn result_lines(lines: &Value) -> String {
+    let cut = |l: &str| match l.split_once(" — state: ") {
+        Some((head, rest)) => format!("{head}{}", [" — asked, already", " — asks: ", " — withdrew its", " — links: "].iter().filter_map(|m| rest.find(m)).min().map_or("", |i| &rest[i..])),
+        None => l.to_string(),
+    };
+    serde_json::json!(lines.as_array().into_iter().flatten().filter_map(Value::as_str).map(cut).collect::<Vec<_>>()).to_string()
+}
+
 fn asked_in(s: &Session) -> Option<Asked> {
     let m = answering(s)?;
     let meta = &m["info"]["meta"];
@@ -320,7 +329,7 @@ fn asked_in(s: &Session) -> Option<Asked> {
     if !relayed && !(crate::asks::is_owner_turn(original) && kind(&crate::message_text(original)) == Kind::Question) {
         return None;
     }
-    Some(Asked { words: crate::message_text(original), reports: meta["inbox_lines"].to_string() })
+    Some(Asked { words: crate::message_text(original), reports: result_lines(&meta["inbox_lines"]) })
 }
 
 /// Is `sid`'s running turn a question turn?
