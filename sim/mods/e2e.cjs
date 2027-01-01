@@ -620,7 +620,7 @@ async function groupS() {
   check(g, 'the root it asks more of stays where it was', (await rootMods(LAB)).kanban.version === '0.1.0', (await rootMods(LAB)).kanban.version);
   await go(page, `${APP}/settings/apps`);
   await k.waitFor();
-  check(g, 'the library offers it for that root only', (await text(k)) === `kanban 0.3.0 0.3.0 ready for ${LAB} · built by ${HOME} update`, await text(k));
+  check(g, 'the library offers it for that root only', (await text(k)) === `kanban 0.1.0 0.3.0 ready for ${LAB} · built by ${HOME} update`, await text(k));
   await go(page, MAIN());
   await openApp(page, 'kanban');
   check(g, 'the app opens as the new version, with no key to update it', await until(async () => / 0\.3\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())), await text(tid(page, 'app-bar')).catch((e) => e.message));
