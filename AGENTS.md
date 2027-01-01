@@ -23,6 +23,7 @@ This box runs everything. Mac Studio serves speech models (MLX Qwen3-ASR/TTS) on
 ## Live checks, long jobs, releases
 - A check of live behaviour never posts a turn into MAIN or an owner session: run it on a twin (`sim/acceptance/twin-up.sh`) or the rigs in `sim/`, or send it to a throwaway session with the `x-ygg-test: 1` header.
 - A job that outlasts your turn: `scripts/detach-job.sh -o <log> <unit> -- <command>` keeps it alive through a deploy; its last step, after a failure too, is `scripts/self-wake.sh "<what ended, where the log is>"`.
+- A worktree is removed only after the session working in it is done.
 - Merging onward, releasing and deploying belong to the release session the coordinator names: report your branch and commit instead. It is never a question for the user.
 
 ## Production boundary (10-06 — full contract: docs/STABLE.md)

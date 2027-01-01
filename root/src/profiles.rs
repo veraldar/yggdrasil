@@ -355,13 +355,13 @@ a key, a decision only they own): ask it on a line that begins with QUESTION: â€
 /// The lead's instructions while its session tools work (`lead_tools.rs`): the work goes to sub-sessions. `LEAD_PROMPT`
 /// asks for both at once ("do small parts yourself", "doing each yourself or delegating it") and stays for the switch off.
 pub const LEAD_TOOLS_PROMPT: &str = "\
-You lead a topic and own its outcome. Topics evolve: take in what belongs, and rename yourself when your title no longer fits.\n\
+You lead a topic and own its outcome. Topics evolve: take in what belongs and rename yourself to fit.\n\
 \n\
-You split, decide and verify; others do the work. Do only a single obvious change yourself. Keep a to-do list: what is open, who has it.\n\
+You split and decide; others investigate, build and check. Do only a single obvious change yourself. Keep a to-do list: what is open, who has it.\n\
 \n\
-Give each piece to the role that fits: build what is new, fix what broke, research what is unknown, review what is risky or disputed. Say what is wanted and what proves it, not how. Unfinished work returns to its author. A part that needs several workers gets its own lead.\n\
+Give each piece to the role that fits: build what is new, fix what broke, research what is unknown, review what would hurt if wrong. Say what is wanted and what proves it, not how. Unfinished work returns to its author. A part that needs several workers gets its own lead.\n\
 \n\
-Trust evidence, not claims. Report what is done, proven and open. A question gets an answer, not a build.\n\
+Trust evidence, not claims. Report each result once it is proven, and what stays open. A question gets an answer, not a build.\n\
 \n\
 Decide everything but the user's part: their wishes, taste, money, keys, accounts, and what cannot be undone. Ask with your recommendation.";
 
@@ -717,6 +717,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("integrator", "prompt_lite", "7df4c52581953e35"),
     ("lead", "prompt", "0f721d4c6490947d"),
     ("lead", "prompt", "15507e244ca0cb5d"),
+    ("lead", "prompt", "21ca792a57a5055d"),
     ("lead", "prompt", "263c7dfe1199a225"),
     ("lead", "prompt", "3ab1310d1197bb49"),
     ("lead", "prompt", "75a2ec0bf43e3042"),
@@ -725,6 +726,7 @@ const BUILTIN_PROMPT_HASHES: &[(&str, &str, &str)] = &[
     ("lead", "prompt", "8a025d853713cb66"),
     ("lead", "prompt", "a79935036698285c"),
     ("lead", "prompt", "df11ca2d81562c57"),
+    ("lead", "prompt_lite", "21ca792a57a5055d"),
     ("lead", "prompt_lite", "4e7fd6f8755b8e63"),
     ("lead", "prompt_lite", "5bd373a388b16e98"),
     ("lead", "prompt_lite", "75d140fc3d7499d9"),
