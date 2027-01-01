@@ -197,39 +197,79 @@ pub fn withdraws(text: &str) -> bool {
 /// R1231-17 (12-30 14:38 #10672: "This settles my open question about `go.html`." stood in a done report, and the question
 /// came back on every later one): does a report say that its session's own question for the owner is settled? "This
 /// settles my question", "my question to the owner is answered". Not one that will be, and not another session's.
-pub fn settles_own(text: &str) -> bool {
-    text.lines().any(|line| line.split_inclusive(['.', '!', '?', ';']).any(settlement_in))
+///
+/// A statement of its own, that opens its sentence (the second reading of 01-01: "I read the plan; that answers my question
+/// about the timer" took another question off the card): no side remark, no condition, no "but" or "first" in it, no
+/// quoted line.
+pub fn settlements(text: &str) -> Vec<String> {
+    text.lines().filter(|l| !l.trim_start().starts_with('>')).flat_map(crate::ask_turn::sentences).filter(|(s, asks)| !asks && settlement_in(s).is_some()).map(|(s, _)| s).collect()
 }
 
-fn settlement_in(sentence: &str) -> bool {
+/// Does a report say that its session's question to the owner is settled, whichever it is?
+#[allow(dead_code)] // the tests ask it this way
+pub fn settles_own(text: &str) -> bool {
+    settlements(text).iter().any(|s| settlement_in(s).is_some_and(|about| about.is_none()))
+}
+
+/// Is `sentence`, one of `settlements`, about `question`: it says so of "my open question" or "my question to the owner" and
+/// names nothing else, or it names what the question asks?
+pub fn settles_this(sentence: &str, question: &str) -> bool {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(String::from).collect::<std::collections::HashSet<String>>();
+    settlement_in(sentence).is_some_and(|about| about.is_none_or(|a| !words(&a).is_disjoint(&words(question))))
+}
+
+/// The statement "this settles my question" / "my question to the owner is settled": `Some(None)` when it is about the
+/// open question, or the one to the owner, as such; `Some(Some(words))` when those words say which one it is.
+fn settlement_in(sentence: &str) -> Option<Option<String>> {
     let low = sentence.to_lowercase().replace('’', "'");
     let w: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|x| !x.is_empty()).collect();
     let at = |i: usize| w.get(i).copied().unwrap_or_default();
-    const NOT_YET: &[&str] = &["if", "unless", "once", "when", "until", "before", "after", "would", "will", "could", "can", "may", "might", "should", "not", "never", "nothing", "no"];
-    if sentence.trim_end().ends_with('?') || w.iter().take_while(|x| **x != "so").any(|x| NOT_YET.contains(x) || x.ends_with("n't")) {
-        return false;
+    const NOT_YET: &[&str] = &["not", "never", "nothing", "no"];
+    const PART: &[&str] = &[
+        "if", "unless", "once", "when", "until", "before", "after", "would", "will", "could", "can", "may", "might", "should", "but", "except", "only", "part", "partly", "half", "almost", "nearly", "first", "second", "third", "other", "one",
+        "though", "although", "however", "still",
+    ];
+    if w.iter().any(|x| PART.contains(x)) || w.iter().take_while(|x| **x != "so").any(|x| NOT_YET.contains(x) || x.ends_with("n't")) {
+        return None;
     }
-    let question = |from: usize, within: usize| (from..from + within).find(|j| matches!(at(*j), "question" | "questions"));
-    (0..w.len()).any(|i| match at(i) {
-        "this" | "that" | "which" | "it" => {
-            let verb = i + 1 + usize::from(matches!(at(i + 1), "also" | "now"));
-            matches!(at(verb), "settles" | "settled" | "answers" | "answered" | "closes" | "closed") && at(verb + 1) == "my" && question(verb + 2, 3).is_some()
+    let noun = |from: usize| (from..from + 3).find(|j| matches!(at(*j), "question" | "questions"));
+    // "my question to the owner" (`true`), "my question" (`false`), "my question to the lead" (`None`): and the next word
+    let whose = |q: usize| match at(q + 1) {
+        "to" | "for" => {
+            let k = q + 2 + usize::from(at(q + 2) == "the");
+            matches!(at(k), "owner" | "user").then_some((true, k + 1))
         }
-        // "my question to the owner is answered" — not "my question to the lead is"
-        "my" => question(i + 1, 3).is_some_and(|q| {
-            let mut k = q + 1;
-            if matches!(at(k), "to" | "for") {
-                k += 1 + usize::from(at(k + 1) == "the");
-                if !matches!(at(k), "owner" | "user") {
-                    return false;
-                }
-                k += 1;
+        _ => Some((false, q + 1)),
+    };
+    let (q, to_him, rest) = match at(0) {
+        "this" | "that" | "it" => {
+            let verb = 1 + usize::from(matches!(at(1), "also" | "now"));
+            if !matches!(at(verb), "settles" | "settled" | "answers" | "answered" | "closes" | "closed") || at(verb + 1) != "my" {
+                return None;
             }
+            let q = noun(verb + 2)?;
+            let (to_him, next) = whose(q)?;
+            (q, to_him, next)
+        }
+        "my" => {
+            let q = noun(1)?;
+            let (to_him, k) = whose(q)?;
+            let k = k + if at(k) == "about" { (k..w.len()).find(|i| matches!(at(*i), "is" | "are"))? - k } else { 0 };
             let verb = k + 1 + usize::from(matches!(at(k + 1), "now" | "already"));
-            matches!(at(k), "is" | "are") && matches!(at(verb), "settled" | "answered" | "closed")
-        }),
-        _ => false,
-    })
+            if !matches!(at(k), "is" | "are") || !matches!(at(verb), "settled" | "answered" | "closed") {
+                return None;
+            }
+            (q, to_him, q + 1)
+        }
+        _ => return None,
+    };
+    let which = (at(rest) == "about" || at(rest) == "on").then(|| w[rest + 1..].join(" "));
+    match (to_him || at(q - 1) == "open", which) {
+        (_, Some(about)) => Some(Some(about)),
+        (true, None) => Some(None),
+        // just "my question": some question of its, so what it says has to name this one
+        (false, None) => Some(Some(w.join(" "))),
+    }
 }
 
 fn withdrawal_in(sentence: &str) -> bool {

@@ -46,7 +46,7 @@ fn needs(st: &AppState) -> String {
 async fn r1231_14_an_answer_that_holds_a_link_matches_its_question() {
     for (his, settles) in [
         ("https://bakery.example/old-menu.html can go", true),
-        ("old-menu.html can be removed", true),
+        ("old-menu.html can be removed", false), // (which site's? the address is not the one asked about)
         ("please delete https://bakery.example/old-menu.html?v=2", true),
         ("https://bakery.example/new-menu.html can go", false),
         ("https://bakery.example/old-menu.html the letters are too small", false),
@@ -80,7 +80,7 @@ async fn r1231_15_a_question_quoted_back_is_not_his_words() {
         ("The owner asked you this question: \"should both shops bake the rolls at night?\" He said \"no need the second shop rests then\".", "should both shops bake the rolls at night?"),
     ] {
         let st = pair("q-15b", &["no need the second shop rests then"], asked(q));
-        assert!(owner_attributed_spans(m).iter().any(|s| s == put_on_him), "{m}");
+        assert!(owner_attributed_spans(&without_their_question(&st, "kid", m)).iter().any(|s| s == put_on_him), "{m}");
         let out = to_kid(&st, m);
         assert!(!out.ok && out.output.starts_with("not sent"), "{m}: {}", out.output);
         done(st);
@@ -120,7 +120,7 @@ fn r1231_17_a_report_that_settles_its_question_closes_it() {
     };
     for body in [
         "RESULT: the old menu is off the site.\n\nThis settles my open question about `old-menu.html`. Nothing else is waiting for the owner.",
-        "The page is gone; this settles my question.",
+        "The page is gone. This settles my open question.",
         "That also answers my open question about the old menu.",
         "Both pages stay. My question to the owner is answered, so nothing is waiting on them.",
     ] {
@@ -129,6 +129,7 @@ fn r1231_17_a_report_that_settles_its_question_closes_it() {
     }
     for body in [
         "The page is ready to go.",
+        "The page is gone; this settles my question.",
         "Your yes settles my question.",
         "This does not settle my question.",
         "Once the owner replies, that settles my question.",
