@@ -44,6 +44,9 @@ const SILENT: Duration = Duration::from_secs(8);
 /// A request finding the link quiet for longer than this checks it first (one ping, `DOOR_CHECK_WAIT` for a frame).
 const DOOR_QUIET: Duration = Duration::from_secs(3);
 const DOOR_CHECK_WAIT: Duration = Duration::from_millis(2500);
+/// Why a root's answer was lost, in the words a person or a script reads (`lost_reply`).
+const LOST_STOPPED: &str = "it stopped answering";
+const LOST_REPLACED: &str = "its link was replaced";
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
 /// An unknown ufrag waits this long for a late registration (spec §5.7).
 pub const ICE_HOLD: Duration = Duration::from_secs(2);
@@ -149,6 +152,7 @@ pub struct Hub {
     /// the page a person gets while a root is linked but its app is not answering yet (`relay::hub` renders it
     /// once in the trunk's own frame; without it a plain fallback page)
     starting_page: std::sync::OnceLock<crate::v1::http::Resp>,
+    lost_pages: std::sync::OnceLock<[crate::v1::http::Resp; 2]>,
 }
 
 fn count(name: &str) {
@@ -217,12 +221,18 @@ impl Hub {
             wg_relayed: AtomicU64::new(0),
             wg_dropped: AtomicU64::new(0),
             starting_page: std::sync::OnceLock::new(),
+            lost_pages: std::sync::OnceLock::new(),
         })
     }
 
     /// The "your computer is starting…" page (once; the trunk's shell frame, see `relay::hub`).
     pub fn set_starting_page(&self, page: crate::v1::http::Resp) {
         let _ = self.starting_page.set(page);
+    }
+
+    /// The "your computer is not answering" page, made once for each reason a link gives (`relay::hub`).
+    pub fn set_lost_pages(&self, page: impl Fn(&str) -> crate::v1::http::Resp) {
+        let _ = self.lost_pages.set([page(LOST_STOPPED), page(LOST_REPLACED)]);
     }
 
     /// What a client gets instead of the root bridge's bare `502 bifrost: upstream …` (its app not answering
@@ -834,13 +844,13 @@ impl Hub {
     /// What a person (or a script) gets when the root's link ended before one byte of its answer came back.
     fn lost_reply(&self, page: bool, head_only: bool, why: &str) -> Vec<u8> {
         use crate::v1::http::Resp;
-        let reason = if why == "taken over" { "its link was replaced" } else { "it stopped answering" };
+        let replaced = why == "taken over";
+        let reason = if replaced { LOST_REPLACED } else { LOST_STOPPED };
         let r = if page {
-            Resp::html(
-                502,
-                format!("<!doctype html><title>computer offline</title><p>Your computer lost its connection to the trunk ({reason}). It will reconnect by itself; reload in a moment.</p>\n"),
-            )
-            .header("Retry-After", "5")
+            self.lost_pages.get().map(|p| p[usize::from(replaced)].clone()).unwrap_or_else(|| {
+                Resp::html(502, format!("<!doctype html><title>computer offline</title><p>Your computer lost its connection to the trunk ({reason}). It will reconnect by itself; reload in a moment.</p>\n"))
+                    .header("Retry-After", "5")
+            })
         } else {
             Resp::json(502, &json!({ "error": format!("your computer lost its connection: {reason}"), "why": "root-link-down", "detail": why, "retry_after": 5 }))
                 .header("Retry-After", "5")
