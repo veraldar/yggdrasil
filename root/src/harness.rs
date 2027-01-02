@@ -469,6 +469,23 @@ fn tool_result_text(c: &Value) -> String {
     t.chars().take(4000).collect()
 }
 
+/// What went wrong, in Claude Code's own words. R0102-32: a run that fails before its first step has no
+/// `result`, its reason is in `errors`; with neither, the kind of stop it names.
+fn claude_error(v: &Value) -> String {
+    let said = v["result"].as_str().unwrap_or_default().trim();
+    if !said.is_empty() {
+        return said.into();
+    }
+    let listed: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|e| !e.is_empty()).collect();
+    if listed.is_empty() { format!("it stopped without a reason ({})", v["subtype"].as_str().unwrap_or("no kind given")) } else { listed.join("; ") }
+}
+
+/// R0102-32: the error (as `run` gives it) says the conversation to resume no longer exists. Claude Code
+/// deletes its transcripts after 30 days (`cleanupPeriodDays`).
+pub fn conversation_gone(kind: Kind, error: &str) -> bool {
+    kind == Kind::Claude && error.starts_with("claude: No conversation found with session ID")
+}
+
 /// One JSON line of a harness's event stream → zero or more events.
 pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
     let s = |x: &Value| x.as_str().unwrap_or_default().to_string();
@@ -507,7 +524,7 @@ pub fn parse(kind: Kind, v: &Value) -> Vec<Ev> {
                 }
                 Some("result") => {
                     if v["is_error"] == true {
-                        out.push(Ev::Error(s(&v["result"])));
+                        out.push(Ev::Error(claude_error(v)));
                     } else {
                         out.push(Ev::Final(s(&v["result"])));
                     }
@@ -1522,6 +1539,20 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"CONTINUED
         assert!(models(said("<synthetic>", Value::Null)).is_empty());
         let r = json!({"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"abc"});
         assert!(parse(Kind::Claude, &r).contains(&Ev::Final("done".into())));
+    }
+
+    /// R0102-32: an error is never empty. The first line is what claude 2.1.358 prints for a conversation
+    /// that is gone: no `result`, the reason in `errors`.
+    #[test]
+    fn a_claude_error_without_a_result_says_what_happened() {
+        let said = |v: Value| parse(Kind::Claude, &v).into_iter().find_map(|e| if let Ev::Error(e) = e { Some(e) } else { None }).unwrap();
+        let gone = said(json!({"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"c-1","errors":["No conversation found with session ID: c-1"],"startup_failure_reason":"resume_target_not_found"}));
+        assert_eq!(gone, "No conversation found with session ID: c-1");
+        assert!(conversation_gone(Kind::Claude, &format!("claude: {gone}")));
+        assert_eq!(said(json!({"type":"result","subtype":"error_max_turns","is_error":true})), "it stopped without a reason (error_max_turns)");
+        let limit = said(json!({"type":"result","subtype":"success","is_error":true,"result":"You've hit your weekly limit","errors":["other"]}));
+        assert_eq!(limit, "You've hit your weekly limit", "its own words come first");
+        assert!(!conversation_gone(Kind::Claude, &format!("claude: {limit}")));
     }
 
     #[test]
