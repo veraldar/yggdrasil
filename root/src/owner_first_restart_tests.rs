@@ -163,6 +163,39 @@ async fn an_unread_report_that_does_not_go_back_to_the_inbox_is_not_lost() {
     }
 }
 
+/// A question's wake that waited asked nothing. The result that came with the question is in the inbox already, for a wake
+/// of its own: after the restart the question is put first, and no wake says before that it was.
+#[tokio::test]
+async fn a_question_that_waited_is_put_after_a_restart() {
+    const Q: &str = "May the film go out today? I suggest yes";
+    let (st, main, _) = brain("r0102-left-question", Model::default()).await;
+    let mut ask = wake(&main, 1, 1_000, true);
+    ask["info"]["meta"]["ask"] = json!({ "line": format!("Waiting on you — **check 1**: {Q}"), "needs": Q, "from": ["external"], "theirs": false });
+    load(&st, &main, vec![
+        ask,
+        msg(&main, "q1", "user", "Q1 please", 2_000, "", json!({ "key": "k1" })),
+        msg(&main, "a1", "assistant", "ANSWER: Q1", 3_000, "q1", json!({})),
+    ], &[1]);
+    {
+        let mut sessions = st.sessions.lock().unwrap();
+        let e = &mut sessions.get_mut(&main).unwrap().inbox[0];
+        (e["needs"], e["relevance"], e["delivered"], e["asked_apart"]) = (json!(Q), json!("needs_you"), json!(false), json!(true));
+    }
+    resume_after_restart(&st, &[]);
+    assert!(of(&record(&st, &main), "r1")["info"]["meta"]["retired"].is_string(), "its wake is built anew");
+    let next = || record(&st, &main).into_iter().find(|m| m["info"]["id"] != "r1" && m["info"]["meta"]["auto"] == true && m["info"]["meta"]["events"].is_array());
+    for _ in 0..200 {
+        if next().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let next = next().expect("a wake");
+    assert!(next["info"]["meta"]["ask"]["line"].as_str().is_some_and(|l| l.contains("May the film go out today?")), "the first wake puts the question: {next}");
+    assert!(!message_text(&next).contains("was put to the user on its own"), "{next}");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
 /// A roll-up stored behind the waiting report is no reply to it: cut in its own turn, it goes back to the inbox.
 #[tokio::test]
 async fn a_roll_up_is_not_the_reply_to_a_waiting_report() {

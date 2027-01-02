@@ -7486,10 +7486,13 @@ fn goes_back(st: &AppState, parent: &str, wake: &Value) -> (usize, Vec<String>) 
     (carried.len(), back)
 }
 
-/// Whether every report the wake carried still holds, so that nothing is lost when it is taken out.
+/// Whether every report the wake carried still holds, or is in the inbox already (the result that came with a question,
+/// `asked_apart`), so that nothing is lost when it is taken out.
 pub(crate) fn all_goes_back(st: &AppState, parent: &str, wake: &Value) -> bool {
     let (carried, back) = goes_back(st, parent, wake);
-    carried > 0 && back.len() == carried
+    let ids = wake["info"]["meta"]["events"].as_array().cloned().unwrap_or_default();
+    let there = st.sessions.lock().unwrap().get(parent).map_or(0, |s| s.inbox.iter().filter(|e| e["delivered"] != true && ids.contains(&e["id"])).count());
+    carried > 0 && back.len() + there == carried
 }
 
 /// C5, a wake cut by a restart (lead 11-19): its text is never sent again — at 20:58 that handed
