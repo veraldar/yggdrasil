@@ -462,7 +462,7 @@ def _tell_where(trunk, pend):
     tap = 'tap "Add to my tree" on "%s"' % pend.get("name") if has_roots else 'tap "Connect root"'
     left = max(1, round((pend["deadline"] - time.time()) / 60))
     say("")
-    say("    To approve this computer, on an admin device (one signed in with password and 2FA, not paired by QR):")
+    say("    To approve this computer, on an admin device (a phone paired by QR is a user until an admin changes it):")
     say("      open  %s" % page)
     say("      %s" % tap)
     say("    The request waits there until %s (%d min)." % (time.strftime("%H:%M %Z", time.localtime(pend["deadline"])).strip(), left))

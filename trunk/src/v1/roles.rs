@@ -216,9 +216,10 @@ pub fn changed(tx: &rusqlite::Connection) -> rusqlite::Result<()> {
     bump(tx)
 }
 
-/// Why `did` cannot get `role`; None = it can. An admin needs a sign-in with password and 2FA on that very
-/// branch, and one admin always stays.
-pub fn refuse_role(st: &State, account: &str, changes: &BTreeMap<String, String>) -> Option<Resp> {
+/// Why these roles cannot be set; None = they can. One admin always stays. A branch that never signed in
+/// with password and 2FA itself (it came by QR) becomes admin only in a call that carries a code (`coded`),
+/// never on a code typed some minutes ago.
+pub fn refuse_role(st: &State, account: &str, changes: &BTreeMap<String, String>, coded: bool) -> Option<Resp> {
     let rows: Vec<(String, String, String, Option<i64>)> = st
         .db
         .with(|c| {
@@ -235,16 +236,16 @@ pub fn refuse_role(st: &State, account: &str, changes: &BTreeMap<String, String>
     }
     for (id, role, via, two_fa) in &rows {
         let to = changes.get(id).unwrap_or(role);
-        if to == "admin" && role != "admin" && !can_be_admin(via, *two_fa) {
-            return Some(Resp::json(403, &json!({ "error": "Admin needs a sign-in with password and 2FA on that branch.", "why": "no-2fa-on-device" })));
+        if to == "admin" && role != "admin" && !coded && !signed_in_itself(via, *two_fa) {
+            return Some(Resp::json(403, &json!({ "error": "This branch came by QR. Make it admin on the permissions page, with a 2FA code.", "why": "no-2fa-on-device" })));
         }
         admins += (to == "admin") as usize;
     }
     (admins == 0).then(|| Resp::json(409, &json!({ "error": "One admin has to stay.", "why": "last-admin" })))
 }
 
-/// A QR alone, or a code typed later on a branch that came in by QR, never makes an admin.
-pub fn can_be_admin(created_via: &str, last_2fa_at: Option<i64>) -> bool {
+/// Did this branch sign in with password and 2FA? A code typed later on one that came by QR does not count.
+fn signed_in_itself(created_via: &str, last_2fa_at: Option<i64>) -> bool {
     created_via != "qr" && last_2fa_at.is_some()
 }
 
@@ -312,7 +313,7 @@ pub fn put_http(st: &Arc<State>, who: &Who, body: &Value, ip: IpAddr) -> Resp {
         return bad(format!("no root {id}"));
     }
     if !changes.is_empty() {
-        if let Some(r) = refuse_role(st, &who.account, &changes) {
+        if let Some(r) = refuse_role(st, &who.account, &changes, true) {
             return r;
         }
     }

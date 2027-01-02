@@ -673,11 +673,11 @@ def t_devices_m3(t):
     # rename
     r = admin.signed("PATCH", "/t/devices/" + my_id, {"name": "Pixel 9"})
     check("devices: rename self", r.status == 200 and r.j("device", {}).get("name") == "Pixel 9", r)
-    # role changes: the §8 rule — a device may become admin only if the admin's own 2FA happened
-    # on THAT device (last_2fa_at set). The QR phone never had one → 403; the claim device did.
+    # role changes: a phone that came by QR becomes admin only through PUT /t/roles, with the code in
+    # that very call (roots/tests.rs, permissions.cjs); here, on a code typed earlier → 403.
     qr_dev = mem_dev
     r = admin.signed("PATCH", "/t/devices/" + qr_dev["id"], {"role": "admin"})
-    check("devices: promoting a QR phone (no 2FA on it) → 403 no-2fa-on-device", r.status == 403 and r.j("why") == "no-2fa-on-device", r)
+    check("devices: promoting a QR phone without a code in the call → 403 no-2fa-on-device", r.status == 403 and r.j("why") == "no-2fa-on-device", r)
     claim_dev = next((d for d in devs if d.get("created_via") == "claim" and not d.get("revoked_at")), None)
     if claim_dev:
         r = admin.signed("PATCH", "/t/devices/" + claim_dev["id"], {"role": "member"})
