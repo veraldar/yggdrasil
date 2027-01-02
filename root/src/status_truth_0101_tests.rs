@@ -741,3 +741,123 @@ async fn r0101_32_the_mark_is_spoken_without_an_id() {
     }
     let _ = std::fs::remove_dir_all(&s.m.dir);
 }
+
+// ── Evaluation 2027-01-02: R0102-23, R0102-24, R0102-29 ──
+
+/// R0102-24 (01-01 #12349, "Release 50 is deployed", before it was): a release called by its number is its branch.
+#[tokio::test]
+async fn r0102_24_a_release_named_by_its_number_is_looked_up() {
+    let s = Ship::new().await;
+    let head = s.branch("release-0101-train50");
+    for claim in [
+        "Release 50 is deployed, and its voice repeats run on the other half of the machine.",
+        "Train 50 shipped with no red, so the next one is free.",
+        "Release 50 passed its gate and is live.",
+        "**Release 50** is live at home.",
+        "The comment fix is live in release 50.",
+        "Release 50 is built; it is live now.",
+    ] {
+        let found = live_claims::check(&s.m.st, &s.main, claim).unwrap_or_else(|| panic!("passed: {claim}"));
+        assert!(found.commit == head && (found.name == "release 50" || claim.contains("built;")), "{claim}: {found:?}");
+    }
+    for fine in [
+        "Release 50 goes live at about 23:00.",
+        "Once release 50 is live, I close the lead.",
+        "Release 50's tests wait for the lock, and the comment page is live.",
+        "Release 50 is live on sigyn.",
+        "Version 1.50 is live, release 1.50.2 too.",
+        "Release 77 is live.",
+        "Is release 50 live?",
+        "Release 50 is not live.",
+    ] {
+        assert_eq!(s.stopped(fine), None, "{fine}");
+    }
+    // the reply that says it is asked again once, as for a commit
+    let (text, n) = s.turn(&["Release 50 is deployed.", "Release 50 is built and waits for its gate."]).await;
+    assert!(n == 2 && text.ends_with("waits for its gate."), "{n} {text}");
+    let note = s.m.last_user(s.m.n() - 1);
+    assert!(note.contains("\"release 50\" is NOT LIVE") && note.contains(&head), "{note}");
+    // a commit named beside the number decides: the number may be the wrong one
+    let live = s.git(&["rev-parse", "--short=8", "main"]);
+    if shipped::reads_as_commit(&live) {
+        assert_eq!(s.stopped(&format!("Release 50 ({live}) is live.")), None);
+    }
+    // the other arm: deployed, and one of two branches of the number is enough
+    s.branch("release-0101-train50-status");
+    s.merge("release-0101-train50");
+    assert!(s.stopped("Release 50 is deployed.").is_some(), "merged is not deployed");
+    s.deploy("hub-app");
+    for claim in ["Release 50 is deployed.", "The comment fix is live in release 50."] {
+        assert_eq!(s.stopped(claim), None, "true now: {claim}");
+    }
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0102-23 (01-01 #12293 and #11677): a false "live" in what MAIN hands to a session. It is delivered as written, with
+/// the log's word under it, and MAIN reads the same.
+#[tokio::test]
+async fn r0102_23_a_false_live_in_a_send_is_corrected_under_it_and_holds_nothing_up() {
+    let s = Ship::new().await;
+    let fix = s.branch("fix/error-page");
+    s.branch("release-0101-train45");
+    let kid = s.m.session("Simulator gates", "junior", Some(&s.main));
+    let got = |id: &str| {
+        let sessions = s.m.st.sessions.lock().unwrap();
+        sessions[id].messages.iter().rev().find(|m| m["info"]["role"] == "user").map(message_text).unwrap_or_default()
+    };
+    let send = async |message: &str| {
+        let out = tree::run(&s.m.st, &s.main, "session_send", &json!({ "id": kid, "message": message })).await.output;
+        (out, got(&kid))
+    };
+    for (said, commit) in [
+        (format!("The error-page fix ({fix}, recovers in 12 s against never in 95 s without it, now shipped as-is on the next release). Fold the results into your report and close."), fix.as_str()),
+        ("Train 45 shipped green (no red). Start the next train now.".to_string(), "release 45"),
+    ] {
+        let (out, read) = send(&said).await;
+        assert!(out.contains("SENT, NOT DONE YET") || out.contains("QUEUED"), "it goes out at once: {out}");
+        assert!(out.contains("CORRECTED BY THE BRAIN") && out.contains("NOT LIVE") && out.contains(commit), "{out}");
+        assert!(read.contains(&said), "as written: {read}");
+        let note = &read[read.find("[brain note]").unwrap_or_else(|| panic!("{read}"))..];
+        assert!(note.contains("NOT LIVE") && note.contains(commit), "{note}");
+    }
+    // the brief of a new session too
+    let out = tree::run(&s.m.st, &s.main, "session_start", &json!({ "agent": "junior", "title": "Page check", "brief": format!("The error-page fix ({fix}) is live at home. Look at the page and report.") })).await.output;
+    assert!(out.contains("STARTED") && out.contains("CORRECTED BY THE BRAIN"), "{out}");
+    let id = out.split("id=").nth(1).unwrap().split(' ').next().unwrap().to_string();
+    assert!(got(&id).contains("[brain note]"), "{}", got(&id));
+    // no claim, no note; and none once it is true
+    for fine in [format!("Report when {fix} is live."), format!("{fix} is pushed, not live yet: take it into the next release.")] {
+        let (out, read) = send(&fine).await;
+        assert!(!out.contains("CORRECTED") && !read.contains("deploy log"), "{out} {read}");
+    }
+    s.merge("fix/error-page");
+    s.deploy("hub-app");
+    let (out, read) = send(&format!("The error-page fix ({fix}) is live at home: close.")).await;
+    assert!(!out.contains("CORRECTED") && !read.contains("deploy log"), "{out} {read}");
+    let _ = std::fs::remove_dir_all(&s.m.dir);
+}
+
+/// R0102-29: #12084 "(qr)" as a whole reply, #12440 "Quiet. Nothing waits on you: …" and #12464 "Quiet — the one …".
+#[tokio::test]
+async fn r0102_29_a_cut_marker_and_one_in_front_of_an_answer_never_reach_the_owner() {
+    let m = scripted().await;
+    let main = m.session("[MAIN]", "coordinator", None);
+    m.set(vec![says("(qr)")]);
+    assert_eq!(m.turn(&main, "a report came in").await["info"]["meta"]["internal"], json!(true));
+    for (said, shown) in [
+        ("Quiet. Nothing waits on you: the release runs everywhere.", "Nothing waits on you: the release runs everywhere."),
+        ("Quiet — the one stalled session got a status check.", "The one stalled session got a status check."),
+        ("(quiet) — nothing new since the link.\n\n- It opens.", "Nothing new since the link.\n\n- It opens."),
+        ("quiet - étude 4 is done.", "Étude 4 is done."),
+        // the answer's own words
+        ("Quiet night, all green.", "Quiet night, all green."),
+        ("Quiet on your side: the branch waits.", "Quiet on your side: the branch waits."),
+        ("Quiet: the night mode. Loud: the day mode.", "Quiet: the night mode. Loud: the day mode."),
+        ("**Quiet** — the mode you picked.", "**Quiet** — the mode you picked."),
+        ("Quietly done.", "Quietly done."),
+    ] {
+        m.set(vec![says(said)]);
+        assert_eq!(message_text(&m.turn(&main, "anything new?").await), shown, "{said:?}");
+    }
+    let _ = std::fs::remove_dir_all(&m.dir);
+}

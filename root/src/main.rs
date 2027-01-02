@@ -2377,6 +2377,10 @@ fn is_quiet(text: &str) -> bool {
     if t.eq_ignore_ascii_case("quiet") || marker(t) {
         return true;
     }
+    // R0102-29 (01-01 #12084, "(qr)" as a whole reply): a marker that broke off after two letters
+    if t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|w| w.len() == 2 && w.starts_with(['q', 'Q']) && w.bytes().all(|b| b.is_ascii_alphabetic())) {
+        return true;
+    }
     // eval 12-18 B6: a mistyped marker ("(qiuet)", #7692) is the marker: one parenthesised word
     // within one edit or transposition of "quiet". The app's `isQuietReply` is the same rule.
     t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|w| near_quiet(&w.to_lowercase()))
@@ -2470,9 +2474,19 @@ fn strip_quiet_marker(text: &str) -> String {
 /// R0101-35 (12-31 #11447: "Quiet." over a real answer): a coordinator's marker without its brackets, beside an answer:
 /// the plain word alone on the first or the last line, a blank line between it and the rest. "**Quiet**" is a heading.
 /// Only for the coordinator: it alone is told to answer "(quiet)".
+///
+/// R0102-29 (01-02 #12440 "Quiet. Nothing waits on you: …", #12464 "Quiet — the one stalled session …"): the marker,
+/// with or without its brackets, in front of the answer on the same line, ended by a full stop or a dash, goes too.
+/// "Quiet night, all green" and "Quiet: …" are sentences.
 fn strip_quiet_word(text: &str) -> String {
     let word = |l: &str| l.trim().trim_end_matches('.').eq_ignore_ascii_case("quiet");
     let t = text.trim();
+    let after = ["(quiet)", "quiet"].iter().find_map(|m| t.get(..m.len()).filter(|h| h.eq_ignore_ascii_case(m)).map(|_| &t[m.len()..]));
+    let after = after.and_then(|r| [". ", " — ", " – ", " - ", ". — "].iter().find_map(|end| r.strip_prefix(end))).map(str::trim_start).filter(|r| !r.is_empty());
+    if let Some(rest) = after {
+        let mut c = rest.chars();
+        return c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+    }
     let rest = match (t.split_once('\n'), t.rsplit_once('\n')) {
         (Some((first, rest)), _) if word(first) && rest.split('\n').next().is_some_and(|l| l.trim().is_empty()) => rest,
         (_, Some((rest, last))) if word(last) && rest.rsplit('\n').next().is_some_and(|l| l.trim().is_empty()) => rest,

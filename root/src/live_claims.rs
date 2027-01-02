@@ -11,6 +11,8 @@
 //! 2. else the work its subject names ("the settings-button removal"): each commit a session reported, known by the
 //!    session's title, by the words around the commit in its report and by its branch. The best match decides, and on
 //!    a tie the one that runs;
+//!    (R0102-24: "release 50" and "train 50" are the release's branch, `release-0101-train50`: the sessions call a release
+//!    by that number, and a claim with no other id in it went unread);
 //! 3. nothing matches, or the match is another project's (a skin, a page, the public site): nothing is said.
 //!
 //! Only this root's deploy log is known here, so a sentence about another place ("live on sigyn") is left alone.
@@ -71,6 +73,26 @@ fn branch_words<'a>(text: &'a str, branches: &[(String, String, u64)]) -> Vec<&'
         .collect()
 }
 
+/// The numbers of the releases a clause names ("release 50", "train 50's gate"), each with the place of its number in
+/// `w`, the clause's words. "release 1.2.2" is a version and "release 20270101-…" an id.
+fn release_numbers(clause: &str, w: &[String]) -> Vec<(usize, String)> {
+    let bare = |x: &str| x.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().replace('’', "'");
+    let raw: Vec<String> = clause.split_whitespace().map(bare).collect();
+    let number = |x: &str| x.strip_suffix("'s").unwrap_or(x).to_string();
+    let counts = |x: &str| (1..=3).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_digit());
+    let named: Vec<String> = raw.windows(2).filter(|x| matches!(x[0].as_str(), "release" | "train")).map(|x| number(&x[1])).filter(|n| counts(n)).collect();
+    (1..w.len()).filter(|&k| matches!(w[k - 1].as_str(), "release" | "train") && named.contains(&number(&w[k]))).map(|k| (k, number(&w[k]))).collect()
+}
+
+/// The commit that says where release `number` stands: the head of its branch, and where it has more than one
+/// ("release-0101-train48", "…-train48-status") the one that runs. `None`: no such branch, or the log does not know.
+fn release_commit(log: &Shipped, number: &str, branches: &[(String, String, u64)]) -> Option<String> {
+    let train = format!("train{number}");
+    let heads: Vec<(&String, Stand)> = branches.iter().filter(|b| b.0.starts_with("release-") && b.0.split('-').any(|x| x == train)).map(|b| (&b.1, log.stand(&b.1))).collect();
+    let live = heads.iter().find(|h| matches!(h.1, Stand::Live { .. }));
+    live.or_else(|| heads.first().filter(|_| heads.iter().all(|h| matches!(h.1, Stand::NotLive { .. })))).map(|h| h.0.clone())
+}
+
 /// A sentence's clauses: cut at `.` `!` `?` `;` before a space, at a colon, a dash and a middle dot.
 fn clauses(line: &str) -> Vec<String> {
     let mut out = vec![String::new()];
@@ -114,12 +136,14 @@ fn says(clause: &str, w: &[String]) -> Vec<usize> {
     let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
     let here = |i: usize| match at(i) {
         "live" => news::says_live(&w[..(i + 2).min(w.len())].join(" ")),
-        "shipped" | "deployed" => BE.contains(&at(i - 1)) || i + 1 == w.len() || matches!(at(i + 1), "at" | "in" | "on" | "with" | "," | "and" | "everywhere" | "since"),
+        "shipped" | "deployed" => BE.contains(&at(i - 1)) || i + 1 == w.len() || matches!(at(i + 1), "at" | "in" | "on" | "with" | "," | "and" | "everywhere" | "since" | "green"),
         "gone" => BE.contains(&at(i - 1)) && !w[w[..i].iter().rposition(|x| x == "," || x == "and").map_or(0, |k| k + 1)..i].iter().any(|x| WORKSHOP.contains(&x.strip_suffix('s').unwrap_or(x))),
         _ => false,
     };
     // "the version that is live", "once it is live", "nothing is live"
-    let unsaid = |i: usize| at(i - 1) == "being" || w[..i].iter().any(|x| NOT.contains(&x.as_str()) || x.ends_with("n't")) || matches!(at(i + 1), "yet" | "soon" | "when" | "once" | "if" | "until");
+    // (01-01 #12293: "recovers in 12 s vs never without it, now shipped": a plain "no" ends at its comma, a condition does not)
+    let part = |i: usize| w[..i].iter().rposition(|x| x == ",").map_or(0, |k| k + 1);
+    let unsaid = |i: usize| at(i - 1) == "being" || w[..i].iter().enumerate().any(|(k, x)| (NOT.contains(&x.as_str()) || x.ends_with("n't")) && (k >= part(i) || !matches!(x.as_str(), "no" | "not" | "never" | "without"))) || matches!(at(i + 1), "yet" | "soon" | "when" | "once" | "if" | "until");
     (1..w.len()).filter(|&i| here(i) && !unsaid(i)).collect()
 }
 
@@ -185,6 +209,20 @@ fn subjects(before: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Is the word at `k` what the "live" at `i` is said of, or what it is live in ("release 50 passed its gate and is live",
+/// "the fix is live in release 50")? Not "release 50's tests wait, and the fix is live".
+fn is_subject(w: &[String], from: usize, k: usize, i: usize) -> bool {
+    if k > i {
+        return matches!(w[i + 1..k - 1].last().map(String::as_str), Some("in" | "with" | "as" | "on" | "since" | "by")) || k == i + 2;
+    }
+    let part = |x: &String| x == "," || x == "and";
+    let end = from + subject_end(&w[from..i]);
+    let start = w[from..end].iter().rposition(part).map_or(from, |n| from + n + 1);
+    // (nothing of its own before the verb: "… passed its gate and is live" goes on about the first one)
+    let goes_on = w[w[from..i].iter().rposition(part).map_or(from, |n| from + n + 1)..i].iter().all(|x| BE.contains(&x.as_str()));
+    (start..end).contains(&k) || (goes_on && k <= from + 2)
 }
 
 /// The work the sessions reported and the branches of the repository, each as it stands by the log.
@@ -263,6 +301,7 @@ pub(crate) fn not_live(log: &Shipped, text: &str, works: &[Work], branches: &[(S
                 .chain(releases)
                 .chain(branch_words(&clause, branches).into_iter().filter_map(|b| branches.iter().find(|x| x.0 == b).map(|x| (b.to_string(), x.1.clone()))))
                 .collect();
+            let numbers: Vec<(usize, String, String)> = release_numbers(clause, &w).into_iter().filter_map(|(k, n)| release_commit(log, &n, branches).map(|c| (k, format!("release {n}"), c))).collect();
             let copy = w.windows(2).any(|x| x[0] == "test" && matches!(x[1].as_str(), "copy" | "copies"));
             // (the log holds the units of this root, and the trunk is none of them)
             let trunk = w.windows(3).any(|x| x[0] == "on" && x[1] == "the" && x[2] == "trunk");
@@ -308,13 +347,19 @@ pub(crate) fn not_live(log: &Shipped, text: &str, works: &[Work], branches: &[(S
                 if over {
                     went.extend(named.iter().filter(|n| release_head(&n.1).is_some() && w[from..i].contains(&n.1)).map(|n| n.1.clone()));
                 }
+                // (a commit or an id beside the number decides: MAIN has put one release's commit beside another's number)
+                let mut number = None;
+                if own.is_empty() && w[i] != "gone" {
+                    number = numbers.iter().find(|n| (from..upto).contains(&n.0) && is_subject(&w, from, n.0, i));
+                    own = number.map(|n| stands(std::slice::from_ref(&n.2))).unwrap_or_default();
+                }
                 from = upto;
                 if let Some((id, _)) = own.iter().find(|s| matches!(s.1, Stand::NotLive { .. }) && release_head(&s.0).is_some()) {
                     return Some(said(id, id));
                 }
                 if !own.is_empty() {
                     if own.iter().all(|s| matches!(s.1, Stand::NotLive { .. })) {
-                        let name = named.iter().find(|n| n.1 == own[0].0).map_or(own[0].0.as_str(), |n| n.0.as_str());
+                        let name = number.map(|n| &n.1).or(named.iter().find(|n| n.1 == own[0].0).map(|n| &n.0)).unwrap_or(&own[0].0);
                         return Some(said(name, &own[0].0));
                     }
                     continue;
@@ -330,7 +375,7 @@ pub(crate) fn not_live(log: &Shipped, text: &str, works: &[Work], branches: &[(S
                     }
                 }
             }
-            named_before.extend(named.into_iter().map(|n| n.1));
+            named_before.extend(named.into_iter().map(|n| n.1).chain(numbers.into_iter().map(|n| n.2)));
         }
     }
     None
@@ -354,6 +399,19 @@ pub(crate) fn check(st: &AppState, door: &str, text: &str) -> Option<NotLive> {
     not_live(&log, text, &works(&log, &said, &branches), &branches, &places)
 }
 
+/// Does a card's line call a release live, by its number, that the log does not have live? Only by number: a card speaks
+/// of its own commits all the time, and where those stand is written beside it (shipped.rs `note`).
+pub(crate) fn release_not_live(st: &AppState, line: &str) -> bool {
+    let log = crate::shipped::load(&st.data_dir);
+    if !log.knows_git() || !clauses(line).iter().any(|c| !release_numbers(c, &words(c)).is_empty()) {
+        return false;
+    }
+    let branches = log.branches();
+    log.learn(branches.iter().map(|b| b.1.as_str()).chain([line]));
+    let places: Vec<String> = st.config.peers.names().iter().flat_map(|n| [n.to_lowercase(), st.config.peers.label(n).to_lowercase()]).collect();
+    not_live(&log, line, &[], &branches, &places).is_some_and(|c| c.name.starts_with("release "))
+}
+
 // ── R0101-34: a summary line that says "live" or "green" where its own report does not ──
 //
 // 12-31 19:13 #11404: the report said "The schedule app 0.2.0 is ready at home. Tap "update" on its card to turn it on.",
@@ -375,9 +433,39 @@ fn states(text: &str, is: &[&str], next: &[&str]) -> bool {
                 && (next.is_empty() || next.contains(&at(i + 1)) || at(i + 1).chars().all(|c| !c.is_alphabetic()))
                 // "the live release" is a kind of thing; "the live release is 797938c6" says it
                 && (!matches!(at(i.wrapping_sub(1)), "the" | "a" | "being" | "on") || at(i + 2) == "is")
-                && !matches!(at(i + 1), "by" | "yet" | "once" | "when" | "if" | "until" | "soon")
+                // ("what MAIN calls live, green or quiet" lists the words)
+                && !matches!(at(i + 1), "by" | "yet" | "once" | "when" | "if" | "until" | "soon" | "or")
                 && !w[w[..i].iter().rposition(|x| x == ",").map_or(0, |k| k + 1)..i].iter().any(|x| UNSAID.contains(&x.as_str()) || x.ends_with("n't"))
         })
+    })
+}
+
+/// How a report says that something passed.
+const PASSED: &[&str] = &["green", "pass", "passes", "passed", "passing", "succeeded", "ok", "clean", "healthy", "rc=0"];
+
+/// R0102-25 (01-01 12:44 #11956, "Train 48 gate green": the report had "train 48's checks hold that until about 14:45", and
+/// "green" of something else; the gate ended with six red, and two leads had been told it was green): a line calls a
+/// release green by its number, the report names that number, and nowhere near it does it say that anything passed. Only
+/// by number: of 474 "green" lines in 14 days, 46 share no word with what their report calls green, and they are true.
+fn green_of_another(line: &str, report: &str) -> bool {
+    /// the sentences before and behind the one that names it: "Release 49 is built. … Everything in its gate is green."
+    const NEAR: usize = 2;
+    /// between the number and "green" when the release, or its gate, is what is green
+    const ITS: &[&str] = &["gate", "gates", "test", "tests", "check", "checks", "suite", "build", "full", "whole", "final", "is", "are", "all", "now", "fully"];
+    let of = |c: &String| release_numbers(c, &words(c)).into_iter().map(|n| n.1).collect::<Vec<_>>();
+    let green = |c: &str| {
+        let w = words(c);
+        let its = |k: usize| w[k + 1..].iter().find(|x| !ITS.contains(&x.as_str())).is_some_and(|x| x == "green");
+        release_numbers(c, &w).into_iter().filter(|n| its(n.0)).map(|n| n.1).collect::<Vec<_>>()
+    };
+    let said: Vec<String> = report.replace(['*', '`'], "").lines().flat_map(clauses).collect();
+    let numbers: Vec<Vec<String>> = said.iter().map(of).collect();
+    // ("the fix (train 43) is green" says it of the fix)
+    let open = line.replace(['*', '`'], "").split('(').enumerate().map(|(i, x)| if i == 0 { x } else { x.split_once(')').map_or("", |y| y.1) }).collect::<Vec<_>>().join(" ");
+    clauses(&open).iter().filter(|c| states(c, &["green"], &[])).flat_map(|c| green(c)).any(|n| {
+        let at: Vec<usize> = (0..said.len()).filter(|&i| numbers[i].contains(&n)).collect();
+        let passed = |i: usize| (i.saturating_sub(NEAR)..(i + NEAR + 1).min(said.len())).any(|k| states(&said[k], PASSED, &[]) || none_red(&said[k]));
+        !at.is_empty() && !at.into_iter().any(passed)
     })
 }
 
@@ -387,9 +475,23 @@ pub(crate) fn unsaid(line: &str, report: &str, runs: bool) -> Option<&'static st
     if !runs && states(line, LIVE, STATE_NEXT) && !states(report, LIVE, &[]) && !states(report, &["released", "installed", "published", "serving"], &[]) {
         return Some("live");
     }
-    const PASSED: &[&str] = &["green", "pass", "passes", "passed", "passing", "succeeded", "ok", "clean", "healthy", "rc=0"];
-    let none_red = || ["0 failed", "no failures", "no failure", "no red", "none failed", "nothing failed", "0 failures", "0 red", "✓", "✅"].iter().any(|x| report.to_lowercase().contains(x));
-    (states(line, &["green"], &[]) && !states(report, PASSED, &[]) && !none_red()).then_some("green")
+    if states(line, &["green"], &[]) && green_of_another(line, report) {
+        return Some("green");
+    }
+    (states(line, &["green"], &[]) && !states(report, PASSED, &[]) && !none_red(report)).then_some("green")
+}
+
+fn none_red(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ["0 failed", "no failures", "no failure", "no red", "none failed", "nothing failed", "0 failures", "0 red", "✓", "✅"].iter().any(|x| text.contains(x))
+}
+
+/// What the log has against `c`, for the session that is sent the claim and for the one that sends it.
+pub(crate) fn truth(c: &NotLive) -> String {
+    if release_head(&c.name).is_some() {
+        return format!("\"{}\": by the deploy log no unit of this root runs release {} now.", c.sentence, c.name);
+    }
+    format!("\"{}\": by the deploy log \"{}\" is NOT LIVE now, its commit {} runs nowhere on this root yet.", c.sentence, c.name, c.commit)
 }
 
 /// What the loop says, once, when a reply calls work live that no release holds.

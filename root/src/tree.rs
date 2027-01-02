@@ -3747,13 +3747,16 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
             s.info["hops"] = json!(hops);
         }
     });
-    let parts = match with_files(st, caller, input, brief) {
+    let mut parts = match with_files(st, caller, input, brief) {
         Ok(p) => p,
         Err(o) => {
             crate::drop_session(st, &sid);
             return o;
         }
     };
+    let false_live = live_note(st, caller, brief);
+    parts.extend(false_live.iter().map(|n| text_part(&n.0)));
+    let false_live = false_live.map(|n| n.1).unwrap_or_default();
     let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(crate::sender_here(st, caller)), digest_hint: None };
     match crate::submit(st, &sid, turn) {
         Ok((msg, ..)) => crate::ask_turn::mark_sent(st, caller, &sid, &msg["info"]["id"]),
@@ -3766,7 +3769,7 @@ fn start(st: &AppState, caller: &str, input: &Value) -> Out {
     } else {
         String::new()
     };
-    ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}{over}"))
+    ok(format!("STARTED, NOT DONE YET: id={sid} \"{title}\" ({profile}{on}) is starting on it and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{note}{over}{false_live}"))
 }
 
 // ── RR (eval 12-07): related work before a start ──────────────────────────────────────────────
@@ -4426,6 +4429,9 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
     if kept {
         parts.push(text_part(KEPT_FOR_CHILD));
     }
+    let false_live = live_note(st, caller, message);
+    parts.extend(false_live.iter().map(|n| text_part(&n.0)));
+    let false_live = false_live.map(|n| n.1).unwrap_or_default();
     let from = crate::sender_here(st, caller);
     let person = person_looking_in(st, Some(&from), false);
     let turn = Turn { parts, modality: None, auto_turn: false, internal: false, origin: Some(caller.to_string()), completes: None, from: Some(from), digest_hint: None };
@@ -4442,15 +4448,29 @@ fn send_as(st: &AppState, caller: &str, input: &Value, claims: bool) -> Out {
                     "QUEUED — \"{title}\" (id={target}) is mid-turn{} and will not read this until that turn ends; it is NOT stopped. To stop it now: session_hold. If that turn ends with a QUESTION for the user, this message is read again when it is delivered: it never settles that question unless it quotes the user's answer (the child is told, and the session's next report says so to you).{}",
                     running_for(st, &target).map(|m| format!(" (running {m})")).unwrap_or_default(),
                     if kept { kept_note_for(st, caller, &target, message) } else { left_note(st, caller, &target) }
-                ));
+                ) + &false_live);
             }
             ok(format!(
             "SENT, NOT DONE YET: \"{title}\" (id={target}) has your instruction and reports back when finished. Tell the user it is on its way (→ {title}); never say it is done.{}",
             if kept { kept_note_for(st, caller, &target, message) } else { left_note(st, caller, &target) }
-            ))
+            ) + &false_live)
         }
         Err(e) => err(format!("send failed ({:?})", e.status())),
     }
+}
+
+/// R0102-23 (01-01 22:07 #12293, "now shipped as-is on release 52": that release went live eight hours later): "live" and
+/// "shipped" in what MAIN hands to a session, checked as its replies are. The message goes out at once and as written,
+/// with the log's word under it: a refusal would hold the work up for a sentence beside the order, and MAIN has let a
+/// refused send lie. What the session reads, and what MAIN reads in the tool's answer.
+fn live_note(st: &AppState, caller: &str, message: &str) -> Option<(String, String)> {
+    if crate::session_profile(st, caller).name != "coordinator" {
+        return None;
+    }
+    let c = crate::live_claims::check(st, caller, message)?;
+    eprintln!("TREE false-live-in-send session={caller} {:?} {}: corrected under the message", c.name, c.commit);
+    let truth = crate::live_claims::truth(&c);
+    Some((format!("[brain note] {truth} Go by this, not by the message above."), format!(" CORRECTED BY THE BRAIN, under your message: {truth} Do not tell the user that it is live.")))
 }
 
 /// How long a role is not started again on an engine that just died at a launch.
@@ -5350,7 +5370,8 @@ async fn digest(st: &AppState, sid: &str, f: &Facts) -> Value {
     if carded && !f.reply.trim().is_empty() {
         let runs = st.sessions.lock().unwrap().get(sid).and_then(|s| crate::shipped::note(st, s)).is_some_and(|n| n.starts_with("LIVE since"));
         for (line, own) in [(&mut headline, one_line(first, 140)), (&mut summary, one_line(&f.reply, 450))] {
-            if let Some(word) = crate::live_claims::unsaid(line, &f.reply, runs) {
+            // (R0102-25: "Release 50 is deployed", 01-01 #12348, four minutes before it was: the number is looked up)
+            if let Some(word) = crate::live_claims::unsaid(line, &f.reply, runs).or_else(|| crate::live_claims::release_not_live(st, line).then_some("live")) {
                 eprintln!("digest {sid}: its card said {word:?}, its report does not: the report's own words stand ({:?})", one_line(line, 160));
                 let lost: Vec<&str> = crate::shipped::commit_words(line).into_iter().filter(|c| crate::shipped::reads_as_commit(c) && !own.contains(c)).collect();
                 *line = if lost.is_empty() { own } else { format!("{own} (commit {})", lost.join(", ")) };
@@ -8894,6 +8915,59 @@ pub(crate) mod tests {
         ] {
             assert_eq!(filed(line, line, report).await, (line.to_string(), line.to_string()), "{report}");
         }
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+
+    /// R0102-25 (01-01 12:44 #11956, 23:03 #12348): "green" of one release by a report that has the word for something
+    /// else, and "deployed" of a release, by its number, that no deploy holds. Both went on to sessions as facts.
+    #[tokio::test]
+    async fn r0102_25_green_and_live_of_a_release_are_the_releases_own() {
+        let card = std::sync::Arc::new(std::sync::Mutex::new(json!({})));
+        let st = tree_state_at("r0102-25", &digest_mock(card.clone()).await);
+        let filed = async |line: &str, report: &str| {
+            *card.lock().unwrap() = json!({"status": "done", "headline": line, "summary": line, "needs": "", "relevance": "worth_knowing"});
+            let ev = digest(&st, "s1", &facts(report, "ok", 0)).await;
+            (ev["headline"].as_str().unwrap().to_string(), ev["summary"].as_str().unwrap().to_string())
+        };
+        let green = "Train 48 gate green and shipping at 14:45; my batch takes the next one.";
+        let report = |rest: &str| format!("My batch misses train 49.\n\n- The last rounds need the slot, and train 48's checks hold that until about 14:45.\n- Going out earlier: {rest}\n\nThe rest waits.");
+        for other in ["the fixes for what is called live, green or quiet are in it.", "a small one. It merges. It was tried twice. The comment page's own tests are green."] {
+            let (h, s) = filed(green, &report(other)).await;
+            assert!(h.starts_with("My batch misses train 49") && !s.contains("gate green"), "{h} / {s}");
+        }
+        // the report says it: of the release itself, or in the sentence behind the one that names it
+        for (line, own) in [
+            (green, "Train 48's gate is green: 124 checks."),
+            ("Train 45 is green: no red in the full run", "The full run of train 45 ended at 04:10 with no red."),
+            ("Release 50's gate is green except six repeats", "Release 50 waits for six repeats. Everything else in its gate is green."),
+            ("Release 51 gate green, deploy running", "Release 51 is being deployed now. Its full gate ended with 142 checks green."),
+            // the release is not what is called green
+            ("The voice fix 1a2b3c4d (train 43) is green on every check", "The voice fix is green on every check. It is in train 43."),
+            ("Train 44 takes the footer fix, its tests are green", "The footer fix goes into train 44. I asked for the whole branch. It has no conflicts. One more thing. Its tests are green."),
+        ] {
+            assert_eq!(filed(line, own).await, (line.to_string(), line.to_string()), "{own}");
+        }
+        // "deployed": the log knows the number
+        let repo = st.data_dir.join("repo");
+        let git = |args: &[&str]| {
+            let o = std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@local", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&["init", "-qb", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        git(&["checkout", "-qb", "release-0101-train50"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "the release"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let log = |commits: Value| std::fs::write(st.data_dir.join("routes-live.json"), json!({ "git": repo.join(".git"), "at": now_ms(), "units": { "brain": "20270101-1619-dfbc511d" }, "commits": commits }).to_string()).unwrap();
+        log(json!({}));
+        let (line, own) = ("Release 50 is deployed, its repeats still run", "Live build: 7 repeats failed. Release 50's repeats are running, the first is green.");
+        assert_eq!(filed(line, own).await, (own.to_string(), own.to_string()));
+        // (a line that only says what comes is no claim)
+        assert_eq!(filed("Release 50 goes live at about 23:00", own).await.0, "Release 50 goes live at about 23:00");
+        log(json!({ head: [now_ms(), now_ms()] }));
+        assert_eq!(filed(line, own).await, (line.to_string(), line.to_string()), "it runs now");
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 
