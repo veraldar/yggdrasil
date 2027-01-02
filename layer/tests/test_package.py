@@ -226,6 +226,91 @@ def test_the_one_command_removes_what_the_roots_uninstall_left(release, served, 
 
 # ---------------------------------------------------------------- nothing of the folder it runs in, or of the runner
 
+def test_a_script_cut_off_on_its_way_runs_nothing(release, isolated, tmp_path):
+    """`curl … | bash -s uninstall` that loses its end must not become another command."""
+    folder, signers, _ = release
+    user_home(isolated)
+    before = files(isolated)
+    whole = (folder / "omarchy-layer.sh").read_bytes()
+    env = environment(signers, DEAD)  # whatever would run would stop at the download
+    for lost in range(2, 40):
+        out = subprocess.run(["bash", "-s", "--", "uninstall", "--root", str(isolated)], input=whole[:-lost],
+                             capture_output=True, timeout=60, env=env)
+        said = (out.stdout + out.stderr).decode()
+        assert "==>" not in said and "Nothing was changed" not in said, f"{lost} bytes lost: {said}"
+    out = subprocess.run(["bash", "-s", "--", "uninstall", "--root", str(isolated)], input=whole, capture_output=True, timeout=60, env=env)
+    assert b"not installed here" in out.stderr  # whole, it runs the command it was given
+    assert files(isolated) == before
+
+
+def repacked(folder, key, change):
+    """The release with its package's files changed, summed and signed again."""
+    top = folder.parent / "repack"
+    with tarfile.open(folder / f"{NAME}.tar.gz") as tar:
+        tar.extractall(top, filter="data")
+    change(top / NAME)
+    with tarfile.open(folder / f"{NAME}.tar.gz", "w:gz") as tar:
+        tar.add(top / NAME, arcname=NAME)
+    sh("bash", "-c", f"sha256sum {NAME}.tar.gz omarchy-layer.sh > SHA256SUMS", cwd=folder)
+    sign(folder, key)
+
+
+@pytest.mark.parametrize("case, says", [
+    ("ok", f"installed {VERSION}"),
+    ("another version inside", f"holds another release than {VERSION}"),
+    ("no package in the sums", f"the release has no {NAME}.tar.gz"),
+])
+def test_what_is_inside_is_checked_and_nothing_stays_behind(release, served, isolated, fake, tmp_path, case, says):
+    folder, signers, key = release
+    user_home(isolated)
+    before = files(isolated)
+    if case == "another version inside":
+        repacked(folder, key, lambda top: (top / "VERSION").write_text("0.0.1\n"))
+    elif case == "no package in the sums":
+        sums = folder / "SHA256SUMS"
+        sums.write_text("".join(l for l in sums.read_text().splitlines(True) if ".tar.gz" not in l))
+        sign(folder, key)
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    out = sh("bash", folder / "omarchy-layer.sh", "--root", isolated, "--brain", fake.url, "--app", fake.url,
+             ok=case == "ok", env=dict(environment(signers, served(folder)), TMPDIR=str(scratch)))
+    assert says in out, out
+    assert not list(scratch.iterdir()), list(scratch.rglob("*"))
+    if case != "ok":
+        assert files(isolated) == before
+
+
+def test_a_download_that_breaks_off_installs_nothing(release, isolated, fake, tmp_path):
+    folder, signers, _ = release
+    user_home(isolated)
+    before = files(isolated)
+
+    class Short(SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            data = (folder / self.path.lstrip("/")).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data[: len(data) // 2] if self.path.endswith(".tar.gz") else data)
+            self.close_connection = True
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Short)
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    try:
+        out = sh("bash", folder / "omarchy-layer.sh", "--root", isolated, "--brain", fake.url, "--app", fake.url, ok=False,
+                 env=dict(environment(signers, f"http://127.0.0.1:{server.server_address[1]}"), TMPDIR=str(scratch)))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "cannot download" in out and "Nothing was changed" in out, out
+    assert files(isolated) == before and not list(scratch.iterdir())
+
+
 def planted(folder, marker):
     """Python files a download folder might hold, each leaving a mark when it is run."""
     body = f"open({str(marker)!r}, 'a').write(__name__ + '\\n')\n"

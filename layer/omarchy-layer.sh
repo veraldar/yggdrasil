@@ -105,5 +105,6 @@ main() {
   sh "$top/install.sh" "$command" "$@"
 }
 
-# all of it is read before any of it runs: a download cut off halfway does nothing
-main "$@"
+# all of it is read before any of it runs: the braces keep a script cut off anywhere from running a
+# shorter command than was meant (`main` without its words would install)
+{ main "$@"; exit; }

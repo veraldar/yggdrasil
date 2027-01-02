@@ -28,9 +28,16 @@ def paths_asked(fake, path):
     return sum(1 for _, p in fake.hits if p == path)
 
 
-def test_an_app_for_paired_devices_only(fake, start, monkeypatch):
+def test_only_the_keys_it_needs_are_taken_from_an_env_file(tmp_path):
+    env = tmp_path / "app.env"
+    env.write_text("BIFROST_AUTH=token\nOPENCODE_SERVER_PASSWORD=not-for-us\nAPI_KEY='sk-made-up'\n# PORT=1\nPORT=\"8082\"\n")
+    assert discover.env_file(env) == {"PORT": "8082"}
+
+
+@pytest.mark.parametrize("refusal", [401, 403])
+def test_an_app_for_paired_devices_only(fake, start, monkeypatch, refusal):
     monkeypatch.setattr(service, "SLOW_S", 4.0)
-    fake.paired_only = True
+    fake.paired_only, fake.refusal = True, refusal
     run = start()
     until(lambda: run.snapshot()["counts"]["asking"] == 0)
     fake.tree = [question()]
