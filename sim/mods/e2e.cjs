@@ -1274,7 +1274,9 @@ const kept_ = (dir, id) => {
   }
 };
 
-const GROUPS = { a: groupA, c: groupC, o: groupO, h: groupH, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, r: groupR, d: groupD };
+// o is last: it puts kanban 0.2.0 into home's library, and no `off` takes a version out of it again. p and s start from a
+// library that holds 0.1.0 only (after o, p saw an update key it had not made)
+const GROUPS = { a: groupA, c: groupC, h: groupH, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, r: groupR, d: groupD, o: groupO };
 (async () => {
   browser = await chromium.launch();
   const list = WHAT === 'all' ? Object.keys(GROUPS) : [...WHAT];

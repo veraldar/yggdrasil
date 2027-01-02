@@ -1183,6 +1183,9 @@ const talks = (page: Page, ms: number, level?: number) =>
     [ms, level ?? null] as const,
   );
 const lastSoundAt = (page: Page) => page.evaluate(() => (window as unknown as { __lastSound: number }).__lastSound);
+/** the page's own line: a reply's audio is in and it waits for the owner to stop (lib/speech.ts, waitForHim) */
+const waitsForHim = (page: Page, since: number) =>
+  page.evaluate((since) => (JSON.parse(localStorage.getItem('oz-diag') || '[]') as { t: number; msg: string }[]).some((e) => e.t >= since && e.msg.startsWith('quiet gate: the reply starts')), since);
 /** a report is posted; the node's clock when its speech was asked for */
 async function reportAsked(page: Page, said: string[], id: string, n = '') {
   brain.exchange('[inbox] a session report', report(id, n), { auto: true });
@@ -1244,9 +1247,10 @@ test('DX-27b: his turn opens while the reply waits — held like any reply, it p
   const id = 'DX-27b';
   const said = await gateRig(page, 'new', 6, 3_000);
   const asked = await reportAsked(page, said, id);
-  await talks(page, 5_500);
-  await page.waitForTimeout(4_500); // the audio is in, he is still speaking
-  await agent!.pushTurn(true);
+  await talks(page, 60_000); // he speaks until the reply is in and waiting, however long that takes
+  await expect.poll(() => waitsForHim(page, asked), { timeout: 30_000, message: 'the reply is in and waits for him' }).toBe(true);
+  await agent!.pushTurn(true); // the turn opens while he is still speaking
+  await talks(page, 1_000); // about a second more, then he stops
   await page.waitForTimeout(4_000); // he has stopped; the turn is still open
   expect((await starts(page)).filter((s) => s.t > asked), 'nothing sounded').toHaveLength(0);
   await expect(page.getByTestId('wants-to-speak')).toBeVisible();
