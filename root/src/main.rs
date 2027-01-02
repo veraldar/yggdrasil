@@ -174,6 +174,9 @@ mod rollup_memory_tests;
 #[path = "rollup_waiting_tests.rs"]
 mod rollup_waiting_tests;
 #[cfg(test)]
+#[path = "owner_lines_tests.rs"]
+mod owner_lines_tests;
+#[cfg(test)]
 #[path = "rollup_not_told_tests.rs"]
 mod rollup_not_told_tests;
 #[cfg(test)]
@@ -189,6 +192,7 @@ mod cuts;
 mod cut_reply_1227_tests;
 mod news;
 mod oom;
+mod owner_lines;
 mod modnet;
 mod models;
 #[cfg(test)]
@@ -8900,11 +8904,13 @@ async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate
     let owner_list = rollup_owner_list(st, id);
     // what waits on the owner is the brain's to write where there is a ledger: the model neither reads the old list nor
     // keeps one of its own
-    if ledger::rollup_lists(st, id).is_some()
-        && let Some(at) = covered.iter().position(|m| m["content"] == rollup::COMPACTION_ASK)
+    let has_ledger = ledger::rollup_lists(st, id).is_some();
+    if let Some(at) = covered.iter().position(|m| m["content"] == rollup::COMPACTION_ASK)
         && let Some(old) = covered.get_mut(at + 1).filter(|m| m["role"] == "assistant")
     {
-        old["content"] = json!(rollup::without_waiting(rollup::summary_alone(old["content"].as_str().unwrap_or_default())));
+        let text = rollup::summary_alone(old["content"].as_str().unwrap_or_default());
+        let text = true_writers(st, text, &messages[..start + cut]);
+        old["content"] = json!(if has_ledger { rollup::without_waiting(&text) } else { text });
     }
     // R1224-15: what MAIN stored as a correction overrides the earlier roll-up it reads
     let corrections = stored_corrections(messages, now_ms());
@@ -8924,6 +8930,7 @@ async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate
             return None;
         }
     };
+    let summary = true_writers(st, &summary, &messages[..start + cut]);
     let ask = make_message(id, "user", vec![json!({ "type": "compaction", "auto": true })]);
     // R1227-17: what shipped is written into MAIN's roll-up by the brain, never left to the summary
     let shipped = if session_profile(st, id).name == "coordinator" { shipped::load(&st.data_dir).kept() } else { String::new() };
@@ -8936,6 +8943,14 @@ async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate
     sum["info"]["mode"] = json!("compaction");
     sum["info"]["time"]["completed"] = json!(now_ms());
     Some(RollUp { start, cut, pair: [ask, sum] })
+}
+
+/// `summary` with each quote it puts on the owner under the name of who wrote it (`owner_lines`). `record` = the messages it covers.
+fn true_writers(st: &AppState, summary: &str, record: &[Value]) -> String {
+    owner_lines::true_writers(summary, record, |said| {
+        let sessions = st.sessions.lock().unwrap();
+        sessions.values().flat_map(|s| &s.messages).any(|m| asks::is_owner_turn(m) && owner_lines::words(&message_text(m)).contains(said))
+    })
 }
 
 /// R0101-20: the owner's own messages of the last week that answer by number ("1 yes 2 no …", or the comments he sends
@@ -9327,6 +9342,8 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
             return false;
         }
     };
+    let record = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone()).unwrap_or_default();
+    let summary = true_writers(st, &summary, &record);
     let before = rollup::est_tokens(convo);
     let mut ask = convo[u].clone();
     let said = ask["content"].as_str().unwrap_or_default().to_string();
