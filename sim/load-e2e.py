@@ -15,7 +15,11 @@ is busy on, so on a busy machine a pinned rival in app.slice held a twentieth of
 core where it gets 0.97 on a quiet one. Here the whole weight is on the pinned core, whatever else runs.
 
   sim/load-e2e.py --bin root/target/release/yggdrasil [--port-base 4460]
-  sim/load-e2e.py --old PATH/yggdrasil     the red arm: a release from before the feature (2f50a5a0 and earlier) must fail it
+
+The red arm: a brain from before the feature must fail. Release 51 (2f50a5a0), its own binary, only read (the rig gives
+it a home and a data folder of its own); any build of 2f50a5a0 does:
+  sim/load-e2e.py --old ~/.local/share/yggdrasil/hub/releases/20270101-2334-2f50a5a0/bin/yggdrasil
+Exit 0 = it came up, ran its job and failed the feature. With `--bin` instead the same run ends `load-e2e: FAIL (n)`.
 """
 import argparse, glob, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
