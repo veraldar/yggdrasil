@@ -73,6 +73,19 @@ export async function brain(
   }
 }
 
+const outdated = (root: string) =>
+  NextResponse.json({ error: needsUpdate(root), outdated: true }, { status: 409, headers: NO_STORE });
+
+/** the hub brain's own word for a root that is older than what was asked (`409 {code: "outdated"}`): the same one line */
+async function saysOutdated(res: NextResponse): Promise<boolean> {
+  if (res.status !== 409) return false;
+  const d = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as { code?: unknown } | null;
+  return d?.code === 'outdated';
+}
+
 /** One save on `root` through the hub brain (its world, a role, an engine): the brain's answer
  *  as it is — except when that computer's brain is too old to have the route: then one plain
  *  line (409, `outdated`), never the bare "404 Not Found" (lib/root-outdated). */
@@ -82,16 +95,14 @@ export async function brainSave(
   init: { method?: string; body?: unknown; timeoutMs: number }
 ): Promise<NextResponse> {
   const res = await brain(path, init);
+  if (await saysOutdated(res)) return outdated(root);
   if (res.status !== 502) return res;
   const d = (await res
     .clone()
     .json()
     .catch(() => null)) as { error?: unknown } | null;
   if (!rootLacksRoute(res.status, d?.error)) return res;
-  return NextResponse.json(
-    { error: needsUpdate(root), outdated: true },
-    { status: 409, headers: NO_STORE }
-  );
+  return outdated(root);
 }
 
 /** The brain that was asked has no such route (it is older than the feature): its router's bare
@@ -116,6 +127,7 @@ export async function lacksRoute(res: NextResponse): Promise<boolean> {
  *  never a bare error. A route that answers 404 in its own words ("no agent zzz") passes as is. */
 export async function brainRead(root: string, path: string, timeoutMs = 12_000): Promise<NextResponse> {
   const res = await brain(path, { timeoutMs });
+  if (await saysOutdated(res)) return outdated(root);
   if (res.status !== 502 && res.status !== 404 && res.status !== 405) return res;
   const d = (await res
     .clone()
@@ -123,8 +135,5 @@ export async function brainRead(root: string, path: string, timeoutMs = 12_000):
     .catch(() => null)) as { error?: unknown } | null;
   const bare = (res.status === 404 || res.status === 405) && !d?.error;
   if (!bare && !rootLacksRoute(res.status, d?.error)) return res;
-  return NextResponse.json(
-    { error: needsUpdate(root), outdated: true },
-    { status: 409, headers: NO_STORE }
-  );
+  return outdated(root);
 }

@@ -268,8 +268,8 @@ function Models({
   }
   const { use: u, offers, main } = detail;
   const isMain = use === 'main';
-  // MAIN's model is the coordinator's role: what it runs on is what is picked
-  const saved = picking ? picking.model : isMain ? u.runs : u.model;
+  // the picked offer is the one the use runs on; a job with nothing saved of its own is "same as MAIN"
+  const saved = picking ? picking.model : isMain || u.model ? (u.runs ?? u.model) : null;
   const choices = offerChoices(offers, saved);
   // a model the server does not list (or a name it spells its own way) still has its line: never "gone"
   if (saved && !offerOf(offers, saved)) {

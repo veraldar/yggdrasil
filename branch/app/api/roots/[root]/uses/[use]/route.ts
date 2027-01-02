@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const USES = new Set(['main', 'decision', 'rollup', 'card', 'hello', 'stt']);
-const unknown = () => NextResponse.json({ error: 'not a use' }, { status: 400 });
+const unknown = () => NextResponse.json({ error: 'not a use' }, { status: 404 });
 
 type Ctx = { params: Promise<{ root: string; use: string }> };
 
