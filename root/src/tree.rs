@@ -5670,7 +5670,7 @@ fn settle(card: &mut Value, answered: &str, left: &[String]) {
 }
 
 /// Did a send of the door's to session `id`, in its record since the question was asked, quote words he wrote since then
-/// and say they are about that question: two words of it, or its page, in the words that lead up to the quote; or "the
+/// and say they are about that question: two words of it, or its page, in the very sentence that quotes him; or "the
 /// owner's answer: …" there, in a send that speaks of that question? `hand_over`
 /// asks for more before it calls it settled; an answer it did not take for one ("not important", 01-01 16:40) is still his
 /// answer. R0102-11: read over the whole send, his answers on another page (12-30 13:11), and a list of orders with words of
@@ -5684,26 +5684,30 @@ fn passed_on_his_words(since: &[Value], id: &str, question: &str) -> bool {
         .filter(|p| p["state"]["output"].as_str().is_some_and(|o| (o.starts_with("SENT") || o.starts_with("QUEUED")) && o.contains(id)))
         .filter_map(|p| p["state"]["input"]["message"].as_str())
         .any(|t| {
-            let leads_up = |span: &str| {
-                let words = said_before(t, span);
+            let says_so = |span: &str| {
+                let words = said_around(t, span);
                 let low = words.to_lowercase().replace('\u{2019}', "'");
                 about(&words) || ANSWER_CLAIMS.iter().any(|c| low.contains(c))
             };
-            about(t) && quote_hit_spans(since, t, 0, false).iter().any(|(_, _, span)| leads_up(span))
+            about(t) && quote_hit_spans(since, t, 0, false).iter().any(|(_, _, span)| says_so(span))
         })
 }
 
-/// What a send says in front of `span`, which it quotes, in the same sentence; what follows the quote, or the line above it,
-/// when it opens one.
-fn said_before(send: &str, span: &str) -> String {
+/// The sentence of a send that quotes `span`, without the quote; the line above it, when the quote stands alone on its own. A
+/// quote that ends on a mark of its own ends the sentence, and one in brackets is about what the brackets say.
+fn said_around(send: &str, span: &str) -> String {
     let first = span.trim().lines().next().unwrap_or_default();
     let Some(at) = send.find(span).or_else(|| send.find(first)) else { return send.to_string() };
     let ends = |t: &str| t.char_indices().filter(|(i, c)| matches!(c, '.' | '!' | '?') && t[i + 1..].chars().next().is_none_or(char::is_whitespace)).map(|(i, _)| i + 1).collect::<Vec<_>>();
     let (above, head) = send[..at].rsplit_once('\n').unwrap_or(("", &send[..at]));
     let head = &head[ends(head).last().copied().unwrap_or(0)..];
     let rest = send[at..].strip_prefix(span).unwrap_or_default().lines().next().unwrap_or_default();
-    let rest = &rest[..ends(rest).first().copied().unwrap_or(rest.len())];
-    [head, rest, above.trim_end().lines().last().unwrap_or_default()].into_iter().find(|t| !plain_words(t).is_empty()).unwrap_or_default().to_string()
+    let rest = &rest[..ends(rest).first().copied().unwrap_or(rest.len()).min(rest.find(')').unwrap_or(rest.len()))];
+    let rest = if span.trim_end().ends_with(['.', '!', '?']) { "" } else { rest };
+    match plain_words(head).is_empty() && plain_words(rest).is_empty() {
+        true => above.trim_end().lines().last().unwrap_or_default().to_string(),
+        false => format!("{head} {rest}"),
+    }
 }
 
 /// How many withdrawn questions a card remembers (`card.withdrawn`).

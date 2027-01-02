@@ -104,13 +104,14 @@ fn r0102_11_his_words_on_something_else_passed_on_end_no_question() {
         ("the oven plan is hard to read", "The question about the two cellar locks is still open: the owner has not answered. Change nothing at the next visit.\n\nA new order of the owner's, word for word: \"the oven plan is hard to read\". Draw it again."),
         ("Comments on /api/artifact/oven-plan.html\n\nPoint 1: yes\n\nPoint 2: a visit from the locksmith first", "He answered the oven plan, point by point:\n- Point 1: \"yes\"\n- Point 2: \"a visit from the locksmith first\""),
         ("the oven door can not close", "Look at the oven (the owner's report was \"the oven door can not close\"), then go on with the cellar locks at the next visit."),
+        ("is the oven still hot?", "The owner wrote, word for word: \"is the oven still hot?\" Tell him, and leave the two cellar locks as they are."),
     ].into_iter().enumerate() {
         he_writes(&st, "main", said, Value::Null, t + (5 + 2 * n as u64) * MIN);
         main_sends(&st, send, t + (6 + 2 * n as u64) * MIN);
         assert!(waits(&st).contains("the two cellar locks"), "{send}: {}", waits(&st));
     }
     // said of that question, his words end it, whatever they are; also with the quote on a line of its own
-    for (tag, send) in [("same", "His words on the two cellar locks: \"not important\". Go on without it."), ("own-line", "The owner on the two cellar locks:\n\"not important\"\nGo on without it."), ("first", "\"not important\" is his word on the two cellar locks."), ("answer", "The owner's answer, word for word: \"not important\" Read it as: no new cellar locks.")] {
+    for (tag, send) in [("same", "His words on the two cellar locks: \"not important\". Go on without it."), ("own-line", "The owner on the two cellar locks:\n\"not important\"\nGo on without it."), ("first", "\"not important\" is his word on the two cellar locks."), ("after", "New words of the owner's: \"not important\" \u{2014} this is about the two cellar locks."), ("answer", "The owner's answer, word for word: \"not important\" Read it as: no new cellar locks.")] {
         let (st, t) = asked(&format!("passed-{tag}"), KEYS, &format!("QUESTION: {KEYS}"));
         quiet_turn(&st);
         he_writes(&st, "main", "not important", Value::Null, t + 20 * MIN);
