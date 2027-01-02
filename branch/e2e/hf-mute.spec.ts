@@ -138,6 +138,9 @@ async function tapIn(page: Page) {
   for (let i = 0; i < 3 && (await mic.isVisible()); i++) {
     await touchTap(page, mic);
     await strip(page).waitFor({ state: 'visible', timeout: 4_000 }).catch(() => {});
+    // a loaded machine can take a tap for a hold, which sends a turn: let its "working" end first, or the
+    // next tap enters mid-run
+    if (await mic.isVisible()) await expect(page.getByTestId('working-row')).toHaveCount(0, { timeout: 15_000 });
   }
   await expect.poll(inRoom, { timeout: 10_000, message: 'hands-free: his mic is in the room' }).toBe(true);
   await agent.pushTurn(false);

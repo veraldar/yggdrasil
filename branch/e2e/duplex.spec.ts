@@ -114,6 +114,9 @@ async function enterHandsFree(page: Page) {
     await touchTap(page, mic);
     const entered = await page.getByTestId('free-phase').waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
     if (entered || !(await mic.isVisible())) break;
+    // a loaded machine can take a tap for a hold, which sends a turn: let its "working" end first, or the
+    // next tap enters mid-run and the reply before this test's own is read first
+    await expect(page.getByTestId('working-row')).toHaveCount(0, { timeout: 15_000 });
   }
   await expect(page.getByTestId('free-phase')).toBeVisible({ timeout: 10_000 });
   await page.waitForTimeout(2_500);
@@ -160,7 +163,8 @@ test(`DX-1 ${c}: a turn is open while a run starts and a reply lands — the mic
   // "over": the agent's free_state, then the turn closes
   await agent!.freeState('processing');
   await page.waitForTimeout(500);
-  if (c === 'classic') expect.soft(await agent!.micMuted(), 'classic: "over" releases the mic').toBeNull();
+  // (the room learns of a released mic only after a renegotiation: wait for it, not for a fixed moment)
+  if (c === 'classic') await expect.soft.poll(() => agent!.micMuted(), { timeout: 3_000, message: 'classic: "over" releases the mic' }).toBeNull();
   else {
     expect.soft(await agent!.micMuted(), 'free_state after "over" never shuts the mic (B1)').toBe(false);
     expect.soft(await plays(page), 'free_state alone plays nothing').toBe(p0);
