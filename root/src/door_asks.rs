@@ -42,7 +42,7 @@ const GLUE: &[&str] = &[
 
 /// The question sentences of `text`: each piece that ends in `?`, cut at a line break or at a `.`/`!`
 /// that ends a sentence (followed by a space), so "5.5" or "a.env" do not cut one.
-fn questions(text: &str) -> Vec<String> {
+pub(crate) fn questions(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut chars = text.chars().peekable();
