@@ -9036,6 +9036,7 @@ async fn reroll_session(st: &AppState, id: &str) {
 const FIRST_DAMAGED: &[&str] = &[
     "msg_5b6e65f30a9b4595a17fe2f8d89325d9", // 12-31 21:04 CET, rebuilt 01-01 23:19
     "msg_6a291466c5a34e75839305784ad791d4", // 01-01 17:04 CET, half of the one before it
+    "msg_c90c438ec7ae458f847078803dd949c5", // 01-01 20:25 CET, the first of its record: next to nothing of what it covers
 ];
 /// Between two looks at a rebuild that did not go through (a failed roll-up waits by itself: `roll_parts`).
 const REBUILD_EVERY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 10 * 60_000 });
@@ -9108,13 +9109,15 @@ async fn rebuild_session(st: &AppState, id: &str, first: &str) -> Rebuild {
         return Rebuild::Waits;
     }
     let old: Vec<Value> = msgs.split_off(from);
-    // one that lost its memory too is no rebuild: it has half the length of the whole one before it, or more
-    let whole = msgs.iter().rev().find(|m| m["info"]["summary"] == true).map_or(0, |m| rollup::summary_alone(&message_text(m)).len());
+    // one that lost its memory too is no rebuild: it has half the length of the whole one before it, or more; where none
+    // is before it, it is longer than the damaged one
+    let length = |m: &Value| rollup::summary_alone(&message_text(m)).len();
+    let least = msgs.iter().rev().find(|m| m["info"]["summary"] == true).map_or_else(|| length(&old[1]) + 1, |m| length(m) / 2);
     msgs.extend(old.into_iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true));
     // MAIN's own roll-up waits while this one is written, and not while this one waits after a failure
     let paused = digest_rollup_cooled(id);
     // nothing is left out, however long the range
-    let Some(new) = write_roll_up(st, id, &key, None, &msgs, true, Sizes { read: usize::MAX, written: whole / 2 }).await else {
+    let Some(new) = write_roll_up(st, id, &key, None, &msgs, true, Sizes { read: usize::MAX, written: least }).await else {
         if paused {
             digest_rollup_uncool(id);
         }

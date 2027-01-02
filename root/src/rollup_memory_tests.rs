@@ -700,6 +700,30 @@ async fn r0101_19_a_poor_rebuild_is_tried_again() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
+/// The damaged one may be the first of its record, with no whole one before it: then the rebuild reads from the start, and
+/// it must be longer than what it replaces. BASE (2d220e6d): any word went in, and it was done for good.
+#[tokio::test]
+async fn a_damaged_first_roll_up_is_rebuilt_by_a_longer_one() {
+    let (url, mock) = mock_upstream("Idle.").await;
+    let st = brain("roll-rebuild-first", "mill", &url);
+    let id = damaged(&st);
+    with_session(&st, &id, |s| {
+        let good = s.messages.iter().position(|m| message_text(m).starts_with("The good roll-up")).unwrap();
+        s.messages.drain(good - 1..=good);
+    });
+    let (first, before) = (first_bad(&st, &id), messages(&st, &id));
+    let job = failed_once(&st, &first).await;
+    assert!(messages(&st, &id) == before && undo_files(&st).is_empty(), "{:#?}", summaries(&st, &id));
+    *mock.line.lock().unwrap() = "The whole memory: two ovens.".into();
+    std::fs::remove_file(st.data_dir.join("rollup-backoff.json")).unwrap(); // its wait is over
+    job.await.unwrap();
+    let s = summaries(&st, &id);
+    assert!(s.len() == 1 && s[0].contains("The whole memory: two ovens."), "{s:#?}");
+    let lines = mock.seen.lock().unwrap().last().unwrap()["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(lines.contains("item 0 =>") && !lines.contains("EARLIER ROLL-UP"), "{lines}");
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
 /// A range over the size limit is read in parts, whole. BASE (28a0912a): its middle was left out.
 #[tokio::test]
 async fn r0101_19_the_rebuild_leaves_nothing_out() {
