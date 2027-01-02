@@ -142,15 +142,17 @@ the desktop part off for it. The Agents check also fails when no token count has
 - Config `$XDG_CONFIG_HOME/yggdrasil/layer.json` (mode 600): doors, computers, ssh names, brand folder.
 - **Finding the root.** What `layer.json` or `--brain`/`--app` say is kept. Otherwise the env files a root's install
   writes, then the usual loopback ports. Only a home root is taken. After three failed reads the layer looks again
-  and takes only a root of the same name. A first install without a root changes nothing.
+  and takes only a root of the same name; that name and
+  the brain's address are kept over restarts (`root.json` in the state folder) until the installer is run again. A first install without a root changes nothing.
 - **Older roots.** v1.2.2 is the oldest. An app that gives `/api/roots` to paired devices only is replaced by the
   brain's own `/root`; what is then missing (host names, key prints) is "not known".
 - **Links** go to `door` if set, else the trunk's address the app says, else the `https` address its config names,
   else the app on this computer. A trunk link exists only with a trunk: the app says its address, its config joins
   it to one, or `trunk` is set. A `page` that is the app's `/layer` is used only while the app's answer carries the
   page's own mark (`data-layer`).
-- **A second root** on the computer: the page says whose it is (`Ygg-Layer-Brain`), and another root's app does not
-  pass it on.
+- **A second root** on the computer: every page says whose it is (`Ygg-Layer-Brain`); another root's app does not
+  pass it on, and no app passes on a page that does not say. So the desktop's layer is updated before an app with
+  this door is released.
 - **Release.** `omarchy-layer-v<version>`, its own GitHub release, never "Latest". `omarchy-layer.sh` installs the
   package of its own version after `SHA256SUMS` verifies against the release key it carries.
 - Every user file touched is backed up first with a date. `uninstall` puts back exactly what was there; a test

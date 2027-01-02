@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import LAYER, script
+from conftest import LAYER, child_env, script
 from test_install import files, user_home
 from ygglayer import VERSION
 
@@ -20,7 +20,7 @@ NAME = f"omarchy-layer-{VERSION}"
 
 
 def sh(*command, env=None, ok=True, cwd=None):
-    out = subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=120, env=env, cwd=cwd)
+    out = subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=120, env=env or child_env(), cwd=cwd)
     assert (out.returncode == 0) is ok, f"{command}\n{out.stdout}{out.stderr}"
     return out.stdout + out.stderr
 
@@ -83,7 +83,7 @@ def served():
 
 
 def environment(signers, address):
-    return dict(os.environ, YGG_RELEASE_TEST_SIGNERS=str(signers), YGG_LAYER_RELEASES=address, PYTHONDONTWRITEBYTECODE="1")
+    return child_env(YGG_RELEASE_TEST_SIGNERS=signers, YGG_LAYER_RELEASES=address, PYTHONDONTWRITEBYTECODE="1")
 
 
 def test_the_same_commit_gives_the_same_bytes(repo, tmp_path):
@@ -175,7 +175,7 @@ def test_what_was_not_signed_is_not_installed(release, served, isolated, fake, t
 def test_a_real_release_takes_no_other_signer(repo, tmp_path, isolated):
     sh(repo / "layer/package.sh", "--out", tmp_path / "real")
     out = sh("bash", tmp_path / "real/omarchy-layer.sh", "--root", isolated, ok=False,
-             env=dict(os.environ, YGG_RELEASE_TEST_SIGNERS="/dev/null", YGG_LAYER_RELEASES=DEAD))
+             env=child_env(YGG_RELEASE_TEST_SIGNERS="/dev/null", YGG_LAYER_RELEASES=DEAD))
     assert "trusts only the yggdrasil release key" in out
 
 
@@ -222,3 +222,39 @@ def test_the_one_command_removes_what_the_roots_uninstall_left(release, served, 
     assert "cannot download" in sh("bash", command, "uninstall", "--root", isolated, env=dict(env, YGG_LAYER_RELEASES=DEAD), ok=False)
     assert "removed" in sh("bash", command, "uninstall", "--root", isolated, env=env)
     assert mine(files(isolated)) == mine(before)
+
+
+# ---------------------------------------------------------------- nothing of the folder it runs in, or of the runner
+
+def planted(folder, marker):
+    """Python files a download folder might hold, each leaving a mark when it is run."""
+    body = f"open({str(marker)!r}, 'a').write(__name__ + '\\n')\n"
+    for rel in ("argparse.py", "json.py", "ygglayer/__init__.py", "ygglayer/install.py", "ygglayer/page.py"):
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_text(body)
+
+
+def test_nothing_in_the_folder_it_is_run_from_is_ever_run(release, served, repo, isolated, fake, tmp_path):
+    folder, signers, _ = release
+    user_home(isolated)
+    downloads, marker = tmp_path / "Downloads", tmp_path / "ran"
+    downloads.mkdir()
+    planted(downloads, marker)
+    env = environment(signers, served(folder))
+    command = shutil.copy(folder / "omarchy-layer.sh", downloads / "omarchy-layer.sh")
+    root = ["--root", isolated, "--brain", fake.url, "--app", fake.url]
+    sh("bash", command, *root, env=env, cwd=downloads)
+    sh(isolated / ".local/bin/ygg-layer", "version", env=child_env(HOME=isolated, PYTHONPATH=".", PYTHONDONTWRITEBYTECODE="1"), cwd=downloads)
+    sh("bash", command, "uninstall", "--root", isolated, env=env, cwd=downloads)
+    sh(repo / "layer/install.sh", "install", *root, cwd=downloads)
+    sh(repo / "layer/install.sh", "uninstall", "--root", isolated, cwd=downloads)
+    sh(repo / "layer/package.sh", "--out", tmp_path / "again", cwd=downloads)
+    assert not marker.exists(), marker.read_text()
+
+
+def test_a_program_started_by_a_test_has_none_of_the_runners_folders(monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/made/up")
+    monkeypatch.setenv("XDG_DATA_HOME", "/made/up")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/made/up")
+    out = sh("env")
+    assert "XDG_" not in out and "DBUS_" not in out

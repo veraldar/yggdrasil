@@ -30,8 +30,10 @@ process.env.BIFROST_PEER_STAMP = 'server.mjs';
 // ─── the fake layer service ──────────────────────────────────────────────────────────────────────
 const seen = [];
 let how = (req, res) => send(res, 200, 'text/html; charset=utf-8', `<p>page ${req.url}</p>`);
+// every page of the layer says whose it is; this fake's is the app's own default brain
+const OWN = { 'ygg-layer-brain': 'http://127.0.0.1:4096' };
 const send = (res, status, type, body, extra = {}) => {
-  res.writeHead(status, { 'content-type': type, ...extra });
+  res.writeHead(status, { 'content-type': type, ...OWN, ...extra });
   res.end(body);
 };
 const fake = createServer((req, res) => {
@@ -274,8 +276,10 @@ test('there is no /api/layer: it answers like any unknown address, and /v1.json 
 
 test('a page of another root on this computer is not passed on', async () => {
   const was = process.env.OPENCODE_URL;
-  const page = (whose) => (req, res) =>
-    send(res, 200, 'text/html', 'its roots', whose ? { 'ygg-layer-brain': whose } : {});
+  const page = (whose) => (req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html', ...(whose && { 'ygg-layer-brain': whose }) });
+    res.end('its roots');
+  };
   const ask = async (own, whose) => {
     if (own) process.env.OPENCODE_URL = own;
     else delete process.env.OPENCODE_URL;
@@ -295,11 +299,9 @@ test('a page of another root on this computer is not passed on', async () => {
     assert.equal(await ask('', 'http://127.0.0.1:4096'), 'its roots', 'the default brain');
     assert.equal(await ask('http://127.0.0.1:4196', mine), 'gone', 'a second root');
     assert.equal(await ask('', mine), 'gone');
-    assert.equal(
-      await ask('http://127.0.0.1:4196', ''),
-      'its roots',
-      'a layer that does not say whose'
-    );
+    assert.equal(await ask(mine, ''), 'gone', 'a page that does not say whose');
+    assert.equal(await ask('', ''), 'gone');
+    assert.equal(await ask(mine, 'unknown'), 'gone', 'a layer that has not found its root');
   } finally {
     if (was === undefined) delete process.env.OPENCODE_URL;
     else process.env.OPENCODE_URL = was;

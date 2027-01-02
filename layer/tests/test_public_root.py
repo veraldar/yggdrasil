@@ -300,3 +300,21 @@ def test_a_brain_that_cannot_be_read_is_not_all_roots_off(fake, start):
     until(lambda: paths_asked(fake, "/root") >= asked + 7)
     snap = run.snapshot()
     assert snap["at"] == at and "off" not in [r["state"] for r in snap["roots"]]  # it ages, and says nothing new
+
+
+def test_a_page_always_says_whose_it_is(fake, start):
+    start(brain="http://127.0.0.1:1", app="http://127.0.0.1:1")
+    until(lambda: page(start.port))
+    assert page(start.port)[0] == "http://127.0.0.1:1"  # given, never read: still said
+    assert "Not known yet" in page(start.port)[1]
+
+
+def test_the_page_of_the_root_of_before_is_not_shown_as_the_new_ones(fake, start):
+    run = start()
+    until(lambda: run.root("ash"))
+    run.stop()
+    # the installer chose another root, which does not answer yet
+    run.paths.chosen.write_text('{"name": "birch", "brain": "http://127.0.0.1:1"}')
+    start(brain="http://127.0.0.1:1", app="http://127.0.0.1:1")
+    whose, html = until(lambda: page(start.port))
+    assert whose == "http://127.0.0.1:1" and 'data-k="ash"' not in html and "Not known yet" in html

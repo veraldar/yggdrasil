@@ -51,10 +51,14 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return self.reply(503, json.dumps({"error": "nothing read yet"}).encode(), "application/json")
         if view in page.VIEWS:
+            chosen = read_json(paths.chosen) or {}
             snapshot = read_json(paths.snapshot)
+            # the snapshot of a root the layer was of before is not shown as this one's
+            if not any(r.get("home") and r.get("id") == chosen.get("name") for r in (snapshot or {}).get("roots", [])):
+                snapshot = None
             html = page.render(snapshot, view, cfg["door"])
-            # which brain this page is of: another root's app on this computer does not pass it on
-            whose = [("Ygg-Layer-Brain", cfg["brain"])] if cfg["brain"] else []
+            # which brain this page is of, always: an app passes it on only when that is its own
+            whose = [("Ygg-Layer-Brain", chosen.get("brain") or cfg["brain"] or "unknown")]
             return self.reply(200, html.encode("utf-8", "replace"), "text/html; charset=utf-8", [("Content-Security-Policy", page.CSP), *whose])
         # the page's links are the door's paths; asked for here (no door in front) they go there
         if self.path.startswith(DOOR_PATHS) and urlsplit(cfg["door"]).netloc != self.headers.get("Host"):

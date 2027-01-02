@@ -51,6 +51,7 @@ class Layer:
         self.public = discover.public_of(paths, cfg["app"]) if cfg["app"] else ""
         self.failed_reads, self.look_due, self.refused_until = 0, 0, 0
         self.joined = ""
+        self.chosen = read_json(paths.chosen) or {}
         # a trunk link only where there is a trunk: the app says its address, or its config joins it to one
         self.trunk_said, self.has_trunk = False, False
         self.told_page = cfg["page"]
@@ -80,7 +81,7 @@ class Layer:
         if clock() < self.look_due or (self.cfg["brain"] and self.cfg["app"] and self.failed_reads < LOST):
             return
         self.look_due = clock() + LOOK_S
-        found = discover.find(self.paths, **self.told, name=(self.overview or {}).get("home", {}).get("name", ""))
+        found = discover.find(self.paths, **self.told, name=self.chosen.get("name", ""), last=self.chosen.get("brain", ""))
         self.joined = found["joined"]
         before = self.cfg["brain"], self.cfg["app"]
         if found["brain"] and found["brain"] != self.cfg["brain"]:
@@ -115,6 +116,13 @@ class Layer:
         # no `home` = the app could not ask its brain: that is "not read", never "all roots off"
         if not isinstance(home, dict) or not model.ok_id(home.get("name")):
             return False
+        # a root given by hand is the one wanted; a found one must be the root this layer is of
+        if not self.told["brain"] and self.chosen.get("name") not in (None, "", home["name"]):
+            return False
+        now = {"name": home["name"], "brain": brain}
+        if brain and now != self.chosen:
+            write_json(self.paths.chosen, now)
+            self.chosen = now
         roots = overview.get("roots")
         overview = dict(overview, roots=[self.steady(r) for r in roots] if isinstance(roots, list) else [])
         self.overview, self.at, self.dirty = overview, int(time.time() * 1000), True
@@ -250,7 +258,7 @@ class Layer:
         self.owed_now = not self.owed.exists()
         if self.owed_now:
             write_json(self.owed, {"since": int(time.time() * 1000)})
-        command = self.cfg["tokens_command"] or ([sys.executable, str(COLLECTOR)] if COLLECTOR.is_file() else None)
+        command = self.cfg["tokens_command"] or ([sys.executable, "-I", str(COLLECTOR)] if COLLECTOR.is_file() else None)
         if not command:
             return
         p = self.paths

@@ -30,6 +30,13 @@ def validate(snapshot):
     jsonschema.validate(snapshot, json.loads((CONTRACT / "v1.schema.json").read_text()), cls=jsonschema.Draft202012Validator)
 
 
+def child_env(**extra):
+    """The environment of every program a test starts: none of the runner's XDG folders and no user bus, so
+    that a scratch HOME is never paired with a real config or data folder."""
+    kept = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_"))}
+    return dict(kept, **{k: str(v) for k, v in extra.items()})
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -64,7 +71,7 @@ def isolated(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+    for var in [k for k in os.environ if k.startswith(("XDG_", "DBUS_"))]:
         monkeypatch.delenv(var, raising=False)
     bin_dir = tmp_path / "bin"
     for name in ("omarchy-notification-send", "notify-send", "systemctl", "omarchy-shell", "xdg-open"):

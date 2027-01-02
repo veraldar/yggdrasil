@@ -29,6 +29,7 @@ class Paths:
         self.record = self.install / "installed.json"
         self.old_record = self.data / "installed.json"  # where it was kept before 1.0.0
         self.link = self.home / ".local/bin/ygg-layer"
+        self.chosen = self.state / "root.json"  # {"name", "brain"}: whose layer this is, kept over restarts
         self.snapshot = self.state / "v1.json"
         self.tokens = self.state / "tokens.json"
         self.health = self.state / "health.json"

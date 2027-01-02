@@ -43,7 +43,7 @@ rm -rf "$top/tokens/tests"
 find "$top" \( -name '__pycache__' -o -name '*.pyc' -o -name '*.test.mjs' \) -prune -exec rm -rf {} +
 mark=$(tr -d '[:space:]' <"$src/docs/brand/MARK")
 cp "$src/docs/brand/$mark-16-mono.svg" "$top/mark.svg" || die "no brand mark $mark-16-mono.svg in docs/brand"
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$src/layer/service" python3 -c '
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$src/layer/service" python3 -P -c '
 import sys
 from ygglayer import page
 tree = page.tree_svg(sys.argv[1])

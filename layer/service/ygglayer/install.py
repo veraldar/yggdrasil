@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -69,6 +70,7 @@ class Installer:
         self.releases = paths.data / "releases"
         self.current, self.previous = paths.data / "current", paths.data / "previous"
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.chosen = None  # the root this install is for, when `find_root` saw it
 
     # ------------------------------------------------------------ helpers
 
@@ -375,8 +377,21 @@ class Installer:
         cfg = load_config(self.paths)
         brain = options.get("brain") or cfg["brain"]
         app = options.get("app") or cfg["app"]
-        found = discover.find(self.paths, brain, app)
+        # another brain than before was named: the app of before was the other root's
+        other = bool(options.get("brain") and cfg["app"] and not options.get("app") and options["brain"] != cfg["brain"])
+        if other:
+            app = ""
+        before = read_json(self.paths.chosen) or {}
+        found = discover.find(self.paths, brain, app, name=before.get("name", ""), last=before.get("brain", ""))
+        if not brain and not found["brain"] and before.get("brain") and discover.brain_at(before["brain"]):
+            found = discover.find(self.paths, before["brain"], app)  # the same root's address, under a new name
+        if other and found["app"]:
+            options["app"] = found["app"]
         brain_ok = found["brain"] and discover.brain_at(found["brain"])
+        if brain_ok:
+            self.chosen = {"name": brain_ok["name"], "brain": found["brain"]}
+        elif options.get("brain"):
+            self.chosen = {"name": "", "brain": options["brain"]}
         app_ok = found["app"] and discover.is_app(found["app"])
         # a door given by hand: links go there, and the app on this computer is not needed
         if brain_ok and (app_ok or options.get("door") or cfg["door"]):
@@ -533,6 +548,8 @@ class Installer:
             self.point(self.previous, old)
         self.point(self.current, release)
         self.paths.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.chosen:
+            write_json(self.paths.chosen, self.chosen)
         self.write_config(record, options)
         self.place_bar(record, cfg, widget=panel and self.copy_panel(record, release))
         if not self.paths.menu.exists() or menu.check(self.paths.menu)[0]:
@@ -613,6 +630,21 @@ class Installer:
         print(f"removed; backups are in {self.paths.backups}")
 
 
+def require_own_home(paths):
+    """A HOME that is not the account's own, with a folder that still is (an XDG_* variable left over):
+    that would change the person's real desktop by a run meant for another."""
+    try:
+        own = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    except KeyError:
+        return
+    if Path(os.environ.get("HOME") or own).resolve() == own:
+        return
+    for folder in (paths.config_home, paths.data_home, paths.state_home, paths.home):
+        if folder.resolve().is_relative_to(own):
+            fail(f"HOME is not your own home folder, but {folder}, which would be changed, lies in your own: "
+                 "run it with your own HOME, or unset the XDG_* variables. Nothing was changed.")
+
+
 def require_omarchy(panel):
     missing = [tool for tool in OMARCHY_TOOLS if not shutil.which(tool)]
     if missing:
@@ -641,6 +673,7 @@ def main(argv=None):
     if os.geteuid() == 0:
         fail("do not run this as root: it installs into your own desktop, as your own user. Nothing was changed.")
     installer = Installer(Paths(args.root), real=not args.root)
+    require_own_home(installer.paths)
     if args.command == "install":
         require_omarchy(panel=not args.no_panel)
         options = {"brain": discover.local(args.brain), "app": discover.local(args.app),

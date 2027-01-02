@@ -141,15 +141,16 @@ def find_app(candidates, brain):
     return "", ""
 
 
-def find(paths, brain="", app="", name=""):
+def find(paths, brain="", app="", name="", last=""):
     """{"brain", "app", "public", "joined"}: what is given by hand is kept as it is.
+    `name` and `last`: the root it was, and its brain's address then: asked first, and no other is taken.
     "" = not found; "public" = the https address the app's own config names."""
     told, brains = files(paths)
     joined = ""
     if not brain:
         # an app given by hand says its brain, when its files are here
         mine = [theirs for url, theirs, _ in told if app and url == local(app) and theirs]
-        brain, joined = find_brain(unique(mine + brains + [f"http://127.0.0.1:{p}" for p in BRAIN_PORTS]), name)
+        brain, joined = find_brain(unique(mine + [last] + brains + [f"http://127.0.0.1:{p}" for p in BRAIN_PORTS]), name)
     public = ""
     if app:
         public = public_of(paths, app)

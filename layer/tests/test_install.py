@@ -5,10 +5,12 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from conftest import LAYER, free_port, until, validate
+from conftest import LAYER, child_env, free_port, script, until, validate
+from fake_brain import Fake
 from ygglayer import discover
 from ygglayer import install as installer
 from ygglayer.config import Paths
@@ -87,7 +89,8 @@ def a_root(fake):
 def install(source, home, *args, ok=True):
     if args[:1] in ((), ("install",)) and "--brain" not in args:
         args = (*args, "--brain", ROOT_AT[0], "--app", ROOT_AT[0])
-    out = subprocess.run([str(source / "layer/install.sh"), *args, "--root", str(home)], capture_output=True, text=True, timeout=60)
+    out = subprocess.run([str(source / "layer/install.sh"), *args, "--root", str(home)], capture_output=True, text=True, timeout=60,
+                         env=child_env())
     assert (out.returncode == 0) is ok, out.stdout + out.stderr
     return out.stdout + out.stderr
 
@@ -230,7 +233,7 @@ def test_the_installed_release_runs_and_its_hook_checks(source, isolated, fake, 
     install(source, isolated, "install")
     state = isolated / ".local/state/yggdrasil/layer"
     program = isolated / ".local/share/yggdrasil/layer/current/service/ygg-layer"
-    env = dict(os.environ, HOME=str(isolated), PYTHONDONTWRITEBYTECODE="1")
+    env = child_env(HOME=isolated, PYTHONDONTWRITEBYTECODE="1")
     proc = subprocess.Popen([sys.executable, str(program), "serve"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         validate(until(lambda: json.loads((state / "v1.json").read_text()), 15))
@@ -591,7 +594,7 @@ def root_uninstall(home):
 
 def kept_program(home, command):
     out = subprocess.run(["sh", str(home / ".local/state/yggdrasil/layer-install/program/install.sh"), command, "--root", str(home)],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, env=child_env())
     assert out.returncode == 0, out.stdout + out.stderr
     return out.stdout
 
@@ -639,7 +642,7 @@ def test_what_is_left_without_its_program_rests_and_says_nothing(source, isolate
     assert f'ExecCondition=/usr/bin/test -x "{program}"' in unit and "Restart=on-failure" in unit
     assert program.stat().st_mode & 0o111
     root_uninstall(isolated)
-    hook = subprocess.run(["bash", str(isolated / ".config/omarchy/hooks/post-update.d/ygg-layer")], capture_output=True, text=True, timeout=30)
+    hook = subprocess.run(["bash", str(isolated / ".config/omarchy/hooks/post-update.d/ygg-layer")], capture_output=True, text=True, timeout=30, env=child_env())
     assert (hook.returncode, hook.stdout, hook.stderr) == (0, "", "")
 
 
@@ -648,7 +651,7 @@ def test_the_command_is_on_the_path_while_installed(source, isolated, fake):
     link = isolated / ".local/bin/ygg-layer"
     install(source, isolated, "install")
     assert os.readlink(link) == str(isolated / ".local/share/yggdrasil/layer/current/service/ygg-layer")
-    env = dict(os.environ, HOME=str(isolated), PYTHONDONTWRITEBYTECODE="1")
+    env = child_env(HOME=isolated, PYTHONDONTWRITEBYTECODE="1")
     out = subprocess.run([str(link), "version"], env=env, capture_output=True, text=True, timeout=30)
     assert out.returncode == 0 and out.stdout.strip() == "1.0.0", out.stdout + out.stderr
     install(source, isolated, "uninstall")
@@ -674,3 +677,77 @@ def test_a_page_the_app_does_not_have_is_said_at_install(source, isolated, fake)
     assert "has no /layer page yet" in install(source, isolated, *args)
     fake.app_layer = (200, '<main data-layer="1">')
     assert "has no /layer page yet" not in install(source, isolated, *args)
+
+
+# ---------------------------------------------------------------- two roots, and another HOME
+
+def chosen(home):
+    return json.loads((home / ".local/state/yggdrasil/layer/root.json").read_text())
+
+
+def app_env(home, fake):
+    path = home / ".config/bifrost/app.env"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"PORT={fake.port}\nOPENCODE_URL={fake.url}\n")
+
+
+def test_the_root_of_the_install_is_kept_until_another_is_named(source, isolated, fake, monkeypatch, capsys):
+    other = Fake()
+    other.home = dict(other.home, name="birch")
+    other.start()
+    try:
+        user_home(isolated)
+        app_env(isolated, fake)
+        assert run_main(source, isolated, monkeypatch, capsys, "install")[0]
+        assert chosen(isolated) == {"name": "oak", "brain": fake.url}
+        # the first root is down and the second runs: a plain second run does not change over
+        monkeypatch.setattr(discover, "BRAIN_PORTS", (other.port,))
+        monkeypatch.setattr(discover, "APP_PORTS", (other.port,))
+        app_env(isolated, other)
+        fake.stop()
+        ok, out = run_main(source, isolated, monkeypatch, capsys, "install")
+        assert ok and "updating anyway" in out, out
+        assert chosen(isolated) == {"name": "oak", "brain": fake.url}
+        # named, it does
+        ok, out = run_main(source, isolated, monkeypatch, capsys, "install", "--brain", other.url)
+        assert ok, out
+        assert chosen(isolated) == {"name": "birch", "brain": other.url}
+        # with both given by hand, then another brain alone: the app of before goes with its root
+        fake.start()
+        assert run_main(source, isolated, monkeypatch, capsys, "install", "--brain", other.url, "--app", other.url)[0]
+        monkeypatch.setattr(discover, "BRAIN_PORTS", (fake.port,))
+        monkeypatch.setattr(discover, "APP_PORTS", (fake.port,))
+        app_env(isolated, fake)
+        ok, out = run_main(source, isolated, monkeypatch, capsys, "install", "--brain", fake.url)
+        config = json.loads((isolated / ".config/yggdrasil/layer.json").read_text())
+        assert ok and chosen(isolated) == {"name": "oak", "brain": fake.url}, out
+        assert (config["brain"], config["app"]) == (fake.url, fake.url)
+    finally:
+        other.stop()
+
+
+def test_a_renamed_root_is_taken_by_running_the_installer_again(source, isolated, fake, monkeypatch, capsys):
+    user_home(isolated)
+    app_env(isolated, fake)
+    assert run_main(source, isolated, monkeypatch, capsys, "install")[0]
+    fake.home = dict(fake.home, name="larch")
+    ok, out = run_main(source, isolated, monkeypatch, capsys, "install")
+    assert ok and chosen(isolated)["name"] == "larch" and "updating anyway" not in out, out
+
+
+@pytest.mark.parametrize("command", ["install", "uninstall", "rollback"])
+def test_another_home_over_the_persons_own_folders_is_refused(source, isolated, fake, tmp_path, monkeypatch, capsys, command):
+    # a made-up "own home" (in the account's place), so that even a broken guard touches nothing real
+    own = tmp_path / "own"
+    own.mkdir()
+    user_home(own)
+    monkeypatch.setattr(installer.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_dir=str(own)))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(own / ".config"))
+    monkeypatch.setattr(installer, "LAYER", source / "layer")
+    before = files(own), files(isolated)
+    args = ["--brain", fake.url, "--app", fake.url] if command == "install" else []
+    with pytest.raises(SystemExit) as stopped:
+        installer.main([command, *args])
+    said = str(stopped.value)
+    assert "HOME is not your own home folder" in said and "Nothing was changed." in said and "\n" not in said
+    assert (files(own), files(isolated)) == before

@@ -5,7 +5,8 @@
  * header, query or body) and none of the answer's headers come back. Pages only: the layer's snapshot
  * (/v1.json, with the texts of the questions) never leaves this computer.
  * One layer runs on a computer and it is one root's: it says whose (`Ygg-Layer-Brain`), and another
- * root's app on the same computer does not pass that page on. A layer that does not say is passed on.
+ * root's app on the same computer does not pass that page on. A page that does not say is not passed on
+ * either: nobody could tell whose root names are in it.
  */
 const base = () => (process.env.YGG_LAYER_URL || 'http://127.0.0.1:4330').replace(/\/+$/, '');
 /** `host:port` of a brain's address on this computer, however it is written. */
@@ -86,7 +87,8 @@ export async function pass(path: string): Promise<Response> {
       r.status !== 200 ||
       !r.body ||
       !r.headers.get('content-type')?.startsWith('text/html') ||
-      (whose && brainAt(whose) !== ownBrain())
+      !whose ||
+      brainAt(whose) !== ownBrain()
     ) {
       await r.body?.cancel();
       return gone();

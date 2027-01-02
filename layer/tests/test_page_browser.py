@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import free_port, until
+from conftest import child_env, free_port, until
 from fake_brain import root, session
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -174,7 +174,7 @@ def door(start):
     if not DOOR.is_file() or not shutil.which("node"):
         pytest.skip("the app door is not in this tree (YGG_DOOR_PASS names its pass.ts)")
     port = free_port()
-    env = dict(os.environ, YGG_LAYER_URL=f"http://127.0.0.1:{start.port}")
+    env = child_env(YGG_LAYER_URL=f"http://127.0.0.1:{start.port}")
     proc = subprocess.Popen(["node", str(Path(__file__).with_name("door.mjs")), DOOR.resolve().as_uri(), str(port)], env=env)
 
     def listening():

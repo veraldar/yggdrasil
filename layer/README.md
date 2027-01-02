@@ -176,7 +176,8 @@ The page refreshes by fetching itself; when the sign-in has ended it reloads, at
 
 ## Limits
 
-- One layer per computer, for one root: the home root. A computer whose root is joined to another's tree is not set
+- One layer per computer, for one root: the home root. The layer keeps that root over restarts; to change it (or
+  after renaming it), run the installer again, with `--brain` for another one. A computer whose root is joined to another's tree is not set
   up by itself (`--brain` and `--door` by hand show that root alone).
 - Turns run by a root's own engine are not counted in the tokens yet.
 - A joined root's session list holds 60 rows at most, so a very old question there can be missed.
