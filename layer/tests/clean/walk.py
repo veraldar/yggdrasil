@@ -3,10 +3,13 @@
 
     walk.py PACKAGE [--env K=V ...] [--update PACKAGE2] [--side no-root,root-removed] [--fake-app-door]
 
-PACKAGE   a source tree's `layer/` folder (installed with its install.sh), a folder that holds
-          `omarchy-layer.sh` with what it downloads, or the URL such a folder is served at.
+PACKAGE   a folder that holds `omarchy-layer.sh` with what it downloads (layer/package.sh makes one), the
+          URL such a folder is served at, or a source tree's `layer/` folder (installed with its install.sh).
+          A folder is served inside the machine; only `omarchy-layer.sh` is downloaded into ~/Downloads and
+          run with bash, as a stranger does.
 --env     handed to the installer; {url} is where the folder is served inside the machine, {dir} its
           path there. For a package: --env YGG_LAYER_RELEASES={url} and the like.
+--update  another package for the update step (a newer version).
 --side    extra walks, each on a machine of its own: no root installed; the root uninstalled under the layer.
 --fake-app-door   ONLY to see past a layer that cannot read a v1.2.2 app: see guest/shim.py.
 
@@ -45,7 +48,8 @@ def expect(condition, text):
 
 
 class Package:
-    def __init__(self, source, env):
+    def __init__(self, source, env, port=GUEST_PORT):
+        self.port, self.serve = port, ""
         self.url = source if re.match(r"https?://", source) else None
         self.folder = None if self.url else Path(source).expanduser().resolve()
         self.env = env
@@ -61,7 +65,9 @@ class Package:
     def deliver(self, machine, name):
         """Put it in the guest -> (command, its environment)."""
         target = f"{HOME}/Downloads/{name}"
-        machine.ssh(f"rm -rf {target}; mkdir -p {target}")
+        machine.ssh(f"rm -rf {target}; mkdir -p {target} {TOOLS}")
+        self.serve = ""  # to run before each install: the little web server does not survive a restart
+        self.served = ""  # the folder it serves
         if self.kind == "tree":
             # what a clone of the public repository has: layer/ and the drawing the installer reads
             stage = vm.RUN / f"stage-{name}"
@@ -74,18 +80,22 @@ class Package:
             for item in stage.iterdir():
                 machine.put(item, target + "/")
             shutil.rmtree(stage)
-            command, url = f"sh {target}/layer/install.sh", ""
-        elif self.kind == "package":
-            machine.put(str(self.folder) + "/.", target)
-            url = f"http://127.0.0.1:{GUEST_PORT}"
-            machine.ssh(f"systemctl --user stop clean-serve 2>/dev/null; systemd-run --user --unit=clean-serve --collect "
-                        f"python3 -m http.server {GUEST_PORT} --bind 127.0.0.1 --directory {target}; sleep 1")
-            command = f"sh {target}/omarchy-layer.sh"
+            command, url, served = f"sh {target}/layer/install.sh", "", target
         else:
-            url = self.url.rstrip("/")
+            if self.kind == "package":
+                served = self.served = f"{TOOLS}/served-{name}"
+                machine.ssh(f"rm -rf {served}; mkdir -p {served}")
+                machine.put(str(self.folder) + "/.", served)
+                url = f"http://127.0.0.1:{self.port}"
+                unit = f"clean-serve-{self.port}"
+                self.serve = (f"systemctl --user is-active -q {unit} || {{ systemd-run --user --unit={unit} --collect -q "
+                              f"python3 -m http.server {self.port} --bind 127.0.0.1 --directory {served}; sleep 2; }}")
+                machine.ssh(self.serve)
+            else:
+                url, served = self.url.rstrip("/"), target
             machine.ssh(f"curl -fsSL --retry 3 -o {target}/omarchy-layer.sh {shlex.quote(url + '/omarchy-layer.sh')}")
-            command = f"sh {target}/omarchy-layer.sh"
-        env = " ".join(shlex.quote(e.replace("{url}", url).replace("{dir}", target)) for e in self.env)
+            command = f"bash {target}/omarchy-layer.sh"
+        env = " ".join(shlex.quote(e.replace("{url}", url).replace("{dir}", served)) for e in self.env)
         return command, env
 
 
@@ -94,6 +104,7 @@ class Walk:
         self.m, self.out, self.package, self.prefix = machine, out, package, prefix
         self.results, self.shot_no, self.notes = [], 0, []
         self.command = self.env = None
+        self.serve = self.mark = ""
 
     # ------------------------------------------------------------ plumbing
 
@@ -164,6 +175,8 @@ class Walk:
     def install(self, verb="", timeout=600):
         """Run the installer as the user in a terminal of the session would."""
         start = time.time()
+        if self.serve:
+            self.sh(self.serve)
         code, out = self.sh(f"cd ~/Downloads && env {self.env} {self.command} {verb} 2>&1 </dev/null", timeout=timeout)
         self.log("installer", f"$ {self.env} {self.command} {verb}   -> exit {code} after {time.time() - start:.0f} s\n{out}")
         self.note(f"`{verb or 'install'}` exit {code} after {time.time() - start:.0f} s: {out.strip()[-700:]}")
@@ -174,16 +187,24 @@ class Walk:
         return code, out.strip()
 
     def bar_mark(self, shot):
-        """Where the layer's mark is on the bar, read off the picture: the word (ygg) or the count."""
+        """Where the layer's mark is on the bar, read off the picture: its count (1/1) or the word (ygg)."""
         big = vm.RUN / "bar.png"
-        subprocess.run(["magick", str(shot), "-crop", f"{vm.WIDTH}x64+0+0", "+repage", "-resize", "400%",
-                        "-colorspace", "gray", "-negate", str(big)], check=True)
-        tsv = subprocess.run(["tesseract", str(big), "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
-        for line in tsv.splitlines()[1:]:
-            cell = line.split("\t")
-            if len(cell) == 12 and re.search(r"ygg|^\d+/\d+$", cell[11].lower()):
-                return (int(cell[6]) + int(cell[8]) // 2) // 4, (int(cell[7]) + int(cell[9]) // 2) // 4
+        for scale, extra in ((4, ["-negate"]), (5, ["-negate"]), (4, []), (6, ["-negate", "-threshold", "55%"])):
+            subprocess.run(["magick", str(shot), "-crop", f"{vm.WIDTH}x64+0+0", "+repage", "-resize", f"{scale}00%",
+                            "-colorspace", "gray", *extra, str(big)], check=True)
+            tsv = subprocess.run(["tesseract", str(big), "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
+            for line in tsv.splitlines()[1:]:
+                cell = line.split("\t")
+                if len(cell) == 12 and re.search(r"ygg|^[1il|]/[1il|]$", cell[11].lower()):
+                    return (int(cell[6]) + int(cell[8]) // 2) // scale, (int(cell[7]) + int(cell[9]) // 2) // scale
         return None
+
+    def use(self, package, name):
+        self.command, self.env = package.deliver(self.m, name)
+        self.serve = package.serve
+
+    def version(self):
+        return self.sh(f"python3 {PROGRAM} version 2>&1")[1].strip()
 
     def close_windows(self):
         self.sh("for p in $(hyprctl -j clients | jq -r '.[].pid'); do kill $p 2>/dev/null; done; sleep 2")
@@ -207,15 +228,34 @@ class Walk:
         time.sleep(8)
         self.shot("clean-desktop")
         self.note(self.sh("pacman -Q omarchy quickshell hyprland | tr '\\n' ' '; uname -r")[1].strip())
-        self.command, self.env = self.package.deliver(self.m, "layer-package")
+        self.use(self.package, "layer-package")
 
     def root_answers(self):
         active = self.wait(lambda: self.sh(f"systemctl --user is-active {ROOT_UNITS}")[0] == 0, 90)
         self.note(self.sh("for u in " + ROOT_UNITS.replace(".service", "") +
                           "; do echo -n \"$u=$(systemctl --user is-active $u) \"; done")[1].strip())
+        if self.sh(f"test -f {TOOLS}/root-install-2.log")[0] == 0:
+            self.note("NOT what a stranger does: the public install.sh failed on this fresh computer ("
+                      + self.sh(f"grep -a xx {TOOLS}/root-install-1.log | tail -n 1")[1].strip()[-200:]
+                      + ") and was run again with BRIDGE_BINARY=…/bin/bifrost-net")
         expect(active, "the root's services are not all active")
-        self.note("app /api/roots: " + self.sh(
-            "curl -s -m 5 -w ' [%{http_code}]' http://127.0.0.1:8082/api/roots | head -c 200")[1])
+
+    def app_refuses(self):
+        """The public v1.2.2 app answers 403 to its own computer: the layer must read the root without it."""
+        code, out = self.sh("curl -s -m 5 -w ' [%{http_code}]' http://127.0.0.1:8082/api/roots | head -c 200")
+        self.note("app GET /api/roots: " + out)
+        expect("[403]" in out, "the app did not answer 403, so this walk does not show the layer coping with it")
+
+        def read():
+            s = self.json_of(SNAPSHOT)
+            return s if s and s.get("roots") and s["roots"][0].get("state") != "off" else None
+
+        snapshot = self.wait(read, 40)
+        expect(snapshot, "with the app refusing, the layer does not read the root")
+        home = snapshot["roots"][0]
+        self.note(f"the layer still reads the root: {home.get('name')} state={home.get('state')} url={home.get('url')} main={home.get('main_url')}")
+        journal = self.sh("journalctl --user -u ygg-layer --no-pager -o cat | grep -ciE 'traceback|403' ")[1].strip()
+        self.note(f"lines naming a traceback or 403 in the layer's journal: {journal}")
 
     def baseline(self):
         self.volatile_a = self.manifest("before-early")
@@ -223,6 +263,31 @@ class Walk:
         self.before = self.manifest("before")
         self.volatile = {p for p in set(self.before) | set(self.volatile_a) if self.before.get(p) != self.volatile_a.get(p)}
         self.note(f"{len(self.before)} entries; {len(self.volatile)} change by themselves")
+
+    def refusals(self):
+        """The signature check is real: the wrong key and a changed package are both turned down."""
+        def run(env):
+            if self.serve:
+                self.sh(self.serve)
+            return self.sh(f"cd ~/Downloads && env {env} {self.command} 2>&1 </dev/null", timeout=120)
+
+        release_key = " ".join(shlex.quote(e) for e in shlex.split(self.env) if not e.startswith("YGG_RELEASE_TEST_SIGNERS="))
+        code, out = run(release_key)
+        self.note(f"without the test signers (the real release key is asked): exit {code}: {out.strip()[-300:]}")
+        expect(code != 0 and "NOT signed" in out, "a package the release key did not sign was not refused")
+        if self.package.served:
+            tar = self.sh(f"ls {self.package.served}/omarchy-layer-*.tar.gz")[1].strip()
+            self.sh(f"cp {tar} {TOOLS}/good.tar.gz; printf x >>{tar}", check=True)
+            try:
+                code, out = run(self.env)
+            finally:
+                self.sh(f"cp {TOOLS}/good.tar.gz {tar}; rm {TOOLS}/good.tar.gz", check=True)
+            self.note(f"with one byte added to the package: exit {code}: {out.strip()[-300:]}")
+            expect(code != 0 and "does not match" in out, "a changed package was not refused")
+        now = self.manifest("after-refusals")
+        changed = sorted(p for p in set(self.before) | set(now) if self.before.get(p) != now.get(p) and p not in self.volatile)
+        self.note(f"files changed by the refused runs: {changed or 'none'}")
+        expect(not changed, "a refused install changed files")
 
     def first_install(self):
         code, _ = self.install()
@@ -272,7 +337,12 @@ class Walk:
         self.note(f"mark at {self.mark}")
 
     def panel(self):
-        self.m.click(*getattr(self, "mark", None) or (vm.WIDTH // 2, 10))
+        if not self.mark:
+            self.sh("omarchy-shell shell toggle yggdrasil.roots; sleep 3")
+            self.shot("panel-ipc")
+            self.sh("omarchy-shell shell toggle yggdrasil.roots")
+            raise Failed("the mark was not found on the picture, so the click is NOT tested: opened by IPC (panel-ipc)")
+        self.m.click(*self.mark)
         time.sleep(3)
         opened = self.shot("panel-click")
         words = subprocess.run(["tesseract", str(opened), "-", "--psm", "11"], capture_output=True, text=True).stdout.lower()
@@ -295,6 +365,18 @@ class Walk:
         self.shot("menu-root")
         self.sh("omarchy-menu close")
         expect(code == 0, "the menu has no yggdrasil rows")
+
+    def no_trunk(self):
+        """This machine has no trunk: nothing may offer to open one."""
+        snapshot = self.json_of(SNAPSHOT) or {}
+        rows = self.sh("grep -i 'yggdrasil[^:]*trunk' ~/.config/omarchy/extensions/omarchy-menu.jsonc")[1].strip()
+        page = self.sh("curl -s -m 5 http://127.0.0.1:4330/layer | grep -oE '<a [^>]*>[^<]*(trunk|Trunk)[^<]*(<[^/][^>]*>[^<]*)?' | head -n 5")[1].strip()
+        self.note(f"snapshot links.trunk: {snapshot.get('links', {}).get('trunk')!r}")
+        self.note("menu rows naming a trunk: " + (rows or "none"))
+        self.note("links naming a trunk on the service's page: " + (page or "none"))
+        expect(snapshot.get("links"), "no snapshot: nothing to judge")
+        expect(not re.search(r"(?i)open trunk", rows), "the menu has an 'Open trunk' row on a computer with no trunk")
+        expect(not snapshot["links"].get("trunk"), "a trunk link is offered on a computer with no trunk (the panel's footer shows it too)")
 
     def page(self):
         code, out = self.sh("curl -s -m 5 -o /tmp/layer.html -w '%{http_code}' http://127.0.0.1:4330/layer; echo; "
@@ -332,7 +414,7 @@ class Walk:
         sent = self.notifications()[before:]
         snapshot = self.json_of(SNAPSHOT) or {}
         self.note(f"asking={snapshot.get('counts', {}).get('asking')} notifications={sent}")
-        self.m.click(*getattr(self, "mark", None) or (vm.WIDTH // 2, 10))
+        self.m.click(*self.mark or (vm.WIDTH // 2, 10))
         time.sleep(3)
         self.shot("panel-question")
         self.m.key("esc")
@@ -352,7 +434,7 @@ class Walk:
             self.note(f"60 s after the stop: state={state} data {age:.0f} s old asking={snapshot.get('counts', {}).get('asking')}; "
                       + self.checks()[1][:120])
             self.shot("root-stopped")
-            self.m.click(*getattr(self, "mark", None) or (vm.WIDTH // 2, 10))
+            self.m.click(*self.mark or (vm.WIDTH // 2, 10))
             time.sleep(3)
             self.shot("root-stopped-panel")
             self.m.key("esc")
@@ -388,32 +470,43 @@ class Walk:
         expect(active, "ygg-layer did not start with the session")
         expect(fresh, "the checks do not pass after the restart")
 
-    def update(self, second):
-        releases = lambda: self.sh("ls ~/.local/share/yggdrasil/layer/releases")[1].split()
-        before = releases()
-        if second:
-            self.command, self.env = second.deliver(self.m, "layer-update")
+    def releases(self):
+        return self.sh("ls ~/.local/share/yggdrasil/layer/releases 2>/dev/null")[1].split()
+
+    def run_again(self):
+        before = self.releases()
         code, _ = self.install()
-        after = releases()
-        self.note(f"releases {before} -> {after}")
-        expect(code == 0 and len(after) in (len(before), len(before) + 1), "the second run failed or lost a release")
+        after = self.releases()
+        self.note(f"releases {before} -> {after}; version {self.version()}")
+        expect(code == 0 and len(after) == len(before) + 1, "the second run failed or lost a release")
+        expect(self.wait(lambda: self.checks()[0] == 0, 60, 6), "the checks do not pass after the second run: " + self.checks()[1])
+
+    def update(self, second):
+        before, old = self.releases(), self.version()
+        self.use(second, "layer-update")
+        code, _ = self.install()
+        after, new = self.releases(), self.version()
+        self.note(f"releases {before} -> {after}; version {old} -> {new}")
+        expect(code == 0 and len(after) == len(before) + 1, "the update failed or lost a release")
+        expect(new != old, "the version did not change")
         expect(self.wait(lambda: self.checks()[0] == 0, 60, 6), "the checks do not pass after the update: " + self.checks()[1])
 
     def rollback(self):
         link = lambda: self.sh("readlink ~/.local/share/yggdrasil/layer/current")[1].strip()
-        before = link()
+        before, old = link(), self.version()
         code, _ = self.install("rollback")
-        self.note(f"current {before} -> {link()}")
+        self.note(f"current {before} -> {link()}; version {old} -> {self.version()}")
         expect(code == 0 and link() != before, "rollback did not go back")
         expect(self.wait(lambda: self.checks()[0] == 0, 60, 6), "the checks do not pass after the rollback: " + self.checks()[1])
 
     def uninstall(self):
-        code, _ = self.install("uninstall")
-        expect(code == 0, "uninstall failed")
+        code, out = self.install("uninstall")  # whatever it says, the files are compared below
         time.sleep(8)
         self.shot("uninstalled")
-        self.note("unit: " + self.sh("systemctl --user is-active ygg-layer; systemctl --user is-enabled ygg-layer 2>&1")[1].replace("\n", " "))
-        self.note("port 4330: " + ("still open" if self.sh("ss -Hltn 'sport = :4330' | grep -q .")[0] == 0 else "closed"))
+        active = self.sh("systemctl --user is-active ygg-layer")[1].strip()
+        self.note("unit: " + active + " " + self.sh("systemctl --user is-enabled ygg-layer 2>&1")[1].strip())
+        listening = self.sh("ss -Hltn 'sport = :4330' | grep -q .")[0] == 0
+        self.note("port 4330: " + ("still open" if listening else "closed"))
         final = self.manifest("after-uninstall")
         volatile = self.volatile
         # the dated backups stay by design, and so does the folder that holds them
@@ -428,6 +521,8 @@ class Walk:
             + "".join(f"left behind: {p}\n" for p in added))
         self.note(f"touched and not back byte for byte: {wrong or 'none'}")
         self.note(f"left behind besides the backups: {[p for p in added if p not in expected] or 'none'}; backups: {len(expected)} entries")
+        expect(code == 0, "the uninstall command failed: " + out.strip()[-300:])
+        expect(active != "active" and not listening, "the layer still runs")
         expect(not wrong and len(added) == len(expected), "the machine is not as it was")
 
     def uninstall_twice(self):
@@ -438,20 +533,32 @@ class Walk:
     def full(self, second):
         if not self.step("machine up, desktop session", self.machine_up):
             return
-        self.step("root installed by a stranger answers", self.root_answers)
+        worked_around = self.sh(f"test -f {TOOLS}/root-install-2.log")[0] == 0
+        self.step("root answers" + (" (installed with the BRIDGE_BINARY workaround: NOT what a stranger does)"
+                                    if worked_around else ""), self.root_answers)
         self.step("the user's files before", self.baseline)
-        if not self.step("install the layer", self.first_install):
-            return
+        if self.package.kind != "tree":
+            self.step("a package with a wrong signature or changed bytes is refused", self.refusals)
+        # a failed step does not stop the walk: one run finds everything
+        self.step("install the layer with its one command", self.first_install)
+        if not hasattr(self, "touched"):
+            self.after = self.manifest("after-install")
+            self.touched = sorted(p for p in set(self.before) | set(self.after)
+                                  if self.before.get(p) != self.after.get(p) and p not in self.volatile)
         self.step("the checks pass", self.checks_pass)
         self.step("the layer reads the root", self.sees_root)
+        self.step("the v1.2.2 app's 403 and the layer anyway", self.app_refuses)
         self.step("bar mark drawn", self.bar)
         self.step("panel opens and is drawn", self.panel)
         self.step("menu rows", self.menu)
+        self.step("no Open trunk without a trunk", self.no_trunk)
         self.step("/layer page and the links", self.page)
         self.step("a question: dot, one notification, its link", self.question)
         self.step("root stopped is shown, root back is fine", self.root_stops)
         self.step("restart of the computer", self.restart)
-        self.step("second run = update", lambda: self.update(second))
+        self.step("second run of the same file", self.run_again)
+        if second:
+            self.step("update to a newer package", lambda: self.update(second))
         self.step("rollback", self.rollback)
         self.step("uninstall puts every touched file back", self.uninstall)
         self.step("uninstall again", self.uninstall_twice)
@@ -467,7 +574,7 @@ class Walk:
                     "cp ~/guest/clean-notify-log.service ~/.config/systemd/user/; rm -rf ~/guest; "
                     "systemctl --user daemon-reload; systemctl --user enable --now clean-notify-log", check=True)
             self.sh("for i in $(seq 60); do omarchy-done check first-run-user 2>/dev/null && break; sleep 3; done")
-            self.command, self.env = self.package.deliver(self.m, "layer-package")
+            self.use(self.package, "layer-package")
 
         if not self.step("machine up, no root", up):
             return
@@ -479,25 +586,47 @@ class Walk:
             self.after = self.manifest("after-install")
             self.touched = sorted(p for p in set(self.before) | set(self.after)
                                   if self.before.get(p) != self.after.get(p) and p not in self.volatile)
-            self.note("check: " + self.checks()[1])
+            self.note(f"{len(self.touched)} entries touched: {self.touched}")
             self.note(f"Yggdrasil notifications: {self.notifications()}")
             shot = self.shot("bar")
-            mark = self.bar_mark(shot)
-            self.m.click(*mark or (vm.WIDTH // 2, 10))
-            time.sleep(3)
-            self.shot("panel")
-            self.m.key("esc")
             if code == 0:
+                self.note("check: " + self.checks()[1])
+                mark = self.bar_mark(shot)
+                self.m.click(*mark or (vm.WIDTH // 2, 10))
+                time.sleep(3)
+                self.shot("panel")
+                self.m.key("esc")
                 expect(re.search(r"(?i)no (yggdrasil )?root|root (is )?not (found|answering|installed)|nothing answers", out),
                        "installed on a computer with no root and said nothing about it")
+            else:
+                expect(re.search(r"(?i)no yggdrasil root|root", out), "it refused without saying why")
+                expect(not [p for p in self.touched if not p.startswith(".local/share/clean-test")],
+                       "it refused, but changed files anyway")
 
-        self.step("install without a root", install)
-        self.step("uninstall puts every touched file back", self.uninstall)
+        self.step("install on a computer with no root", install)
+        self.step("uninstall there", self.uninstall_none)
+
+    def uninstall_none(self):
+        if self.releases():
+            return self.uninstall()
+        code, out = self.install("uninstall")
+        self.note(f"nothing was installed; uninstall exit {code}: {out.strip()[-200:]}")
+        expect("nothing" in out.lower(), "uninstall does not say there is nothing to remove")
 
     def root_removed(self):
         if not self.step("machine up", self.machine_up):
             return
-        if not self.step("install the layer", lambda: expect(self.install()[0] == 0, "the installer failed")):
+        self.step("the user's files before", self.baseline)
+
+        def install():
+            code, _ = self.install()
+            time.sleep(3)
+            self.after = self.manifest("after-install")
+            self.touched = sorted(p for p in set(self.before) | set(self.after)
+                                  if self.before.get(p) != self.after.get(p) and p not in self.volatile)
+            expect(code == 0, "the installer failed")
+
+        if not self.step("install the layer", install):
             return
 
         def remove_root():
@@ -512,11 +641,11 @@ class Walk:
                 "ls -d ~/.local/share/yggdrasil/layer ~/.config/yggdrasil/layer.json ~/.config/omarchy/plugins/yggdrasil.roots 2>&1; "
                 "echo menu_rows=$(grep -c yggdrasil ~/.config/omarchy/extensions/omarchy-menu.jsonc)")[1]
             self.note(left.strip())
-            program = self.sh(f"test -f {PROGRAM}")[0] == 0
-            expect(program, "the root's --uninstall deleted the layer's files and left its unit, bar widget and menu rows")
+            expect(self.sh(f"test -f {PROGRAM}")[0] == 0,
+                   "the root's --uninstall deleted the layer's files and left its unit, bar widget and menu rows")
 
-        self.step("the root is uninstalled under the layer", remove_root)
-
+        self.step("the root's own --uninstall leaves the layer whole", remove_root)
+        self.step("then the layer's uninstall puts every touched file back", self.uninstall)
 
 def report(out, results, header):
     lines = [f"# Walk on a clean Omarchy — {time.strftime('%d %b %Y %H:%M')}", "", header, "",
@@ -531,7 +660,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("package")
     parser.add_argument("--env", action="append", default=[])
-    parser.add_argument("--update", help="another package for the update step (default: the same one again)")
+    parser.add_argument("--update", help="a newer package for the update step")
+    parser.add_argument("--note", action="append", default=[], help="a line for the head of the report")
     parser.add_argument("--side", default="no-root,root-removed", help="comma list; '' for none")
     parser.add_argument("--no-main", action="store_true", help="only the side walks")
     parser.add_argument("--fake-app-door", action="store_true")
@@ -544,12 +674,13 @@ def main():
     out = Path(args.out) if args.out else CACHE / "results" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     package = Package(args.package, args.env)
-    second = Package(args.update, args.env) if args.update else None
+    second = Package(args.update, args.env, GUEST_PORT + 1) if args.update else None
     network = package.kind == "url" or bool(second and second.kind == "url")
     header = (f"Package: `{args.package}` ({package.kind}). Network of the machine: "
               + ("on (the package is a URL)" if network else "cut off (ssh in only)")
               + (". **The app's /api/roots was FAKED** (--fake-app-door): not a stranger's machine from the app on."
                  if args.fake_app_door else "."))
+    header += "".join(f"\n\n{line}" for line in args.note)
     results = []
 
     def walk(name, disk, prefix, work):
