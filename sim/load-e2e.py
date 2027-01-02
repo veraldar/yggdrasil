@@ -214,6 +214,13 @@ def main():
         job2 = wait(lambda: int(read(pids + ".job2")), 20)
         mine += [job2] if job2 else []
         check("what was started in between is moved too", job2 and wait(lambda: f"/{bg}/" in cgroup(job2), 40), job2 and cgroup(job2))
+        why = wait(lambda: (req(home_port, "GET", "/root") or {}).get("why"), 30)
+        cores = os.cpu_count()
+        ok = bool(why) and why["kind"] == "slow" and why["line"].startswith("lab's \"arm simulation\" ") \
+            and why["line"].endswith(f" of {cores} cores, so it now waits behind your work.")
+        check("home's tile says why, in the lab session's own title", ok, why)
+        other_view = req(home_port, "GET", "/root", owner=False)
+        check("without the owner's door: no why and no title", "why" not in other_view and "arm simulation" not in json.dumps(other_view.get("roots")), other_view.get("why"))
         # a job of the same session in the heavy queue's slice (scripts/heavy.sh) is left as it is
         spare = sorted(os.sched_getaffinity(0))[-2]
         unit(queued, ["taskset", "-c", str(spare), "nice", "python3", "-c", "while True: pass"], {"LOADRIG": tag, "YGG_JOB_SESSION": sid},
@@ -224,18 +231,13 @@ def main():
         owned = wait(lambda: int(sysctl("show", "-p", "MainPID", "--value", own_job) or 0), 10)
         went = wait(lambda: idle(cgroup(owned)), 40)
         check("a job with a unit of its own waits in that unit", went and cgroup(owned).endswith(f"/{own_job}.service"), cgroup(owned))
-
-        # a look has been taken since both started: the other job waits by now
+        # the brain has looked since both started: the other one waits by now
         time.sleep(5)
         check("a job in app-heavy.slice is not made to wait", "/app-heavy.slice/" in cgroup(waiting) and not idle(cgroup(waiting)), cgroup(waiting))
+        # … and while it runs in front, the session is not said to wait
+        gone_quiet = wait(lambda: (req(home_port, "GET", "/root") or {}).get("why") is None, 30)
+        check("no \"it now waits\" while a job of that session still runs in front", gone_quiet, req(home_port, "GET", "/root").get("why"))
 
-        why = wait(lambda: (req(home_port, "GET", "/root") or {}).get("why"), 30)
-        cores = os.cpu_count()
-        ok = bool(why) and why["kind"] == "slow" and why["line"].startswith("lab's \"arm simulation\" ") \
-            and why["line"].endswith(f" of {cores} cores, so it now waits behind your work.")
-        check("home's tile says why, in the lab session's own title", ok, why)
-        other_view = req(home_port, "GET", "/root", owner=False)
-        check("without the owner's door: no why and no title", "why" not in other_view and "arm simulation" not in json.dumps(other_view.get("roots")), other_view.get("why"))
         booked = read(os.path.join(tmp, "lab", "data", "jobs.json"))
         check("the moved job is no background job of its own", "ygg-bg" not in booked, booked)
         real = [json.loads(line) for f in glob.glob(os.path.join(tmp, "home", "data", "load", "*.jsonl")) for line in open(f)]
