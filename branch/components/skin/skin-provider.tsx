@@ -21,6 +21,7 @@ import {
   useState,
 } from 'react';
 import { usePathname } from 'next/navigation';
+import { WaitDrawings } from '@/components/skin/page-wait';
 import { diagEvent } from '@/lib/diag';
 import {
   type RootCaps,
@@ -46,11 +47,14 @@ import {
   SKIN_WAIT,
   clearPainted,
   paintScope,
+  paintedPic,
   paintedSkin,
   paintedVars,
   rememberPaint,
+  rememberPic,
 } from '@/lib/skin/paint';
 import { useDeviceScheme, usePackSchemes } from '@/lib/skin/schemes';
+import { WAIT_PIC_VAR, readWaitPic, waitMark } from '@/lib/skin/wait-look';
 import { WORD_KEYS, setWorn } from '@/lib/skin/worn';
 
 export type Worn = {
@@ -130,6 +134,24 @@ function applyTheme(t: ThemeLook | null) {
     themed.push(k);
   }
   el.style.setProperty('color-scheme', t.scheme);
+}
+
+/** the loading screen, when it is up, takes the drawing of the skin whose colours <html> has just got (the root changed its skin since this
+ *  phone was here: the page opened on the old one's) */
+function dressWait(screen: HTMLElement | null, skin: string | undefined) {
+  if (!document.documentElement.hasAttribute(SKIN_WAIT)) return;
+  screen?.removeAttribute('style');
+  if ((waitSkin ?? paintedSkin()) !== skin) showWait(skin ?? null);
+}
+/** the skin the loading screen was last put up for by the app (null: the pre-paint script did it, for the skin painted) */
+let waitSkin: string | null = null;
+function showWait(skin: string | null) {
+  const el = document.documentElement;
+  const { mark, url } = waitMark(skin, paintedPic(skin));
+  waitSkin = skin;
+  if (url) el.style.setProperty(WAIT_PIC_VAR, url);
+  else el.style.removeProperty(WAIT_PIC_VAR);
+  el.setAttribute(SKIN_WAIT, mark);
 }
 
 export function SkinProvider({ children }: { children: React.ReactNode }) {
@@ -235,6 +257,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
   const settled = looked && (off || (tree !== null && (!choice || tried === choice.sha256)));
   const wordsFile = worn?.manifest.words ?? null;
   // what of the skin is on the page: its theme (`sha|theme`) and its words (`sha`)
+  const screen = useRef<HTMLDivElement>(null);
   const [themeOn, setThemeOn] = useState<string | null>(null);
   const [wordsOn, setWordsOn] = useState<string | null>(null);
   useLayoutEffect(() => {
@@ -242,7 +265,9 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
       // a skin dresses every page of its root: the next load paints its set and colours before the first frame
       rememberPaint(
         paintScope(),
-        t || ui !== 'plain' ? { vars: t?.vars ?? {}, scheme: t?.scheme ?? null, ui, skin: skinId } : null
+        t || ui !== 'plain'
+          ? { vars: t?.vars ?? {}, scheme: t?.scheme ?? null, ui, skin: skinId }
+          : null
       );
     if (!sha) {
       // nothing is worn here — but not before the answer is in: the pre-paint (lib/skin/paint.ts) stands until then
@@ -256,6 +281,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     if (!themeId) {
       applyTheme(null);
       applyUi(ui);
+      dressWait(screen.current, skinId);
       keep(null);
       setThemeOn(`${sha}|`);
       return () => applyUi('plain');
@@ -266,6 +292,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
       const t = cleanTheme(j, themeId);
       applyTheme(t);
       applyUi(ui);
+      dressWait(screen.current, skinId);
       keep(t);
       setThemeOn(`${sha}|${themeId}`);
     });
@@ -294,11 +321,29 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     };
   }, [sha, wordsFile, worn?.look]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // the skin's own loading picture, for the next page (this one may have started without it)
+  const waitFile = worn?.manifest.wait ?? null;
+  useEffect(() => {
+    if (!sha || !skinId || !themeOn?.startsWith(sha)) return; // after the theme: what is kept for this page is then this skin's
+    const at = paintScope();
+    if (!waitFile) return rememberPic(at, skinId, null);
+    let live = true;
+    void fetch(`/api/skin/${sha}/${waitFile}`, { signal: AbortSignal.timeout(15_000) })
+      .then(async (r) => (r.ok ? readWaitPic(new Uint8Array(await r.arrayBuffer())) : null))
+      .then((pic) => {
+        if (live) rememberPic(at, skinId, pic);
+      })
+      .catch(() => {}); // no answer: what is kept stays
+    return () => {
+      live = false;
+    };
+  }, [sha, skinId, waitFile, themeOn]);
   // one page, not two (lib/skin/dress.ts): the loading screen stands until the theme, the words and whatever the page holds for are in
   const pathname = usePathname();
   const held = useDressHeld();
-  const screen = useRef<HTMLDivElement>(null);
   const veil = useRef<ReturnType<typeof dressVeil> | null>(null);
+  const choiceId = useRef<string | null>(null);
+  choiceId.current = choice?.id ?? null;
   const dressed =
     refused === choice?.sha256 ||
     (!!worn &&
@@ -312,12 +357,18 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     veil.current ??= dressVeil(
       {
         show: () => {
-          for (const [k, v] of Object.entries(paintedVars()))
-            if (k.startsWith('--oz-')) screen.current?.style.setProperty(k, v);
-          el.setAttribute(SKIN_WAIT, '1');
+          // the colours kept for this page are of the skin it wore last: they go with that skin's drawing only
+          const last = paintedSkin();
+          const now = choiceId.current ?? last;
+          if (now === last)
+            for (const [k, v] of Object.entries(paintedVars()))
+              if (k.startsWith('--oz-')) screen.current?.style.setProperty(k, v);
+          showWait(now);
         },
         hide: (late) => {
           el.removeAttribute(SKIN_WAIT);
+          el.style.removeProperty(WAIT_PIC_VAR);
+          waitSkin = null;
           screen.current?.removeAttribute('style');
           if (late) diagEvent('skin', 'the page is shown before its skin was complete');
         },
@@ -358,9 +409,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
           role="status"
           aria-label="loading"
         >
-          <i />
-          <i />
-          <i />
+          <WaitDrawings />
         </div>
       )}
       {children}

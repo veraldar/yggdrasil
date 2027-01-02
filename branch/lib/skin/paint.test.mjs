@@ -151,3 +151,19 @@ test("the skin's mark takes itself off when the app never starts", () => {
   timers[0][0]();
   assert.ok(!(SKIN_WAIT in r.attrs));
 });
+
+test("the loading screen's drawing is the one of the skin worn last, in the first frame; a skin without one gets yggdrasil's", () => {
+  const page = (skin, pic) => run('/omarchy', { ...store, 'oz-skin-paint': JSON.stringify({ home: { ...entry, skin, pic } }) });
+  const mark = (skin) => page(skin).attrs[SKIN_WAIT];
+  assert.equal(mark('blob'), 'yggdrasil');
+  const own = page('blob', '3|data:image/webp;base64,UklGRg==');
+  assert.equal(own.attrs[SKIN_WAIT], 'pic3');
+  assert.equal(own.props['--skin-wait-pic'], 'url("data:image/webp;base64,UklGRg==")');
+  assert.ok(![...own.win.__ozSkinPainted].includes('--skin-wait-pic')); // it stays when the theme's own colours take over
+  const bad = page('blob', '3|data:image/webp;base64,") , url(//x');
+  assert.equal(bad.attrs[SKIN_WAIT], 'yggdrasil');
+  assert.ok(!('--skin-wait-pic' in bad.props));
+  assert.equal(mark('akari'), 'akari');
+  assert.equal(mark('vanta'), 'vanta');
+  assert.equal(mark('duo'), 'yggdrasil');
+});

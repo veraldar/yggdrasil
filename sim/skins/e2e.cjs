@@ -826,6 +826,7 @@ async function groupE(b) {
   const items = await page.locator('[data-testid="skin-item"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-skin')));
   check('e', 'the look page lists the installed skins (and not the built-in one: that is "none")', ['template', 'duo', 'tinylive', 'echolive', 'ink'].every((s) => items.includes(s)) && !items.includes('yggdrasil'), items.join(','));
   const prevSel = '[data-testid="skin-item"][data-skin="template"] [data-testid="skin-preview"]';
+  await page.locator(prevSel).first().scrollIntoViewIfNeeded(); // the pictures load when they come into view: with more skins installed this row is further down
   await page.waitForFunction((q) => { const i = document.querySelector(q); return !!i && i.complete; }, prevSel, { timeout: 10000 }).catch(() => {});
   const prevOk = await page.locator(prevSel).first().evaluate((i) => i.complete && i.naturalWidth > 0);
   check('e', 'a preview image is shown for a skin (served by hash through the host)', prevOk);
