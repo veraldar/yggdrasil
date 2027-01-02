@@ -388,12 +388,14 @@ pub fn plan(procs: &[Proc], used: &HashMap<u32, f64>, session: &HashSet<u32>, ha
             look.extend(kids.get(&pid).into_iter().flatten().copied());
             continue;
         }
-        let all = tree(pid);
-        if all.iter().map(|q| used.get(q).copied().unwrap_or(0.0)).sum::<f64>() < min_tree {
+        // only what may be made to wait makes a tree a big one: the shell that waits for a job in the heavy queue is not
+        // that job
+        let all: Vec<(u32, String)> = tree(pid).into_iter().map(|q| (q, cgroup_of(q))).collect();
+        let may = |cg: &str| cg == own || cg.contains(&format!("/{slice}/")) || job_unit(cg, own).is_some();
+        if all.iter().filter(|(_, cg)| may(cg)).map(|(q, _)| used.get(q).copied().unwrap_or(0.0)).sum::<f64>() < min_tree {
             continue;
         }
-        for q in all {
-            let cg = cgroup_of(q);
+        for (q, cg) in all {
             if cg == own {
                 out.pids.push(q);
             } else if cg.contains(&format!("/{slice}/")) {

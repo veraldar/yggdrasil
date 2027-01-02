@@ -137,8 +137,8 @@ def main():
     core = max(os.sched_getaffinity(0))
     stop = threading.Event()
     threading.Thread(target=view, args=(tag, procdir, stop), daemon=True).start()
-    units = [f"{tag}-{n}" for n in ("mock", "home", "lab", "rival", "job")]
-    mock, home, lab, rival, own_job = units
+    units = [f"{tag}-{n}" for n in ("mock", "home", "lab", "rival", "job", "queued")]
+    mock, home, lab, rival, own_job, queued = units
     mine = []  # pids to end if a unit's stop leaves them
     try:
         for u in units:
@@ -189,9 +189,12 @@ def main():
         check(f"before: the rival gets about half the core ({got:.2f})", 0.3 < got < 0.7, f"{got:.2f}")
         check("no pill while all is well", req(home_port, "GET", "/root").get("why") is None, req(home_port, "GET", "/root").get("why"))
 
+        delegate = sysctl("show", "-p", "Delegate", "--value", lab)
+        check("the lab brain's unit is not delegated", delegate == "no", delegate)
         set_pressure("90.00")
         moved = wait(lambda: f"/{bg}/" in cgroup(job), 60)
         check("the job is moved into the idle slice", moved, cgroup(job))
+        print(f"     Delegate={delegate} on {lab}.service; /proc/{job}/cgroup: {before_cg.split('user@')[-1]} → {cgroup(job).split('user@')[-1]}", flush=True)
         check("the slice is idle", moved and idle(cgroup(job).rsplit("/", 1)[0]), cgroup(job))
         got = share(other, job)
         check(f"after: the rival gets at least 0.9 of the core ({got:.2f})", got >= 0.9, f"{got:.2f}")
@@ -204,11 +207,20 @@ def main():
         job2 = wait(lambda: int(read(pids + ".job2")), 20)
         mine += [job2] if job2 else []
         check("what was started in between is moved too", job2 and wait(lambda: f"/{bg}/" in cgroup(job2), 40), job2 and cgroup(job2))
+        # a job of the same session in the heavy queue's slice (scripts/heavy.sh) is left as it is
+        spare = sorted(os.sched_getaffinity(0))[-2]
+        unit(queued, ["taskset", "-c", str(spare), "nice", "python3", "-c", "while True: pass"], {"LOADRIG": tag, "YGG_JOB_SESSION": sid},
+             ["--slice=app-heavy.slice", "-p", "MemoryMax=1G", "-p", "MemorySwapMax=256M"])
+        waiting = wait(lambda: int(sysctl("show", "-p", "MainPID", "--value", queued) or 0), 10)
         # a job with a unit of its own is not moved: its unit gives way
         unit(own_job, ["taskset", "-c", str(core), "python3", "-c", "while True: pass"], {"LOADRIG": tag, "YGG_JOB_SESSION": sid}, LIMITS)
         owned = wait(lambda: int(sysctl("show", "-p", "MainPID", "--value", own_job) or 0), 10)
         went = wait(lambda: idle(cgroup(owned)), 40)
         check("a job with a unit of its own waits in that unit", went and cgroup(owned).endswith(f"/{own_job}.service"), cgroup(owned))
+
+        # a look has been taken since both started: the other job waits by now
+        time.sleep(5)
+        check("a job in app-heavy.slice is not made to wait", "/app-heavy.slice/" in cgroup(waiting) and not idle(cgroup(waiting)), cgroup(waiting))
 
         why = wait(lambda: (req(home_port, "GET", "/root") or {}).get("why"), 30)
         cores = os.cpu_count()

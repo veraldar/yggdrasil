@@ -280,6 +280,26 @@ fn the_hubs_and_a_roots_own_units_are_never_made_to_wait() {
     }
 }
 
+/// `scripts/heavy.sh` runs release gates and rigs one at a time inside app-heavy.slice, under its own limits: over the
+/// limit or not, neither the job nor the shell that waits for it is touched.
+#[test]
+fn a_job_in_the_heavy_queue_is_never_made_to_wait() {
+    // brain 10 → harness 20 → shell 21 → heavy.sh 22 → cargo 23 → rustc 24, and a rig's unit 30, both in app-heavy.slice
+    let procs = [proc(20, 10, "claude"), proc(21, 20, "bash"), proc(22, 21, "bash"), proc(23, 22, "cargo"), proc(24, 23, "rustc"), proc(30, 1, "python3")];
+    let used = HashMap::from([(23, 6.0), (24, 6.0), (30, 5.0)]);
+    let session: HashSet<u32> = [20, 21, 22, 23, 24, 30].into();
+    let cg = |pid: u32| match pid {
+        23 | 24 => format!("{APP}/app-heavy.slice/ygg-heavy.scope"),
+        30 => format!("{APP}/app-heavy.slice/rootsim-voice.service"),
+        _ => OWN.to_string(),
+    };
+    let harness = HashSet::from([20]);
+    assert_eq!(plan(&procs, &used, &session, &harness, OWN, cg, "yggbackground.slice", 1.0), Moves::default());
+    // the same job outside the queue goes
+    let outside = plan(&procs, &used, &session, &harness, OWN, |_| OWN.to_string(), "yggbackground.slice", 1.0);
+    assert_eq!(outside.pids, vec![21, 22, 23, 24, 30]);
+}
+
 /// A job that was moved is not a background job of its own: its session would be woken with "your job ended, UNREAD".
 #[test]
 fn a_moved_job_is_no_job_of_its_own() {
