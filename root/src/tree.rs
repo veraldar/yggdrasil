@@ -8538,6 +8538,9 @@ mod review_0101c_tests;
 #[cfg(test)]
 #[path = "own_yes_0102_tests.rs"]
 mod own_yes_0102_tests;
+#[cfg(test)]
+#[path = "own_yes_joint_tests.rs"]
+mod own_yes_joint_tests;
 
 #[cfg(test)]
 #[path = "ask_turn_tests.rs"]
