@@ -19,6 +19,8 @@ export type SendBody = {
   modality?: string;
   /** the phone's key for this turn: the brain runs a turn with a key it has seen once */
   key?: string;
+  /** when the app got it (a turn held back in lib/oc-queue.ts) */
+  at?: number;
   /** test traffic (a rig's `x-ygg-test` header): the brain keeps it out of the chat and the context */
   test?: boolean;
 };
@@ -208,24 +210,31 @@ async function postThroughDrain(sid: string, t0: number, post: () => Promise<unk
 export function forward(sid: string, slug: string, body: SendBody, isRetry = false) {
   void (async () => {
     const t0 = Date.now();
+    const at = body.at ?? t0;
     markRunStart(sid, t0);
     const sentText = String(body.text || '').trim();
     let refire = false;
     try {
-      await postThroughDrain(sid, t0, () =>
-        ocFetch(`/session/${sid}/message`, {
+      await postThroughDrain(sid, t0, () => {
+        // R0102-22: how long this app held it back (the queue, a drain), so the brain knows when it was
+        // written. Counted here at both ends: the phone's clock and the brain's are never compared
+        const held = Date.now() - at;
+        const meta = {
+          ...(body.key ? { key: body.key } : {}),
+          ...(body.test ? { test: true } : {}),
+          ...(held >= 1000 ? { held_ms: held } : {}),
+        };
+        return ocFetch(`/session/${sid}/message`, {
           method: 'POST',
           // modality rides through when a caller tags the turn (voice-turn-brevity);
           // plain text sends carry none
           body: JSON.stringify({
             parts: buildParts(body),
             ...(body.modality === 'voice' ? { modality: 'voice' } : {}),
-            ...(body.key || body.test
-              ? { meta: { ...(body.key ? { key: body.key } : {}), ...(body.test ? { test: true } : {}) } }
-              : {}),
+            ...(Object.keys(meta).length ? { meta } : {}),
           }),
-        })
-      );
+        });
+      });
       console.log(`[oc] async prompt done ${Date.now() - t0}ms`);
       // opencode v1.18 occasionally swallows a POST right after an abort
       // (200, no run, no reply — seen live: prompt done in ~200ms that
@@ -246,7 +255,7 @@ export function forward(sid: string, slug: string, body: SendBody, isRetry = fal
       emitRunError(sid, `the reply failed: ${why ? why.slice(0, 300) : String(e).slice(0, 120)}`);
     }
     if (refire) {
-      forward(sid, slug, body, true); // the retry owns run-end + queue pickup
+      forward(sid, slug, { ...body, at }, true); // the retry owns run-end + queue pickup
       return;
     }
     // entry already cleared (abort route or poll heal got there first)?

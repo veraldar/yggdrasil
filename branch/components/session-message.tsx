@@ -26,6 +26,7 @@ export type Msg = {
   images: string[];
   files?: FileChip[]; // files the brain keeps (not images): chips that open them
   time: number;
+  written?: number; // user: held back by the app (time = let go): the time to show
   queued?: boolean;
   autoReply?: boolean; // assistant: answered an auto-verdict request (quiet-assess: no auto-speak)
   done?: boolean; // assistant: run completed (hands-free auto-listen gate)
@@ -418,7 +419,7 @@ export function SessionMessage({
   // bare words. No tag carries brackets (owner 12-15): "you", "agent", "auto", "← MAIN"
   const pill = !m.internal && (isUser ? !m.auto : m.role === 'assistant');
   const htmls = isUser ? [] : htmlBlocks(m.text);
-  const stamp = fmtTime(m.time);
+  const stamp = fmtTime(m.written || m.time);
   const copyable = !!onCopyLocator && !!sessionHref && !!m.id;
   // option B (owner, message-copy-options wireframe): the meta line's chip is the ONLY copy
   // target — the bubble stays pure text, so Android's native selection on it is never fought.
