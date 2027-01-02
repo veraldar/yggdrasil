@@ -84,6 +84,31 @@ function totp(secret, after) {
   check('every root: see and add', (await row(admin, 'every root')) === 'on on off off', await row(admin, 'every root'));
   await shot(admin, 'first');
 
+  // ---- a phone that came by QR is made admin, before any rule is saved
+  const list = await admin.evaluate(() => fetch('/t/devices').then((r) => r.json()));
+  const phoneId = list.devices.find((d) => d.created_via === 'qr').id;
+  const secondId = signed.d.device;
+  const branch = (id) => admin.locator(`#m-branches .oz-perm-row[data-id="${id}"]`);
+  const pick = (r) => admin.locator('#m-branches .oz-chips button', { hasText: r }).click();
+  const may = (p) => p.evaluate(() => fetch('/t/devices').then((r) => r.json()).then((d) => d.role + ' ' + d.devices.length));
+  await branch(phoneId).click();
+  const which = await admin.locator('#m-branches .m-hint').textContent();
+  check('the phone says how and when it came', /^came by QR · .*\d{4}.*\d\d:\d\d/.test(which), which);
+  await pick('admin');
+  check('it is one change', (await said(admin)) === '1 change', await said(admin));
+  await shot(admin, 'qr-admin');
+  check('a wrong code does not raise it', (await save(admin, '000000')) !== 200 && (await may(phone)) === 'member 1', await may(phone));
+  check('a good code does', (await save(admin, codes.pop())) === 200 && (await may(phone)) === 'admin 3', await may(phone));
+  check('a role alone puts no rule in force', (await roles(admin)).state === 'never', (await roles(admin)).state);
+  await go(phone);
+  check('the phone may change the page now', await phone.isVisible('#m-role-blk'));
+  await shot(phone, 'phone-is-admin');
+  await go(admin);
+  await branch(phoneId).click();
+  await pick('user');
+  check('and back to user', (await save(admin, codes.pop())) === 200 && (await may(phone)) === 'member 1', await may(phone));
+  await go(admin);
+
   // ---- the taps
   await cell(admin, 'thor see').click();
   check('see off on one root shuts that root', (await row(admin, 'thor')) === 'off* off* off off', await row(admin, 'thor'));
@@ -106,14 +131,6 @@ function totp(secret, after) {
   await admin.locator('#m-role button', { hasText: 'user' }).click();
 
   // ---- branches
-  const list = await admin.evaluate(() => fetch('/t/devices').then((r) => r.json()));
-  const phoneId = list.devices.find((d) => d.created_via === 'qr').id;
-  const secondId = signed.d.device;
-  const branch = (id) => admin.locator(`#m-branches .oz-perm-row[data-id="${id}"]`);
-  const pick = (r) => admin.locator('#m-branches .oz-chips button', { hasText: r }).click();
-  await branch(phoneId).click();
-  await pick('admin');
-  check('a QR phone is no admin', (await said(admin)) === 'Admin needs a sign-in with password and 2FA on that branch.', await said(admin));
   await branch(secondId).click();
   await pick('user');
   await branch(list.self_id).click();

@@ -895,12 +895,13 @@ async function permissionsPage() {
       const c = node('div', 'oz-chips oz-perm-chips');
       chips(c, roleOf[d.id], (r) => {
         if (r === roleOf[d.id]) return;
-        if (r === 'admin' && wire(d.role) !== 'admin' && !d.can_be_admin) { tell('Admin needs a sign-in with password and 2FA on that branch.'); return; }
         if (r === 'user' && !devs.some((x) => x.id !== d.id && roleOf[x.id] === 'admin')) { tell('One admin has to stay.'); return; }
         roleOf[d.id] = r;
         render();
       });
-      list.append(c);
+      // which one it is, before it is made admin: the name alone may be the same on two phones
+      const day = new Date(d.created_at).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      list.append(c, node('p', 'm-hint', (d.created_via === 'qr' ? 'came by QR' : 'signed in') + ' · ' + day));
     }
     for (const id of ['m-roots-blk', 'm-trunk-blk', 'm-branches-blk']) show($(id));
     if (at) {
@@ -934,7 +935,9 @@ async function permissionsPage() {
     const code = $('m-code').value.trim();
     if (!code) { bar('Type the code from your authenticator.'); $('m-code').focus(); return; }
     const ids = moved();
-    const body = Object.assign({ user }, proofBody(code));
+    const body = proofBody(code);
+    // a role alone is saved alone: it must not put rules in force that nobody has saved yet
+    if (!ids.length || changes() > ids.length) body.user = user;
     if (ids.length) body.branches = Object.fromEntries(ids.map((id) => [id, roleOf[id]]));
     busy($('m-save'), true);
     try {

@@ -1,8 +1,9 @@
 //! Devices, revoke, kill-switch and console root management (spec §4.1 items 8–9, §5.4, §7, §8).
 //!
 //! Roles (§8):
-//!   - admin: sees all devices, renames/revokes any device, changes roles (fresh step-up; a device
-//!     can be admin ONLY if the admin's own 2FA or passkey happened on that device), pulls kill-switch.
+//!   - admin: sees all devices, renames/revokes any device, changes roles (fresh step-up; a
+//!     device that came by QR becomes admin only through PUT /t/roles, with the code in that very call),
+//!     pulls kill-switch.
 //!   - member: sees, renames, and signs out/revokes ONLY itself.
 
 use std::net::IpAddr;
@@ -28,7 +29,6 @@ pub fn clean_device_name(s: &str) -> Option<String> {
 
 fn device_row_json(r: &rusqlite::Row<'_>, self_id: &str) -> rusqlite::Result<Value> {
     let id: String = r.get(0)?;
-    let last_2fa_at: Option<i64> = r.get(9)?;
     Ok(json!({
         "id": id,
         "name": r.get::<_, String>(1)?,
@@ -39,14 +39,14 @@ fn device_row_json(r: &rusqlite::Row<'_>, self_id: &str) -> rusqlite::Result<Val
         "first_region": r.get::<_, String>(6)?,
         "last_region": r.get::<_, String>(7)?,
         "moved_count": r.get::<_, i64>(8)?,
-        "last_2fa_at": last_2fa_at,
+        "last_2fa_at": r.get::<_, Option<i64>>(9)?,
         "door_root": r.get::<_, Option<String>>(10)?,
         "ua_family": r.get::<_, Option<String>>(11)?,
         "revoked_at": r.get::<_, Option<i64>>(12)?,
         "revoked_by": r.get::<_, Option<String>>(13)?,
         "revoked_why": r.get::<_, Option<String>>(14)?,
         "current": id == self_id,
-        "can_be_admin": crate::v1::roles::can_be_admin(&r.get::<_, String>(3)?, last_2fa_at),
+        "can_be_admin": true, // for a page of before 2027-01-02, which a browser may keep for an hour
     }))
 }
 
@@ -134,10 +134,10 @@ pub fn patch(st: &Arc<State>, who: &Who, id: &str, name: Option<&str>, role: Opt
         Some(_) => return Resp::json(400, &json!({ "error": "role must be admin or user" })),
         None => None,
     };
-    // an admin signed in with password and 2FA on that very branch, and one admin always stays
+    // one admin always stays; a branch that came by QR is raised on the permissions page only
     if let Some(nr) = new_role.filter(|nr| *nr != old_role) {
         let change = std::collections::BTreeMap::from([(id.to_string(), nr.to_string())]);
-        if let Some(r) = crate::v1::roles::refuse_role(st, &who.account, &change) {
+        if let Some(r) = crate::v1::roles::refuse_role(st, &who.account, &change, false) {
             return r;
         }
     }

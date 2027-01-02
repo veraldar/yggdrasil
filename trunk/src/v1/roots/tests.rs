@@ -904,7 +904,7 @@ fn a_saved_rule_holds_on_the_trunk_and_reaches_the_roots() {
     drop(la);
 }
 
-/// Roles, one by one: an admin needs its own sign-in, one admin stays, a branch that stops being one is a
+/// Roles, one by one: a branch that came by QR becomes admin with a code in the same call, one admin stays, a branch that stops being one is a
 /// user at once (its 15-minute token still says admin), and a removal asks a code.
 #[test]
 fn roles_move_at_once_and_one_admin_stays() {
@@ -915,12 +915,28 @@ fn roles_move_at_once_and_one_admin_stays() {
     let put = |b: Value| t.call("PUT", "/t/roles", Some(&json!({ "totp": t.code(), "branches": b })), Some(&admin), true);
     let role = |did: &str| t.st.db.with(|c| c.query_row("SELECT role FROM devices WHERE id = ?1", [did], |r| r.get::<_, String>(0))).unwrap();
 
-    // a branch that came by QR never becomes one, with a 2FA typed on it or not
+    // a branch that came by QR: an admin makes it admin with a code in that very call, and only so
     let q = |v: &str, at: Option<i64>| t.st.db.with(|c| c.execute("UPDATE devices SET created_via = ?1, last_2fa_at = ?2 WHERE id = 'dev_member'", params![v, at])).unwrap();
     for at in [None, Some(now_ms())] {
         q("qr", at);
-        assert_eq!(put(json!({ "dev_member": "admin" })).0, 403);
-        assert_eq!(t.call("PATCH", "/t/devices/dev_member", Some(&json!({ "role": "admin" })), Some(&admin), true).0, 403);
+        let raise = json!({ "branches": { "dev_member": "admin" } });
+        assert_eq!(t.call("PATCH", "/t/devices/dev_member", Some(&json!({ "role": "admin" })), Some(&admin), true).0, 403, "a code of a minute ago");
+        let (st, r) = t.call("PUT", "/t/roles", Some(&raise), Some(&admin), true);
+        assert_eq!((st, r["step_up"].as_bool()), (403, Some(true)), "no code");
+        let with = |code: &str| json!({ "totp": code, "branches": { "dev_member": "admin" } });
+        assert_eq!(t.call("PUT", "/t/roles", Some(&with("000000")), Some(&admin), true).0, 401, "a wrong code");
+        assert_eq!(t.call("PUT", "/t/roles", Some(&with(&t.code())), Some(&user), true).0, 403, "it cannot raise itself");
+        assert_eq!(role("dev_member"), "member");
+        assert_eq!(put(json!({ "dev_member": "admin" })).0, 200);
+        assert_eq!(role("dev_member"), "admin");
+        // an admin at once, on the token it had as a user; what needs a code still does
+        t.st.db.with(|c| c.execute("UPDATE devices SET last_2fa_at = NULL WHERE id = 'dev_member'", [])).unwrap();
+        assert_eq!(names(&t.call("GET", "/t/me/roots", None, Some(&user), false).1), ["alpha"], "the root hidden from users");
+        for (m, p) in [("POST", "/t/pair/qr"), ("DELETE", "/t/devices/dev_stale")] {
+            let (st, r) = t.call(m, p, Some(&json!({})), Some(&user), true);
+            assert_eq!((st, r["step_up"].as_bool()), (403, Some(true)), "{m} {p}");
+        }
+        assert_eq!(put(json!({ "dev_member": "user" })).0, 200);
     }
     q("login", Some(now_ms()));
     let (st, page) = put(json!({ "dev_member": "admin", "dev_stale": "user" }));

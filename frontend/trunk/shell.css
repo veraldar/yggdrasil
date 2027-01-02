@@ -226,6 +226,7 @@ input.os-r { position: absolute; opacity: 0; pointer-events: none; }
 [data-page="permissions"] main { padding-bottom: 112px; }
 .oz p.m-hint { margin: 10px 0 0; font-size: 11px; color: var(--oz-dim); }
 .oz p.m-hint.warn { color: var(--oz-active); }
+.oz .oz-perm-chips + p.m-hint { margin: 2px 0 12px; }
 .oz table.byroot thead th:first-child, .oz table.byroot tbody th { width: 92px; font-size: 12px; text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
 .byroot thead th small { display: block; }
 .byroot tr.all th, .byroot tr.all td { padding-bottom: 9px; border-bottom: 1px solid var(--oz-border); }
