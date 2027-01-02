@@ -189,6 +189,10 @@ def set_list(state, name, items):
 class Rig:
     def __init__(self, a):
         self.a, self.procs = a, []
+        # the rig's processes get a HOME of their own, where a version manager's `node` shim refuses to run (its config
+        # is the real HOME's): ask it here for the program itself
+        node = subprocess.run(["node", "-p", "process.execPath"], capture_output=True, text=True, check=True).stdout.strip()
+        self.path = os.path.dirname(node) + os.pathsep + os.environ["PATH"]
         self.tmp = tempfile.mkdtemp(prefix="lead-todo-")
         self.state = {"ids": ids(), "state": os.path.join(self.tmp, "state.json"), "rig": os.path.abspath(__file__), "dir": self.tmp}
         self.next_port = a.port
@@ -202,7 +206,7 @@ class Rig:
 
     def spawn(self, cmd, env, name, cwd=None):
         log = open(os.path.join(self.tmp, name + ".log"), "w")
-        self.procs.append(subprocess.Popen(cmd, env={"PATH": os.environ["PATH"], "HOME": os.path.join(self.tmp, "home"), "LANG": "C.UTF-8", **env},
+        self.procs.append(subprocess.Popen(cmd, env={"PATH": self.path, "HOME": os.path.join(self.tmp, "home"), "LANG": "C.UTF-8", **env},
                                            cwd=cwd or self.tmp, stdout=log, stderr=log, start_new_session=True))
 
     def log(self, name):
@@ -217,7 +221,7 @@ class Rig:
             json.dump({"on": True}, open(os.path.join(data, "lead-tools.json"), "w"))
         url = f"http://127.0.0.1:{port}"
         self.spawn([os.path.abspath(binary)], {
-            "PATH": os.path.join(HERE, "fake-harness") + ":" + os.environ["PATH"], "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", ""),
+            "PATH": os.path.join(HERE, "fake-harness") + ":" + self.path, "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", ""),
             "YGG_UPSTREAM_BASE_URL": mock, "YGG_UPSTREAM_STYLE": "anthropic", "YGG_UPSTREAM_API_KEY": "mock", "YGG_UPSTREAM_MODEL": "mock",
             "YGG_LISTEN": f"127.0.0.1:{port}", "YGG_BRAIN_URL": url, "YGG_DATA_DIR": data, "YGG_PROJECT_DIR": os.path.join(self.tmp, "work"),
             "YGG_PROFILES": os.path.join(self.tmp, "agents.json"), "YGG_ROOT_NAME": "home", "YGG_DOOR_TOKEN": DOOR, "YGG_ARTIFACTS_DIR": art,
