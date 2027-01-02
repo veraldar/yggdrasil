@@ -132,6 +132,12 @@ def wait(pred, timeout=30, step=0.3):
     return None
 
 
+def indexed(title, who, query, main_id):
+    """The librarian's index holds a hit for `query` that `who` wrote in session `title`; MAIN is left out, as in its search."""
+    body = {"input": {"query": query, "limit": 25}, "session": main_id}
+    return f'- "{title}" ({who}, ' in req(LIB_PORT, "POST", "/call/search", body)["output"]
+
+
 def tool(calls):
     """A one-step tool script for the mock: [[name, args], ...]."""
     return "tool:" + json.dumps([calls])
@@ -1370,10 +1376,13 @@ def main():
         check("its tools are listed with their scope", [t["name"] for t in ext().get("tools", [])] == ["search", "recent", "remember", "recall", "supersede", "forget"], ext().get("tools"))
         sysx = req(HOME_PORT, "GET", "/agent/build")["system"][0]["text"]
         check("the extension's prompt joins the shared prompt", "[extensions]\n- librarian:" in sysx, sysx[-300:])
-        time.sleep(2)  # one index pass (poll 1 s) after the last turns
+        # a search reads the index as it is. A pass reads the sessions one at a time, the latest told first (alpha is near
+        # the end), and takes many seconds on a busy disk: wait until alpha's reply is in. One that never gets there fails.
+        held = wait(lambda: indexed("alpha", "assistant", "ALPHA-DONE", main_id), 90, 0.5)
         r = say(tool([["librarian_search", {"query": "ALPHA-DONE"}]]))
         out = [p for p in r["parts"] if p["type"] == "tool"][0]["state"]
-        check("MAIN searches every session through the extension", out["status"] == "completed" and "alpha" in out["output"], out.get("output", "")[:200])
+        check("MAIN searches every session through the extension", held and out["status"] == "completed" and '- "alpha" (' in out["output"],
+              out.get("output", "")[:400] if held else "alpha's reply was not in the index after 90 s")
         tool_out = lambda r: [p for p in r["parts"] if p["type"] == "tool"][0]["state"].get("output", "")
         old = tool_out(say(tool([["librarian_remember", {"topic": "e2e", "fact": "the sky is teal"}]])))
         r = say(tool([["librarian_recall", {"topic": "e2e"}]]))
