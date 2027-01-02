@@ -7,6 +7,8 @@
  *           /omarchy), /roots/<id> for another
  *    page   it is the page `/roots/` (plain white, wears no root's theme); each row wears its
  *           own root's palette (the world picked for it, else the app's own) — no swatches
+ *    why    a root that is over its limit or stopped answering says so by itself: a "why slow?" / "why stale?"
+ *           pill on its tile, a tap shows the brain's one line under it; all well: nothing
  *    hold   (not home) → "Remove <name>?" · Remove / Keep
  *  Labels and state only (the owner's rule: no help text). */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -27,6 +29,7 @@ import {
   secondsLeft,
 } from '@/lib/pending-joins';
 import { rootHref } from '@/lib/root-names';
+import type { RootWhy } from '@/lib/root-why';
 import { readSkinChoice, skinDisplayName } from '@/lib/skin/choice';
 import { currentSkinOff } from '@/lib/skin/flag';
 import { clearListFromMain } from '@/lib/skin/nav';
@@ -58,6 +61,7 @@ type Home = {
   incognito?: boolean;
   /** the skin this root wears (skins: `{id, sha256, look, theme}`); only its name is read here */
   skin?: unknown;
+  why?: RootWhy | null;
 };
 type Root = {
   id: string;
@@ -77,6 +81,7 @@ type Root = {
   incognito?: boolean;
   /** it runs another build than home (an older brain too); null: never answered */
   behind?: boolean | null;
+  why?: RootWhy | null;
 };
 export type Tree = { home: Home | null; roots: Root[]; joins?: PendingJoin[] };
 
@@ -125,7 +130,13 @@ function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSk
         {r.incognito ? (
           <MistSign />
         ) : (
-          <span aria-hidden="true" style={{ color: on ? 'var(--oz-success)' : 'var(--oz-dim)' }}>
+          <span
+            aria-hidden="true"
+            data-testid="root-dot"
+            style={{
+              color: r.why?.kind === 'slow' ? '#d97706' : on ? 'var(--oz-success)' : 'var(--oz-dim)',
+            }}
+          >
             ●
           </span>
         )}
@@ -161,6 +172,31 @@ function PlainTile({ r, on, installedSkins }: { r: Row; on: boolean; installedSk
           </>
         )}
       </div>
+    </>
+  );
+}
+
+/** why this root is slow or stale: the pill on its tile (a sibling of the tile's button, so a tap never opens the
+ *  root) and, once tapped, the brain's line under it. It is drawn only while the answer says so; no timer here. */
+function WhyPill({ why }: { why: RootWhy }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className="oz-why"
+        data-testid="root-why"
+        data-kind={why.kind}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>why {why.kind}?</span>
+      </button>
+      {open && (
+        <p className="oz-why-line" data-testid="root-why-line">
+          {why.line}
+        </p>
+      )}
     </>
   );
 }
@@ -486,6 +522,7 @@ export function RootsSheet({
             main: tree.home.main,
             incognito: tree.home.incognito,
             skin: tree.home.skin,
+            why: tree.home.why,
             home: true,
           },
         ]
@@ -742,7 +779,7 @@ export function RootsSheet({
             // the row's own palette: its picked world, else the app's own (home's IS the app's)
             const rowWorld = theme ?? appWorld;
             return (
-              <li key={r.id}>
+              <li key={r.id} data-why={r.why?.kind}>
                 <TileHost skin={on && !skinsOff ? r.skin : null} rootId={r.home ? null : r.id}>
                   {(tile) => {
                     // each tile wears ITS root's skin: its UI set and theme (addendum 14, R); an off root, a root with no skin
@@ -797,6 +834,7 @@ export function RootsSheet({
                     );
                   }}
                 </TileHost>
+                {r.why && <WhyPill key={r.why.kind} why={r.why} />}
               </li>
             );
           })}

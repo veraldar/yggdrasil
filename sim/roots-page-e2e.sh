@@ -5,6 +5,10 @@
 #   BIFROST_AUTH=devices, one seeded device; roots.json names lab as a joined root) →
 #   Playwright on a Pixel 7: branch/e2e/roots-page.spec.ts.
 # Needs: root/target/release/yggdrasil and branch/.next (npm run build) of this tree.
+# The app reaches home through sim/why-stub.mjs: byte for byte, until branch/e2e/roots-why.spec.ts says why a root
+# is slow or stale (the file $STATE/why.json).
+# WHY_REAL=1 (needs a brain with root/src/load.rs): the same spec's last test too, where the brain says it itself — home
+# reads a fixture pressure folder and no processes (never this machine's), and lab is stopped and continued by PID.
 # First, without a phone: a pending join survives two app restarts (joins-pending.json).
 # Ports 18510-18520 (P3_PORT_BASE moves them). State under ~/.cache/p3-app-tmp (STATE=…).
 # Stops only what it started, by PID. SHOTS=<dir> keeps the screenshots.
@@ -13,13 +17,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 B="$ROOT/branch"
 YGG_BIN=${YGG_BIN:-$ROOT/root/target/release/yggdrasil}
 P=${P3_PORT_BASE:-18610}
-MOCK=$P HOMEP=$((P + 1)) LABP=$((P + 2)) APP=$((P + 10))
+MOCK=$P HOMEP=$((P + 1)) LABP=$((P + 2)) STUBP=$((P + 3)) APP=$((P + 10))
 STATE=${STATE:-$HOME/.cache/p3-app-tmp/roots-page}
 SHOTS=${SHOTS:-$STATE/shots}
 rm -rf "$STATE" && mkdir -p "$STATE"/{home,lab}/work "$STATE"/{stub,app} "$SHOTS"
 
 pids=()
-stop() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }
+stop() { for p in "${pids[@]}"; do kill -CONT "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }
 trap stop EXIT
 
 # the brains read each harness's model list at start (`opencode models`, `codex debug models`):
@@ -42,8 +46,22 @@ brain() { # name port peers [extra env…]
     "$YGG_BIN" >"$STATE/$n.log" 2>&1 &
   pids+=($!)
 }
-brain home "$HOMEP" "lab=http://127.0.0.1:$LABP"
-brain lab "$LABP" "home=http://127.0.0.1:$HOMEP" YGG_ROOT_MAIN=1 YGG_HOME_ROOT=home
+HOME_ENV=() LAB_ENV=() APP_ENV=() PW_ENV=()
+if [ -n "${WHY_REAL:-}" ]; then
+  mkdir -p "$STATE"/pressure/{hub,session,app}.slice "$STATE/proc"
+  echo 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0' >"$STATE/pressure/app.slice/cpu.pressure"
+  DOOR=why-rig-door
+  QUICK=(YGG_DOOR_TOKEN=$DOOR YGG_JOBS_MS=500 YGG_PEERS_POLL_MS=1000 YGG_STALE_MS=6000 YGG_LOAD_PROC="$STATE/proc" YGG_LOAD_SLICE=ygg-why-rig.slice)
+  HOME_ENV=("${QUICK[@]}" YGG_LOAD_PRESSURE_DIR="$STATE/pressure")
+  LAB_ENV=("${QUICK[@]}" YGG_LOAD_LIMIT=1000)
+  APP_ENV=(YGG_DOOR_TOKEN=$DOOR)
+  PW_ENV=(PW_WHY_PRESSURE="$STATE/pressure/app.slice/cpu.pressure" PW_DOOR_TOKEN=$DOOR)
+fi
+brain home "$HOMEP" "lab=http://127.0.0.1:$LABP" "${HOME_ENV[@]}"
+brain lab "$LABP" "home=http://127.0.0.1:$HOMEP" YGG_ROOT_MAIN=1 YGG_HOME_ROOT=home "${LAB_ENV[@]}"
+LAB_PID=${pids[-1]}
+node "$ROOT/sim/why-stub.mjs" "$STUBP" "$HOMEP" "$STATE/why.json" >"$STATE/why-stub.log" 2>&1 &
+pids+=($!)
 
 # one paired phone (devices.json: an access token for its region — server.mjs stamps the peer: loopback),
 # and lab as a root this hub joined (roots.json — the remove marks it revoked)
@@ -74,8 +92,8 @@ app_up() { # (re)start the app; its PID in $APP_PID
     cd "$B"
     exec env -i PATH="$PATH" HOME="$STATE/app" NODE_ENV=production \
       BIFROST_AUTH=devices BIFROST_DEVICES_FILE="$STATE/devices.json" \
-      BIFROST_MAIN_TITLE='[MAIN]' OPENCODE_URL="http://127.0.0.1:$HOMEP" \
-      ARTIFACTS_DIR="$STATE/home/artifacts" ARTIFACTS_MAIN_DIR= YGG_PEER_TOKEN="$PEER" \
+      BIFROST_MAIN_TITLE='[MAIN]' OPENCODE_URL="http://127.0.0.1:$STUBP" \
+      ARTIFACTS_DIR="$STATE/home/artifacts" ARTIFACTS_MAIN_DIR= YGG_PEER_TOKEN="$PEER" "${APP_ENV[@]}" \
       PORT="$APP" HOST=127.0.0.1 node server.mjs
   ) >>"$STATE/app.log" 2>&1 &
   APP_PID=$!
@@ -102,6 +120,7 @@ done
 A="http://127.0.0.1:$APP"
 # ---- the phone ----
 cd "$B"
-PW_BASE_URL="$A" PW_HOME_BRAIN="http://127.0.0.1:$HOMEP" PW_LAB_BRAIN="http://127.0.0.1:$LABP" \
-  PW_DEVICE_TOKEN="$TOKEN" PW_RIG_STATE="$STATE" PW_SHOTS="$SHOTS" E2E_OC_URL="http://127.0.0.1:$HOMEP" \
+env "${PW_ENV[@]}" PW_LAB_PID="$LAB_PID" \
+  PW_BASE_URL="$A" PW_HOME_BRAIN="http://127.0.0.1:$HOMEP" PW_LAB_BRAIN="http://127.0.0.1:$LABP" \
+  PW_DEVICE_TOKEN="$TOKEN" PW_RIG_STATE="$STATE" PW_WHY_FILE="$STATE/why.json" PW_SHOTS="$SHOTS" E2E_OC_URL="http://127.0.0.1:$HOMEP" \
   npx playwright test -c ${PW_CONFIG:-playwright.roots-page.config.ts} "$@"
