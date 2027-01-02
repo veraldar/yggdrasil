@@ -203,7 +203,7 @@ fn own_schemas() -> [Value; 4] {
         ),
         tool(
             "report_result",
-            "Report something that can be used now while other work goes on.",
+            "Report something that can be used now while other work goes on. While something runs under you, your reply does not reach MAIN; this does.",
             json!({ "result": s("what can be used, one sentence") }),
             &["result"],
         ),

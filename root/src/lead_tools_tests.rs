@@ -238,7 +238,11 @@ async fn a_leads_tools_are_described_for_a_lead() {
     let run = open(&st, &lead, Kind::Claude).unwrap();
     let token = token_of(&run);
     let all = tools(&url, &token).await;
-    let said = serde_json::to_string(&all).unwrap();
+    // the one place that names who is above: without it a lead takes its own reply for a report
+    let above = " While something runs under you, your reply does not reach MAIN; this does.";
+    let report = all.iter().find(|t| t["function"]["name"] == "report_result").unwrap();
+    assert!(report["function"]["description"].as_str().unwrap().ends_with(above), "{report}");
+    let said = serde_json::to_string(&all).unwrap().replace(above, "");
     for gone in ["related", "MAIN", "[tree]", "refuse", "Refused", "never you", "Nothing is closed", "marked CLOSED", "unedited", "integration"] {
         assert!(!said.contains(gone), "{gone}: {said}");
     }
