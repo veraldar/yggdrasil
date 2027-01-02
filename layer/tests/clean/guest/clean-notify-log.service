@@ -1,0 +1,9 @@
+[Unit]
+# up before the layer, so that nothing it says at a start is missed
+Before=ygg-layer.service
+[Service]
+ExecStart=/usr/bin/dbus-monitor --session "type='method_call',interface='org.freedesktop.Notifications',member='Notify'"
+StandardOutput=append:%h/.local/share/clean-test/notify.log
+Restart=on-failure
+[Install]
+WantedBy=default.target

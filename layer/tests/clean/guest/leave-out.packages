@@ -1,0 +1,17 @@
+base-devel
+cmake
+crun
+docker
+docker-buildx
+docker-compose
+dotnet-runtime
+libreoffice-fresh
+localsend
+mise-bin
+obsidian
+omarchy-local-ai
+pi-coding-agent
+pinta
+podman
+qemu-user-static-binfmt
+superwhisper-bin
