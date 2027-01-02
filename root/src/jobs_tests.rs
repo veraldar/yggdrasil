@@ -129,7 +129,9 @@ fn r1229_29_a_unit_of_its_own_is_a_job() {
     let of = |p: &str| unit_of(&format!("0::/user.slice/user-1000.slice/{p}\n"), mine);
     assert_eq!(of("user@1000.service/app.slice/bread-gates.service").as_deref(), Some(UNIT));
     assert_eq!(of("user@1000.service/app.slice/app-heavy.slice/ygg-heavy.scope").as_deref(), Some("ygg-heavy.scope"));
-    for no in ["user@1000.service/hub.slice/hub-brain.service", "session-2.scope", "user@1000.service/app.slice/app-foot-123.scope"] {
+    // 01-01: a job whose name begins like a desktop app's
+    assert_eq!(of("user@1000.service/app.slice/app-auto-gate.service").as_deref(), Some("app-auto-gate.service"));
+    for no in ["user@1000.service/hub.slice/hub-brain.service", "session-2.scope", "user@1000.service/app.slice/app-foot-123.scope", "user@1000.service/app.slice/app-keyring@autostart.service"] {
         assert_eq!(of(no), None, "{no}");
     }
 }

@@ -74,14 +74,15 @@ fn save(data: &std::path::Path, book: &Book) {
 }
 
 /// The unit of a cgroup path when it is one of its own: "…/app.slice/gates.service" → "gates.service". A slice, the
-/// login's own scopes and the brain's unit (`mine`) hold no job.
+/// login's own scopes, a desktop app's ("app-org.x-12.scope", "app-x@autostart.service") and the brain's unit (`mine`)
+/// hold no job. 01-01: "app-auto-gate.service" read as a desktop app's, so a gate that waited six hours was on no list.
 fn unit_of(cgroup: &str, mine: &str) -> Option<String> {
     let line = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?;
     if line == mine {
         return None;
     }
     let unit = line.rsplit('/').find(|p| p.ends_with(".service") || p.ends_with(".scope"))?;
-    let shared = unit.starts_with("session-") || unit.starts_with("user@") || unit.starts_with("app-") || unit.starts_with("tmux");
+    let shared = unit.starts_with("session-") || unit.starts_with("user@") || (unit.starts_with("app-") && (unit.ends_with(".scope") || unit.contains('@'))) || unit.starts_with("tmux");
     (!shared && !mine.ends_with(unit)).then(|| unit.to_string())
 }
 
