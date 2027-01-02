@@ -27,7 +27,7 @@ function seal(dir) {
 }
 
 // e2e.cjs reads this app's words, so each tree tests the version it was written for, whatever the apps dir stands on.
-const PIN = { releases: '8785d3b63bcfffac1a456487e49bfd048c092996' }; // 0.3.0
+const PIN = { releases: '7f2c3b93d19151a327d0699cef309dd7fdbbf002' }; // 0.3.1
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
