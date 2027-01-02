@@ -4478,7 +4478,14 @@ async fn post_message(
                 return switch::root_unreachable(&root, stalled);
             }
         }
-        with_session(&st, &id, |s| tree::mark_working(&mut s.info));
+        with_session(&st, &id, |s| {
+            // his own words go to it, and no record here holds them: the question he was given is his session's again
+            if meta["person"] == "owner" {
+                let put = s.info["card"]["put"]["at"].clone();
+                tree::end_put(&mut s.info["card"], &put);
+            }
+            tree::mark_working(&mut s.info)
+        });
         let wants = if is_async { relay::Wants::Async } else if want_sse { relay::Wants::Sse } else { relay::Wants::Plain };
         return match relay::forward(&st, &id, &root, &rid, parts, body.modality, meta, wants).await {
             Ok(f) if is_async => Json(json!({ "turn_id": f.turn_id, "origin": Value::Null, "sessionID": id, "status": "queued" })).into_response(),
