@@ -51,6 +51,8 @@ SLICE = os.environ.get("RELEASE_PLAN_SLICE") or f"/sys/fs/cgroup/user.slice/user
 LOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "ygg-heavy.lock")  # scripts/heavy.sh
 TEST_CPU = 30  # percent of the machine a gate run takes until it was measured (12-30: 47 CPU minutes in 10, of 16 cores)
 TEST_MEM_GB = 6  # what heavy.sh gives a job
+LEAD_S = 12 * 3600  # how long what a lead still does may keep back a branch its sub-session has finished (a gate waited 6 h 16)
+NOT_SHIPPED = ("release-", "wip/", "backup/", "review/")  # a review's branch holds its tests: the fix takes them over
 ROOT_UNITS = {"brain", "bridge", "wg"}  # what a joined root runs too; the pages are served by home
 KINDS = ("repair", "security", "batch")
 
@@ -292,9 +294,12 @@ def bases():
     return out
 
 
-def own(name, newest):
-    """The range of a branch's own commits: not what is live, nor what it began from."""
-    return [f"refs/heads/{name}", f"^{newest}", *(f"^{sha}" for sha, _ in [bases().get(name, ("", 0))] if sha)]
+def own(name, newest, form):
+    """A branch's own commits, oldest first, each as `form` says: not what is live, nor what it began from, nor the work of
+    another branch that was merged into it (01-01: a branch stood under the title of the one it had merged, whose commit
+    was older). A branch of merges only has nothing else: then those."""
+    of = ["log", "--no-merges", "--reverse", f"--format={form}", f"refs/heads/{name}", f"^{newest}", *(f"^{sha}" for sha, _ in [bases().get(name, ("", 0))] if sha)]
+    return [x for x in (git(*of, "--first-parent") or git(*of)).split("\n") if x.strip()]
 
 
 def branches(rec, at):
@@ -302,7 +307,7 @@ def branches(rec, at):
     out = []
     for line in git("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%09%(objectname)%09%(committerdate:unix)", "refs/heads").splitlines():
         name, head, made = line.split("\t")
-        if name in (TRUNK, "main", "master") or name.startswith(("release-", "wip/", "backup/")):
+        if name in (TRUNK, "main", "master") or name.startswith(NOT_SHIPPED):
             continue
         if at - int(made) < FOUND_DAYS * DAY or name in rec["items"] or name in rec["seen"]:
             out.append((name, head, int(made)))
@@ -328,6 +333,10 @@ def lagging(runs, newest):
         if paths.get(u) and git("diff", "--name-only", sha, newest, "--", *paths[u], *inner).strip():
             out.append(u)
     return out
+
+
+def words_in(text):
+    return {w for w in re.split(r"[^a-z]+", text.lower()) if len(w) > 3}
 
 
 def words_of(card):
@@ -364,32 +373,48 @@ def session_of(name, head, made, sessions, ships=None):
 
 
 def at_work(sessions, busy, at):
-    """{session: what it is still at}. A turn that ended is not the end of the work when a job of its own runs, or has just
-    ended and its result is not read yet: the job wakes the session. The brain keeps the list (root/src/jobs.rs)."""
-    jobs, out = {}, {}
+    """({session: what it is still at}, {session: its jobs}). A turn that ended is not the end of the work when a job of its
+    own runs, or has just ended and its result is not read yet: the job wakes the session. The brain keeps the list
+    (root/src/jobs.rs)."""
+    jobs, out, open_ = {}, {}, {s["id"] for s in sessions if not s.get("archived")}
     for j in read(os.path.join(DATA, "jobs.json"), {}).values():
-        if at * 1000 - max(j.get("seen") or 0, j.get("ended") or 0) < SETTLED_S * 1000:
-            jobs[j.get("session")] = str(j.get("unit")).rsplit(".", 1)[0]
+        if at * 1000 - max(j.get("seen") or 0, j.get("ended") or 0) < SETTLED_S * 1000 and j.get("session") in open_:
+            jobs.setdefault(j["session"], []).append(str(j.get("unit")).rsplit(".", 1)[0])
     for s in sessions:
         if s["id"] in busy or (s.get("card") or {}).get("status") == "working":
             out[s["id"]] = "is still at work on it"
-        elif s["id"] in jobs and not s.get("archived"):
-            out[s["id"]] = f"waits for its own job {jobs[s['id']]}"
-    return out
+        elif s["id"] in jobs:
+            out[s["id"]] = f"waits for its own job {jobs[s['id']][-1]}"
+    return out, jobs
 
 
-def waits_for(name, head, s, newest, sessions, active, heads, ships):
-    """Why a branch is not finished though the turn of its session is over, or "": its job, a sub-session of it that is not
-    on another branch (`heads`: [(name, head)]), or the lead whose branch a sub-session only joined."""
+def waits_for(name, head, made, s, newest, sessions, active, jobs, heads, ships, at):
+    """Why a branch is not finished though the turn of its session is over, or "". Its session has a job, or a sub-session
+    at work that is not on another branch (`heads`: [(name, head)]). Or its lead is not done with it: a sub-session hands
+    over a commit, and the lead has it tested and read before it passes it on (01-01: told as ready while the lead's gate
+    for that commit stood in the line). There a job counts unless its name is another branch's, and another sub-session
+    when it names this branch, or began after the commit and has said nothing yet. A lead always does something, mostly
+    about other work: this counts for LEAD_S at most."""
     if s["id"] in active:
         return f"its session {active[s['id']]}"
-    for x in sessions:
-        if x["id"] in active and not x.get("remote") and s["id"] in above(x, sessions):
-            if names(name, head, x) or not any(names(n, h, x) for n, h in heads if n != name):
-                return f"a sub-session of its session, “{x.get('title')}”, {active[x['id']]}"
-    leads = [x for x in sessions if x["id"] in active and x["id"] in above(s, sessions) and builds(x, ships) and names(name, head, x)]
-    if leads and born(s) > begun(name, newest):
-        return f"the lead of its session, “{leads[0].get('title')}”, {active[leads[0]['id']]}"
+    below = lambda over, on_it: next((x for x in sessions if x["id"] in active and x["id"] != s["id"] and not x.get("remote") and over in above(x, sessions) and (names(name, head, x) or on_it(x))), None)
+    x = below(s["id"], lambda x: not any(names(n, h, x) for n, h in heads if n != name))
+    if x:
+        return f"a sub-session of its session, “{x.get('title')}”, {active[x['id']]}"
+    up = above(s, sessions)
+    for lead in [x for x in sessions if x["id"] in up and builds(x, ships)]:
+        who = f"the lead of its session, “{lead.get('title')}”,"
+        if lead["id"] in active and names(name, head, lead) and born(s) > begun(name, newest):
+            return f"{who} {active[lead['id']]}"
+        if at - made >= LEAD_S:
+            continue
+        for unit in jobs.get(lead["id"], []):
+            words = words_in(unit)
+            if words & words_in(name) or not any(words & words_in(n) for n, _ in heads if n != name):
+                return f"{who} waits for its job {unit}"
+        x = below(lead["id"], lambda x: born(x) >= made and not (x.get("card") or {}).get("headline"))
+        if x:
+            return f"another sub-session of its lead, “{x.get('title')}”, {active[x['id']]}"
     return ""
 
 
@@ -404,7 +429,7 @@ def above(s, sessions):
 
 def begun(name, newest):
     """When the work on a branch began: its first own commit, as it was first written."""
-    first = git("log", "--no-merges", "--reverse", "--format=%at", *own(name, newest)).split()
+    first = own(name, newest, "%at")
     return min(map(int, first)) if first else 0
 
 
@@ -419,9 +444,8 @@ def stopped(name, s, holds_, sessions, newest):
 def does(name, newest):
     """What a branch does, in the first line of the commit that says it: the one that shares a word with the branch's name,
     else its first. Codes in brackets are not for a title."""
-    lines = [x for x in git("log", "--no-merges", "--reverse", "--format=%s", *own(name, newest)).split("\n") if x.strip()]
-    words = {w for w in re.split(r"[^a-z]+", name.split("/", 1)[-1].lower()) if len(w) > 3}
-    best = next((x for x in lines if words & set(re.split(r"[^a-z]+", x.lower()))), lines[0] if lines else "")
+    lines = own(name, newest, "%s")
+    best = next((x for x in lines if words_in(name.split("/", 1)[-1]) & words_in(x)), lines[0] if lines else "")
     return re.sub(r"\s*\([^()]*\)", "", best).strip().rstrip(".")
 
 
@@ -437,7 +461,7 @@ def title_of(name, session, newest):
 def work(rec, choices, newest, sessions, busy, at, m=None):
     """(the lines of the plan, [what is not in it yet although the turn of its session is over: (name, head, why)])"""
     out, later, all_holds = [], [], read(os.path.join(DATA, "holds.json"), {}).get("holds", [])
-    found, active, ships = branches(rec, at), at_work(sessions, busy, at), integrator(rec, sessions)
+    found, (active, jobs), ships = branches(rec, at), at_work(sessions, busy, at), integrator(rec, sessions)
     heads = [(name, head) for name, head, _ in found]
     for name, head, made in found:
         r = rec["items"].get(name, {})
@@ -454,7 +478,7 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
         train = next((t for t in sorted(rec["trains"], key=lambda t: -rec["trains"][t]["at"]) if holds(t, head)), None)
         working = bool(s) and (s["id"] in busy or card.get("status") == "working")
         # in a train it was handed over: only its own session's turn takes it back out of the list
-        waits = "its session is still at work on it" if working else waits_for(name, head, s, newest, sessions, active, heads, ships) if s and not train else ""
+        waits = "its session is still at work on it" if working else waits_for(name, head, made, s, newest, sessions, active, jobs, heads, ships, at) if s and not train else ""
         rec["seen"].setdefault(name, int(at))  # also while it waits: it must not grow too old to be noticed
         if waits and not working:
             later.append((name, head, waits))

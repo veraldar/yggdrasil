@@ -555,6 +555,74 @@ with tempfile.TemporaryDirectory() as t:
     run("drop", "feat/early", "a test")
     brain["/session"], clock[0] = usual, was
 
+    # ── a sub-session hands over a commit: its lead has it tested and read before it passes it on ──
+    usual, was = brain["/session"], clock[0]
+    clock[0] += 60
+    branch("fix/away", "root/away.rs", at=clock[0] - 9000)
+    run("drop", "fix/away", "a test")
+    chief = S("ses_chief", "Chief", "lead", {"headline": "fix/handed waits for its gate", "status": "stalled"}, time=ago(20000))
+    maker = S("ses_maker", "Fix: handed", "fix", {"headline": "done on fix/handed", "status": "done"}, parentID="ses_chief", time=ago(9000))
+    aside = S("ses_aside", "Second reader", "review", {}, parentID="ses_chief", time=ago(900))
+    brain["/session"] = [maker, aside, chief, *usual]
+    branch("fix/handed", "root/handed.rs")
+    jobs(("ses_chief", "app-handed-gate.service", 5, False))
+    got = early("fix/handed")
+    check("its maker is done, the lead's gate for it waits in the line: nothing is told", got == (False, []), got)
+    jobs(("ses_chief", "app-handed-gate.service", 5, False), ("ses_chief", "away-pages.service", 5, False))
+    got = early("fix/handed")
+    check("…also when the lead has another job beside it", got == (False, []), got)
+    jobs(("ses_chief", "gate10.service", 5, False))
+    got = early("fix/handed")
+    check("a job of the lead whose name says nothing counts", got == (False, []), got)
+    jobs()
+    brain["/session/status"] = {"ses_aside": {"type": "busy"}}
+    got = early("fix/handed")
+    check("another sub-session of the lead began after the commit and has said nothing yet: it may read it", got == (False, []), got)
+    aside["card"] = {"headline": "reads fix/handed", "status": "stalled"}
+    aside["time"] = ago(8000)
+    got = early("fix/handed")
+    check("…it names the branch: it is at it", got == (False, []), got)
+    aside["card"] = {"headline": "the other thing", "status": "stalled"}
+    jobs(("ses_chief", "away-pages.service", 5, False), ("ses_aside", "other.service", 5, False))
+    there, heard = early("fix/handed")
+    check("what the lead does about other work keeps nothing back: told, once", there and len(heard) == 1 and "fix/handed" in heard[0] and early("fix/handed") == (True, []), heard)
+    jobs(("ses_chief", "gate11.service", 5, False))
+    clock[0] += 12 * 3600
+    jobs(("ses_chief", "gate11.service", 5, False))
+    check("a lead always has some job: after half a day it keeps the branch back no longer", early("fix/handed")[0])
+    jobs(("ses_maker", "gate11.service", 5, False))
+    check("…a job of the one who made it does", not early("fix/handed")[0])
+    clock[0] -= 12 * 3600
+    brain["/session/status"] = {}
+    jobs()
+
+    # ── a branch has its own title, and its own beginning ──
+    branch("fix/older", "root/older.rs", at=clock[0] - 8000)
+    git("checkout", "-qb", "fix/taker", "tree-next")
+    commit("root/taker.rs", "What was said no to stays", at=clock[0] - 5000)
+    git("merge", "-q", "--no-ff", "-m", "Merge fix/older", "fix/older", at=clock[0] - 4000)
+    commit("root/taker.rs", "And the last case", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    taker = S("ses_taker", "Fix: taker", "fix", {"headline": "done on fix/taker", "status": "done"}, time=ago(9000))
+    brain["/session"] = [taker, *usual]
+    with open(f"{data}/holds.json", "w") as f:
+        json.dump({"holds": [{"id": "ses_taker", "at": int((clock[0] - 7000) * 1000), "reason": "pause this"}]}, f)
+    i = scan()[1].get("fix/taker", {})
+    os.remove(f"{data}/holds.json")
+    check("a branch that merged an older one has its own title", i.get("title") == "What was said no to stays", i)
+    check("…and its own beginning: a pause from before it does not stop it", i.get("group") == "now", i)
+    git("checkout", "-qb", "fix/bundle", "tree-next")
+    git("merge", "-q", "--no-ff", "-m", "Merge fix/older", "fix/older")
+    git("checkout", "-q", "tree-next")
+    check("a branch of merges only still says what is in it", scan()[1].get("fix/bundle", {}).get("title") == "Work on fix/older", scan()[1].get("fix/bundle"))
+
+    # ── a review's tests are not for release ──
+    branch("review/handed", "root/reviewed.rs")
+    check("a branch of a review is not in the plan", "review/handed" not in scan()[1])
+    for name in ("fix/handed", "fix/older", "fix/taker", "fix/bundle"):
+        run("drop", name, "a test")
+    brain["/session"], clock[0] = usual, was
+
     # ── the same changes under another commit are live ──
     branch("fix/picked", "root/p.rs")
     git("cherry-pick", "fix/picked", at=clock[0])
