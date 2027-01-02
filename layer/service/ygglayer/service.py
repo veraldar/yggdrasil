@@ -235,7 +235,8 @@ class Layer:
 
     def note_waiting(self):
         """The layer's root has not answered for a while: health and `ygg-layer status` say it, until it does."""
-        waiting = bool(self.chosen) and self.failed_reads >= LOST
+        # said once reads have failed for a while, and until one succeeds: a restart does not unsay it
+        waiting = bool(self.chosen) and (self.failed_reads >= LOST or self.waiting and self.failed_reads > 0)
         if waiting == self.waiting:
             return
         self.waiting, self.health_due = waiting, 0

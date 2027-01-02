@@ -210,6 +210,11 @@ def test_a_root_that_stays_away_is_said_with_what_to_do(fake, start, isolated, m
     # renamed, and its MAIN is another: nothing says it is the same root
     fake.home = dict(fake.home, name="larch", main="ses_larch")
     until(lambda: health.WAITING in status_of(run.paths), seconds=20)
+    run.stop()
+    run = start(brain="", app="")
+    asked = paths_asked(fake, "/root")
+    until(lambda: paths_asked(fake, "/root") > asked)
+    assert health.WAITING in status_of(run.paths)
     until(lambda: [c for c in run.snapshot()["health"]["checks"] if c["id"] == "roots"][0]["note"] == health.WAITING)
     validate(run.snapshot())
     assert run.root("oak")  # what was read stays, under its own name

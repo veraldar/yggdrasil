@@ -110,7 +110,17 @@ def test_two_roots_of_one_name_are_never_mixed(fake, start, isolated, monkeypatc
         status, page = door(other, start.port)
         assert status == 503 and 'data-k="ash"' not in page
         assert "ses_main" in again.paths.chosen.read_text()
+
+        # the first root is back, and so is its page, by itself
+        before = again.snapshot()["at"]
+        fake.start()
+        app_file(isolated, fake)
+        until(lambda: again.snapshot()["at"] > before, seconds=30)
+        assert not [p for p in looks(fake, start.port, 'data-k="ash"') if 'data-k="yew"' in p]
+        status, page = door(other, start.port)
+        assert status == 503 and 'data-k="ash"' not in page
         again.stop()
+        fake.stop()
 
         # the second root by hand: from the first page on, nothing of the first, with its joined root slow
         other.delay = {"/root/yew/sessions": 3}
