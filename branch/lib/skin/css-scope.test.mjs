@@ -43,6 +43,17 @@ const GLOBAL = {
   // ── a key that waits (owner 12-28): the class is only on a "hear it" key in settings, from the tap to the first sound
   '.oz-k.wait': 'hear it: its key while the voice is being made',
   '.oz-k.wait::after': 'hear it: the line that moves along that key',
+  // ── why a root is slow or stale: a pill on the roots page in every look, plain too. The classes are only on its own button and
+  //    line, `data-why` only on the <li> that carries them (components/roots-sheet.tsx); without a reason to tell none of it exists
+  '.oz-tiles > li[data-why]': 'why slow / stale: the tile that carries the pill is a column, not a fixed square',
+  '.oz-tiles > li[data-why] > .oz-row.oz-sq': 'why slow / stale: that tile keeps its square as a minimum height',
+  '.oz-why': 'why slow / stale: the pill (class only on that button)',
+  '.oz-why > span': 'why slow / stale: what is drawn of the pill',
+  ".oz-why[data-kind='stale'] > span": 'why slow / stale: the grey pill of a stale root',
+  '.oz-why:focus-visible': 'why slow / stale: its focus ring is on the drawn part',
+  '.oz-why:focus-visible > span': 'why slow / stale: that focus ring',
+  '.oz-why-line': 'why slow / stale: the tapped line under the tile (class only on that line)',
+  ".oz-tiles > li[data-why='stale'] > .oz-why-line": 'why slow / stale: that line on a stale root',
   // ── hands-free B (owner 12-26): the line under the figure; the class is only on that element, which exists only while a skin is worn
   '.oz-freeline': 'hands-free B: the line under the figure',
   '.oz-freeline.card': 'hands-free B: the line as the button that opens the speech card',
