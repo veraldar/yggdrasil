@@ -16117,6 +16117,8 @@ echo '{{"event":"result","result":{{"conversation_id":"agy-conv-1","status":"SUC
     /// chain on the coordinator; GET /agent lists every role's chain.
     #[tokio::test]
     async fn the_agent_api_speaks_chains() {
+        // it reads which engines are installed: not while another test has them off the PATH
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
         let (dir, ps) = agents("api", r#"{"agent":{"lead":{"harness":"claude","model":"opus"}}}"#);
         let (st, sdir) = fb_app("http://127.0.0.1:1".into(), ps, vec!["glm-5.3-flash".into(), "glm-5.3".into()]);
         st.harness_models.lock().unwrap().insert("antigravity".into(), vec!["gemini-4-neon-high".into(), "gemini-3.8-flash".into()]);
