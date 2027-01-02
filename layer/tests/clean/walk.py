@@ -258,6 +258,8 @@ class Walk:
         self.note(f"lines naming a traceback or 403 in the layer's journal: {journal}")
 
     def baseline(self):
+        self.sh(f"rm -rf {TOOLS}/before; mkdir -p {TOOLS}/before; cp ~/.config/omarchy/shell.json "
+                f"~/.config/omarchy/extensions/omarchy-menu.jsonc {TOOLS}/before/ 2>/dev/null")
         self.volatile_a = self.manifest("before-early")
         time.sleep(45)
         self.before = self.manifest("before")
@@ -312,6 +314,22 @@ class Walk:
         self.note("journal: " + journal)
         self.note("`ygg-layer` on PATH (as its README calls it): " + ("yes" if self.sh("command -v ygg-layer")[0] == 0 else "NO"))
         expect(good, "the checks do not pass")
+
+    def terminal_status(self):
+        """`ygg-layer status` in a terminal the desktop opens, as the README names the command."""
+        said_in = f"{TOOLS}/status.txt"
+        self.close_windows()
+        self.sh(f"rm -f {said_in}\ncat >{TOOLS}/status.sh <<'EOS'\n"
+                f"{{ command -v ygg-layer; ygg-layer status; echo exit=$?; }} 2>&1 | tee {said_in}\nsleep 20\nEOS\n"
+                f"systemd-run --user --collect -q --unit=clean-term xdg-terminal-exec bash -i {TOOLS}/status.sh")
+        said = self.wait(lambda: self.sh(f"grep -q ^exit= {said_in} 2>/dev/null && cat {said_in}")[1].strip(), 30)
+        time.sleep(3)
+        self.shot("terminal-status")
+        self.note(f"in a new terminal: {said or 'nothing came back'}")
+        self.note("in a login shell with an empty environment: " + self.sh(
+            "env -i HOME=$HOME USER=$USER TERM=dumb bash -lic 'command -v ygg-layer; ygg-layer status' 2>&1")[1].strip()[-300:])
+        self.close_windows()
+        expect("exit=0" in said and "roots answer" in said, "`ygg-layer status` does not work in a new terminal")
 
     def sees_root(self):
         def data():
@@ -521,8 +539,31 @@ class Walk:
             + "".join(f"left behind: {p}\n" for p in added))
         self.note(f"touched and not back byte for byte: {wrong or 'none'}")
         self.note(f"left behind besides the backups: {[p for p in added if p not in expected] or 'none'}; backups: {len(expected)} entries")
+        # by name, whatever the manifest says
+        there = self.sh(
+            "for p in ~/.config/systemd/user/ygg-layer.service ~/.config/systemd/user/default.target.wants/ygg-layer.service "
+            "~/.config/omarchy/plugins/yggdrasil.roots ~/.local/bin/ygg-layer ~/.local/state/yggdrasil/layer-install "
+            "~/.local/state/yggdrasil/layer ~/.local/share/yggdrasil/layer ~/.config/yggdrasil/layer.json; do "
+            "if [ -e $p ] || [ -L $p ]; then echo $p; fi; done; "
+            "grep -rlI --exclude='clean-*' -e ygg-layer -e 'yggdrasil[.]roots' -e 'Yggdrasil layer' "
+            "~/.config/omarchy ~/.config/systemd 2>/dev/null; "
+            "grep -l 'yggdrasil[.]' ~/.config/omarchy/extensions/omarchy-menu.jsonc 2>/dev/null")[1].split()
+        self.note(f"still there by name (unit, bar mark, panel, menu rows, hook, link, state): {there or 'none'}")
+        different = []
+        for relative in (".config/omarchy/shell.json", ".config/omarchy/extensions/omarchy-menu.jsonc"):
+            name = relative.rsplit("/", 1)[1]
+            said = self.sh(
+                f"a={TOOLS}/before/{name}; b=$HOME/{relative}; if [ ! -e $a ] && [ ! -e $b ]; then echo absent before and now; "
+                "elif cmp -s $a $b; then echo the same bytes; else echo DIFFERENT; "
+                "python3 -c 'import json,sys; a,b=(json.load(open(f)) for f in sys.argv[1:]); print(\"same as JSON\" if a==b else "
+                "\"not the same as JSON either\")' $a $b 2>/dev/null; diff $a $b | head -n 30; fi")[1].strip()
+            self.note(f"{name}: {said}")
+            if said.startswith("DIFFERENT"):
+                different.append(name)
         expect(code == 0, "the uninstall command failed: " + out.strip()[-300:])
         expect(active != "active" and not listening, "the layer still runs")
+        expect(not there, f"the layer leaves {there} behind")
+        expect(not different, f"{different} not as before the install")
         expect(not wrong and len(added) == len(expected), "the machine is not as it was")
 
     def uninstall_twice(self):
@@ -546,6 +587,7 @@ class Walk:
             self.touched = sorted(p for p in set(self.before) | set(self.after)
                                   if self.before.get(p) != self.after.get(p) and p not in self.volatile)
         self.step("the checks pass", self.checks_pass)
+        self.step("`ygg-layer status` from a new terminal", self.terminal_status)
         self.step("the layer reads the root", self.sees_root)
         self.step("the v1.2.2 app's 403 and the layer anyway", self.app_refuses)
         self.step("bar mark drawn", self.bar)
@@ -634,18 +676,58 @@ class Walk:
             code, out = self.sh("cd ~/Downloads && bash install.sh --uninstall -y 2>&1", timeout=300)
             self.note(out.strip()[-600:])
             expect(code == 0, "the root's uninstall failed")
-            time.sleep(40)
+            time.sleep(20)
             self.shot("root-removed")
-            left = self.sh(
-                "echo unit=$(systemctl --user is-active ygg-layer) enabled=$(systemctl --user is-enabled ygg-layer 2>&1); "
-                "ls -d ~/.local/share/yggdrasil/layer ~/.config/yggdrasil/layer.json ~/.config/omarchy/plugins/yggdrasil.roots 2>&1; "
-                "echo menu_rows=$(grep -c yggdrasil ~/.config/omarchy/extensions/omarchy-menu.jsonc)")[1]
-            self.note(left.strip())
-            expect(self.sh(f"test -f {PROGRAM}")[0] == 0,
-                   "the root's --uninstall deleted the layer's files and left its unit, bar widget and menu rows")
+            self.note("the layer's program afterwards: " + ("there" if self.sh(f"test -e {PROGRAM}")[0] == 0 else
+                                                            "gone with the root's folders (its README says so)"))
+            self.at_rest("after the root's --uninstall")
 
-        self.step("the root's own --uninstall leaves the layer whole", remove_root)
-        self.step("then the layer's uninstall puts every touched file back", self.uninstall)
+        def killed():
+            self.sh("systemctl --user kill --signal=SIGKILL ygg-layer")
+            time.sleep(20)
+            self.at_rest("after the service was killed")
+
+        def restarted():
+            self.m.reboot()
+            self.m.wait_desktop(300)
+            time.sleep(30)
+            self.shot("root-removed-restart")
+            self.at_rest("after a restart of the computer")
+            self.note("journal: " + self.sh("journalctl --user -b -u ygg-layer --no-pager -o cat | tail -n 8")[1].strip())
+
+        self.step("root's --uninstall: the unit comes to rest", remove_root)
+        self.step("the service dies: not started again and again", killed)
+        self.step("restart of the computer: the unit rests", restarted)
+        self.step("then `omarchy-layer.sh uninstall`, offline, leaves nothing", self.uninstall_offline)
+
+    def at_rest(self, when):
+        """systemd is not starting the unit over and over: two looks, 45 s apart."""
+        def look():
+            out = self.sh("systemctl --user show ygg-layer -p ActiveState -p SubState -p NRestarts -p Result")[1]
+            return dict(line.split("=", 1) for line in out.split() if "=" in line)
+
+        first = look()
+        time.sleep(45)
+        second = look()
+        self.note(f"{when}: {first}; 45 s later {second}")
+        expect(first and second, "systemd said nothing about the unit")
+        expect(second.get("NRestarts") == first.get("NRestarts") and second.get("ActiveState") != "activating"
+               and second.get("SubState") != "auto-restart", f"{when}: the unit is started again and again")
+
+    def uninstall_offline(self):
+        """As a stranger: nothing set, and no place to download from."""
+        if self.package.served:
+            self.sh(f"systemctl --user stop clean-serve-{self.package.port} 2>/dev/null")
+            expect(self.sh(f"curl -s -m 3 -o /dev/null http://127.0.0.1:{self.package.port}/SHA256SUMS")[0] != 0,
+                   "the local server still answers: this would not show it works offline")
+        self.note("network of the machine: " + ("on" if self.m.net else "cut off"))
+        kept = self.serve, self.env
+        self.serve, self.env = "", ""
+        try:
+            self.uninstall()
+        finally:
+            self.serve, self.env = kept
+
 
 def report(out, results, header):
     lines = [f"# Walk on a clean Omarchy — {time.strftime('%d %b %Y %H:%M')}", "", header, "",

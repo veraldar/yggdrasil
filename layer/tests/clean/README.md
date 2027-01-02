@@ -3,7 +3,9 @@
 A disposable computer with Omarchy and a root installed the way a stranger installs one, and one script that
 walks the layer through it: a package with a wrong signature refused, install, checks, the app's 403, bar, panel,
 menu, no trunk link without a trunk, `/layer`, a question, the root stopped, a restart, a second run, update,
-rollback, uninstall byte for byte; no root at all; the layer's uninstall after the root's own `--uninstall`.
+rollback, uninstall byte for byte; `ygg-layer status` from a new terminal; no root at all. And with the root's own
+`--uninstall` run first: the layer's unit comes to rest (also when killed and after a restart), and
+`omarchy-layer.sh uninstall` then works offline and leaves only the dated backups.
 
 Needs Docker and `/dev/kvm` (no root rights, no QEMU on the host), and for the pictures' reading `magick` and
 `tesseract`. Disk: about 8 GB; nothing runs with less than 15 GB free. It is a heavy job: run it through
