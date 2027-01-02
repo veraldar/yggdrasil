@@ -267,8 +267,10 @@ pub(crate) fn kind(text: &str) -> Kind {
         return Kind::Order;
     }
     // he reports something broken: the report is the go, a "?" or "I don't know why" beside it or not
-    const REPORTS: &[&str] = &[" cant ", " cannot ", " can not ", " not work", " doesnt work", " dont work", " didnt work", " didnt start", " dont see ", " is a bug ", " not available ", " not avilable ", " miss ", " missing ", " broken "];
-    if REPORTS.iter().any(|b| joined.contains(b)) {
+    const REPORTS: &[&str] = &[" cant ", " cannot ", " can not ", " not work", " doesnt work", " dont work", " didnt work", " didnt start", " dont see ", " is a bug ", " not available ", " not avilable ", " miss ", " missing ", " broken ", " nothing happens ", " does nothing "];
+    // (R0102-18, 01-01 21:28: he tapped a key and "nothing happens?". "What if nothing happens?" reports nothing)
+    let happened = joined.replace(" if nothing happens ", " ").replace(" what does nothing ", " ");
+    if REPORTS.iter().any(|b| happened.contains(b)) {
         return Kind::Statement;
     }
     // "… should open the other screen, no?" reports something broken: the report is the go

@@ -413,7 +413,7 @@ pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
 }
 
 /// `tree::still_put` of an open session of this root's own work under `door`.
-fn left_open(sessions: &HashMap<String, crate::Session>, door: &str, s: &crate::Session) -> Option<(String, u64)> {
+pub(crate) fn left_open(sessions: &HashMap<String, crate::Session>, door: &str, s: &crate::Session) -> Option<(String, u64)> {
     if !s.info["card"]["put"].is_object() || crate::tree::is_archived(s) || s.info["report_to"]["root"].is_string() {
         return None;
     }
