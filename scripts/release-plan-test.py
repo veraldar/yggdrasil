@@ -3,7 +3,7 @@
 
     python3 scripts/release-plan-test.py
 """
-import http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import http.server, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAILS = []
@@ -245,9 +245,9 @@ with tempfile.TemporaryDirectory() as t:
                 rows = re.findall(r"-> FLOCK +\S+ +\S+ +(\d+)", f.read())
             return any(str(pid) in (x, (subprocess.run(["ps", "-o", "ppid=", "-p", x], capture_output=True, text=True).stdout.strip())) for x in rows)
 
-        def start(name, *how):
+        def start(name, *how, own=False):
             cmd = how if how and how[0] == "flock" else [f"{rig}/heavy.sh", *how, "-n", name, "--"]
-            jobs_[name] = p = subprocess.Popen([*cmd, "bash", "-c", job, f"{rig}/{name}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            jobs_[name] = p = subprocess.Popen([*cmd, "bash", "-c", job, f"{rig}/{name}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=own)
             until(f"{name} in its place", lambda: os.path.exists(f"{rig}/{name}.on") or waits_(p.pid))
 
         def end(name):
@@ -298,6 +298,31 @@ with tempfile.TemporaryDirectory() as t:
                 p.wait(60)
             jobs_.clear()
             check("all are done: nothing runs, nothing waits", real() == (False, "", 0))
+
+            def order(front):
+                """One runs, two wait, the last of them the integrator's own. Its own is stopped and queued again, with -f or
+                as before. Who runs after the first?"""
+                for f in os.listdir(rig):
+                    if f.endswith((".on", ".end")):
+                        os.remove(f"{rig}/{f}")
+                start("runs")
+                start("theirs")
+                start("mine", own=True)
+                os.killpg(jobs_["mine"].pid, signal.SIGKILL)  # the whole job, as stopping its unit does
+                jobs_.pop("mine").wait()
+                start("mine", *(["-f"] if front else []), own=True)
+                end("runs")
+                until("the next job", lambda: any(os.path.exists(f"{rig}/{n}.on") for n in ("theirs", "mine")))
+                first = [n for n in ("theirs", "mine") if os.path.exists(f"{rig}/{n}.on")]
+                for n in jobs_:
+                    open(f"{rig}/{n}.end", "w").close()
+                for p in jobs_.values():
+                    p.wait(60)
+                jobs_.clear()
+                return first
+
+            check("real jobs: one's own job, stopped and queued again with -f, runs next after the running one", order(True) == ["mine"])
+            check("…queued again without it, the other session's goes first, as it did", order(False) == ["theirs"])
         finally:
             for name, p in jobs_.items():
                 open(f"{rig}/{name}.end", "w").close()
@@ -320,7 +345,7 @@ with tempfile.TemporaryDirectory() as t:
     gates("head x 10:00:00\nok  cargo 1  943 passed 10:01:00\n")
     run("train", mid, summary)
     v, items = scan()
-    check("running checks", items["fix/icon"]["checks"] == {"state": "running", "line": "1 green so far"}, items["fix/icon"])
+    check("running checks, and a piece nobody put first says so", items["fix/icon"]["checks"] == {"state": "running", "line": "1 green so far", "first": None}, items["fix/icon"])
     check("…are no pass", "1 green so far" in run("may-ship", mid, ok=False).stderr)
     gates("ok  cargo 1  943 passed 10:01:00\nRED tree-e2e 2 rc=1 ok=231 fail=1 FAIL x 10:02:00\nGATES DONE red=1 10:03:00\n")
     v, items = scan()
@@ -651,6 +676,202 @@ with tempfile.TemporaryDirectory() as t:
     jobs()
     check("however long it waited, it comes", scan()[1]["feat/early"]["group"] == "tonight")
     run("drop", "feat/early", "a test")
+    brain["/session"], clock[0] = usual, was
+
+    # ── the owner's own “now” on one piece: its checks go first ──
+    clock[0] = DAYTIME + 20 * 86400
+    usual = brain["/session"]
+    jobs()
+    keys = {}
+
+    def key(name, choice, run=None, at=None):
+        """The brain keeps one key of the owner's app: a tap on one piece, or (with `run`) what “run everything now” wrote."""
+        if choice is None:
+            keys.pop(name, None)
+        else:
+            keys[name] = {"choice": choice, "at": int((at or clock[0]) * 1000), **({"run": run} if run else {})}
+        with open(f"{data}/release-plan/choices.json", "w") as f:
+            json.dump(keys, f)
+
+    def look(expect=None):
+        """One look, a minute on: (what the integrator heard, the lines by name)."""
+        clock[0] += 60
+        n = len(posts)
+        items = scan()[1]
+        return [words for _, words in posts[n:]], items
+
+    def brief():
+        """MAIN's words as the last look left them, without another look."""
+        with open(f"{data}/release-plan/view.json") as f:
+            return json.load(f)["brief"]
+
+    def tap_words(heard):
+        return [w for w in heard if "tapped “now” in the app" in w]
+
+    def about(words, name):
+        """What the message says under one piece."""
+        return words.split(f": {name} at ")[1].split("\n")[1] if f": {name} at " in words else ""
+
+    scan()
+    branch("fix/tap-a", "root/tap_a.rs", at=clock[0] - 30)
+    key("fix/tap-a", None)
+    heard, items = look()
+    check("a repair just finished: the rule has it on now and waits for it to settle", items["fix/tap-a"]["group"] == "now" and not heard, heard)
+    key("fix/tap-a", "now")
+    tapped_at = keys["fix/tap-a"]["at"]
+    heard, items = look()
+    one = heard[0] if len(heard) == 1 else ""
+    check("a tap on now where the rule had it already: told at the next look, without settling", "tapped “now” in the app" in one and "fix/tap-a" in one and "Ready now" not in one, heard)
+    check("…not in a train yet: a train of its own, its checks at the front, nobody's job stopped", all(x in about(one, "fix/tap-a") for x in ("Not in a train yet", "a train of its own", "only if that costs it no time", "heavy.sh -f")) and "no job another session has waiting" in one and "nothing ships with a red check" in one and "no yes" in one, one)
+    check("…the page is told: put first, when, and that the integrator knows", items["fix/tap-a"]["checks"].get("first") == {"at": tapped_at, "told": True} and items["fix/tap-a"]["waits"] == "you put it first: its checks are next", items["fix/tap-a"])
+    check("…MAIN's words say it too", "the owner tapped now on it" in brief() and "the release lead has been told" in brief(), brief())
+    heard = look()[0] + look()[0]
+    clock[0] += 900
+    heard += look()[0]
+    check("…once, also when the repair has settled since", not heard, heard)
+
+    # told before by the rule, then tapped; two taps in one look, in their order
+    branch("fix/tap-b", "root/tap_b.rs", at=clock[0] - 3600)
+    branch("feat/tap-c", "root/tap_c.rs", at=clock[0] - 3600)
+    run("add", "feat/tap-c")
+    heard, items = look()
+    check("a settled repair is told by the rule, a batch piece waits", len(heard) == 1 and "fix/tap-b" in heard[0] and "Ready now" in heard[0] and items["feat/tap-c"]["group"] == "tonight", heard)
+    key("feat/tap-c", "now", at=clock[0] + 1)
+    key("fix/tap-b", "now", at=clock[0] + 2)
+    deaf.append(1)
+    heard, items = look()
+    deaf.clear()
+    check("not heard while the integrator does not answer: the page says so", not heard and items["fix/tap-b"]["checks"].get("first", {}).get("told") is False, items["fix/tap-b"])
+    check("…and MAIN's words", "has not been told yet" in brief())
+    posts.clear()
+    heard, items = look()
+    one = (tap_words(heard) or [""])[0]
+    check("then both in one message, in the order of the taps, also the one it was told before", len(tap_words(heard)) <= 1 and "1. Two" not in one and one.find("feat/tap-c at ") < one.find("fix/tap-b at ") and one.find("feat/tap-c at ") > 0 and "fix/tap-b at " in one, heard)
+    check("…with the one put first earlier ahead of them", "all that have no check green yet: fix/tap-a, then feat/tap-c, then fix/tap-b" in one and "no order between them" in one, one)
+    check("…and nothing told twice", not look()[0] and not look()[0])
+    # the same key again writes nothing new; a new tap is a new time
+    key("fix/tap-a", "now")
+    heard = look()[0]
+    check("a second tap of his is handed over again, once", len(tap_words(heard)) == 1 and "fix/tap-a" in heard[0] and not look()[0], heard)
+
+    # ── taken back ──
+    key("fix/tap-a", None)
+    heard, items = look()
+    check("undo before its checks began: heard once, it still ships by the rule", len(heard) == 1 and "took “now” back" in heard[0] and "fix/tap-a" in heard[0] and "still ships when green" in heard[0] and items["fix/tap-a"]["checks"].get("first") is None and not look()[0], heard)
+    key("feat/tap-c", "tonight")
+    heard = look()[0]
+    check("tonight instead: heard once, with where it goes", len(heard) == 1 and "took “now” back" in heard[0] and "goes with tonight's batch" in heard[0] and not look()[0], heard)
+    key("fix/tap-b", "hold")
+    deaf.append(1)
+    look()
+    deaf.clear()
+    heard = look()[0]
+    check("on hold instead: one message that says both, also after a try that did not get through", len(heard) == 1 and "took “now” back" in heard[0] and "take it out" in heard[0] and "Put on hold" not in heard[0] and not look()[0], heard)
+    key("feat/tap-c", "now")
+    key("feat/tap-c", None)
+    heard = look()[0]
+    check("tapped and taken back between two looks: nothing to hear", not heard, heard)
+
+    # ── what a tap never does ──
+    run("add", "feat/tap-c", "--ask", "Put it live? I suggest yes.")
+    key("feat/tap-c", "now")
+    heard, items = look()
+    check("work that waits for a yes: a tap is no yes, nobody is told to start it", items["feat/tap-c"]["group"] == "yes" and not heard and "that is not a yes" in brief(), (heard, items["feat/tap-c"]))
+    run("add", "feat/tap-c", "--no-ask")
+    heard = look()[0]
+    check("…after the yes it goes first", len(tap_words(heard)) == 1 and "feat/tap-c" in heard[0] and not look()[0], heard)
+    branch("fix/tap-d", "root/tap_d.rs", at=clock[0] - 30)
+    run("add", "fix/tap-d")
+    worker = S("ses_tap", "Fix: d", "fix", {"headline": "at fix/tap-d", "status": "working"})
+    brain["/session"] = [worker, *usual]
+    key("fix/tap-d", "now")
+    heard, items = look()
+    check("unfinished work: a tap ships nothing and starts nothing", items["fix/tap-d"]["group"] == "building" and not heard and items["fix/tap-d"]["checks"].get("first", {}).get("told") is False, (heard, items["fix/tap-d"]))
+    worker["card"]["status"] = "done"
+    heard = look()[0]
+    check("…finished, it goes first", len(tap_words(heard)) == 1 and "fix/tap-d" in heard[0] and not look()[0], heard)
+    brain["/session"] = usual
+
+    # ── the checks of a piece that is in a train ──
+    for name in ("fix/tap-a", "fix/tap-b", "feat/tap-c", "fix/tap-d"):
+        run("drop", name, "a test")
+    keys.clear()
+    branch("fix/tap-e", "root/tap_e.rs", at=clock[0] - 3600)
+    look()
+    train_e = merge("fix/tap-e", "e")
+    sum_e = f"{t}/summary-e"
+    run("train", train_e, sum_e)
+
+    def gates_e(text):
+        with open(sum_e, "w") as f:
+            f.write(text)
+        os.utime(sum_e, (clock[0], clock[0]))
+
+    def again(gates):
+        """He taps once more while the train is as `gates` says: what stands under the piece."""
+        gates_e(gates)
+        key("fix/tap-e", "now", at=clock[0] + 1)
+        heard = tap_words(look()[0])
+        return (about(heard[0], "fix/tap-e"), heard[0]) if len(heard) == 1 else ("", str(heard))
+
+    step, words = again("head x 14:59:00\n")
+    check("in a train whose checks wait: stop one's own waiting job and start it again with -f", all(x in step for x in (f"train {train_e[:8]}", "nobody else's", "heavy.sh -f", "nothing to start")), words)
+    step, words = again("ok  cargo 1 15:00:00\n")
+    check("its checks run: nothing to start", step.strip() == "Its checks run already: nothing to start." and "Stop no job" not in words, words)
+    step, words = again("ok  cargo 1 15:00:00\nGATES DONE red=0 15:10:00\n")
+    check("its checks are green: nothing to start", step.strip() == "Its checks are green: nothing to start.", words)
+    step, words = again("RED cargo 1 rc=1 15:00:00\nGATES DONE red=1 15:10:00\n")
+    check("a red check: the tap passes none", "the tap passes none" in step and run("may-ship", train_e, ok=False).returncode == 1, words)
+    gates_e("ok  cargo 1 15:00:00\n")
+    key("fix/tap-e", None)
+    heard = look()[0]
+    check("taken back while its checks run: they are finished, nothing to say", not heard, heard)
+    key("fix/tap-e", "now", at=clock[0] + 1)
+    look()
+    key("fix/tap-e", "hold")
+    heard = look()[0]
+    check("…put on hold while they run: the one message of a hold", len(heard) == 1 and "Put on hold" in heard[0] and "took “now” back" not in heard[0], heard)
+    run("drop", "fix/tap-e", "a test")
+    keys.clear()
+
+    # ── “run everything now” is no tap on a piece, and does not repeat one ──
+    branch("fix/tap-f", "root/tap_f.rs", at=clock[0] - 3600)
+    branch("feat/tap-g", "root/tap_g.rs", at=clock[0] - 3600)
+    run("add", "feat/tap-g")
+    look()
+    key("fix/tap-f", "now")
+    heard = look()[0]
+    check("(he put one of two first)", len(tap_words(heard)) == 1, heard)
+    mine, ran = keys["fix/tap-f"], int(clock[0] * 1000)
+    key("fix/tap-f", "now", run=ran)
+    key("feat/tap-g", "now", run=ran)
+    heard, items = look()
+    check("what “run everything now” wrote is no tap; the piece he had put first stays so", not tap_words(heard) and items["feat/tap-g"]["checks"].get("first") is None and items["fix/tap-f"]["checks"].get("first"), (heard, items))
+    keys["fix/tap-f"] = mine
+    key("feat/tap-g", None)
+    heard = look()[0]
+    check("…the run taken back puts his tap back: not heard a second time, nothing taken back", not tap_words(heard) and not any("took “now” back" in w for w in heard), heard)
+    integ["archived"] = True
+    key("feat/tap-g", "now")
+    heard, items = look()
+    check("no integrator is open: nobody is told, and the page says not told", not heard and items["feat/tap-g"]["checks"].get("first", {}).get("told") is False, items["feat/tap-g"])
+    del integ["archived"]
+    heard = look()[0]
+    check("…one is open again: told", len(tap_words(heard)) == 1 and "feat/tap-g" in heard[0], heard)
+    # a tap is used up when the piece is live, though the brain still keeps it
+    merge("fix/tap-f", "f")
+    deploy("hub-brain hub-app", clock[0])
+    heard, items = look()
+    git("checkout", "-q", "fix/tap-f")
+    commit("root/tap_f.rs", "more on it", at=clock[0] - 3600)
+    git("checkout", "-q", "tree-next")
+    heard, items = look()
+    check("live, then new work on the same branch: the old tap does not put it first", "fix/tap-f" in items and items["fix/tap-f"]["checks"].get("first") is None and not tap_words(heard), (heard, items.get("fix/tap-f")))
+    key("fix/tap-f", "now", at=clock[0] + 1)
+    heard = look()[0]
+    check("…a new tap does", len(tap_words(heard)) == 1, heard)
+    for name in ("fix/tap-f", "feat/tap-g"):
+        run("drop", name, "a test")
     brain["/session"], clock[0] = usual, was
 
     # ── a sub-session hands over a commit: its lead has it tested and read before it passes it on ──
