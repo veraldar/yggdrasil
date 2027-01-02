@@ -2768,7 +2768,7 @@ fn owner_claims(message: &str) -> Vec<(String, Vec<String>, bool)> {
 
 /// Two words alike: the same, one the other's longer form ("mochi"/"mochis"), or one typo apart in a word of
 /// 5+ letters (he types fast on a phone: "sroyboard", "realy").
-fn alike(a: &str, b: &str) -> bool {
+pub(crate) fn alike(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
