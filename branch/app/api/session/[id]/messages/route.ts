@@ -158,6 +158,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         text,
         ...fileViews(m.parts || []),
         time: m.info?.time?.created || 0,
+        // a message the app held back: when it was written (`time` is when it was let go, which the order
+        // and "newer than" go by)
+        written: m.info?.time?.written || undefined,
         modality: m.info?.modality === 'voice' ? 'voice' : undefined,
         firstDelta: m.info?.time?.first_delta,
         // assistant replies stream: time.completed only lands when the run

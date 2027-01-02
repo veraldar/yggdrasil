@@ -118,6 +118,12 @@ mod ledger;
 #[path = "ledger_tests.rs"]
 mod ledger_tests;
 #[cfg(test)]
+#[path = "owner_first_0102_tests.rs"]
+mod owner_first_0102_tests;
+#[cfg(test)]
+#[path = "written_0102_tests.rs"]
+mod written_0102_tests;
+#[cfg(test)]
 #[path = "memory_1225_tests.rs"]
 mod memory_1225_tests;
 #[cfg(test)]
@@ -2718,6 +2724,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
         struct Plan {
             resend: Vec<(Vec<Value>, String, Value, Option<String>, bool)>,
             retire: Vec<Value>,
+            no_turn: Vec<String>,
             wake: bool,
             other_auto: bool,
             second: bool,
@@ -2749,19 +2756,24 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
             let Some(since) = answering.iter().map(|m| created(m)).min() else { continue };
             let ended = |r: &Value| ended_run(r) && !cut_here(r);
             let last_end = ms.iter().filter(|r| ended(r)).map(|r| created(r)).max().unwrap_or(0);
-            let mut plan = Plan { resend: Vec::new(), retire: Vec::new(), wake: false, other_auto: false, second: false };
+            // R0102-21: a report an owner message ran ahead of is as unread as one that came after it
+            let unread = unread_reports(ms, |r| !cut_here(r));
+            let mut plan = Plan { resend: Vec::new(), retire: Vec::new(), no_turn: Vec::new(), wake: false, other_auto: false, second: false };
             for m in ms.iter().filter(|m| m["info"]["role"] == "user" && !is_compaction(m) && m["info"]["meta"]["inbox"] != true && m["info"]["meta"]["retired"].is_null()) {
                 let meta = &m["info"]["meta"];
                 let id = m["info"]["id"].as_str().unwrap_or_default();
                 if meta["auto"] == true {
-                    // unseen = no run that started after it was stored ran to its end (every run
-                    // sees every stored auto message; coalesced ones get no reply of their own)
-                    let unseen = created(m) > last_end;
+                    // unseen = no run that started after it was stored ran to its end and had it in its
+                    // view (`unread_reports`; coalesced ones get no reply of their own)
+                    let unseen = created(m) > last_end || unread.contains(id);
                     if !unseen && !answering.iter().any(|a| a["info"]["id"] == m["info"]["id"]) {
                         continue;
                     }
                     if !is_wake(m) {
                         plan.other_auto = true; // a completion or an automation post: reported as before
+                        if unseen && !waits_here {
+                            plan.no_turn.push(id.to_string());
+                        }
                         continue;
                     }
                     plan.wake = true;
@@ -2773,7 +2785,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                     }
                     continue;
                 }
-                if created(m) < since || ms.iter().any(|r| ended(r) && settled(r) && r["info"]["parentID"].as_str() == Some(id)) {
+                if (created(m) < since && meta["gave_way"] != true) || ms.iter().any(|r| ended(r) && settled(r) && r["info"]["parentID"].as_str() == Some(id)) {
                     continue; // before this restart's cut, or answered
                 }
                 // a turn paused for a quota reset is `resume_paused`'s to send again
@@ -2821,11 +2833,20 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                 }
             });
         }
+        // R0102-21: a completion gets no turn of its own any more, so the next turn has to read it (`unread_reports`)
+        if !plan.no_turn.is_empty() {
+            with_session(st, sid, |s| {
+                for m in s.messages.iter_mut().filter(|m| plan.no_turn.iter().any(|i| m["info"]["id"] == i.as_str())) {
+                    m["info"]["meta"]["gave_way"] = json!(false);
+                }
+            });
+        }
         // 2. real messages, once, from the same sender (`meta.resent_of` keeps the second-cut rule)
         let mut sent = 0;
         for (parts, pid, from, origin, internal) in plan.resend {
             if send_again(st, sid, parts, &pid, from, origin, internal, resent_marker(), "resent_of") {
                 sent += 1;
+                no_longer_waits(st, sid, &pid, false); // (its copy does)
                 eprintln!("RESTART-RESEND {sid}: sent {pid} again once");
             } else {
                 eprintln!("RESTART-RESEND {sid}: session gone, dropped");
@@ -4477,7 +4498,7 @@ async fn post_message(
     // come back under this id, and its client here is answered like a local one (relay.rs)
     if let Some((root, rid)) = peers::remote_of(&st, &id) {
         let mut meta = json!({});
-        for k in ["auto", "internal", "from"] {
+        for k in ["auto", "internal", "from", "held_ms"] {
             if let Some(v) = body.meta.as_ref().map(|m| &m[k]).filter(|v| !v.is_null()) {
                 meta[k] = v.clone();
             }
@@ -4648,7 +4669,8 @@ async fn post_message(
     }
     let person = if auto_turn || internal { None } else { tree::person_looking_in(&st, from.as_ref(), marked) };
     let turn = Turn { parts, modality, auto_turn, internal, origin: origin.clone(), completes: None, from, digest_hint: None };
-    let (user_msg, rx, done_rx) = match submit(&st, &id, turn) {
+    let held_ms = body.meta.as_ref().and_then(|m| m["held_ms"].as_u64()).filter(|_| marked).unwrap_or(0);
+    let (user_msg, rx, done_rx) = match submit_held(&st, &id, turn, held_ms) {
         Ok(t) => t,
         Err(r) => return r,
     };
@@ -4878,6 +4900,13 @@ fn labeled_digest(d: &str, who: &str) -> String {
 /// Stores the user message at once, takes a gate ticket, spawns the run. Returns the stored
 /// user message, the per-request event stream, and the run's result.
 fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
+    submit_held(st, id, turn, 0)
+}
+
+/// `submit` of a message the app held back for `held_ms` (R0102-22): `info.time.written` is when it was written, for the
+/// chat and the model. A length, not a time of day: no clock but this one counts. `created` stays the moment it was
+/// stored, which the order and every "since" in the record go by.
+fn submit_held(st: &AppState, id: &str, turn: Turn, held_ms: u64) -> Result<Submitted, Response> {
     let Turn { parts, modality, auto_turn, internal, origin, completes, from, digest_hint } = turn;
     // a session on another root asked (peers::send): this turn's answer goes back to its proxy there
     let asker = from.as_ref().and_then(|f| Some(tree::Target::Peer { root: f["root"].as_str()?.to_string(), proxy: f["proxy"].as_str()?.to_string() }));
@@ -4898,6 +4927,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
 
     // The user message lands at once (a stacked prompt is visible while it waits its turn).
     let mut user_msg = make_message(id, "user", parts);
+    if held_ms >= 1000 {
+        let created = user_msg["info"]["time"]["created"].as_u64().unwrap_or(0);
+        user_msg["info"]["time"]["written"] = json!(created.saturating_sub(held_ms));
+    }
     if internal {
         for p in user_msg["parts"].as_array_mut().unwrap() {
             p["internal"] = json!(true);
@@ -5024,42 +5057,54 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     let (done_tx, done_rx) = oneshot::channel::<Result<Value, String>>();
     let (st, id, turn_id) = (st.clone(), id.to_string(), user_msg["info"]["id"].as_str().unwrap_or_default().to_string());
     tokio::spawn(async move {
-        let result = match gate.admit(&ticket).await {
-            // RE (eval 12-05): the session was closed while this waited — a cancel aborted the run
-            // ahead of it, and an order given before the close must not run after it
-            gate::Admit::Go(mut permit) if tree::closed_since(&id, queued_mark) => {
-                let result: Result<Value, String> = Err(tree::DROPPED.into());
-                permit.finish(&result);
-                let _ = done_tx.send(result.clone());
-                result
-            }
-            gate::Admit::Go(mut permit) => {
-                roots::start_turn(&st, &id, turn_hops);
-                // R1220-12: a send that waited is read again before it runs — the target may have asked the owner since
-                tree::recheck_queued_send(&st, &id, &turn_id, origin.as_deref());
-                let queue_ms = enqueued.elapsed().as_millis() as u64;
-                let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id).await;
-                permit.finish(&result);
-                let _ = done_tx.send(result.clone());
-                drop(owner_turn);
-                // roll-up runs AFTER the reply, still inside the run slot (item 2). R1225-24 (12-24 13:14:17-13:19:50):
-                // a 5.5 min roll-up on MAIN's own model held the slot while the owner's question waited 10.5 min —
-                // it stops the moment a message (his, or a session's send) waits; a later turn rolls up
-                let rolled = tokio::select! {
-                    _ = rollup_after_reply(&st, &id, &tx) => true,
-                    _ = gate.owner_waiting(class) => false,
-                };
-                if !rolled {
-                    eprintln!("roll-up {id}: stopped, a message is waiting for the run slot (a later turn rolls up)");
-                    digest_rollup_uncool(&id);
+        let mut admitted = gate.admit(&ticket).await;
+        let result = loop {
+            break match admitted {
+                // RE (eval 12-05): the session was closed while this waited — a cancel aborted the run
+                // ahead of it, and an order given before the close must not run after it
+                gate::Admit::Go(mut permit) if tree::closed_since(&id, queued_mark) => {
+                    let result: Result<Value, String> = Err(tree::DROPPED.into());
+                    permit.finish(&result);
+                    let _ = done_tx.send(result.clone());
+                    result
                 }
-                result
-            }
-            gate::Admit::Coalesced(rx) => {
-                let result = rx.await.unwrap_or_else(|_| Err("coalesced auto turn dropped".into()));
-                let _ = done_tx.send(result.clone());
-                result
-            }
+                gate::Admit::Go(mut permit) => {
+                    roots::start_turn(&st, &id, turn_hops);
+                    // R1220-12: a send that waited is read again before it runs — the target may have asked the owner since
+                    tree::recheck_queued_send(&st, &id, &turn_id, origin.as_deref());
+                    let queue_ms = enqueued.elapsed().as_millis() as u64;
+                    // R0102-21: a machine's turn that has neither said nor done anything gives its slot to an owner message and
+                    // runs after it (a harness has the message in its own conversation already: a second run would tell it twice)
+                    let info = st.sessions.lock().unwrap().get(&id).map(|s| s.info.clone()).unwrap_or(Value::Null);
+                    let way = (class != gate::Class::Owner && engine_of(&st, &info).is_none()).then(|| gate.clone());
+                    let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id, way).await;
+                    if matches!(&result, Err(e) if e == gate::GAVE_WAY) {
+                        admitted = gate.again(&ticket, permit).await;
+                        continue;
+                    }
+                    no_longer_waits(&st, &id, &turn_id, auto_turn);
+                    permit.finish(&result);
+                    let _ = done_tx.send(result.clone());
+                    drop(owner_turn);
+                    // roll-up runs AFTER the reply, still inside the run slot (item 2). R1225-24 (12-24 13:14:17-13:19:50):
+                    // a 5.5 min roll-up on MAIN's own model held the slot while the owner's question waited 10.5 min —
+                    // it stops the moment a message (his, or a session's send) waits; a later turn rolls up
+                    let rolled = tokio::select! {
+                        _ = rollup_after_reply(&st, &id, &tx) => true,
+                        _ = gate.owner_waiting(class) => false,
+                    };
+                    if !rolled {
+                        eprintln!("roll-up {id}: stopped, a message is waiting for the run slot (a later turn rolls up)");
+                        digest_rollup_uncool(&id);
+                    }
+                    result
+                }
+                gate::Admit::Coalesced(rx) => {
+                    let result = rx.await.unwrap_or_else(|_| Err("coalesced auto turn dropped".into()));
+                    let _ = done_tx.send(result.clone());
+                    result
+                }
+            };
         };
         drop(ticket);
         if matches!(&result, Err(e) if e == tree::DROPPED) {
@@ -5105,6 +5150,34 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
         }
     });
     Ok((user_msg, rx, done_rx))
+}
+
+/// A turn an owner message ran ahead of has run now (R0102-21); an automatic one has read every report that waited.
+fn no_longer_waits(st: &AppState, id: &str, turn_id: &str, auto: bool) {
+    let waited = |m: &Value| m["info"]["meta"]["gave_way"] == true && (m["info"]["id"] == turn_id || (auto && m["info"]["meta"]["auto"] == true));
+    if !st.sessions.lock().unwrap().get(id).is_some_and(|s| s.messages.iter().any(waited)) {
+        return;
+    }
+    with_session(st, id, |s| {
+        for m in s.messages.iter_mut().filter(|m| waited(m)) {
+            m["info"]["meta"].as_object_mut().map(|meta| meta.remove("gave_way"));
+        }
+    });
+}
+
+/// The reports stored before this owner turn that it leaves out (`turn_view`) are marked as it starts, so the record says
+/// who has read what: in one from before R0102-21 there is no mark, and the turn did read them.
+fn mark_passed(st: &AppState, id: &str, history: &[Value], turn_id: &str) {
+    let unread = unread_reports(history, |_| true);
+    let passed = |m: &Value| m["info"]["meta"]["gave_way"] != true && m["info"]["id"].as_str().is_some_and(|i| unread.contains(i));
+    if !history.iter().take_while(|m| m["info"]["id"] != turn_id).any(passed) {
+        return;
+    }
+    with_session(st, id, |s| {
+        for m in s.messages.iter_mut().take_while(|m| m["info"]["id"] != turn_id).filter(|m| passed(m)) {
+            m["info"]["meta"]["gave_way"] = json!(true);
+        }
+    });
 }
 
 /// RE: a message whose session was closed before it ran leaves the model's view for good (a
@@ -5363,7 +5436,7 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
     for (i, m) in messages.iter().enumerate() {
         let role = m["info"]["role"].as_str().unwrap_or("user");
         let compaction = is_compaction(m);
-        let created = m["info"]["time"]["created"].as_i64();
+        let created = m["info"]["time"]["written"].as_i64().or(m["info"]["time"]["created"].as_i64());
         let this_prev = prev;
         if role == "user" && !compaction && created.is_some() {
             prev = created;
@@ -5963,6 +6036,8 @@ struct Run {
     served: Option<String>,
     /// when its model was last heard, or a step began (ms): `agent_loop_alive` reads it
     heard: Arc<std::sync::atomic::AtomicU64>,
+    /// its first word is out, or its first tool has started: it no longer gives way (R0102-21)
+    begun: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Run {
@@ -7043,10 +7118,10 @@ fn record_serving_engine(st: &AppState, id: &str, served_engine: &str, served_mo
 /// cancel point) ends in `close_crashed_turn` — the run entry gone, the placeholder closed with a
 /// readable error, session.idle published — and the turn's result is an error like any failed
 /// turn, so the manager hears it and the next queued message runs.
-async fn run_turn_guarded(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str) -> Result<Value, String> {
+async fn run_turn_guarded(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str, way: Option<Arc<gate::RunGate>>) -> Result<Value, String> {
     let cancel = Arc::new(Notify::new());
     let (st2, id2, tx2, tid2, c2) = (st.clone(), id.to_string(), tx.clone(), turn_id.to_string(), cancel.clone());
-    let handle = tokio::spawn(async move { run_turn_with(&st2, &id2, &tx2, queue_ms, auto_class, &tid2, c2).await });
+    let handle = tokio::spawn(async move { run_turn_with(&st2, &id2, &tx2, queue_ms, auto_class, &tid2, c2, way).await });
     st.turn_tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), (cancel.clone(), handle.abort_handle()));
     let joined = handle.await;
     {
@@ -7122,10 +7197,10 @@ async fn close_crashed_turn(st: &AppState, id: &str, turn_id: &str, cancel: &Arc
 /// outcome, then `session.idle`. Returns the final assistant message (aborted ones included).
 #[cfg(test)]
 async fn run_turn(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str) -> Result<Value, String> {
-    run_turn_with(st, id, tx, queue_ms, auto_class, turn_id, Arc::new(Notify::new())).await
+    run_turn_with(st, id, tx, queue_ms, auto_class, turn_id, Arc::new(Notify::new()), None).await
 }
 
-async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str, cancel: Arc<Notify>) -> Result<Value, String> {
+async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_ms: u64, auto_class: bool, turn_id: &str, cancel: Arc<Notify>, way: Option<Arc<gate::RunGate>>) -> Result<Value, String> {
     st.running.lock().unwrap().insert(id.to_string(), cancel.clone());
     publish(st, "session.status", json!({ "sessionID": id, "status": { "type": "busy" } }));
     // the files this turn's message names are here before it runs (pulled from the root that has
@@ -7182,6 +7257,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
         think_less: false,
         retry_held: false,
         heard: Arc::default(),
+        begun: Arc::default(),
         dropped: context::Dropped::default(),
         served: None,
         vision: history
@@ -7220,6 +7296,17 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
     // a wait for a reset ends early when the newest numbers say an engine of the list is back
     let back = |since: u64| engine_back_since(st, &prof, &first, hold_only, since);
     let served_engine: Mutex<Option<harness::Kind>> = Mutex::new(first.engine);
+    let begun = run.begun.clone();
+    let gives_way = async {
+        if let Some(gate) = &way {
+            gate.owner_queued().await;
+            if !begun.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+        }
+        std::future::pending::<()>().await
+    };
+    let mut gave_way = false;
     let mut fallback_used: Option<FallbackPlan> = None;
     let mut fb_steps: Vec<Value> = Vec::new();
     #[cfg(test)]
@@ -7401,7 +7488,12 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                                 r
                             }
                         }
-                        None => agent_loop_alive(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await,
+                        None => {
+                            if !auto_class {
+                                mark_passed(st, id, &history, turn_id);
+                            }
+                            agent_loop_alive(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await
+                        }
                     };
                     let e = match r {
                         Ok(()) => {
@@ -7522,8 +7614,13 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
             }
         };
         tokio::select! {
+            biased; // (a word that comes in the same moment as his message counts, and so does a Stop)
             r = fut => Some(r),
             _ = cancel.notified() => None,
+            _ = gives_way => {
+                gave_way = true;
+                None
+            }
         }
     };
     // Only clear our own entry; a delete may already have removed it.
@@ -7619,6 +7716,16 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
             emit(st, tx, "error", json!({ "sessionID": id, "error": e })).await;
             Err(e)
         }
+        None if gave_way => {
+            eprintln!("GAVE-WAY session={id} turn={turn_id} after {} ms without a word: an owner message waits", run.started.elapsed().as_millis());
+            with_session(st, id, |s| {
+                s.messages.retain(|m| m["info"]["id"] != run.msg["info"]["id"]);
+                if let Some(m) = s.messages.iter_mut().rev().find(|m| m["info"]["id"] == turn_id) {
+                    m["info"]["meta"]["gave_way"] = json!(true);
+                }
+            });
+            Err(gate::GAVE_WAY.into())
+        }
         None => {
             // Keep whatever was streamed/executed, flagged the way opencode flags it.
             // the card names what actually served (an abort mid-fallback used to leave the
@@ -7683,24 +7790,53 @@ fn harness_prompt(history: &[Value], turn_id: &str, auto: bool) -> String {
     reports.join("\n\n")
 }
 
+/// The reports (ids) no run has read yet. An automatic turn reads every one stored before its reply. Another turn that ran
+/// to its end read those stored before its own message, but for the ones it marked `gave_way` (`mark_passed`).
+/// `gave_way: false` waits for no turn of its own (a restart took it). `counts`: the replies to go by.
+fn unread_reports(messages: &[Value], counts: impl Fn(&Value) -> bool) -> std::collections::HashSet<String> {
+    let at: HashMap<&str, (usize, bool)> =
+        messages.iter().enumerate().filter(|(_, m)| m["info"]["role"] == "user").filter_map(|(i, m)| Some((m["info"]["id"].as_str()?, (i, m["info"]["meta"]["auto"] == true)))).collect();
+    let asked = |r: &Value| r["info"]["parentID"].as_str().map(|p| at.get(p).copied());
+    let by_auto = |r: &Value| match asked(r) {
+        Some(a) => a.is_some_and(|(_, auto)| auto),
+        None => r["info"]["meta"]["folded"] != true, // (from before replies named their message; the inbox's stubs are folded)
+    };
+    let reply = |r: &Value| r["info"]["role"] == "assistant" && counts(r);
+    let from = messages.iter().rposition(|r| reply(r) && by_auto(r)).map_or(0, |i| i + 1);
+    // (where its reply stands, where its own message does)
+    let ran: Vec<(usize, usize)> = messages.iter().enumerate().skip(from).filter(|(_, r)| reply(r) && ended_run(r)).map(|(j, r)| (j, asked(r).flatten().map_or(j, |(i, _)| i))).collect();
+    let waits = |i: usize, m: &Value| {
+        let meta = &m["info"]["meta"];
+        m["info"]["role"] == "user" && !is_compaction(m) && meta["auto"] == true && meta["gave_way"] != false && meta["inbox"] != true && meta["digest"].is_null() && meta["retired"].is_null()
+            && (meta["gave_way"] == true || !ran.iter().any(|(j, own)| *j > i && *own > i))
+    };
+    messages.iter().enumerate().skip(from).filter(|(i, m)| waits(*i, m)).filter_map(|(_, m)| m["info"]["id"].as_str().map(String::from)).collect()
+}
+
 /// The same fix for the brain's own engine (the agent loop sends the stored history, 12-02): THIS
 /// turn's own message goes last. Messages wait their turn already stored and every reply is
 /// stored at the end, so with the owner-first gate (gate.rs) the stored order is not the order
 /// the turns ran in: a report's auto turn sent the history ending with the reply to the owner
 /// turn that ran ahead of it, and the model wrote that answer again (live 12-02 16:44, #3293 =
 /// #3294; 12 times in MAIN's record). An owner turn leaves out the messages stored after its own
-/// (each has a turn of its own); an auto turn moves the reports folded into it (the autos from
+/// (each has a turn of its own) and, before it, what still waits for its turn (R0102-21: read here too, a
+/// report would be told twice); an auto turn moves the reports folded into it (the autos from
 /// its own on, as `harness_prompt` sends them) after everything else.
 fn turn_view(history: &[Value], turn_id: &str, auto: bool) -> Vec<Value> {
     let Some(at) = history.iter().position(|m| m["info"]["id"] == turn_id) else {
         return history.to_vec();
     };
     let user = |m: &Value| m["info"]["role"] == "user" && !is_compaction(m);
+    let unread = unread_reports(history, |_| true);
+    let waits = |m: &Value| {
+        let meta = &m["info"]["meta"];
+        user(m) && if meta["auto"] == true { m["info"]["id"].as_str().is_some_and(|i| unread.contains(i)) } else { meta["gave_way"] == true }
+    };
     let (mut view, mut own) = (Vec::with_capacity(history.len()), Vec::new());
     for (i, m) in history.iter().enumerate() {
         if i == at || (auto && i > at && user(m) && m["info"]["meta"]["auto"] == true) {
             own.push(m.clone());
-        } else if auto || i < at || !user(m) {
+        } else if auto || (i < at && !waits(m)) || !user(m) {
             view.push(m.clone());
         }
         // (else: an owner turn, and a message stored after its own that waits for its own turn)
@@ -9506,6 +9642,7 @@ async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
     if std::mem::take(&mut run.opens_step) {
         part["opens_step"] = json!(true);
     }
+    run.begun.store(true, std::sync::atomic::Ordering::Relaxed);
     let idx = run.push_part(part);
     let part = run.msg["parts"][idx].clone();
     replace_message(st, id, &run.msg);
@@ -10101,6 +10238,7 @@ async fn relay_openai(
         full.push_str(text);
         if !text.is_empty() {
             run.first_token_seen = true;
+            run.begun.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if first_delta_ms.is_none() && !text.is_empty() {
             *first_delta_ms = Some(started.elapsed().as_millis() as u64);
@@ -10152,6 +10290,7 @@ async fn relay_openai(
                 if !text.is_empty() {
                     full.push_str(&text);
                     run.first_token_seen = true;
+                    run.begun.store(true, std::sync::atomic::Ordering::Relaxed);
                     first_delta_ms.get_or_insert(started.elapsed().as_millis() as u64);
                     if !run.hold && !run.retry_held {
                         send_delta(st, session_id, tx, &text).await;
@@ -10292,6 +10431,7 @@ async fn relay_anthropic(
         full.push_str(&text);
         if !text.is_empty() {
             run.first_token_seen = true;
+            run.begun.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if first_delta_ms.is_none() && !text.is_empty() {
             *first_delta_ms = Some(started.elapsed().as_millis() as u64);
@@ -10311,6 +10451,7 @@ async fn relay_anthropic(
             if let Some(text) = dec.feed(&v)? {
                 full.push_str(&text);
                 run.first_token_seen = true;
+                run.begun.store(true, std::sync::atomic::Ordering::Relaxed);
                 if first_delta_ms.is_none() && !text.is_empty() {
                     *first_delta_ms = Some(started.elapsed().as_millis() as u64);
                 }
@@ -11094,6 +11235,7 @@ mod rd_tests {
             think_less: false,
             retry_held: false,
             heard: Arc::default(),
+            begun: Arc::default(),
             vision: false,
         };
         let mut sent = Vec::new();
@@ -11379,6 +11521,7 @@ mod speed_law_tests {
             think_less: false,
             retry_held: false,
             heard: Arc::default(),
+            begun: Arc::default(),
             vision: false,
         }
     }
@@ -12130,6 +12273,7 @@ mod feel_sanitize_tests {
             think_less: false,
             retry_held: false,
             heard: Arc::default(),
+            begun: Arc::default(),
             vision: false,
         };
         run.flush_text(Some((true, 60)));
@@ -12170,6 +12314,7 @@ mod feel_sanitize_tests {
             think_less: false,
             retry_held: false,
             heard: Arc::default(),
+            begun: Arc::default(),
             vision: false,
         };
         run.flush_text(Some((true, 300)));
@@ -12207,6 +12352,7 @@ mod feel_sanitize_tests {
                 think_less: true,
                 retry_held: true,
                 heard: Arc::default(),
+                begun: Arc::default(),
                 vision: false,
             };
             run.finish("cut");
@@ -12539,6 +12685,7 @@ mod voice_turn_tests {
             think_less: false,
             retry_held: false,
             heard: Arc::default(),
+            begun: Arc::default(),
             vision: false,
         };
         run.lat_log("ok"); // the eprintln row ends voice_note=1; must not panic

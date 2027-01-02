@@ -5,12 +5,17 @@
 //! R1225-25 (12-24 13:14:35/13:14:44): a session's send (`meta.from`: a lead, a peer root, a script) ran in
 //! the owner's class, first come first served — the Skin app-map lead's message, 9 s earlier, ran before the
 //! owner's question. It is its own class now: it waits while any owner message is queued or running.
+//! R0102-21 (01-01 16:40): an owner message waited 599 s behind a report turn that had not said a word. A machine's turn
+//! that has neither said nor done anything gives the slot back (`owner_queued`, `again`) and runs after the owner's.
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tokio::sync::{Notify, OwnedMutexGuard, oneshot};
 
 pub type TurnResult = Result<Value, String>;
+
+/// What a run that gave its slot to the owner's message ends with (`RunGate::again` takes it up).
+pub const GAVE_WAY: &str = "gave way to the owner's message";
 
 #[derive(Default)]
 pub struct RunGate {
@@ -36,9 +41,18 @@ struct State {
     /// R1225-25: session sends queued or running
     sessions: usize,
     /// Some = an auto leader is waiting for its slot; followers park their senders here.
-    autos: Option<Vec<oneshot::Sender<TurnResult>>>,
+    autos: Option<Autos>,
+    /// the number of the newest auto leader
+    leaders: u64,
     /// tickets alive, both classes: the running turn's and every one waiting behind it
     tickets: usize,
+}
+
+struct Autos {
+    leader: u64,
+    /// the leader's own sender: it is parked too when a turn that gave way leads again before it (`again`)
+    own: oneshot::Sender<TurnResult>,
+    parked: Vec<oneshot::Sender<TurnResult>>,
 }
 
 /// Counted at post time (synchronously) so a queued owner turn is visible at once.
@@ -79,6 +93,15 @@ pub enum Admit {
     Go(Permit),
     /// Folded into another auto turn; await its result.
     Coalesced(oneshot::Receiver<TurnResult>),
+}
+
+impl State {
+    /// A new auto leader, with the senders parked at it.
+    fn lead(&mut self, own: oneshot::Sender<TurnResult>, parked: Vec<oneshot::Sender<TurnResult>>) -> u64 {
+        self.leaders += 1;
+        self.autos = Some(Autos { leader: self.leaders, own, parked });
+        self.leaders
+    }
 }
 
 impl RunGate {
@@ -130,6 +153,19 @@ impl RunGate {
         }
     }
 
+    /// R0102-21: resolves while an owner message waits behind the running turn, which is not the owner's.
+    pub async fn owner_queued(&self) {
+        loop {
+            let arrived = self.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if self.state.lock().unwrap().owners > 0 {
+                return;
+            }
+            arrived.await;
+        }
+    }
+
     /// A turn of any class is queued or running (a turn counts from the moment it is sent).
     pub fn busy(&self) -> bool {
         self.state.lock().unwrap().tickets > 0
@@ -166,25 +202,42 @@ impl RunGate {
             },
             Class::Auto => {}
         }
-        let mut leader = false;
-        let rx = {
+        let (tx, rx) = oneshot::channel();
+        let me = {
             let mut s = self.state.lock().unwrap();
-            match s.autos.as_mut() {
-                Some(v) => {
-                    let (tx, rx) = oneshot::channel();
-                    v.push(tx);
-                    Some(rx)
-                }
-                None => {
-                    s.autos = Some(vec![]);
-                    leader = true;
-                    None
-                }
+            if let Some(a) = s.autos.as_mut() {
+                a.parked.push(tx);
+                return Admit::Coalesced(rx);
             }
+            s.lead(tx, vec![])
         };
-        if !leader {
-            return Admit::Coalesced(rx.unwrap());
+        self.lead(me, rx).await
+    }
+
+    /// The slot of a turn that gave way goes back; the same turn is admitted again once the owner's are done. Its
+    /// followers stay with it. Reports that came meanwhile join it: it reads the whole stored history when it runs, so
+    /// a turn of their own would tell them a second time.
+    pub async fn again(self: &Arc<Self>, t: &Ticket, permit: Permit) -> Admit {
+        if t.class != Class::Auto {
+            drop(permit);
+            return self.admit(t).await;
         }
+        let Permit { _guard, mut followers } = permit;
+        let (tx, rx) = oneshot::channel();
+        let me = {
+            let mut s = self.state.lock().unwrap();
+            if let Some(a) = s.autos.take() {
+                followers.push(a.own);
+                followers.extend(a.parked);
+            }
+            s.lead(tx, followers)
+        };
+        drop(_guard);
+        self.lead(me, rx).await
+    }
+
+    /// The auto leader `me` waits for its slot; `rx` is answered when another turn took its place.
+    async fn lead(self: &Arc<Self>, me: u64, rx: oneshot::Receiver<TurnResult>) -> Admit {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
@@ -198,7 +251,10 @@ impl RunGate {
                 continue; // an owner or a session slipped in while we queued for the lock: let it go first
             }
             let mut s = self.state.lock().unwrap();
-            let followers = s.autos.take().unwrap_or_default();
+            if s.autos.as_ref().is_none_or(|a| a.leader != me) {
+                return Admit::Coalesced(rx);
+            }
+            let followers = s.autos.take().map(|a| a.parked).unwrap_or_default();
             return Admit::Go(Permit { _guard: guard, followers });
         }
     }
