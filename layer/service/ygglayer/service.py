@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
-from . import agents, health, menu, model, reader
+from . import agents, discover, health, menu, model, reader
 from .config import config_problem, page_url, read_json, write_json
 from .notify import Notifier
 from .server import Server
@@ -23,6 +23,10 @@ TIMEOUT_S = 6
 WRITE_S = 15
 FIRST_S = TIMEOUT_S + 1  # the longest the first snapshot waits for slow roots
 TOKENS_S, TOKENS_LIMIT_S = 900, 600  # the token collector: how often, and how long it may take
+# a count that cost much CPU waits longer, to stay near a third of a percent of one core; never longer than this
+TOKENS_SHARE, TOKENS_MOST_S = 300, 1800
+LOST = 3  # home reads in a row that fail before the root is looked for again
+LOOK_S = 20  # and not more often than this
 COLLECTOR = Path(__file__).resolve().parents[2] / "tokens/tokens.py"
 
 
@@ -31,11 +35,21 @@ def clock():
     return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
 
 
+def children_cpu():
+    """CPU seconds of the programs this one ran and saw end."""
+    t = os.times()
+    return t.children_user + t.children_system
+
+
 class Layer:
     def __init__(self, paths, cfg):
         self.paths, self.cfg = paths, cfg
         self.door_known = bool(cfg["door"])
-        cfg["door"] = cfg["door"] or cfg["app"]
+        # what layer.json says is kept; the rest is found, and found again when it stops answering
+        self.told = {"brain": cfg["brain"], "app": cfg["app"]}
+        self.public, self.failed_reads, self.look_due, self.refused_until = "", 0, 0, 0
+        self.joined = ""
+        cfg["door"] = cfg["door"] or cfg["app"] or f"http://127.0.0.1:{discover.APP_PORTS[0]}"
         self.overview, self.at, self.tree, self.tree_read = None, 0, None, 0
         self.answered = {}  # id -> the overview's last word about a root that answered
         self.silent = {}  # id -> (unreachable since, last heard so)
@@ -49,14 +63,48 @@ class Layer:
         self.notifier = Notifier(paths, cfg)
         self.server = None
         self.health_due = 0
-        self.collector, self.tokens_due, self.tokens_since = None, 0, 0
+        self.collector, self.tokens_due, self.tokens_since, self.tokens_cpu = None, 0, 0, 0
         self.owed, self.owed_now = paths.state / "tokens-run.json", False
 
     # ------------------------------------------------------------ reading
 
-    def read_home(self):
+    def locate(self):
+        """Where is the root? Asked at the start and after reads that failed."""
+        if self.told["brain"] and self.told["app"]:
+            return
+        if clock() < self.look_due or (self.cfg["brain"] and self.cfg["app"] and self.failed_reads < LOST):
+            return
+        self.look_due = clock() + LOOK_S
+        found = discover.find(self.paths, **self.told, name=(self.overview or {}).get("home", {}).get("name", ""))
+        self.joined = found["joined"]
+        before = self.cfg["brain"], self.cfg["app"]
+        for key in ("brain", "app"):
+            self.cfg[key] = found[key] or self.cfg[key]  # nothing answering changes nothing
+        if (self.cfg["brain"], self.cfg["app"]) != before:
+            print(f"root: brain {self.cfg['brain'] or 'not found'}, app {self.cfg['app'] or 'not found'}", flush=True)
+            self.tree_last.clear()
+            self.refused_until, self.slow_due = 0, 0
+        if found["app"]:
+            self.public = found["public"]
+            if not self.door_known:
+                self.cfg["door"], self.slow_due = self.public or found["app"], 0
+
+    def overview_now(self):
+        """(the roots overview or None, the brain's GET /root when that is where it came from).
+        The app gives its own to a paired device only when pairing is on: then the brain's is read,
+        and the app is asked again a minute later."""
         app, brain = self.cfg["app"], self.cfg["brain"]
-        overview = reader.get_json(f"{app}/api/roots", TIMEOUT_S)
+        if app and clock() >= self.refused_until:
+            status, overview = reader.fetch(f"{app}/api/roots", TIMEOUT_S)
+            if status not in (401, 403):
+                return overview, None
+            self.refused_until = clock() + SLOW_S
+        said = reader.get_json(f"{brain}/root", TIMEOUT_S) if brain else None
+        return model.overview_of(said), said
+
+    def read_home(self):
+        brain = self.cfg["brain"]
+        overview, said = self.overview_now()
         home = overview.get("home") if isinstance(overview, dict) else None
         # no `home` = the app could not ask its brain: that is "not read", never "all roots off"
         if not isinstance(home, dict) or not model.ok_id(home.get("name")):
@@ -64,25 +112,30 @@ class Layer:
         roots = overview.get("roots")
         overview = dict(overview, roots=[self.steady(r) for r in roots] if isinstance(roots, list) else [])
         self.overview, self.at, self.dirty = overview, int(time.time() * 1000), True
-        tree = reader.get_json(f"{brain}/tree", TIMEOUT_S, self.tree_last)
+        tree = reader.get_json(f"{brain}/tree", TIMEOUT_S, self.tree_last, model.slim_row) if brain else None
         if isinstance(tree, list):  # one failed read keeps the list, as for the other roots
             self.tree, self.tree_read = tree, clock()
+        if said:
+            self.home_self = said
         if clock() >= self.slow_due:
             self.find_door()
-            me, usage = reader.get_json(f"{brain}/root", TIMEOUT_S), reader.get_json(f"{brain}/usage", TIMEOUT_S)
+            me = said or (reader.get_json(f"{brain}/root", TIMEOUT_S) if brain else None)
+            usage = reader.get_json(f"{brain}/usage", TIMEOUT_S) if brain else None
             self.home_self = me if isinstance(me, dict) else None
             self.usage = usage if isinstance(usage, dict) else None
             self.slow_due = clock() + SLOW_S
         return True
 
     def find_door(self):
-        """No `door` in the config: links go through the user's trunk, whose address the app knows. Without a
-        trunk they go to the app itself. An app that does not answer changes nothing."""
-        build = None if self.door_known else reader.get_json(f"{self.cfg['app']}/api/build", TIMEOUT_S)
+        """No `door` in the config: links go to the root's public address, as the app says it (its trunk)
+        or as its config names it. Without one they go to the app itself. An app that does not answer
+        changes nothing."""
+        app = self.cfg["app"]
+        build = None if self.door_known or not app else reader.get_json(f"{app}/api/build", TIMEOUT_S)
         if isinstance(build, dict):
             trunk = build.get("trunkUrl")
             good = isinstance(trunk, str) and re.fullmatch(r"https?://[^\s/?#@]+", trunk.rstrip("/"))
-            self.cfg["door"] = trunk.rstrip("/") if good else self.cfg["app"]
+            self.cfg["door"] = trunk.rstrip("/") if good else self.public or app
 
     def steady(self, root):
         """Truth rule 5: a root on a bad line stays as it was until it has been silent for OFF_S.
@@ -187,6 +240,7 @@ class Layer:
         if str(p.home) != os.environ.get("HOME"):  # a scratch home keeps its cache too
             env["XDG_CACHE_HOME"] = str(p.home / ".cache")
         quiet = subprocess.DEVNULL
+        self.tokens_cpu = children_cpu()
         self.collector = subprocess.Popen(
             [*command, "--config", str(self._collector_config())], env=env, stdin=quiet, stdout=quiet, stderr=quiet
         )
@@ -199,6 +253,8 @@ class Layer:
                 self.tokens_due = clock() + TOKENS_S
                 self._start_collector()
         elif self.collector.poll() is not None:
+            spent = children_cpu() - self.tokens_cpu  # its own and that of what it ran
+            self.tokens_due += max(0, min(TOKENS_MOST_S, spent * TOKENS_SHARE) - TOKENS_S)
             if self.collector.returncode:
                 print(f"tokens: the collector ended with {self.collector.returncode}", flush=True)
             else:
@@ -225,7 +281,8 @@ class Layer:
         self.server = Server(self.paths, self.cfg)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         threading.Thread(
-            target=reader.follow_events, args=(f"{self.cfg['brain']}/event", self._event, self.stopped), daemon=True
+            target=reader.follow_events,
+            args=(lambda: self.cfg["brain"] and f"{self.cfg['brain']}/event", self._event, self.stopped), daemon=True
         ).start()
         started, home_read, home_due, written = clock(), 0.0, 0.0, 0.0
         first = True
@@ -235,7 +292,8 @@ class Layer:
             try:
                 if now >= home_due or (self.event and now - home_read >= EVENT_GAP_S):
                     self.event, home_read, home_due = False, now, now + HOME_S
-                    self.read_home()
+                    self.locate()
+                    self.failed_reads = 0 if self.read_home() else self.failed_reads + 1
                 if self.overview:
                     self.read_peers()
                     waiting = first and now - started < FIRST_S and not all(p["tried"] for p in self.peers.values())

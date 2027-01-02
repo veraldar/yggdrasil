@@ -17,12 +17,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import VERSION, agents, menu, page
+from . import VERSION, agents, discover, menu, page
 from .config import Paths, config_problem, load_config, page_url, read_json, write_atomic, write_json
 
 PANEL_ID = "yggdrasil.roots"
 KEEP_RELEASES = 5
 LAYER = Path(__file__).resolve().parents[2]  # layer/ in the source tree, releases/<id>/ once installed
+OMARCHY_TOOLS = ("omarchy-shell", "omarchy-plugin-validate")  # what the desktop part stands on
 
 
 def fail(message):
@@ -178,7 +179,9 @@ class Installer:
             fail("the panel plugin is not in this source tree (layer/omarchy/plugin); --no-panel installs without it")
         git = shutil.which("git")
         commit = ""
-        if git:
+        if (LAYER / "COMMIT").is_file():  # a package says what it was built from
+            commit = (LAYER / "COMMIT").read_text(encoding="utf-8").strip()[:12]
+        elif git:
             out = subprocess.run([git, "-C", str(LAYER), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
             commit = out.stdout.strip() if out.returncode == 0 else ""
         # to the millisecond: the names are sorted to find the old ones, so a removed name must not come back
@@ -193,6 +196,8 @@ class Installer:
         if (LAYER / "tokens").is_dir():
             shutil.copytree(LAYER / "tokens", target / "tokens", ignore=ignore)
         shutil.copy2(LAYER / "install.sh", target / "install.sh")
+        if commit:
+            (target / "COMMIT").write_text(commit + "\n", encoding="utf-8")
         if panel:
             shutil.copytree(source_plugin, target / "omarchy/plugin", ignore=ignore)
             if shutil.which("omarchy-plugin-validate"):
@@ -205,10 +210,12 @@ class Installer:
             tree = (LAYER / "tree.svg").read_text(encoding="utf-8")
         if tree:
             (target / "tree.svg").write_text(tree, encoding="utf-8")
-        # the brand mark: from the brand folder, else the one of the release before
+        # the brand mark: from the user's brand folder, else the package's or the source tree's own,
+        # else the one of the release before
         brand = Path(cfg["brand"]).expanduser() if cfg["brand"] else None
         marks = [brand / f"{cfg['mark']}-16-mono.svg", brand / f"{cfg['mark']}-mono.svg"] if brand else []
-        mark = next((m for m in [*marks, self.current / "mark.svg"] if m.is_file()), None)
+        marks += [LAYER / "mark.svg", LAYER.parent / "docs/brand" / f"{cfg['mark']}-16-mono.svg", self.current / "mark.svg"]
+        mark = next((m for m in marks if m.is_file()), None)
         if mark:
             shutil.copyfile(mark, target / "mark.svg")
         return release
@@ -344,6 +351,33 @@ class Installer:
             write_atomic(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"), path.stat().st_mode & 0o777)
 
     # ------------------------------------------------------------ the four commands
+
+    def find_root(self, options):
+        """The root this install is for, before anything is changed. A first install without one stops
+        here; an update goes on (the service looks again by itself)."""
+        cfg = load_config(self.paths)
+        brain = options.get("brain") or cfg["brain"]
+        app = options.get("app") or cfg["app"]
+        found = discover.find(self.paths, brain, app)
+        brain_ok = found["brain"] and discover.brain_at(found["brain"])
+        app_ok = found["app"] and discover.is_app(found["app"])
+        # a door given by hand: links go there, and the app on this computer is not needed
+        if brain_ok and (app_ok or options.get("door") or cfg["door"]):
+            print(f"root: brain {found['brain']}, app {found['app'] or 'not asked'}")
+            return
+        if brain_ok:
+            why = f"your root's brain answers at {found['brain']}, but its app does not" + (f" at {found['app']}" if found["app"] else "")
+            hint = "Start it (systemctl --user start bifrost-app), or give its address with --app"
+        elif found["joined"] and not brain:
+            why = f"the root at {found['joined']} is joined to another computer's tree"
+            hint = "The layer runs beside the home root; to show this one alone, give --brain and --door"
+        else:
+            why = "no Yggdrasil root answers " + (f"at {brain}" if brain else "on this computer")
+            hint = "Install one first, or give its addresses with --brain and --app"
+        if read_json(self.record_file) is not None:
+            print(f"note: {why}; updating anyway")
+            return
+        fail(f"{why}. {hint}. Quick start: {discover.QUICK_START} . Nothing was changed.")
 
     def preflight(self):
         """What would stop an install halfway is looked at before the first change."""
@@ -522,18 +556,43 @@ class Installer:
         print(f"removed; backups are in {self.paths.backups}")
 
 
+def require_omarchy(panel):
+    missing = [tool for tool in OMARCHY_TOOLS if not shutil.which(tool)]
+    if missing:
+        fail(f"this needs Omarchy with its shell (Omarchy 4 or newer); {missing[0]} was not found. Nothing was changed.")
+    source = LAYER / "omarchy/plugin"
+    if panel and (source / "manifest.json").is_file():
+        out = subprocess.run(["omarchy-plugin-validate", str(source)], capture_output=True, text=True)
+        if out.returncode:
+            why = ((out.stderr or out.stdout).strip().splitlines() or ["no reason given"])[-1]
+            fail(f"the panel does not pass this Omarchy's plugin check ({why}); update Omarchy, or add "
+                 "--no-panel to install without the bar mark. Nothing was changed.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="install.sh", description="Install or remove the Yggdrasil layer.")
     parser.add_argument("command", nargs="?", default="install", choices=["install", "rollback", "uninstall"])
     parser.add_argument("--root", help="a scratch home: nothing outside it is touched")
+    parser.add_argument("--brain", help="the root's brain on this computer (found by itself when left out)")
+    parser.add_argument("--app", help="the root's app on this computer (found by itself when left out)")
     parser.add_argument("--door", help="the app address links are built from")
     parser.add_argument("--page", help="the address of the /layer page")
     parser.add_argument("--brand", help="the folder with the brand mark")
     parser.add_argument("--no-panel", action="store_true", help="install without the bar widget")
     args = parser.parse_args(argv)
+    if os.geteuid() == 0:
+        fail("do not run this as root: it installs into your own desktop, as your own user. Nothing was changed.")
     installer = Installer(Paths(args.root), real=not args.root)
     if args.command == "install":
-        installer.install({"door": args.door, "page": args.page, "brand": args.brand}, not args.no_panel)
+        require_omarchy(panel=not args.no_panel)
+        options = {"brain": discover.local(args.brain), "app": discover.local(args.app),
+                   "door": args.door, "page": args.page, "brand": args.brand}
+        for name in ("brain", "app"):
+            if getattr(args, name) and not options[name]:
+                fail(f"--{name} takes an address like http://127.0.0.1:4096. Nothing was changed.")
+        installer.preflight()
+        installer.find_root(options)
+        installer.install(options, not args.no_panel)
     else:
         getattr(installer, args.command)()
 

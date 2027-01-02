@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ygg-layer: serve | check | status"""
+"""ygg-layer: serve | check | status | where"""
 import argparse
 import signal
 import sys
@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ygglayer import VERSION, health  # noqa: E402
+from ygglayer import VERSION, discover, health  # noqa: E402
 from ygglayer.config import Paths, load_config, page_url, read_json  # noqa: E402
 from ygglayer.notify import Notifier  # noqa: E402
 from ygglayer.service import Layer  # noqa: E402
@@ -15,7 +15,7 @@ from ygglayer.service import Layer  # noqa: E402
 
 def main():
     parser = argparse.ArgumentParser(prog="ygg-layer", description="Yggdrasil's roots on the Omarchy desktop (read-only).")
-    parser.add_argument("command", choices=["serve", "check", "status", "version"], nargs="?", default="serve")
+    parser.add_argument("command", choices=["serve", "check", "status", "where", "version"], nargs="?", default="serve")
     parser.add_argument("--root", help="use this folder as the home (tests, scratch installs)")
     args = parser.parse_args()
     paths = Paths(args.root)
@@ -23,6 +23,11 @@ def main():
 
     if args.command == "version":
         print(VERSION)
+    elif args.command == "where":  # the root found, without its keys
+        found = discover.find(paths, cfg["brain"], cfg["app"])
+        print(f"brain {found['brain'] or 'not found'}")
+        print(f"app   {found['app'] or 'not found'}")
+        print(f"links {cfg['door'] or found['public'] or found['app'] or 'not known'}  (the app's trunk address, when it says one, comes first)")
     elif args.command == "serve":
         layer = Layer(paths, cfg)
         signal.signal(signal.SIGTERM, layer.stop)

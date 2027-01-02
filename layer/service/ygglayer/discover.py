@@ -1,0 +1,134 @@
+"""Where the root on this computer answers: what its install wrote, then what answers on loopback.
+
+Only the keys named here are read from an env file (they hold secrets too, which never leave this
+function), and only GET is sent."""
+import re
+from urllib.parse import urlsplit
+
+from . import model, reader
+
+QUICK_START = "https://github.com/veraldar/yggdrasil#quick-start"
+BRAIN_PORTS = (4096, 4100, 4101)
+APP_PORTS = (8082, 8101)
+# the env files that describe an app and the brain it talks to; `hub/` is a root run from its releases
+APP_FILES = ("bifrost/app.env", "yggdrasil/hub/app-tailnet.env")
+TIMEOUT_S = 3
+KEYS = ("YGG_LISTEN", "PORT", "OPENCODE_URL", "BIFROST_PUBLIC_URL", "BIFROST_APP_PORT")
+
+
+def env_file(path):
+    """{key: value} of the KEYS a KEY=value file sets; {} when there is none."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        key, eq, value = line.strip().partition("=")
+        if eq and key in KEYS:
+            out[key] = value.strip().strip("\"'")
+    return out
+
+
+def local(url):
+    """`scheme://host:port` of an address on this computer, as it is dialled; "" when it is none."""
+    url = str(url or "").strip().rstrip("/")
+    if not url:
+        return ""
+    try:
+        u = urlsplit(url if "://" in url else f"http://{url}")
+        host, port = u.hostname, u.port
+    except ValueError:
+        return ""
+    if u.scheme not in ("http", "https") or not host or not port:
+        return ""
+    if host in ("localhost", "0.0.0.0", "::", "::1"):  # "every address" is dialled on loopback
+        host = "127.0.0.1"
+    return f"{u.scheme}://{f'[{host}]' if ':' in host else host}:{port}"
+
+
+def unique(items):
+    return list(dict.fromkeys(x for x in items if x))
+
+
+def files(paths):
+    """What the install's own files say: [(app url, its brain or "", its public address or "")] and brains."""
+    apps, brains = [], []
+    for name in APP_FILES:
+        env = env_file(paths.config_home / name)
+        brain = local(env.get("OPENCODE_URL"))
+        if env.get("PORT", "").isdigit():
+            public = env.get("BIFROST_PUBLIC_URL", "").rstrip("/")
+            apps.append((f"http://127.0.0.1:{env['PORT']}", brain, public if re.fullmatch(r"https://[^\s/?#@]+", public) else ""))
+        brains.append(brain)
+    port = env_file(paths.config_home / "bifrost/bifrost.env").get("BIFROST_APP_PORT", "")
+    if port.isdigit():
+        apps.append((f"http://127.0.0.1:{port}", "", ""))
+    brains.append(local(env_file(paths.config_home / "yggdrasil/yggdrasil.env").get("YGG_LISTEN")))
+    return apps, unique(brains)
+
+
+def brain_at(url):
+    """What GET /root says there, when a root's brain answers; else None."""
+    said = reader.get_json(f"{url}/root", TIMEOUT_S)
+    if isinstance(said, dict) and model.ok_id(said.get("name")) and ("load" in said or "hardware" in said):
+        return said
+    return None
+
+
+def is_app(url):
+    said = reader.get_json(f"{url}/api/build", TIMEOUT_S)
+    return isinstance(said, dict) and isinstance(said.get("id"), str) and "ttsVoice" in said
+
+
+def find_brain(candidates, name=""):
+    """(the home root's brain or "", the address of a joined root's brain or "").
+    `name`: the root it was before; another one that answers meanwhile is not taken for it."""
+    joined = ""
+    for url in candidates:
+        said = brain_at(url)
+        if not said or (name and said["name"] != name):
+            continue
+        # a root joined to another's tree names it: the layer runs beside the home root
+        if not said.get("home") or said["home"] == said["name"]:
+            return url, joined
+        joined = joined or url
+    return "", joined
+
+
+def find_app(candidates, brain):
+    """(the app of the root at `brain`, its public address) or ("", "")."""
+    name = None
+    for url, theirs, public in candidates:
+        if theirs and brain and theirs != brain:
+            continue
+        if not is_app(url):
+            continue
+        if not theirs and brain:  # it may say which root it serves (with pairing on, it does not)
+            overview = reader.get_json(f"{url}/api/roots", TIMEOUT_S)
+            home = overview.get("home") if isinstance(overview, dict) else None
+            if isinstance(home, dict):
+                name = name or (brain_at(brain) or {}).get("name")
+                if home.get("name") != name:
+                    continue
+        return url, public
+    return "", ""
+
+
+def find(paths, brain="", app="", name=""):
+    """{"brain", "app", "public", "joined"}: what is given by hand is kept as it is.
+    "" = not found; "public" = the https address the app's own config names."""
+    told, brains = files(paths)
+    joined = ""
+    if not brain:
+        # an app given by hand says its brain, when its files are here
+        mine = [theirs for url, theirs, _ in told if app and url == local(app) and theirs]
+        brain, joined = find_brain(unique(mine + brains + [f"http://127.0.0.1:{p}" for p in BRAIN_PORTS]), name)
+    public = ""
+    if app:
+        public = next((p for url, _, p in told if url == local(app) and p), "")
+    else:
+        known = [url for url, _, _ in told]
+        probes = [(f"http://127.0.0.1:{p}", "", "") for p in APP_PORTS if f"http://127.0.0.1:{p}" not in known]
+        app, public = find_app(told + probes, brain)
+    return {"brain": brain, "app": app, "public": public, "joined": joined}

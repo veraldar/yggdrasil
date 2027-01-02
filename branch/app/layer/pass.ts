@@ -4,8 +4,21 @@
  * behind its normal sign-in (lib/gate.ts). Nothing of the visitor's request goes on (no cookie, token,
  * header, query or body) and none of the answer's headers come back. Pages only: the layer's snapshot
  * (/v1.json, with the texts of the questions) never leaves this computer.
+ * One layer runs on a computer and it is one root's: it says whose (`Ygg-Layer-Brain`), and another
+ * root's app on the same computer does not pass that page on. A layer that does not say is passed on.
  */
 const base = () => (process.env.YGG_LAYER_URL || 'http://127.0.0.1:4330').replace(/\/+$/, '');
+/** `host:port` of a brain's address on this computer, however it is written. */
+function brainAt(url: string): string {
+  try {
+    const u = new URL(url);
+    const local = ['localhost', '0.0.0.0', '[::]', '[::1]'].includes(u.hostname);
+    return `${local ? '127.0.0.1' : u.hostname}:${u.port || (u.protocol === 'https:' ? 443 : 80)}`;
+  } catch {
+    return url;
+  }
+}
+const ownBrain = () => brainAt(process.env.OPENCODE_URL || 'http://127.0.0.1:4096');
 const WAIT_MS = 3_000; // the whole answer, body included
 export const MAX_BYTES = 2 << 20;
 const GONE = 'The layer is not running on this computer';
@@ -68,7 +81,13 @@ export async function pass(path: string): Promise<Response> {
       cache: 'no-store',
       signal: AbortSignal.timeout(WAIT_MS),
     });
-    if (r.status !== 200 || !r.body || !r.headers.get('content-type')?.startsWith('text/html')) {
+    const whose = r.headers.get('ygg-layer-brain');
+    if (
+      r.status !== 200 ||
+      !r.body ||
+      !r.headers.get('content-type')?.startsWith('text/html') ||
+      (whose && brainAt(whose) !== ownBrain())
+    ) {
       await r.body?.cancel();
       return gone();
     }

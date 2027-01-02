@@ -53,7 +53,9 @@ class Handler(BaseHTTPRequestHandler):
         if view in page.VIEWS:
             snapshot = read_json(paths.snapshot)
             html = page.render(snapshot, view, cfg["door"])
-            return self.reply(200, html.encode("utf-8", "replace"), "text/html; charset=utf-8", [("Content-Security-Policy", page.CSP)])
+            # which brain this page is of: another root's app on this computer does not pass it on
+            whose = [("Ygg-Layer-Brain", cfg["brain"])] if cfg["brain"] else []
+            return self.reply(200, html.encode("utf-8", "replace"), "text/html; charset=utf-8", [("Content-Security-Policy", page.CSP), *whose])
         # the page's links are the door's paths; asked for here (no door in front) they go there
         if self.path.startswith(DOOR_PATHS) and urlsplit(cfg["door"]).netloc != self.headers.get("Host"):
             return self.reply(302, headers=[("Location", cfg["door"] + self.path)])

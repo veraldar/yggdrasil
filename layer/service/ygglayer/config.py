@@ -69,9 +69,9 @@ def write_json(path, value, mode=0o600):
 
 
 DEFAULTS = {
-    "brain": "http://127.0.0.1:4101",  # the home brain, loopback
-    "app": "http://127.0.0.1:8101",  # the home app, loopback
-    "door": "",  # links are built from this; empty: the trunk's address, as the app says it (service.find_door)
+    "brain": "",  # the home brain, loopback; empty: found (discover.py)
+    "app": "",  # the home app, loopback; empty: found
+    "door": "",  # links are built from this; empty: the root's public address (service.find_door)
     "page": "",  # the address of /layer (empty: the service itself)
     "trunk": "",  # empty: <door>/trunk
     "relay": "",

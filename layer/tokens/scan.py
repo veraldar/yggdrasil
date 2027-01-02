@@ -59,23 +59,26 @@ class Rows:
       held[i] += n
 
 
-def claude(C, rows, cache):
-  projects = C.claude_code_dir() / "projects"
-  if not projects.is_dir():
-    return None
-  # The launch folder of each session; a subagent's files sit under its session's own folder.
-  folders = {}
-  for path in sorted(projects.rglob("*.jsonl"), key=lambda p: len(p.parts)):
-    parts = path.relative_to(projects).parts
-    session = parts[1] if len(parts) > 2 else path.stem
-    if session in folders:
-      continue
+def launch_folder(files):
+  """The folder a session was started in: the first `cwd` in its first lines."""
+  for path in files:
     with path.open("rb") as handle:
       for _, line in zip(range(50), handle):
         found = CWD.search(line)
         if found:
-          folders[session] = json.loads(found.group(1))
-          break
+          return json.loads(found.group(1))
+  return None
+
+
+def claude(C, rows, cache):
+  projects = C.claude_code_dir() / "projects"
+  if not projects.is_dir():
+    return None
+  # Each session's files: its own transcript first, its subagents' under its own folder.
+  files = {}
+  for path in sorted(projects.rglob("*.jsonl"), key=lambda p: len(p.parts)):
+    parts = path.relative_to(projects).parts
+    files.setdefault(parts[1] if len(parts) > 2 else path.stem, []).append(path)
   base = C.claude_code_base_url(projects.parent)
   owner = C.claude_code_owner
   # Omarchy reads one provider's replies at a time; take all it would count in one pass.
@@ -85,9 +88,28 @@ def claude(C, rows, cache):
     usage, complete = C.claude_code_usage("all", projects, base_url=base, **extra)
   finally:
     C.claude_code_owner = owner
+  # A reply is a row, a hundred thousand of them: added up per model, day and session first.
+  sums = {}
   for r in usage:
-    rows.add(owner(r.model or None, base), r.day, r.session, r.model, folders.get(r.session),
-             (r.input_tokens, r.output_tokens, r.cache_read, r.cache_write, r.prompts))
+    key = (r.model, r.day, r.session)
+    held = sums.get(key)
+    if held is None:
+      sums[key] = [r.input_tokens, r.output_tokens, r.cache_read, r.cache_write, r.prompts]
+    else:
+      held[0] += r.input_tokens
+      held[1] += r.output_tokens
+      held[2] += r.cache_read
+      held[3] += r.cache_write
+      held[4] += r.prompts
+  # The split by root is used for the last week alone. On this computer (`cache`), where the count
+  # runs all day and nothing is handed on, older sessions' files are not opened for their folder.
+  since = time.strftime("%Y-%m-%d", time.localtime(time.time() - 9 * 86400)) if cache else ""
+  folders = {s: launch_folder(files.get(s, ())) for s in {key[2] for key in sums if str(key[1]) >= since}}
+  owners = {}
+  for (model, day, session), counts in sums.items():
+    if model not in owners:
+      owners[model] = owner(model or None, base)
+    rows.add(owners[model], day, session, model, folders.get(session), counts)
   return complete
 
 

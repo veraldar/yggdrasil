@@ -74,7 +74,18 @@ def user_home(home, shell=SHELL, menu=MENU, config=None):
         (home / ".config/yggdrasil/layer.json").write_text(config)
 
 
+ROOT_AT = []  # this test's made-up root: every install here is told it, none looks at this computer's
+
+
+@pytest.fixture(autouse=True)
+def a_root(fake):
+    ROOT_AT[:] = [fake.url]
+    yield fake
+
+
 def install(source, home, *args, ok=True):
+    if args[:1] in ((), ("install",)) and "--brain" not in args:
+        args = (*args, "--brain", ROOT_AT[0], "--app", ROOT_AT[0])
     out = subprocess.run([str(source / "layer/install.sh"), *args, "--root", str(home)], capture_output=True, text=True, timeout=60)
     assert (out.returncode == 0) is ok, out.stdout + out.stderr
     return out.stdout + out.stderr
@@ -155,7 +166,7 @@ def test_an_own_config_and_own_sync_folder_stay(source, isolated):
     before = files(isolated)
     install(source, isolated, "install")
     config = json.loads((isolated / ".config/yggdrasil/layer.json").read_text())
-    assert config == {"door": "https://mine.example", "desktop": True}
+    assert config == {"door": "https://mine.example", "desktop": True, "brain": ROOT_AT[0], "app": ROOT_AT[0]}
     assert bar(isolated)[0][1]["syncDir"] == "~/Sync/agents"
     (isolated / "Sync/agents").mkdir(parents=True)
     (isolated / "Sync/agents/yggdrasil-studio.json").write_text('{"deviceId": "yggdrasil-studio", "providers":{}}')

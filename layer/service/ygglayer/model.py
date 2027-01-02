@@ -84,6 +84,21 @@ def asks_you(row):
     )
 
 
+CARD = ("status", "needs", "deferred", "answered_without_owner", "kind", "root", "needs_at", "updated")
+
+
+def slim_row(row):
+    """What `build` reads of a tree row, and no more (the reader holds every row between two reads)."""
+    if not isinstance(row, dict):
+        return {}
+    out = {k: row[k] for k in ("id", "title", "archived") if k in row}
+    card = row.get("card")
+    # the text of a card matters only while it asks
+    if isinstance(card, dict) and card.get("status") == "blocked":
+        out["card"] = {k: card[k] for k in CARD if k in card}
+    return out
+
+
 def _question(row, url):
     card = row["card"]
     return {
@@ -155,6 +170,27 @@ def computer_of(cfg, root_id, host):
         return "other", {}
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", host).strip("-")[:80] or "other"
     return slug, {}
+
+
+def overview_of(said):
+    """The app's roots overview as the brain itself tells it (GET /root): for an app that gives its own
+    only to a paired device. Without the app's list of computers: no host name and no key print."""
+    said = mapping(said)
+    if not ok_id(said.get("name")):
+        return None
+    hw = mapping(said.get("hardware"))
+
+    def ids(models):
+        return [m if isinstance(m, str) else m["id"] for m in listed(models) if isinstance(m, str) or (isinstance(m, dict) and isinstance(m.get("id"), str))]
+
+    home = {"name": said["name"], "os": hw.get("os"), "arch": hw.get("arch"), "cpus": hw.get("cpus"), "mem_gb": hw.get("mem_gb"),
+            "running": mapping(said.get("load")).get("running"), "models": ids(said.get("models")),
+            "theme": said.get("theme"), "main": said.get("main")}
+    roots = []
+    for r in listed(said.get("roots")):
+        if isinstance(r, dict) and ok_id(r.get("name")) and r["name"] != said["name"]:
+            roots.append(dict(r, id=r["name"], name=r.get("label") or r["name"], host="", models=ids(r.get("models"))))
+    return {"home": home, "roots": roots}
 
 
 def limits_of(usage):
