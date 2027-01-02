@@ -4485,8 +4485,11 @@ export default function SessionView({
     else if (loaded) setFreeFrom((t) => (t === Infinity ? (msgsRef.current.at(-1)?.time ?? 0) : t));
   }, [mode, loaded]);
 
+  // is there more of the transcript than is loaded? Only what came from it counts: one just sent from here, or waiting in
+  // the queue, has no id
+  const olderLeft = total > msgs.filter((m) => m.id).length;
   async function loadOlder() {
-    if (loadingOlder || !slug || total <= msgs.length) return;
+    if (loadingOlder || !slug || !olderLeft) return;
     setLoadingOlder(true);
     const el = scrollRef.current;
     const prevHeight = el?.scrollHeight || 0;
@@ -5449,8 +5452,11 @@ export default function SessionView({
   const withOffers = (rows: ReactNode[]): ReactNode[] => {
     if (!offers.length) return rows;
     const out = [...rows];
+    // before the transcript's first answer an empty page is not an empty chat
+    const more = olderLeft || (!msgs.length && !lastGoodPollRef.current);
     offers
-      .map((o) => ({ o, at: offerSlot(msgs, o.at) }))
+      .map((o) => ({ o, at: offerSlot(msgs, o.at, more) }))
+      .filter(({ at }) => at >= 0)
       .sort((a, b) => b.at - a.at || b.o.at - a.o.at)
       .forEach(({ o, at }) =>
         out.splice(at, 0, <OfferCard key={`offer-${o.oid}`} offer={o} label={(r) => rootLabel(r, rootRows)} onDone={reloadOffers} />)

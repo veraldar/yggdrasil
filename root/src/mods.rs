@@ -398,12 +398,32 @@ async fn forward_offer(st: &AppState, mut body: Value) -> Response {
     }
 }
 
-/// An offer record as the app reads it; `on` is what that root has now.
-fn offer_view(o: &Value, now_on: Option<&str>) -> Value {
+/// `1.2.3`; None for a pre-release.
+fn plain_version(v: &Value) -> Option<[u64; 3]> {
+    let parts: Vec<u64> = v.as_str()?.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    parts.try_into().ok()
+}
+
+/// Is `a` later than `b` (`{version, seq}`)? By version; a pre-release, or the same version again, by when it came.
+fn later(a: &Value, b: &Value) -> bool {
+    match (plain_version(&a["version"]), plain_version(&b["version"])) {
+        (Some(x), Some(y)) if x != y => x > y,
+        _ => a["seq"].as_u64() > b["seq"].as_u64(),
+    }
+}
+
+/// An offer record as the app reads it; `now_on` is the pack that root runs: `on` while it is this one. An open offer is
+/// over, decided here at every read and never written into the record, when that root runs a later version that came into
+/// the library after the offer was made, or a newer offer of this app was made for it, whatever became of that one. An
+/// older version offered again after that is a new offer, and shows: the way back from a bad version.
+fn offer_view(ix: &Map<String, Value>, o: &Value, now_on: Option<&str>) -> Value {
     let stored = o["state"].as_str().unwrap_or("open");
+    let newer = |x: &Value| x["seq"].as_u64() > o["seq"].as_u64();
+    let past = now_on.and_then(|s| ix.get("packs").map(|p| &p[s])).is_some_and(|r| later(r, o) && newer(r));
+    let replaced = || ix.get("offers").and_then(Value::as_object).is_some_and(|m| m.values().any(|x| x["id"] == o["id"] && x["for"] == o["for"] && newer(x)));
     let state = if now_on == o["sha256"].as_str() {
         "on"
-    } else if stored == "on" {
+    } else if stored == "on" || past || replaced() {
         "dismissed"
     } else {
         stored
@@ -431,7 +451,7 @@ fn record_offer(st: &AppState, sha: &str, card: &Card, built_by: &str, by: &str,
     let on = on_at(st, &ix, for_root, &card.id);
     let rec = match section(&mut ix, "offers").get(&oid).cloned() {
         // the same offer again is the same record; asking again brings back a dismissed one
-        Some(mut o) if offer_view(&o, on.as_deref())["state"] != "dismissed" => {
+        Some(mut o) if offer_view(&ix, &o, on.as_deref())["state"] != "dismissed" => {
             if o["by"] != by {
                 o["by"] = json!(by);
                 section(&mut ix, "offers").insert(oid.clone(), o.clone());
@@ -454,7 +474,7 @@ fn record_offer(st: &AppState, sha: &str, card: &Card, built_by: &str, by: &str,
             o
         }
     };
-    Ok(offer_view(&rec, on.as_deref()))
+    Ok(offer_view(&index(st), &rec, on.as_deref()))
 }
 
 /// `POST /mods/offer` — `{line: {id, kind: "mod", repo, commit, sha256}, for?}` or `{id, for}`
@@ -543,7 +563,7 @@ pub async fn get_offers(State(st): State<AppState>, Query(q): Query<HashMap<Stri
     all.sort_by_key(|o| o["seq"].as_u64().unwrap_or(0));
     let offers: Vec<Value> = all
         .iter()
-        .map(|o| offer_view(o, on_at(&st, &ix, o["for"].as_str().unwrap_or_default(), o["id"].as_str().unwrap_or_default()).as_deref()))
+        .map(|o| offer_view(&ix, o, on_at(&st, &ix, o["for"].as_str().unwrap_or_default(), o["id"].as_str().unwrap_or_default()).as_deref()))
         .collect();
     Json(json!({ "offers": offers })).into_response()
 }
@@ -573,11 +593,12 @@ pub async fn put_offer(State(st): State<AppState>, headers: HeaderMap, Path(oid)
     o["state"] = json!("dismissed");
     let o = o.clone();
     let on = on_at(&st, &ix, o["for"].as_str().unwrap_or_default(), o["id"].as_str().unwrap_or_default());
+    let shown = offer_view(&ix, &o, on.as_deref());
     if let Err(r) = save_index(&st, ix) {
         return r.into_response();
     }
     publish(&st, "mods.updated", json!({ "offer": oid }));
-    Json(json!({ "offer": offer_view(&o, on.as_deref()) })).into_response()
+    Json(json!({ "offer": shown })).into_response()
 }
 
 // ── a root's choice (data/mods.json) ─────────────────────────────────────────
@@ -732,6 +753,21 @@ fn library_says(st: &AppState, id: &str, op: &Op) -> Result<Option<About>, Respo
     Ok(Some(About::of(&card)))
 }
 
+/// On home: `root` runs `now_on` and is asked to turn `sha` on. A step back needs a live offer of exactly that pack for that
+/// root: a page that was open before still draws the card of an offer that is over.
+fn refuse_step_back(st: &AppState, root: &str, id: &str, sha: &str, now_on: Option<&str>) -> Result<(), Response> {
+    let Some(now) = now_on else { return Ok(()) };
+    let ix = index(st);
+    let pack = |s: &str| ix.get("packs").map(|p| p[s].clone()).unwrap_or_default();
+    let (running, wanted) = (pack(now), pack(sha));
+    let live = |o: &Value| o["for"] == root && o["sha256"] == sha && offer_view(&ix, o, now_on)["state"] == "open";
+    if !later(&running, &wanted) || ix.get("offers").and_then(Value::as_object).is_some_and(|m| m.values().any(live)) {
+        return Ok(());
+    }
+    let v = |p: &Value| p["version"].as_str().unwrap_or("?").to_string();
+    Err(err(StatusCode::CONFLICT, &format!("{} already runs {id} {}; {} is older and no longer offered", st.config.peers.label(root), v(&running), v(&wanted))))
+}
+
 /// Home's memory after `root` took a change (or answered with its state): which packs it has on,
 /// tickets that no longer hold, the pack now installed.
 fn remember(st: &AppState, root: &str, state: &Value, done: Option<(&str, &Op)>) {
@@ -798,7 +834,13 @@ fn change_here(st: &AppState, headers: &HeaderMap, body: &Value) -> Response {
     let home = st.config.peers.is_home_root();
     // a joined root holds no packs: home says what the pack is (and only home gets this far)
     let about = if home {
-        match library_says(st, &id, &op) {
+        let checked = library_says(st, &id, &op).and_then(|a| {
+            if let Op::On { sha } = &op {
+                refuse_step_back(st, &me, &id, sha, read_state(st)["mods"][&id]["sha256"].as_str())?;
+            }
+            Ok(a)
+        });
+        match checked {
             Ok(a) => a,
             Err(r) => return r,
         }
@@ -902,6 +944,17 @@ pub async fn put_peer_mods(State(st): State<AppState>, ConnectInfo(addr): Connec
         Ok(a) => a,
         Err(r) => return r,
     };
+    if let Op::On { sha } = &op {
+        // what it runs by its own word: home's memory may be from before a change made there
+        let now = match ask_root(&st, &name, "GET", "/root/mods", None, 10_000).await {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        remember(&st, &name, &now, None);
+        if let Err(r) = refuse_step_back(&st, &name, &id, sha, now["mods"][&id]["sha256"].as_str()) {
+            return r;
+        }
+    }
     let mut forward = json!({ "id": id });
     match &op {
         Op::On { sha } => {
