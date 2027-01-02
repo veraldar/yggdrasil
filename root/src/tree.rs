@@ -973,14 +973,19 @@ fn ask_on<'a>(sessions: &HashMap<String, Session>, door: &str, question: &'a str
 
 /// `settles_question`; `named`: only by a quote that names what was asked (a bare "yes" was to whatever he was asked then).
 fn settles_since(door_messages: &[Value], message: &str, since: u64, named: bool, q: &Asks) -> bool {
-    quote_hit_spans(door_messages, message, since, true).into_iter().any(|(at, _, span)| read_quote(door_messages, message, at, &span, since, named, q) == Read::Settles)
+    settles_by(door_messages, message, since, named, q, |_| true)
+}
+
+/// `settles_since`, by those of his messages that `by` takes (an index into `door_messages`).
+fn settles_by(door_messages: &[Value], message: &str, since: u64, named: bool, q: &Asks, by: impl Fn(usize) -> bool) -> bool {
+    quote_hit_spans(door_messages, message, since, true).into_iter().any(|(at, _, span)| by(at) && read_quote(door_messages, message, at, &span, since, named, q) == Read::Settles)
     // R1226-16: a yes or a no first, to the one question MAIN had just put. Read here alone: for the go guard a
     // message of his that ends on a question ("Yes, I guess so. But what is new?") still approves nothing
     || !named && quote_hit_spans(door_messages, message, since, false).into_iter().any(|(at, _, span)| {
         let text = message_text(&door_messages[at]);
         // (a yes written on another page than the question's is none to it)
         let here = matches!(on_page(door_messages, at, &span, q), OnPage::NoLink | OnPage::Unknown | OnPage::This);
-        here && says_yes_or_no_first(&text, &span) && just_put(door_messages, at, q.question) && whole_sentences(&text, &span).is_some_and(|left| said_more(door_messages, at, &span, &left, q, message).is_none())
+        by(at) && here && says_yes_or_no_first(&text, &span) && just_put(door_messages, at, q.question) && whole_sentences(&text, &span).is_some_and(|left| said_more(door_messages, at, &span, &left, q, message).is_none())
     })
 }
 
@@ -5830,38 +5835,92 @@ fn asking_report(s: &Session, at: u64) -> (u64, String) {
 /// The questions of `q` that none of his messages in `record` since `asked` answers. R0102-11 (01-01 20:40: two comments on
 /// another page took a question about two keys off MAIN's list): a message of his is no answer for being written there.
 fn unanswered(record: &[Value], asked: u64, report: &str, q: &Asks) -> Vec<String> {
-    let his: Vec<String> = record.iter().filter(|m| m["info"]["time"]["created"].as_u64().unwrap_or(0) > asked && crate::asks::is_owner_turn(m)).map(message_text).collect();
-    q.parts.iter().filter(|p| his.is_empty() || !he_answered(record, &his, asked, report, &ask_of(p, q.title, q.target))).cloned().collect()
+    q.parts.iter().filter(|p| !he_answered(record, asked, report, &ask_of(p, q.title, q.target))).cloned().collect()
 }
 
-/// Is one of `his` messages in `record` the answer to `q`? They are read as a send that quotes every one of them whole would
-/// be (`settles_since`), or as comments on its page.
-fn he_answered(record: &[Value], his: &[String], asked: u64, report: &str, q: &Asks) -> bool {
-    let whole = his.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join("\n");
-    his.iter().any(|t| answered_on_page(t, report, q.question)) || settles_since(record, &whole, asked, false, q)
+/// Is one of his messages in `record` since `asked` the answer to `q`? They are read as a send that quotes every one of them
+/// whole would be (`settles_since`), or as comments on its page; what he wrote on the points of a page only as the latter.
+fn he_answered(record: &[Value], asked: u64, report: &str, q: &Asks) -> bool {
+    let his: Vec<(usize, String)> = record.iter().enumerate().filter(|(_, m)| m["info"]["time"]["created"].as_u64().unwrap_or(0) > asked && crate::asks::is_owner_turn(m)).map(|(i, m)| (i, message_text(m))).collect();
+    if his.iter().any(|(i, t)| answered_on_page(&record[*i], t, report, q) || said_no(record, *i, t, q.question)) {
+        return true;
+    }
+    let whole = his.iter().map(|(_, t)| format!("\"{t}\"")).collect::<Vec<_>>().join("\n");
+    let on_points = |i: usize| his.iter().any(|(k, t)| *k == i && crate::points::comments(t).is_some_and(|(_, p)| !p.is_empty()));
+    settles_by(record, &whole, asked, false, q, |i| !on_points(i))
 }
 
-/// Are these his comments on the page `question` is about, with a yes or a no among them? It is about the page it names, or
-/// the one its `report` links when it does not stand alone ("Should I build it?", "Is this what you want?"). To a "which"
-/// question, naming one of the things it offers on a page its report links is the answer too (12-29 09:06, an icon).
-fn answered_on_page(said: &str, report: &str, question: &str) -> bool {
+/// Right after the one question `question` was put, does his message `t` at `at` say no to it, and speak of nothing else
+/// ("no leave them")? "No, I'm speaking" does not.
+fn said_no(record: &[Value], at: usize, t: &str, question: &str) -> bool {
+    let w = told(&strip_links(t));
+    let open = |w: &String| matches!(w.as_str(), "wait" | "hold" | "stop" | "moment" | "second" | "later" | "today" | "tonight" | "tomorrow" | "think" | "mind" | "sure");
+    let no = w.first().is_some_and(|w| matches!(w.as_str(), "no" | "nope" | "nah")) && !w.iter().any(open);
+    no && crate::points::comments(t).is_none() && !puts_off(t, question) && takes_it_back(t, question) && just_put(record, at, question)
+}
+
+/// Is `said`, his message `m`, comments on a page that answer `q`? On the points of a page, only what he wrote on the point
+/// that asks it, by what the brain kept of that point when he wrote (`meta.points`): 12-30 21:34, a yes to the point about a
+/// swipe was none to "Shall I build this, in this order: …four steps?". Nothing kept, or no such point: it stays his.
+/// On the page as a whole: nothing but the answer, to a question about that page: the one it names, or the one its `report`
+/// links when it does not stand alone ("Should I build it?", "Is this what you want?"). To a "which" question, naming one
+/// of the things it offers, on the point that shows it, is the answer too (12-29 09:06, an icon).
+fn answered_on_page(m: &Value, said: &str, report: &str, q: &Asks) -> bool {
     use crate::door_asks::{pages, stands_alone};
+    let question = q.question;
     let Some((_, points)) = crate::points::comments(said) else { return false };
     let (head, rest) = said.trim_start().split_once('\n').unwrap_or((said, ""));
     let page = pages(head);
     let on = |t: &str| !page.is_disjoint(&pages(t));
-    if !on(question) && !on(report) {
-        return false;
-    }
-    let its_page = on(question) || !stands_alone(question);
+    let linked = on(question) || on(report);
     let which = told(question).iter().any(|w| w == "which");
-    let picks = |t: &str| which && shared(t, question) >= 2 && !says_nothing(t, question);
+    let picks = |t: &str| linked && which && shared(t, question) >= 2 && !says_nothing(t, question);
+    // (two words of what he names, in the question and on that point)
+    let shows = |n: &str, t: &str| point_text(m, n).is_some_and(|p| topic(t).intersection(&topic(question)).filter(|w| topic(p).contains(*w)).count() >= 2);
     let verdict = |t: &str| told(&strip_links(t)).first().is_some_and(|w| VERDICT.contains(&w.as_str())) && !says_nothing(t, question);
-    match points.is_empty() {
-        // (the whole page: nothing but the answer)
-        true => picks(rest) || (its_page && verdict(rest) && told(rest).iter().all(|w| BARE_ANSWER.contains(&w.as_str()))),
-        false => points.iter().any(|(_, t)| picks(t) || (its_page && verdict(t))),
+    if points.is_empty() {
+        let its_page = on(question) || (linked && !stands_alone(question));
+        return picks(rest) || (its_page && verdict(rest) && told(rest).iter().all(|w| BARE_ANSWER.contains(&w.as_str())));
     }
+    points.iter().any(|(n, t)| (picks(t) && shows(n, t)) || ((verdict(t) || go_at_the_end(t)) && point_asks(m, n, q, linked)))
+}
+
+/// What the brain kept of point `n` of the page that his message `m` comments on.
+fn point_text<'a>(m: &'a Value, n: &str) -> Option<&'a str> {
+    m["info"]["meta"]["points"].as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(n))?.1.as_str()
+}
+
+/// Does point `n` of the page that his message `m` comments on ask `q`, all of it? A point on one step of what is asked does
+/// not. It holds the question's own sentence (`linked`: on the page the question came with, "Build it?" is a question of many
+/// pages), or half of its words and a word of each step it lists, and no other point is as close.
+fn point_asks(m: &Value, n: &str, q: &Asks, linked: bool) -> bool {
+    let Some(text) = point_text(m, n) else { return false };
+    let asked = crate::door_asks::questions(q.question);
+    let Some(sentence) = asked.last() else { return false };
+    // (a page with a "Build it?" under each of its parts asks it in none of them)
+    let holds = |t: &str| crate::door_asks::questions(t).iter().any(|s| same_text(&told(s), &told(sentence)));
+    if linked && asked.len() == 1 && holds(text) && m["info"]["meta"]["points"].as_object().is_some_and(|p| p.values().filter_map(Value::as_str).filter(|t| holds(t)).count() == 1) {
+        return true;
+    }
+    let words = |t: &str| topic(t).iter().filter(|w| !matches!(w.as_str(), "shall" | "next")).map(|w| stem(w)).collect::<HashSet<String>>();
+    let (it, of) = (words(text), words(&asked.join(" ")));
+    let said = |t: &HashSet<String>| t.intersection(&it).count();
+    let plain = asked.join(" ").to_lowercase().replace(" and ", ",").replace(" then ", ",");
+    let steps = plain.split([',', ';', ':']).map(words).filter(|s| !s.is_empty()).all(|s| said(&s) > 0);
+    said(&of) >= 2 && said(&of) * 2 >= of.len() && steps && point_is_about(m, n, q)
+}
+
+/// Words on a point that end, or go on, in a plain go ("a fine plan, ok to build"), with no condition beside it.
+fn go_at_the_end(t: &str) -> bool {
+    const HEADS: &[&str] = &["ok", "okay", "yes", "go"];
+    const GO: &[&str] = &["ok", "okay", "yes", "go", "to", "ahead", "build", "built", "start", "ship", "do", "it", "this", "please", "now"];
+    const UNLESS: &[&str] = &["if", "when", "once", "after", "until", "till", "unless", "before", "first", "not", "never", "but", "except", "wait", "later", "maybe"];
+    let all = told(t);
+    !t.contains('?')
+        && !all.iter().any(|w| UNLESS.contains(&w.as_str()))
+        && t.split([',', '.', ';', '!', '\n', '(', ')', '\u{2014}', '\u{2013}']).map(told).any(|c| {
+            c.first().is_some_and(|w| HEADS.contains(&w.as_str())) && c.iter().all(|w| GO.contains(&w.as_str())) && c.iter().any(|w| matches!(w.as_str(), "go" | "build" | "built" | "start" | "ship" | "do"))
+        })
 }
 
 /// R0102-12 (12-30 14:33: his yes to a pitch, given on its page, went to MAIN; the session that wrote the page never heard of
@@ -5874,13 +5933,13 @@ pub(crate) fn comments_settle(st: &AppState, id: &str, said: &Value) -> Vec<Stri
     // (the door's mark is stored on it a moment later)
     let mut said = said.clone();
     said["info"]["meta"]["person"] = json!("owner");
-    let (text, record) = ([message_text(&said)], [said]);
+    let record = [said];
     let mut done: Vec<(String, String, Vec<String>)> = Vec::new();
     for (sid, s) in st.sessions.lock().unwrap().iter().filter(|(_, s)| !is_archived(s)) {
         let card = &s.info["card"];
         let Some(q) = question_on(card).or_else(|| put_open(card).map(|(q, _)| q)) else { continue };
         let (_, report) = asking_report(s, u64::MAX);
-        let (answered, left): (Vec<String>, Vec<String>) = ask_of(q, "", sid).parts.into_iter().partition(|p| he_answered(&record, &text, 0, &report, &ask_of(p, "", sid)));
+        let (answered, left): (Vec<String>, Vec<String>) = ask_of(q, "", sid).parts.into_iter().partition(|p| he_answered(&record, 0, &report, &ask_of(p, "", sid)));
         if !answered.is_empty() {
             done.push((sid.clone(), answered.join(" QUESTION: "), left));
         }

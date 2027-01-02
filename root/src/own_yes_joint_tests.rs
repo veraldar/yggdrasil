@@ -98,7 +98,7 @@ fn r0102_10_11_an_answer_in_mains_chat_is_quoted_once() {
             assert!(refused(&st, GO).is_none(), "hidden {hidden}: {said}: {:?}", refused(&st, GO));
             let _ = std::fs::remove_dir_all(st.data_dir.as_path());
         }
-        for (n, (to, said)) in [("main", "the oven plan is hard to read"), ("other", "yes change the cellar locks"), ("lead", "no leave them")].into_iter().enumerate() {
+        for (n, (to, said)) in [("main", "the oven plan is hard to read"), ("other", "yes change the cellar locks"), ("lead", "no the oven is hot")].into_iter().enumerate() {
             let st = answered(&format!("open-{n}"), hidden, to, said);
             assert!(refused(&st, GO).is_some(), "hidden {hidden}, in {to}: {said}");
             let _ = std::fs::remove_dir_all(st.data_dir.as_path());

@@ -75,12 +75,15 @@ fn r0102_11_only_an_answer_to_it_ends_a_question() {
 /// off or decide nothing leave it with him. BASE: "do what you suggest" left it open, and a go of MAIN's was refused.
 #[test]
 fn r0102_11_a_plain_answer_in_the_session_ends_it() {
-    for (said, ends) in [("do what you suggest", true), ("ok, do as you suggest", true), ("yes", true), ("no", true), ("not important", false), ("after sunday, not now", false), ("later", false)] {
+    for (said, ends) in [("do what you suggest", true), ("ok, do as you suggest", true), ("yes", true), ("no", true), ("no leave them", true), ("no, leave the locks", true), ("no, I am speaking", false), ("no the oven is hot", false), ("not important", false), ("after sunday, not now", false), ("later", false)] {
         let (st, t) = asked(&format!("plain-{}", said.replace([' ', ','], "-")), KEYS, &format!("The locks are old.\n\nQUESTION: {KEYS}"));
         he_writes(&st, "lead", said, Value::Null, t + 5 * MIN);
         quiet_turn(&st);
         assert_eq!(!waits(&st).contains("the two cellar locks"), ends, "{said}: {}", waits(&st));
-        // the same words, quoted to the session by MAIN
+        // the same words, quoted to the session by MAIN (a no with more words is read there as before)
+        if said.starts_with("no ") || said.starts_with("no,") {
+            continue;
+        }
         let (st, t) = asked(&format!("quoted-{}", said.replace([' ', ','], "-")), KEYS, &format!("QUESTION: {KEYS}"));
         with_session(&st, "main", |s| s.messages.push(reply(&format!("One question: {KEYS}"), t + MIN)));
         he_writes(&st, "main", said, Value::Null, t + 5 * MIN);
@@ -136,10 +139,10 @@ fn r0102_11_the_other_question_of_a_report_stays() {
 fn r0102_12_an_answer_on_the_page_settles_the_question_of_the_session_that_wrote_it() {
     let named = "Do you want this shelf built? [Pitch: a shelf](/api/artifact/shelf-pitch.html)";
     let points = || json!({ "1": "Do you want this shelf built?", "2": "Is this the problem you mean?", "3": "Is something missing?" });
-    for (tag, q, report) in [("named", named, format!("For the owner: {named}")), ("linked", "Should I build it? I suggest yes.", "The pitch: /api/artifact/shelf-pitch.html\n\nQUESTION: Should I build it? I suggest yes.".to_string())] {
+    for (tag, q, report) in [("named", named, format!("For the owner: {named}")), ("linked", "Do you want this shelf built? I suggest yes.", "The pitch: /api/artifact/shelf-pitch.html\n\nQUESTION: Do you want this shelf built? I suggest yes.".to_string())] {
         // it came to MAIN
         let (st, t) = asked(tag, q, &report);
-        he_writes(&st, "main", "Comments on /api/artifact/shelf-pitch.html\n\nPoint 2: yes\n\nPoint 3: yes but paint it", points(), t + 5 * MIN);
+        he_writes(&st, "main", "Comments on /api/artifact/shelf-pitch.html\n\nPoint 1: yes\n\nPoint 3: yes but paint it", points(), t + 5 * MIN);
         let card = st.sessions.lock().unwrap()["lead"].info["card"].clone();
         assert!(waits(&st).starts_with("none"), "{tag}: {}", waits(&st));
         assert!(question_on(&card).is_none() && !holds_question(&st.sessions.lock().unwrap()["lead"]), "{tag}: {card}");
@@ -151,14 +154,56 @@ fn r0102_12_an_answer_on_the_page_settles_the_question_of_the_session_that_wrote
         assert!(waits(&st).starts_with("none"), "{tag}: {}", waits(&st));
     }
     // no answer: a wish, a question back, another page, a question that is not about the page it came with
-    for (n, said) in ["Comments on /api/artifact/shelf-pitch.html\n\nPoint 2: the shelf is too low", "Comments on /api/artifact/shelf-pitch.html\n\nPoint 2: why?", "Comments on /api/artifact/oven.html\n\nPoint 2: yes"].iter().enumerate() {
+    // (a yes to another point of the page; and one to the point that asks, when nothing was kept of it)
+    for (n, (said, kept)) in [("shelf-pitch.html\n\nPoint 2: yes\n\nPoint 3: yes but paint it", points()), ("shelf-pitch.html\n\nPoint 1: the shelf is too low", points()), ("shelf-pitch.html\n\nPoint 1: why?", points()), ("shelf-pitch.html\n\nPoint 1: yes", Value::Null), ("oven.html\n\nPoint 1: yes", json!({ "1": "A second oven?" }))].into_iter().enumerate() {
+        let said = format!("Comments on /api/artifact/{said}");
         let (st, t) = asked(&format!("no-{n}"), named, &format!("For the owner: {named}"));
-        he_writes(&st, "main", said, Value::Null, t + 5 * MIN);
+        he_writes(&st, "main", &said, kept, t + 5 * MIN);
         assert!(waits(&st).contains("this shelf built"), "{said}: {}", waits(&st));
     }
     let (st, t) = asked("beside", KEYS, &format!("The pitch: /api/artifact/shelf-pitch.html\n\nQUESTION: {KEYS}"));
     he_writes(&st, "main", "Comments on /api/artifact/shelf-pitch.html\n\nPoint 2: yes", points(), t + 5 * MIN);
     assert!(waits(&st).contains("the two cellar locks"), "{}", waits(&st));
+}
+
+/// A yes to the point about one step of what is asked is no yes to all of it; a go at the end of the words on the point that
+/// asks it is one. BASE: the yes to the first step ends the question, and MAIN's own go for all three passes; so does a wish
+/// on the point that asks it.
+#[test]
+fn r0102_12_only_the_point_that_asks_it_answers_it() {
+    let q = "Shall I build this, in this order: the drawer closes softly, then the new bread counter, then the keys for the bakers? I suggest yes.";
+    let points = || json!({ "1": "The drawer closes softly. You can try it now: push the drawer and it closes.", "2": "Build all three, in this order: the soft drawer, the bread counter, the keys for the bakers?", "3": "The keys. Every baker has one." });
+    // the question word for word on one point; under each part of the page, it is asked in none of them
+    let short = "Should I build it? I suggest yes.";
+    for (n, (kept, ends)) in [(json!({ "1": "The drawer is soft.", "2": "Should I build it? yes no" }), true), (json!({ "1": "The drawer. Should I build it?", "2": "The counter. Should I build it?" }), false)].into_iter().enumerate() {
+        let (st, t) = asked(&format!("short-{n}"), short, &format!("It is drawn on [the page](/api/artifact/counter.html).\n\nQUESTION: {short}"));
+        he_writes(&st, "main", "Comments on /api/artifact/counter.html\n\nPoint 2: yes", kept, t + 5 * MIN);
+        assert_eq!(!waits(&st).contains("Should I build it"), ends, "{n}: {}", waits(&st));
+    }
+    for (n, (said, ends)) in [
+        ("Point 1: yes and keep the handle\n\nPoint 3: why one each?", false),
+        ("Point 1: ok to build", false),
+        ("Point 3: no", false),
+        ("Point 2: the counter is too long", false),
+        ("Point 2: a fine plan, ok to build once the counter is shorter", false),
+        ("Point 2: is it ok to build?", false),
+        ("Point 2: a fine plan with two keys only (no spare), ok to build", true),
+        ("Point 2: yes", true),
+        ("Point 2: no", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for to in ["main", "lead"] {
+            let (st, t) = asked(&format!("step-{n}-{to}"), q, &format!("It is drawn on [the page](/api/artifact/counter.html).\n\nQUESTION: {q}"));
+            he_writes(&st, to, &format!("Comments on /api/artifact/counter.html\n\n{said}"), points(), t + 5 * MIN);
+            quiet_turn(&st);
+            assert_eq!(!waits(&st).contains("Shall I build this"), ends, "{said}, in {to}: {}", waits(&st));
+            if !ends {
+                assert!(own_yes_refusal(&st, "main", "lead", "Yes, go ahead and build it: the drawer, the bread counter, the keys.").is_some(), "{said}, in {to}");
+            }
+        }
+    }
 }
 
 /// To "which of these", he names one of them on the page. BASE: the question stays.
@@ -167,7 +212,7 @@ fn r0102_12_naming_one_of_the_things_offered_answers_which() {
     let q = "Which sign, A (the golden loaf), B (the sleeping cat) or C (the mill by the river)? I suggest A.";
     for (n, (said, settles)) in [("use \"C \u{b7} the mill by the river\"", true), ("draw three other ones", false), ("is the mill by the river too dark?", false)].into_iter().enumerate() {
         let (st, t) = asked(&format!("which-{n}"), q, &format!("The signs are on [the page](/api/artifact/shop-signs.html).\n\nQUESTION: {q}"));
-        he_writes(&st, "main", &format!("Comments on /api/artifact/shop-signs.html\n\nPoint 4: {said}"), Value::Null, t + 5 * MIN);
+        he_writes(&st, "main", &format!("Comments on /api/artifact/shop-signs.html\n\nPoint 4: {said}"), json!({ "3": "B \u{b7} the sleeping cat", "4": "C \u{b7} the mill by the river" }), t + 5 * MIN);
         assert_eq!(!waits(&st).contains("Which sign"), settles, "{said}: {}", waits(&st));
     }
 }
