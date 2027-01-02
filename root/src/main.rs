@@ -10899,6 +10899,7 @@ async fn main() {
     peers::spawn_watch(&state);
     relay::watch_lost(&state);
     ext::spawn_watch(&state);
+    mods::spawn_catch_up(&state);
     tokio::spawn(run_lines::watch_artifacts(state.clone()));
     spawn_harness_models(&state);
     spawn_discovery(&state);

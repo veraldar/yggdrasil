@@ -716,7 +716,20 @@ async function groupS() {
   await key.waitFor();
   check(g, 'the open app has the key in its bar', /update to 0\.2\.0[\s\S]*0\.1\.0/.test(await text(tid(page, 'app-bar'))), await text(tid(page, 'app-bar')));
   // the first opening asks for access, over everything else: that is answered first
-  await tid(page, 'ask-once').click();
+  await tid(page, 'ask-once').click().catch(async (e) => {
+    // missing once in a gate under load (01-01): tells an app that stopped from a call that hangs
+    const say = (v) => Promise.resolve(v).catch((x) => `(${x.message.split('\n')[0]})`);
+    await say(page.screenshot({ path: path.join(OUT, 'no-ask.png') }));
+    const shown = tid(page, 'app-page');
+    console.log('NOASK', JSON.stringify({
+      apps: await say(rootMods(HOME)),
+      errors: page.errors,
+      state: await say(shown.getAttribute('data-state', { timeout: 2000 })),
+      page: await say(shown.innerText({ timeout: 2000 })),
+      frame: await say(inner(page).locator('body').innerText({ timeout: 2000 })),
+    }));
+    throw e;
+  });
   await tid(page, 'app-ask').waitFor({ state: 'detached' });
   await page.screenshot({ path: path.join(OUT, 'update-in-the-bar.png') });
   await key.click();
@@ -724,6 +737,29 @@ async function groupS() {
   check(g, 'it names what the new version also reads, for this root', new RegExp(`on ${HOME}\\?[\\s\\S]*New: it wants to read harness usage`).test(await text(up)), await text(up));
   await tid(page, 'update-yes').click();
   check(g, 'one tap: the open app is the new version, the key is gone', await until(async () => / 0\.2\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())) && (await rootMods(HOME)).kanban.version === '0.2.0', await text(tid(page, 'app-bar')).catch((e) => e.message));
+
+  // a version that asks for nothing new: no card, no key, no tap. LAB is on 0.1.0 again, which did not name usage: it waits
+  await op(LAB, { op: 'off', id: 'kanban' }); // straight back to an older version is refused
+  await op(LAB, { op: 'on', id: 'kanban', sha256: packs.kanban.sha });
+  await offer('kanban3', HOME);
+  check(g, 'a version that asks for nothing new goes on by itself', await until(async () => (await rootMods(HOME)).kanban.version === '0.3.0'), (await rootMods(HOME)).kanban.version);
+  check(g, 'the root it asks more of stays where it was', (await rootMods(LAB)).kanban.version === '0.1.0', (await rootMods(LAB)).kanban.version);
+  await go(page, `${APP}/settings/apps`);
+  await k.waitFor();
+  check(g, 'the library offers it for that root only', (await text(k)) === `kanban 0.1.0 0.3.0 ready for ${LAB} · built by ${HOME} update`, await text(k));
+  await go(page, MAIN());
+  await openApp(page, 'kanban');
+  check(g, 'the app opens as the new version, with no key to update it', await until(async () => / 0\.3\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())), await text(tid(page, 'app-bar')).catch((e) => e.message));
+  await page.screenshot({ path: path.join(OUT, 'updated-by-itself.png') });
+  check(g, 'no offer card asks about it', (await page.locator('[data-testid="app-offer"][data-app="kanban"]').count()) === 0);
+
+  // back to the version before, offered again and tapped: the next look leaves it there, and the key is there to go on again
+  await on(HOME, 'kanban2');
+  await offer('kanban3', HOME);
+  await page.waitForTimeout(3000);
+  check(g, 'the version the owner went back from does not come back by itself', (await rootMods(HOME)).kanban.version === '0.2.0', (await rootMods(HOME)).kanban.version);
+  await go(page, `${APP}/roots/${HOME}/apps/kanban`);
+  check(g, 'its page has the key to take it again', await until(async () => (await text(key)) === 'update to 0.3.0'), await text(key).catch((e) => e.message));
 
   // "ask": only the draft of MAIN, a draft already there is kept, nothing is sent
   await go(page, `${APP}/settings/apps`);
