@@ -183,6 +183,34 @@ def cpu_now():
     return sum(n), n[3] + n[4]
 
 
+def heavy_line():
+    """(the pid that took the lock of the heavy jobs or "", how many jobs wait for it). In scripts/heavy.sh a job waits in
+    the line (.next); the head of the line, one that goes first and a copy from before there was a line wait for the lock
+    itself. So each job that waits is one waiting process, and who holds .next is the head, already counted. A job that
+    was killed leaves its `flock` waiting, with the login's systemd as its parent: that is nobody's."""
+    files = []
+    for path in (LOCK, LOCK + ".next"):
+        try:
+            s = os.stat(path)
+            files.append(f"{os.major(s.st_dev):02x}:{os.minor(s.st_dev):02x}:{s.st_ino}")
+        except FileNotFoundError:
+            files.append("")
+    with open(f"{PROC}/locks") as f:
+        rows = [x for x in re.findall(r"^\d+:\s+(->)?\s*FLOCK\s+\S+\s+\S+\s+(\d+)\s+(\S+)", f.read(), re.M) if x[2] in files]
+
+    def left(pid):
+        try:
+            with open(f"{PROC}/{pid}/stat") as f:
+                name, rest = re.fullmatch(r"\d+ \((.*)\) (.*)", f.read().strip(), re.S).groups()
+            with open(f"{PROC}/{rest.split()[1]}/comm") as f:
+                return name == "flock" and f.read().strip() in ("systemd", "init")
+        except (OSError, AttributeError):
+            return False
+
+    holder = next((pid for wait, pid, file in rows if not wait and file == files[0]), "")
+    return holder, len({pid for wait, pid, _ in rows if wait and not left(pid)})
+
+
 def machine(rec, at):
     """What this machine has left, in percent of its CPU: now, and what a run of the checks takes of it (measured while one
     runs). Heavy jobs go one at a time (scripts/heavy.sh): is one running, and how many wait. None: it cannot be read."""
@@ -190,18 +218,12 @@ def machine(rec, at):
         total, idle = cpu_now()
         with open(f"{PROC}/meminfo") as f:
             mem = int(re.search(r"^MemAvailable:\s+(\d+)", f.read(), re.M)[1]) / 1048576
-        try:
-            ino = os.stat(LOCK).st_ino
-            with open(f"{PROC}/locks") as f:
-                rows = [x for x in f if re.search(rf"FLOCK .*:{ino} ", x)]
-        except FileNotFoundError:
-            rows = []
+        holder, waiting = heavy_line()
         try:
             with open(f"{SLICE}/cpu.stat") as f:
                 spent = int(f.readline().split()[1])
         except (OSError, ValueError, IndexError):
             spent = 0
-        holder = next((re.search(r"(\d+) \w+:\w+:", x)[1] for x in rows if "->" not in x), "")
         was, last = rec.get("cpu") or {}, rec.get("cpu") or {}
         if not (20 <= at - was.get("at", 0) <= 300 and total > was.get("total", total)):
             time.sleep(0.5 if PROC == "/proc" else 0)  # no look a minute ago to compare with (a test's numbers do not move)
@@ -226,7 +248,7 @@ def machine(rec, at):
                 pass
         # three of four minutes of a run take no more than this
         test = round(seen[len(seen) * 3 // 4]) if len(seen) >= 10 else TEST_CPU
-        return {"free": free, "test": max(1, test), "running": bool(holder), "since": since, "waiting": sum("->" in x for x in rows), "mem_gb": round(mem, 1)}
+        return {"free": free, "test": max(1, test), "running": bool(holder), "since": since, "waiting": waiting, "mem_gb": round(mem, 1)}
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
@@ -250,23 +272,18 @@ def gate_took(rec):
 
 HELD = {
     "night": "goes with tonight’s batch, then its checks start",
-    "cpu": "not enough CPU left for its checks",
-    "memory": "not enough memory left for its checks",
     "queue": "another check runs first, they go one at a time",
     "next": "next in line for its checks",
 }
 
 
 def not_started(goes, m, at):
-    """Why the checks of a piece have not started (a word of HELD)."""
+    """Why the checks of a piece have not started (a word of HELD). Checks wait for one another and for nothing else
+    (scripts/heavy.sh looks at no CPU and no memory before it starts one), so a busy machine is never the reason."""
     if goes == "tonight" and not is_night(at):
         return "night"
-    if m and m["free"] < m["test"]:
-        return "cpu"
-    if m and m["running"]:
+    if m and (m["running"] or m["waiting"]):
         return "queue"
-    if m and m["mem_gb"] < TEST_MEM_GB:
-        return "memory"
     return "next"
 
 
@@ -828,7 +845,7 @@ def brief(items, ships, rows, night, m, at, run=None):
     if run:
         say = {"line": "in line for the checks", "testing": "its checks run", "green": "checks green, goes live next", "live": "live", "red": "a check is red", "held": "on hold", "out": "taken out"}
         out += ["", f"RUN EVERYTHING NOW: tapped by the owner at {clock(run['at'])}"] + [f"{x['title']}: {say[x['step']]}" for x in run["items"]]
-    why = {"cpu": "there is not enough CPU free for its checks", "memory": "there is not enough memory free for its checks", "queue": "another check run is going and only one goes at a time (this is not a lack of CPU)", "night": f"it goes with tonight's batch, which starts at {night.get('from', '23:00')}", "next": "nothing blocks it, it is next in line", "nobody": "it is finished, but nobody has put it in the plan"}
+    why = {"queue": "another check run is going and only one goes at a time (this is not a lack of CPU)", "night": f"it goes with tonight's batch, which starts at {night.get('from', '23:00')}", "next": "nothing blocks it, it is next in line", "nobody": "it is finished, but nobody has put it in the plan"}
     place = {"now": "ships as soon as its checks are green", "tonight": "goes with tonight's batch", "yes": "waits for the owner's yes", "hold": "on hold", "found": "finished, in nobody's plan", "building": "still being built"}
     out += ["", "NOT SHIPPED YET"]
     for n, i in enumerate(items, 1):

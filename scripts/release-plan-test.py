@@ -3,7 +3,7 @@
 
     python3 scripts/release-plan-test.py
 """
-import http.server, json, os, subprocess, sys, tempfile, threading, time
+import http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAILS = []
@@ -85,29 +85,30 @@ with tempfile.TemporaryDirectory() as t:
     for d in (proc, runtime, slice_):
         os.makedirs(d)
     open(f"{runtime}/ygg-heavy.lock", "w").close()
-    ino, ticks = os.stat(f"{runtime}/ygg-heavy.lock").st_ino, [100000, 50000]
+    lock, ticks = os.stat(f"{runtime}/ygg-heavy.lock"), [100000, 50000]
+    ino = f"{os.major(lock.st_dev):02x}:{os.minor(lock.st_dev):02x}:{lock.st_ino}"
 
-    def box(free, holder=0, waiting=0, mem=20, spent=0):
+    def box(free, holder=0, waiting=0, mem=20, spent=0, other=False):
         """The next look sees `free` percent idle since the last one."""
         ticks[0] += 1000
         ticks[1] += free * 10
         for path, text in ((f"{proc}/stat", f"cpu  {ticks[0] - ticks[1]} 0 0 {ticks[1]} 0 0 0 0 0 0\ncpu0 1\n"), (f"{proc}/meminfo", f"MemTotal: 9 kB\nMemAvailable:   {mem * 1048576} kB\n"),
-                           (f"{proc}/locks", "1: POSIX  ADVISORY  WRITE 7 00:4e:1 0 EOF\n" + (f"2: FLOCK  ADVISORY  WRITE {holder} 00:4e:{ino} 0 EOF\n" if holder else "") + f"2: -> FLOCK  ADVISORY  WRITE 9 00:4e:{ino} 0 EOF\n" * waiting),
+                           (f"{proc}/locks", "1: POSIX  ADVISORY  WRITE 7 00:4e:1 0 EOF\n" + (f"3: FLOCK  ADVISORY  WRITE 8 fe:fe:{lock.st_ino} 0 EOF\n" if other else "") + (f"2: FLOCK  ADVISORY  WRITE {holder} {ino} 0 EOF\n" if holder else "") + "".join(f"2: -> FLOCK  ADVISORY  WRITE {90 + i} {ino} 0 EOF\n" for i in range(waiting))),
                            (f"{slice_}/cpu.stat", f"usage_usec {spent}\nuser_usec 1\n")):
             with open(path, "w") as f:
                 f.write(text)
 
     box(80)
 
-    def run(*a, ok=True):
-        env = {**os.environ, "RELEASE_PLAN_PROC": proc, "RELEASE_PLAN_SLICE": slice_, "XDG_RUNTIME_DIR": runtime, "HUB_HOME": hub, "RELEASE_PLAN_DATA": data, "RELEASE_PLAN_TREE": tree, "RELEASE_PLAN_ART": art, "YGG_BRAIN_URL": url, "RELEASE_PLAN_APP": url, "RELEASE_PLAN_NOW": str(clock[0])}
+    def run(*a, ok=True, **more):
+        env = {**os.environ, "RELEASE_PLAN_PROC": proc, "RELEASE_PLAN_SLICE": slice_, "XDG_RUNTIME_DIR": runtime, "HUB_HOME": hub, "RELEASE_PLAN_DATA": data, "RELEASE_PLAN_TREE": tree, "RELEASE_PLAN_ART": art, "YGG_BRAIN_URL": url, "RELEASE_PLAN_APP": url, "RELEASE_PLAN_NOW": str(clock[0]), **more}
         r = subprocess.run([sys.executable, "-B", f"{HERE}/release-plan.py", *a], env=env, capture_output=True, text=True)
         if ok and r.returncode:
             sys.exit(f"{a}: {r.stderr}")
         return r
 
-    def scan():
-        run("scan")
+    def scan(**more):
+        run("scan", **more)
         with open(f"{data}/release-plan/view.json") as f:
             v = json.load(f)
         return v, {i["id"]: i for i in v["items"]}
@@ -188,10 +189,14 @@ with tempfile.TemporaryDirectory() as t:
     m, why, words, v = look(80)
     check("room and nobody ahead: next in line", (m["free"], m["test"], m["running"], why) == (80, 30, False, "next") and "integrator" not in words, (m, why, words))
     m, why, words, v = look(12, holder=5, waiting=2)
-    check("not enough CPU is said, also when a check runs", (m["free"], why) == (12, "cpu") and "CPU" in words, (m, why))
+    check("a busy machine while a check runs: the check is what holds it", (m["free"], why) == (12, "queue") and "CPU" not in words, (m, why, words))
+    m, why, words, v = look(12)
+    told = v["brief"].split("NOT SHIPPED YET")[1]
+    check("a busy machine and nobody ahead: nothing holds it, a check waits for no CPU", (m["free"], why) == (12, "next") and "CPU" not in words + told and "nothing blocks it" in told, (m, why, words))
+    check("…and for no memory", look(70, mem=3)[1] == "next")
+    check("between two checks the one that waits goes first", look(70, waiting=1)[1] == "queue")
     m, why, words, v = look(70, holder=5, waiting=2)
     check("another check runs: so many wait", (m["running"], m["waiting"], why) == (True, 2, "queue"), (m, why))
-    check("not enough memory is said", look(70, mem=3)[1] == "memory")
     check("the plan as text has the numbers and the reason", all(x in v["brief"] for x in ("CPU free now: 70 %", "check run started now: 40 %", "Waiting in line: 2", "held because: another check run is going", "The icon")), v["brief"])
     cores, spent = os.cpu_count() or 1, 0
     for i in range(13):
@@ -205,7 +210,96 @@ with tempfile.TemporaryDirectory() as t:
     v, items = scan()
     check("a machine that cannot be read is not guessed", v["machine"] is None and items["fix/icon"]["held"] == "next", v["machine"])
     os.rename(f"{proc}/stat.off", f"{proc}/stat")
-    box(80)
+    look(80)
+    check("a lock on another disk with the same number is not the heavy one", look(80, other=True)[0]["running"] is False)
+
+    # ── the line of heavy jobs, from real ones: heavy.sh with a lock of its own and no systemd ──
+    if shutil.which("flock") and os.path.exists("/proc/locks"):
+        rig = f"{t}/rig"
+        os.makedirs(f"{rig}/bin")
+        with open(f"{HERE}/heavy.sh") as f:
+            own = f.read().replace("app-heavy.slice", "app-plan-test.slice").replace("ygg-heavy.scope", "plan-test.scope")
+        for name, text in (("heavy.sh", own), ("bin/systemctl", '#!/bin/sh\ncase "$*" in *is-active*) exit 1;; esac\n'),
+                           ("bin/systemd-run", '#!/bin/sh\nwhile :; do case $1 in -p) shift 2;; -*) shift;; *) break;; esac; done\nexec "$@"\n')):
+            with open(f"{rig}/{name}", "w") as f:
+                f.write(text)
+            os.chmod(f"{rig}/{name}", 0o755)
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("YGG_HEAVY")}, "XDG_RUNTIME_DIR": runtime, "PATH": f"{rig}/bin:{os.environ['PATH']}", "YGG_JOB_SESSION": "none"}
+        job = 'date +%H:%M >"$0.on"; while [ ! -e "$0.end" ]; do sleep 0.05; done'  # runs until it is told to end
+        jobs_ = {}
+
+        def until(what, ok):
+            for _ in range(600):
+                if ok():
+                    return
+                time.sleep(0.05)
+            sys.exit(f"the rig of heavy jobs: {what} did not come")
+
+        def waits_(pid):
+            """Does a `flock` of this job stand still in /proc/locks?"""
+            with open("/proc/locks") as f:
+                rows = re.findall(r"-> FLOCK +\S+ +\S+ +(\d+)", f.read())
+            return any(str(pid) in (x, (subprocess.run(["ps", "-o", "ppid=", "-p", x], capture_output=True, text=True).stdout.strip())) for x in rows)
+
+        def start(name, *how):
+            cmd = how if how and how[0] == "flock" else [f"{rig}/heavy.sh", *how, "-n", name, "--"]
+            jobs_[name] = p = subprocess.Popen([*cmd, "bash", "-c", job, f"{rig}/{name}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            until(f"{name} in its place", lambda: os.path.exists(f"{rig}/{name}.on") or waits_(p.pid))
+
+        def end(name):
+            open(f"{rig}/{name}.end", "w").close()
+            jobs_.pop(name).wait(30)
+
+        def real():
+            clock[0] += 60
+            m = scan(RELEASE_PLAN_PROC="/proc")[0]["machine"]
+            return m["running"], m["since"], m["waiting"]
+
+        def on(name):
+            with open(f"{rig}/{name}.on") as f:
+                return f.read().strip()
+
+        try:
+            check("no heavy job: nothing runs, nothing waits", real() == (False, "", 0))
+            start("one")
+            got = real()
+            check("one runs: nobody waits", got == (True, on("one"), 0), got)
+            start("two")
+            got = real()
+            check("one more waits: it is the head of the line and is counted once", got == (True, on("one"), 1), got)
+            start("three")
+            start("four")
+            got = real()
+            check("three wait, two of them behind the head of the line", got == (True, on("one"), 3), got)
+            start("first", "-f")
+            got = real()
+            check("…and one that goes first", got == (True, on("one"), 4), got)
+            start("older", "flock", f"{runtime}/ygg-heavy.lock")
+            got = real()
+            check("…and one that knows only the lock, as older copies do", got == (True, on("one"), 5), got)
+            jobs_["four"].kill()
+            jobs_.pop("four").wait()
+            got = real()
+            check("one that was killed while it waited does not wait", got == (True, on("one"), 4), got)
+            with open(f"{runtime}/ygg-heavy.lock.by", "w") as f:
+                f.write("one, wrapper pid 1, since 99:99:99, from long ago\n")  # not the minute the next one starts in
+            end("one")
+            until("the one that goes first", lambda: os.path.exists(f"{rig}/first.on"))
+            until("the head back in its place", lambda: waits_(jobs_["two"].pid))
+            got = real()
+            check("the next one runs: its time, and the others still wait", got == (True, on("first"), 3), got)
+            for name in ("first", "older", "two", "three"):
+                open(f"{rig}/{name}.end", "w").close()
+            for p in jobs_.values():
+                p.wait(60)
+            jobs_.clear()
+            check("all are done: nothing runs, nothing waits", real() == (False, "", 0))
+        finally:
+            for name, p in jobs_.items():
+                open(f"{rig}/{name}.end", "w").close()
+                p.terminate()
+    look(80)
+    look(80)
     clock[0] = DAYTIME
 
     # ── the checks ──
