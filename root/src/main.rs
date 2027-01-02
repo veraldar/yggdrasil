@@ -9028,18 +9028,23 @@ async fn reroll_session(st: &AppState, id: &str) {
 /// R0101-19: the one-time rebuild of MAIN's memory. From 12-31 19:12 roll-ups were written without thinking and kept next
 /// to nothing (R0101-14), and each reads the one before it. The last whole one is #11389 (12-31 19:19 CET).
 ///
-/// This is the first damaged one, by the id of its summary (12-31 21:04 CET). A roll-up always reads the one before it
-/// (`write_roll_up`, their only writer), so every later one of that session was built on this one, whoever wrote it and
-/// whenever: all of them go, up to the moment of the swap. This id still in the record is the one sign that the rebuild
-/// is to be done; once it is gone, it is done. Where it never was, nothing happens.
-const FIRST_DAMAGED: &str = "msg_5b6e65f30a9b4595a17fe2f8d89325d9";
+/// These are the first damaged ones, one a record, each by the id of its summary. A roll-up always reads the one before
+/// it (`write_roll_up`, their only writer), so every later one of that session was built on this one, whoever wrote it and
+/// whenever: all of them go, up to the moment of the swap. Such an id still in the record of a root's own MAIN is the one
+/// sign that the rebuild is to be done there; once it is gone, it is done. Where none ever was, nothing happens. So each
+/// root has the whole list, and no root is named in it.
+const FIRST_DAMAGED: &[&str] = &[
+    "msg_5b6e65f30a9b4595a17fe2f8d89325d9", // 12-31 21:04 CET, rebuilt 01-01 23:19
+    "msg_6a291466c5a34e75839305784ad791d4", // 01-01 17:04 CET, half of the one before it
+];
 /// Between two looks at a rebuild that did not go through (a failed roll-up waits by itself: `roll_parts`).
 const REBUILD_EVERY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 10 * 60_000 });
 /// It is given up after this many failed tries in a row, counted over restarts (`rollup-backoff.json`; their waits, 10
 /// minutes to 3 hours, add up to some 17 hours) ...
 const REBUILD_TRIES: u64 = 10;
-/// ... and seven days after the first damaged one was written: later the good ones of weeks would go with it.
-const REBUILD_MS: u64 = 7 * 86_400_000;
+/// ... and fourteen days after the first damaged one was written (the joined roots take a release some days after home):
+/// later the good ones of weeks would go with it.
+const REBUILD_MS: u64 = 14 * 86_400_000;
 
 /// What one try at the rebuild came to. Nothing was changed but for `Done`.
 #[derive(Debug, PartialEq)]
@@ -9052,20 +9057,20 @@ enum Rebuild {
     Off,
 }
 
-/// Runs beside everything, after each start of the home root, while the `first` damaged roll-up is in MAIN's record. The
+/// Runs beside everything, after each start of a root, while one of the `firsts` is in the record of its own MAIN. The
 /// new one is written first, over a copy of the conversation without the damaged ones, and only then put in their place,
 /// so a model that fails changes nothing. It holds no run slot, and any owner turn stops its call (`rollup_gate`).
-async fn rebuild_memory(st: &AppState, first: &str) {
-    if !st.config.peers.is_home_root() {
-        return;
-    }
+async fn rebuild_memory(st: &AppState, firsts: &[&str]) {
     let main = {
         let all = st.sessions.lock().unwrap();
         all.iter()
             .filter(|(_, s)| is_main_title(s.info["title"].as_str().unwrap_or_default()) && s.info["agent"] == "coordinator" && !roots::is_root_main(s))
-            .find_map(|(id, s)| damaged_from(&s.messages, first).map(|at| (id.clone(), s.messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0))))
+            .find_map(|(id, s)| {
+                let (at, first) = firsts.iter().filter_map(|f| Some((damaged_from(&s.messages, f)?, *f))).min()?;
+                Some((id.clone(), first, s.messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0)))
+            })
     };
-    let Some((id, written)) = main else { return };
+    let Some((id, first, written)) = main else { return };
     let mut tries = st.rolls.fails(&st.data_dir, &rebuild_key(&id));
     while !is_draining(st) {
         if tries >= REBUILD_TRIES || now_ms().saturating_sub(written) > REBUILD_MS {
