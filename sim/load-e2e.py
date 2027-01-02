@@ -15,6 +15,7 @@ is busy on, so on a busy machine a pinned rival in app.slice held a twentieth of
 core where it gets 0.97 on a quiet one. Here the whole weight is on the pinned core, whatever else runs.
 
   sim/load-e2e.py --bin root/target/release/yggdrasil [--port-base 4460]
+  sim/load-e2e.py --old PATH/yggdrasil     the red arm: a release from before the feature (2f50a5a0 and earlier) must fail it
 """
 import argparse, glob, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 
@@ -26,12 +27,12 @@ DOOR, PEER = "load-e2e-door", "load-e2e-peer"
 RIG = f"yggloadrigwork{os.getpid()}.slice"
 LIMITS = [f"--slice={RIG}", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=512M"]
 FAILS = []
+PASSES = []
 
 
 def check(name, ok, got=""):
     print(("ok   " if ok else "FAIL ") + name + ("" if ok else f" — {got}"), flush=True)
-    if not ok:
-        FAILS.append(name)
+    (PASSES if ok else FAILS).append(name)
     return ok
 
 
@@ -120,7 +121,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(HERE, "..", "root", "target", "release", "yggdrasil"))
     ap.add_argument("--port-base", type=int, default=4460)
+    ap.add_argument("--old", metavar="BIN", help="the red arm: a brain from before this feature; passes only if that one fails")
     a = ap.parse_args()
+    a.bin = a.old or a.bin
     home_port, lab_port, mock_port = a.port_base, a.port_base + 1, a.port_base + 2
     tag = f"load-e2e-{a.port_base}"
     # no dash: `a-b.slice` would sit inside `a.slice`, at the normal weight
@@ -253,13 +256,29 @@ def main():
         for s in (bg, RIG):
             sysctl("stop", s)
             sysctl("revert", s)
-        if FAILS:
+        if FAILS and not a.old:
             print(f"kept: {tmp}")
         else:
             shutil.rmtree(tmp, ignore_errors=True)
+    return a.old
+
+
+# the red arm means something only if the old brain got as far as the feature: these pass there too …
+SETUP = ("brains up", "the lab's harness runs its job", "the job sits in the lab brain's unit", "before: the rival gets about half")
+# … and these are the feature, which it cannot pass
+FEATURE = ("the job is moved into the idle slice", "after: the rival gets at least 0.9", "home's tile says why")
+
+
+def red_arm():
+    """The old brain's run: stood up and reached the feature, and failed it."""
+    stood = all(any(p.startswith(s) for p in PASSES) for s in SETUP)
+    return stood and all(any(f.startswith(s) for f in FAILS) for s in FEATURE)
 
 
 if __name__ == "__main__":
-    main()
+    if main():
+        red = red_arm()
+        print(f"load-e2e old brain: {len(FAILS)} checks fail, {len(PASSES)} pass — " + ("red, as it must be" if red else "NOT the red arm"))
+        sys.exit(0 if red else 1)
     print(f"load-e2e: {'FAIL (' + str(len(FAILS)) + ')' if FAILS else 'all ok'}")
     sys.exit(1 if FAILS else 0)
