@@ -9,7 +9,8 @@ import { join } from 'node:path';
  *   all well      no pill
  *   slow          the pill on that tile only; a tap shows the brain's line, the page stays; well again → gone
  *   stale         the grey pill on that tile; the same
- *   real brain    (WHY_REAL=1) nothing added: home is over its limit, then lab is silent — the brain says both itself
+ *   real brain    (WHY_REAL=1) nothing added: home is over its limit and makes a session's job wait, then lab is silent —
+ *                 the brain says both itself
  */
 const TOKEN = process.env.PW_DEVICE_TOKEN || '';
 const SHOTS = process.env.PW_SHOTS || '';
@@ -176,6 +177,8 @@ test('both at once, and a tile whose reason changes starts closed', async ({ pag
 
 const PRESSURE = process.env.PW_WHY_PRESSURE || '';
 const LAB_PID = Number(process.env.PW_LAB_PID || 0);
+const CORE = process.env.PW_WHY_CORE || '0';
+const JOB = process.env.PW_WHY_JOB || '';
 
 test('the real brain: over its limit, then a silent root — the pills come and go with what the brain says', async ({
   page,
@@ -185,10 +188,9 @@ test('the real brain: over its limit, then a silent root — the pills come and 
   test.setTimeout(240_000);
   const waiting = (pct: number) =>
     fs.writeFileSync(PRESSURE, `some avg10=0.00 avg60=${pct}.00 avg300=0.00 total=0\n`);
+  const owner = { 'x-ygg-door': process.env.PW_DOOR_TOKEN || '' };
   const brain = async () => {
-    const r = await request.get(`${process.env.PW_HOME_BRAIN}/root`, {
-      headers: { 'x-ygg-door': process.env.PW_DOOR_TOKEN || '' },
-    });
+    const r = await request.get(`${process.env.PW_HOME_BRAIN}/root`, { headers: owner });
     const d = await r.json();
     return { home: d.why, lab: d.roots.find((x: { name: string }) => x.name === 'lab')?.why };
   };
@@ -197,7 +199,22 @@ test('the real brain: over its limit, then a silent root — the pills come and 
     await expect.poll(async () => (await line(page, id).textContent()) === (await brain())[id]?.line, SOON).toBe(true);
     return line(page, id).textContent();
   };
+  // a pill needs a job to speak of: a session of home's whose harness keeps a core busy
+  const at = `${process.env.PW_HOME_BRAIN}/session`;
+  const session = (await (
+    await request.post(at, { headers: owner, data: { title: 'arm simulation', agent: 'build' } })
+  ).json()) as { id: string };
+  // the turn lasts as long as the loop does: not awaited, ended by the abort below
+  fs.rmSync(`${JOB}.job`, { force: true });
+  void request
+    .post(`${at}/${session.id}/message`, {
+      headers: owner,
+      data: { parts: [{ type: 'text', text: `BASH-BUSY ${CORE} PIDFILE=${JOB}` }] },
+      timeout: 0,
+    })
+    .catch(() => {});
   try {
+    await expect.poll(() => fs.existsSync(`${JOB}.job`), { timeout: 30_000 }).toBe(true);
     await open(page);
     await expect(page.getByTestId('root-why')).toHaveCount(0);
 
@@ -205,7 +222,9 @@ test('the real brain: over its limit, then a silent root — the pills come and 
     await expect(pill(page, 'home')).toHaveAttribute('data-kind', 'slow', { timeout: 30_000 });
     await expect(page.getByTestId('root-why')).toHaveCount(1); // one machine, one slow pill
     await pill(page, 'home').tap();
-    console.log(`the brain says (slow): ${await says('home')}`);
+    const slow = await says('home');
+    expect(slow).toMatch(/^home's "arm simulation" .* so it now waits behind your work\.$/);
+    console.log(`the brain says (slow): ${slow}`);
     await shot(page, 'real-slow');
     waiting(0);
     await expect(page.getByTestId('root-why')).toHaveCount(0, { timeout: 30_000 });
@@ -219,6 +238,8 @@ test('the real brain: over its limit, then a silent root — the pills come and 
     await expect(page.getByTestId('root-why')).toHaveCount(0, { timeout: 60_000 });
   } finally {
     process.kill(LAB_PID, 'SIGCONT');
+    await request.post(`${at}/${session.id}/abort`, { headers: owner });
+    await request.delete(`${at}/${session.id}`, { headers: owner });
   }
 });
 
