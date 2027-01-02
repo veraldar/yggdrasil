@@ -1128,7 +1128,8 @@ pub fn look(st: &AppState) {
 
     let big = env_num("YGG_LOAD_BIG").unwrap_or_else(|| big_job(ncpu));
     let min_tree = env_num("YGG_LOAD_TREE").unwrap_or(1.0);
-    let rest = env_num("YGG_LOAD_REST").unwrap_or_else(|| (ncpu as f64 / 8.0).max(1.0));
+    // 0 is a value here (a rig whose view of the machine holds nothing but the job)
+    let rest = env("YGG_LOAD_REST").and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| (ncpu as f64 / 8.0).max(1.0));
     // one job at a time
     if k.gate.on && cfg!(target_os = "linux") {
         if let Some((sid, was)) = to_hold(&seen.groups, &k.moved, big, rest) {
