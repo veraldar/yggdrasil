@@ -1,13 +1,18 @@
 """A root as a public install leaves it (v1.2.2): an app with pairing on, often one root only, and no
 host names or key prints; a root that moves; where links go."""
+import json
+import subprocess
+import sys
+import threading
 import urllib.request
 
 import pytest
 
-from conftest import free_port, until, validate
-from fake_brain import Fake, session
-from ygglayer import discover, reader, service
+from conftest import LAYER, child_env, free_port, until, validate
+from fake_brain import Fake, root, session
+from ygglayer import discover, health, reader, service
 from ygglayer.config import Paths
+from ygglayer.server import Server
 
 
 def app_file(home, app, brain, public=""):
@@ -135,7 +140,7 @@ def test_the_root_is_found_and_found_again_when_it_moves(fake, start, isolated, 
     assert page(start.port)[0] == fake.url
     # another root answers on a port that is looked at: the layer is not moved to it
     other, moved = Fake(), Fake()
-    other.home = dict(other.home, name="birch")
+    other.home = dict(other.home, name="birch", main="ses_birch")
     moved.tree = [question("Is it moved? I suggest yes.")]
     other.start(), moved.start()
     try:
@@ -151,6 +156,65 @@ def test_the_root_is_found_and_found_again_when_it_moves(fake, start, isolated, 
         until(lambda: moved.streams, seconds=10)  # the events too are followed there
     finally:
         other.stop(), moved.stop()
+
+
+def status_of(paths):
+    return subprocess.run([sys.executable, str(LAYER / "service/ygg-layer"), "status", "--root", str(paths.home)],
+                          capture_output=True, text=True, timeout=30, env=child_env()).stdout
+
+
+def test_another_root_at_the_same_address_starts_from_nothing(fake, start):
+    run = start()
+    until(lambda: run.root("ash"))
+    assert run.snapshot()["of"] == {"name": "oak", "brain": fake.url, "main": "ses_main"}
+    fake.home = dict(fake.home, name="birch", main="ses_birch")
+    fake.roots, fake.sessions = [root("yew")], {"yew": []}
+    until(lambda: run.root("yew"))
+    assert [r["id"] for r in run.snapshot()["roots"]] == ["birch", "yew"]
+    assert set(run.layer.peers) == {"yew"} and 'data-k="ash"' not in page(start.port)[1]
+    assert run.layer.chosen == run.snapshot()["of"] == {"name": "birch", "brain": fake.url, "main": "ses_birch"}
+
+
+def test_the_page_server_alone_shows_no_other_roots_snapshot(fake, start):
+    run = start()
+    until(lambda: run.root("ash"))
+    run.stop()
+    server = Server(run.paths, run.cfg)  # no service: only the two files decide
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    try:
+        assert 'data-k="ash"' in page(run.cfg["port"])[1]
+        other = {"name": "oak", "brain": "http://127.0.0.1:1", "main": "ses_other"}  # the same name
+        run.paths.chosen.write_text(json.dumps(other))
+        whose, html = page(run.cfg["port"])
+        assert whose == other["brain"] and 'data-k="ash"' not in html
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_renamed_root_is_followed_by_its_main(fake, start):
+    run = start(brain="", app="")
+    run.stop()
+    run.paths.chosen.write_text(json.dumps({"name": "oak", "brain": fake.url, "main": "ses_main"}))
+    fake.home = dict(fake.home, name="larch")
+    again = start(brain=fake.url)
+    until(lambda: again.root("larch"))
+    assert json.loads(again.paths.chosen.read_text())["name"] == "larch"
+
+
+def test_a_root_that_stays_away_is_said_with_what_to_do(fake, start, isolated, monkeypatch):
+    app_file(isolated, fake, fake)
+    run = start(brain="", app="")
+    until(lambda: run.root("oak") and 'data-k="ash"' in page(start.port)[1])
+    assert health.WAITING not in status_of(run.paths)
+    # renamed, and its MAIN is another: nothing says it is the same root
+    fake.home = dict(fake.home, name="larch", main="ses_larch")
+    until(lambda: health.WAITING in status_of(run.paths), seconds=20)
+    until(lambda: [c for c in run.snapshot()["health"]["checks"] if c["id"] == "roots"][0]["note"] == health.WAITING)
+    validate(run.snapshot())
+    assert run.root("oak")  # what was read stays, under its own name
+    fake.home = dict(fake.home, name="oak", main="ses_main")
+    until(lambda: health.WAITING not in status_of(run.paths), seconds=20)
 
 
 def test_what_is_said_by_hand_is_not_looked_for(fake, start, monkeypatch):

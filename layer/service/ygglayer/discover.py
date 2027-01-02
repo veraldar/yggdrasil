@@ -72,6 +72,22 @@ def public_in(env):
     return public if re.fullmatch(r"https://[^\s/?#@]+", public) else ""
 
 
+def main_of(chosen, said):
+    """Is it the MAIN session the layer knows? That id is a root's own; a name is often only the computer's."""
+    return bool(chosen.get("main") and said.get("main") == chosen["main"])
+
+
+def same_root(chosen, said, url):
+    """Is `said`, answering at `url`, the root of root.json? By its MAIN id; where none is known or it
+    changed, only at the same address under the same name."""
+    return not chosen.get("name") or main_of(chosen, said) or (url == chosen.get("brain") and said.get("name") == chosen["name"])
+
+
+def one_root(home, said):
+    """Is an app's `home` the root whose brain says `said`?"""
+    return home.get("name") == said.get("name") and not (home.get("main") and said.get("main") and home["main"] != said["main"])
+
+
 def unique(items):
     return list(dict.fromkeys(x for x in items if x))
 
@@ -87,7 +103,9 @@ def files(paths):
         brains.append(brain)
     env = env_file(paths.config_home / "bifrost/bifrost.env")
     if env.get("BIFROST_APP_PORT", "").isdigit():
-        apps.append((dialled(env.get("BIFROST_APP_HOST"), env["BIFROST_APP_PORT"]), "", ""))
+        url = dialled(env.get("BIFROST_APP_HOST"), env["BIFROST_APP_PORT"])
+        if url not in [app[0] for app in apps]:  # its app.env says more: whose app it is
+            apps.append((url, "", ""))
     brains.append(local(env_file(paths.config_home / "yggdrasil/yggdrasil.env").get("YGG_LISTEN")))
     return apps, unique(brains)
 
@@ -126,24 +144,27 @@ def is_app(url):
     return isinstance(said, dict) and isinstance(said.get("id"), str) and "ttsVoice" in said
 
 
-def find_brain(candidates, name=""):
+def find_brain(candidates, chosen):
     """(the home root's brain or "", the address of a joined root's brain or "").
-    `name`: the root it was before; another one that answers meanwhile is not taken for it."""
-    joined = ""
+    `chosen`: the root it was before; another one that answers meanwhile is not taken for it."""
+    joined, there = "", ""
     for url in candidates:
         said = brain_at(url)
-        if not said or (name and said["name"] != name):
+        if not said or not same_root(chosen, said, url):
             continue
         # a root joined to another's tree names it: the layer runs beside the home root
-        if not said.get("home") or said["home"] == said["name"]:
+        if said.get("home") and said["home"] != said["name"]:
+            joined = joined or url
+        elif not chosen.get("main") or main_of(chosen, said):
             return url, joined
-        joined = joined or url
-    return "", joined
+        else:
+            there = url  # the address and the name fit; its own MAIN may still answer elsewhere
+    return there, joined
 
 
 def find_app(candidates, brain):
     """(the app of the root at `brain`, its public address) or ("", "")."""
-    name = None
+    said = None
     for url, theirs, public in candidates:
         if theirs and brain and theirs != brain:
             continue
@@ -153,24 +174,25 @@ def find_app(candidates, brain):
             overview = reader.get_json(f"{url}/api/roots", TIMEOUT_S)
             home = overview.get("home") if isinstance(overview, dict) else None
             if isinstance(home, dict):
-                name = name or (brain_at(brain) or {}).get("name")
-                if home.get("name") != name:
+                said = said or brain_at(brain) or {}
+                if not one_root(home, said):
                     continue
         return url, public
     return "", ""
 
 
-def find(paths, brain="", app="", name="", last=""):
+def find(paths, brain="", app="", chosen=None):
     """{"brain", "app", "public", "joined"}: what is given by hand is kept as it is.
-    `name` and `last`: the root it was, and its brain's address then: asked first, and no other is taken.
+    `chosen`: root.json, the root it was: its brain's address is asked first, and no other root is taken.
     "" = not found; "public" = the https address the app's own config names."""
+    chosen = chosen or {}
     told, brains = files(paths)
     joined = ""
     if not brain:
         # an app given by hand says its brain, when its files are here
         envs = [env_file(paths.config_home / n) for n in APP_FILES]
         mine = [local(env.get("OPENCODE_URL")) for env in envs if app and serves(env, app)]
-        brain, joined = find_brain(unique(mine + [last] + brains + [f"http://127.0.0.1:{p}" for p in BRAIN_PORTS]), name)
+        brain, joined = find_brain(unique(mine + [chosen.get("brain", "")] + brains + [f"http://127.0.0.1:{p}" for p in BRAIN_PORTS]), chosen)
     public = ""
     if app:
         public = public_of(paths, app)

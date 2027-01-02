@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from . import agents, discover, health, menu, model, reader
-from .config import config_problem, page_url, read_json, write_json
+from .config import become, config_problem, page_url, read_json, write_json
 from .notify import Notifier
 from .server import Server
 
@@ -52,6 +52,7 @@ class Layer:
         self.failed_reads, self.look_due, self.refused_until = 0, 0, 0
         self.joined = ""
         self.chosen = read_json(paths.chosen) or {}
+        self.waiting = paths.waiting.exists()
         # a trunk link only where there is a trunk: the app says its address, or its config joins it to one
         self.trunk_said, self.has_trunk = False, False
         self.told_page = cfg["page"]
@@ -81,7 +82,7 @@ class Layer:
         if clock() < self.look_due or (self.cfg["brain"] and self.cfg["app"] and self.failed_reads < LOST):
             return
         self.look_due = clock() + LOOK_S
-        found = discover.find(self.paths, **self.told, name=self.chosen.get("name", ""), last=self.chosen.get("brain", ""))
+        found = discover.find(self.paths, **self.told, chosen=self.chosen)
         self.joined = found["joined"]
         before = self.cfg["brain"], self.cfg["app"]
         if found["brain"] and found["brain"] != self.cfg["brain"]:
@@ -96,46 +97,68 @@ class Layer:
             if not self.door_known:
                 self.cfg["door"], self.slow_due = self.public or found["app"], 0
 
-    def overview_now(self):
+    def overview_now(self, me):
         """(the roots overview or None, the brain's GET /root when that is where it came from).
         The app gives its own to a paired device only when pairing is on: then the brain's is read,
         and the app is asked again a minute later."""
-        app, brain = self.cfg["app"], self.cfg["brain"]
+        app = self.cfg["app"]
         if app and clock() >= self.refused_until:
             status, overview = reader.fetch(f"{app}/api/roots", TIMEOUT_S)
-            if status not in (401, 403):
-                return overview, None
-            self.refused_until = clock() + SLOW_S
-        said = reader.get_json(f"{brain}/root", TIMEOUT_S) if brain else None
-        return model.overview_of(said), said
+            home = overview.get("home") if isinstance(overview, dict) else None
+            if status in (401, 403):
+                self.refused_until = clock() + SLOW_S
+            elif not (me and isinstance(home, dict)) or discover.one_root(home, me):
+                return overview
+        return model.overview_of(me)  # also for an app that turns out to be another root's
+
+    def switch_to(self, chosen):
+        """The layer is another root's now: everything of the one before goes, then the new one is named."""
+        if self.collector and self.collector.poll() is None:
+            self.collector.kill()
+            self.collector.wait()
+        self.collector, self.tokens_due = None, 0
+        self.overview, self.at, self.tree, self.tree_read = None, 0, None, 0
+        self.home_self, self.usage, self.slow_due, self.refused_until = None, None, 0, 0
+        self.answered, self.silent, self.last_seen, self.peers = {}, {}, {}, {}
+        self.tree_last.clear()
+        self.trunk_said, self.has_trunk, self.health_due, self.dirty = False, False, 0, False
+        self.notifier.seen_roots.clear()  # what already waits there is not told as new
+        become(self.paths, chosen)
+        self.chosen = chosen
+        if self.cfg["desktop"]:
+            menu.write_rows(self.paths.menu, menu.rows_for(None, page_url(self.cfg)))
 
     def read_home(self):
         brain = self.cfg["brain"]
-        overview, said = self.overview_now()
+        me = discover.brain_at(brain) if brain else None
+        if me is None and (brain or self.chosen):
+            return False  # nobody says whose it would be
+        if me:
+            # a root given by hand is the one wanted; a found one must be the root this layer is of
+            same = discover.same_root(self.chosen, me, brain)
+            if not same and not self.told["brain"]:
+                return False
+            now = {"name": me["name"], "brain": brain, "main": me.get("main") or (self.chosen.get("main") if same else None)}
+            if not same:
+                self.switch_to(now)
+            elif now != self.chosen:
+                write_json(self.paths.chosen, now)
+                self.chosen = now
+        overview = self.overview_now(me)
         home = overview.get("home") if isinstance(overview, dict) else None
         # no `home` = the app could not ask its brain: that is "not read", never "all roots off"
         if not isinstance(home, dict) or not model.ok_id(home.get("name")):
             return False
-        # a root given by hand is the one wanted; a found one must be the root this layer is of
-        if not self.told["brain"] and self.chosen.get("name") not in (None, "", home["name"]):
-            return False
-        now = {"name": home["name"], "brain": brain}
-        if brain and now != self.chosen:
-            write_json(self.paths.chosen, now)
-            self.chosen = now
         roots = overview.get("roots")
         overview = dict(overview, roots=[self.steady(r) for r in roots] if isinstance(roots, list) else [])
         self.overview, self.at, self.dirty = overview, int(time.time() * 1000), True
         tree = reader.get_json(f"{brain}/tree", TIMEOUT_S, self.tree_last, model.slim_row) if brain else None
         if isinstance(tree, list):  # one failed read keeps the list, as for the other roots
             self.tree, self.tree_read = tree, clock()
-        if said:
-            self.home_self = said
+        self.home_self = me
         if clock() >= self.slow_due:
             self.find_door()
-            me = said or (reader.get_json(f"{brain}/root", TIMEOUT_S) if brain else None)
             usage = reader.get_json(f"{brain}/usage", TIMEOUT_S) if brain else None
-            self.home_self = me if isinstance(me, dict) else None
             self.usage = usage if isinstance(usage, dict) else None
             self.slow_due = clock() + SLOW_S
         return True
@@ -210,6 +233,17 @@ class Layer:
                 peer["busy"], peer["due"] = True, clock() + PEER_S
                 self.pool.submit(self._fetch, r["id"], peer)
 
+    def note_waiting(self):
+        """The layer's root has not answered for a while: health and `ygg-layer status` say it, until it does."""
+        waiting = bool(self.chosen) and self.failed_reads >= LOST
+        if waiting == self.waiting:
+            return
+        self.waiting, self.health_due = waiting, 0
+        if waiting:
+            write_json(self.paths.waiting, {"since": int(time.time() * 1000)})
+        else:
+            self.paths.waiting.unlink(missing_ok=True)
+
     # ------------------------------------------------------------ writing
 
     def snapshot(self):
@@ -227,6 +261,8 @@ class Layer:
     def publish(self):
         self.dirty = False  # before building: a read that lands now is for the next one
         snapshot, asks = self.snapshot()
+        if self.chosen:
+            snapshot["of"] = self.chosen  # the page is shown only as long as this is the layer's root
         write_json(self.paths.snapshot, snapshot)
         if self.cfg["desktop"]:
             self.notifier.questions(snapshot, asks)
@@ -292,6 +328,9 @@ class Layer:
 
     def check(self):
         result = health.run(self.paths, self.cfg)
+        kept = read_json(self.paths.snapshot) if self.overview is None else None
+        if isinstance(kept, dict):  # nothing is read, so nothing else would bring the note to the panel
+            write_json(self.paths.snapshot, dict(kept, health=dict(result, home_release=(kept.get("health") or {}).get("home_release"))))
         if self.cfg["desktop"]:
             health.tell(self.notifier, result, page_url(self.cfg))
         self.health_due = clock() + health.EVERY
@@ -321,6 +360,7 @@ class Layer:
                     self.event, home_read, home_due = False, now, now + HOME_S
                     self.locate()
                     self.failed_reads = 0 if self.read_home() else self.failed_reads + 1
+                    self.note_waiting()
                 if self.overview:
                     self.read_peers()
                     waiting = first and now - started < FIRST_S and not all(p["tried"] for p in self.peers.values())

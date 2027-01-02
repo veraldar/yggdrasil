@@ -1,10 +1,17 @@
 #!/usr/bin/env -S python3 -I
 """ygg-layer: serve | check | status | where"""
-import argparse
-import errno
-import signal
+import os
 import sys
-from pathlib import Path
+
+if sys.version_info < (3, 11):  # an older python3 is first on the PATH: Omarchy's own is new enough
+    if sys.executable != "/usr/bin/python3" and os.path.exists("/usr/bin/python3"):
+        os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", __file__, *sys.argv[1:]])
+    sys.exit("ygg-layer: this needs Python 3.11 or newer")
+
+import argparse  # noqa: E402
+import errno  # noqa: E402
+import signal  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -56,6 +63,9 @@ def main():
             print(f"{c['id']:8} {word:8} {c['note']}".rstrip())
         return 1 if any(c["ok"] is False for c in result["checks"]) else 0
     else:
+        if paths.waiting.exists():
+            print(health.WAITING)
+            return 1
         snapshot = read_json(paths.snapshot)
         if not snapshot:
             print("nothing read yet")

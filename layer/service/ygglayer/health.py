@@ -26,7 +26,12 @@ def omarchy_version():
     return (clean(out.stdout, 40) or None) if out and out.returncode == 0 else None
 
 
+WAITING = "the root this layer belongs to does not answer; run the installer again to choose another"
+
+
 def check_roots(paths):
+    if paths.waiting.exists():
+        return False, WAITING
     at = (read_json(paths.snapshot) or {}).get("at")
     if not isinstance(at, int):
         return False, "no roots data yet"

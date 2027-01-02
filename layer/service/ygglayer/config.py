@@ -29,7 +29,8 @@ class Paths:
         self.record = self.install / "installed.json"
         self.old_record = self.data / "installed.json"  # where it was kept before 1.0.0
         self.link = self.home / ".local/bin/ygg-layer"
-        self.chosen = self.state / "root.json"  # {"name", "brain"}: whose layer this is, kept over restarts
+        self.chosen = self.state / "root.json"  # {"name", "brain", "main"}: whose layer this is, kept over restarts
+        self.waiting = self.state / "waiting.json"  # there while that root does not answer
         self.snapshot = self.state / "v1.json"
         self.tokens = self.state / "tokens.json"
         self.health = self.state / "health.json"
@@ -90,6 +91,13 @@ DEFAULTS = {
     "notify_command": [],  # empty: omarchy-notification-send
     "tokens_command": [],  # empty: the token collector of this release
 }
+
+
+def become(paths, chosen):
+    """The layer becomes another root's: what was read of the root before goes first, then the new one is named."""
+    for path in (paths.snapshot, paths.tokens, paths.health, paths.waiting):
+        path.unlink(missing_ok=True)
+    write_json(paths.chosen, chosen)
 
 
 def config_problem(path):

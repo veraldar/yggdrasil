@@ -143,8 +143,12 @@ the desktop part off for it. The Agents check also fails when no token count has
 - Config `$XDG_CONFIG_HOME/yggdrasil/layer.json` (mode 600): doors, computers, ssh names, brand folder.
 - **Finding the root.** What `layer.json` or `--brain`/`--app` say is kept. Otherwise the env files a root's install
   writes (an app bound to one address is asked there), then the usual loopback ports. Only a home root is taken. After three failed reads the layer looks again
-  and takes only a root of the same name; that name and
-  the brain's address are kept over restarts (`root.json` in the state folder) until the installer is run again. A first install without a root changes nothing.
+  and takes only its own root: the same MAIN session id
+  (`main` in `/root`), or, where none is known or it changed, the same address under the same name. Name, address and
+  MAIN id are kept over restarts (`root.json` in the state folder) until the installer is run again. While that root
+  does not answer, the roots health check and `ygg-layer status` say so and what to do. When the layer becomes
+  another root's, the old snapshot and everything read of the old root go first; the snapshot says whose it is (`of`)
+  and the page server shows no other. A first install without a root changes nothing.
 - **Older roots.** v1.2.2 is the oldest. An app that gives `/api/roots` to paired devices only is replaced by the
   brain's own `/root`; what is then missing (host names, key prints) is "not known".
 - **Links** go to `door` if set, else the trunk's address the app says, else the `https` address its config names,

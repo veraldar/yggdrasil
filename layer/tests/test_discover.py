@@ -113,8 +113,23 @@ def test_the_root_of_before_is_not_swapped_for_another(paths, fake, more):
     other = more()
     other.home = dict(other.home, name="birch")
     env(paths, "yggdrasil/yggdrasil.env", YGG_LISTEN=f"127.0.0.1:{other.port}")
-    assert discover.find(paths, name="oak")["brain"] == ""
-    assert discover.find(paths, name="birch")["brain"] == other.url
+    other.home = dict(other.home, main="ses_birch")
+    gone = f"http://127.0.0.1:{free_port()}"
+    assert discover.find(paths, chosen={"name": "oak", "brain": gone, "main": "ses_main"})["brain"] == ""
+    assert discover.find(paths, chosen={"name": "birch", "brain": gone, "main": "ses_birch"})["brain"] == other.url  # moved: its MAIN
+    assert discover.find(paths, chosen={"name": "birch", "brain": other.url, "main": "ses_old"})["brain"] == other.url  # a new MAIN
+    # the same name elsewhere is another computer's default, not this root
+    assert discover.find(paths, chosen={"name": "birch", "brain": gone, "main": "ses_old"})["brain"] == ""
+
+
+def test_the_second_roots_brain_does_not_keep_the_first_ones_app(paths, fake, more):
+    other = more()
+    other.home = dict(other.home, name="birch", main="ses_birch")
+    fake.paired_only = True  # it does not say whose it is
+    env(paths, "bifrost/app.env", PORT=fake.port, OPENCODE_URL=fake.url)
+    env(paths, "bifrost/bifrost.env", BIFROST_APP_PORT=fake.port)  # the same app, named again without its brain
+    assert discover.find(paths, brain=other.url)["app"] == ""
+    assert discover.find(paths, brain=fake.url)["app"] == fake.url
 
 
 def test_the_app_of_another_root_is_not_taken(paths, fake, more):

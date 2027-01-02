@@ -24,7 +24,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import VERSION, agents, discover, menu, page
-from .config import Paths, config_problem, load_config, page_url, read_json, write_atomic, write_json
+from .config import Paths, become, config_problem, load_config, page_url, read_json, write_atomic, write_json
 
 PANEL_ID = "yggdrasil.roots"
 KEEP_RELEASES = 5
@@ -449,17 +449,16 @@ class Installer:
         if other:
             app = ""
         before = read_json(self.paths.chosen) or {}
-        found = discover.find(self.paths, brain, app, name=before.get("name", ""), last=before.get("brain", ""))
-        if not brain and not found["brain"] and before.get("brain") and discover.brain_at(before["brain"]):
-            found = discover.find(self.paths, before["brain"], app)  # the same root's address, under a new name
+        found = discover.find(self.paths, brain, app, chosen=before)
         if other and found["app"]:
             options["app"] = found["app"]
         brain_ok = found["brain"] and discover.brain_at(found["brain"])
         if brain_ok:
-            self.chosen = {"name": brain_ok["name"], "brain": found["brain"]}
-        elif options.get("brain"):
+            self.chosen = {"name": brain_ok["name"], "brain": found["brain"], "main": brain_ok.get("main")}
+        elif options.get("brain") and options["brain"] != before.get("brain"):
             self.chosen = {"name": "", "brain": options["brain"]}
         app_ok = found["app"] and discover.is_app(found["app"])
+        there = ""  # a root that answers, when it is not the one this layer is of
         # a door given by hand: links go there, and the app on this computer is not needed
         if brain_ok and (app_ok or options.get("door") or cfg["door"]):
             print(f"root: brain {found['brain']}, app {found['app'] or 'not asked'}")
@@ -477,8 +476,13 @@ class Installer:
         else:
             why = "no Yggdrasil root answers " + (f"at {brain}" if brain else "on this computer")
             hint = "Install one first, or give its addresses with --brain and --app"
+            there = discover.find(self.paths)["brain"] if before and not brain else ""
+            if there:  # a root does answer, only not the one this layer is of
+                name = (discover.brain_at(there) or {}).get("name", "?")
+                why = f"the root this layer belongs to ({before.get('name')}) does not answer; another one, {name}, answers at {there}"
+                hint = f"To choose it, run this again with --brain {there}"
         if self.load() is not None:
-            print(f"note: {why}; updating anyway")
+            print(f"note: {why}; updating anyway" + (f". {hint}" if there else ""))
             return
         fail(f"{why}. {hint}. Quick start: {discover.QUICK_START} . Nothing was changed.")
 
@@ -541,12 +545,12 @@ class Installer:
             # a program that is gone is not started again and again: the unit then rests (a Condition*=
             # line would not do, it is not looked at when a unit restarts)
             f'[Service]\nExecCondition=/usr/bin/test -x "{program}"\n'
-            f'ExecStart="{program}" serve\nRestart=on-failure\nRestartSec=5\nNice=5\nMemoryHigh=400M\n'
+            f'ExecStart="{sys.executable}" -I "{program}" serve\nRestart=on-failure\nRestartSec=5\nNice=5\nMemoryHigh=400M\n'
             "RestartPreventExitStatus=78\n\n"  # its port is taken: trying again every 5 s would not help
             "[Install]\nWantedBy=default.target\n"
         )
         hook = ('#!/bin/bash\n# Yggdrasil layer: check the desktop pieces after an Omarchy update\n'
-                f'[ -x "{program}" ] || exit 0\n"{program}" check || true\n')
+                f'[ -x "{program}" ] || exit 0\n"{sys.executable}" -I "{program}" check || true\n')
         for key, path, text, mode in (("unit", self.paths.unit, unit, 0o644), ("hook", self.paths.hook, hook, 0o755)):
             old = read_bytes(path)
             if old != text.encode():
@@ -621,7 +625,12 @@ class Installer:
         self.point(self.current, release)
         self.paths.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.chosen:
-            write_json(self.paths.chosen, self.chosen)
+            before = read_json(self.paths.chosen) or {}
+            if discover.same_root(before, self.chosen, self.chosen["brain"]):
+                write_json(self.paths.chosen, self.chosen)
+            else:
+                self.systemctl("stop", "ygg-layer.service")  # the running one must not write the old root again
+                become(self.paths, self.chosen)
         self.write_config(record, options)
         self.place_bar(record, cfg, widget=panel and self.copy_panel(record, release))
         if not self.paths.menu.exists() or menu.check(self.paths.menu)[0]:
@@ -757,8 +766,12 @@ def main(argv=None):
     try:
         run(installer, args)
     except OSError as error:  # a full disk, a folder that cannot be written
-        where = f" ({error.filename})" if error.filename else ""
-        fail(f"{args.command} stopped halfway: {error.strerror or error}{where}. Put that right and run the same command again: "
+        what, path = error.strerror or str(error), error.filename
+        if isinstance(error, shutil.Error) and isinstance(error.args[0], list):  # a folder's copy: every file's error
+            _, path, why = error.args[0][0]
+            what = re.sub(r"^\[Errno \d+\] |: '.*'$", "", why)
+        where = f" ({path})" if path else ""
+        fail(f"{args.command} stopped halfway: {what}{where}. Put that right and run the same command again: "
              "it finishes the job.")
 
 

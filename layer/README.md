@@ -19,7 +19,7 @@ It is a separate download from Yggdrasil itself, released as `omarchy-layer-v<ve
 - **Omarchy 4 or newer**, with its shell (tested on 4.6.3).
 - **A Yggdrasil root on this computer**, v1.2.2 or newer, installed and running
   ([quick start](https://github.com/veraldar/yggdrasil#quick-start)).
-- `python3`, `curl`, `ssh-keygen`, `sha256sum`, `tar`. No `sudo`: run it as your own user.
+- `python3` (3.11 or newer; Omarchy's own `/usr/bin/python3` is used), `curl`, `ssh-keygen`, `sha256sum`, `tar`. No `sudo`: run it as your own user.
 
 ## Install
 
@@ -36,6 +36,11 @@ answers, it says why in one sentence and changes nothing.
 
 It finds your root by itself: first from the files the root's installer wrote, then on the usual loopback ports.
 `ygg-layer where` shows what it found.
+
+The layer belongs to one root. It knows it by its MAIN session, not by its name (two roots often share the
+computer's name), so a second root on the computer is never shown in its place. A root that is renamed or moves is
+followed. If yours does not answer, `ygg-layer status` says so; to give the layer to another root, run the script
+again with `--brain <its address>`.
 
 | To | Run |
 |---|---|

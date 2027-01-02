@@ -833,7 +833,8 @@ def test_a_page_the_app_does_not_have_is_said_at_install(source, isolated, fake)
 # ---------------------------------------------------------------- two roots, and another HOME
 
 def chosen(home):
-    return json.loads((home / ".local/state/yggdrasil/layer/root.json").read_text())
+    said = json.loads((home / ".local/state/yggdrasil/layer/root.json").read_text())
+    return {"name": said["name"], "brain": said["brain"]}
 
 
 def app_env(home, fake):
@@ -844,7 +845,7 @@ def app_env(home, fake):
 
 def test_the_root_of_the_install_is_kept_until_another_is_named(source, isolated, fake, monkeypatch, capsys):
     other = Fake()
-    other.home = dict(other.home, name="birch")
+    other.home = dict(other.home, name="birch", main="ses_birch")
     other.start()
     try:
         user_home(isolated)
@@ -858,6 +859,7 @@ def test_the_root_of_the_install_is_kept_until_another_is_named(source, isolated
         fake.stop()
         ok, out = run_main(source, isolated, monkeypatch, capsys, "install")
         assert ok and "updating anyway" in out, out
+        assert f"another one, birch, answers at {other.url}" in out and f"--brain {other.url}" in out, out
         assert chosen(isolated) == {"name": "oak", "brain": fake.url}
         # named, it does
         ok, out = run_main(source, isolated, monkeypatch, capsys, "install", "--brain", other.url)
@@ -884,6 +886,50 @@ def test_a_renamed_root_is_taken_by_running_the_installer_again(source, isolated
     fake.home = dict(fake.home, name="larch")
     ok, out = run_main(source, isolated, monkeypatch, capsys, "install")
     assert ok and chosen(isolated)["name"] == "larch" and "updating anyway" not in out, out
+
+
+def test_a_root_renamed_and_moved_is_taken_by_its_main(source, isolated, fake, monkeypatch, capsys):
+    user_home(isolated)
+    app_env(isolated, fake)
+    assert run_main(source, isolated, monkeypatch, capsys, "install")[0]
+    fake.stop()
+    fake.port = 0
+    fake.home = dict(fake.home, name="larch")
+    fake.start()
+    app_env(isolated, fake)
+    ok, out = run_main(source, isolated, monkeypatch, capsys, "install")
+    assert ok and chosen(isolated) == {"name": "larch", "brain": fake.url} and "updating anyway" not in out, out
+
+
+def test_an_older_python_is_one_sentence(source, isolated, tmp_path):
+    copy = source / "layer/install.sh"
+    text = copy.read_text()
+    assert "python=/usr/bin/python3" in text
+    copy.write_text(text.replace("/usr/bin/python3", str(tmp_path / "no-system-python")))
+    script(tmp_path / "bin/python3", "exit 1\n")  # what an older one answers to the version question
+    user_home(isolated)
+    before = files(isolated)
+    out = subprocess.run([str(copy), "install", "--root", str(isolated)], capture_output=True, text=True, timeout=30, env=child_env())
+    assert out.returncode == 1 and out.stderr.count("\n") == 1 and "needs Python 3.11 or newer" in out.stderr, out
+    assert "Nothing was changed" in out.stderr and files(isolated) == before
+
+
+def test_a_full_disk_during_the_panel_copy_is_one_sentence(source, isolated, fake, monkeypatch, capsys):
+    user_home(isolated)
+    real = shutil.copytree
+
+    def full(src, dst, *a, **kw):
+        raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+
+    def tree(src, dst, *a, **kw):  # the copy of the panel into Omarchy's folder, file by file
+        if "omarchy/plugins" in str(dst):
+            kw["copy_function"] = full
+        return real(src, dst, *a, **kw)
+
+    monkeypatch.setattr(shutil, "copytree", tree)
+    ok, out = run_main(source, isolated, monkeypatch, capsys, "install", "--brain", fake.url, "--app", fake.url)
+    said = out.split("ygg-layer: ")[1].splitlines()[0]
+    assert not ok and said.startswith("install stopped halfway: No space left on device (") and "[" not in said, out
 
 
 @pytest.mark.parametrize("command", ["install", "uninstall", "rollback"])
