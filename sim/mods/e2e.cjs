@@ -1141,7 +1141,7 @@ async function groupR() {
   const kept = () => JSON.parse(fs.readFileSync(path.join(dir, 'choices.json'), 'utf8'));
   // a real look, when the caller made one (RELEASE_VIEW=<view.json>), else a small one
   const real = process.env.RELEASE_VIEW && JSON.parse(fs.readFileSync(process.env.RELEASE_VIEW, 'utf8'));
-  const item = (id, title, group, state, line, note = '') => ({ id, title, group, goes: group === 'now' ? 'now' : 'tonight', kind: 'repair', head: 'abcdef12', waits: 'its checks are running', checks: { state, line }, note, ready_at: Date.now() });
+  const item = (id, title, group, state, line, note = '') => ({ id, title, group, goes: group === 'now' ? 'now' : 'tonight', kind: group === 'now' ? 'repair' : 'batch', head: 'abcdef12', waits: 'its checks are running', checks: { state, line }, note, ready_at: Date.now() });
   const view = {
     at: Date.now(), night: { from: '23:00', line: '1 piece · starts at 23:00', late: [] }, lagging: [],
     brief: 'the-plan-is-only-told', machine: { free: 62, test: 30, running: true, since: '15:34', waiting: 2, mem_gb: 12 }, took: { minutes: 108, checks: 91 },
@@ -1176,7 +1176,7 @@ async function groupR() {
     await inner(page).locator('summary', { hasText: 'today' }).click();
     check(g, `${root}: a tap on today names what shipped`, (await inner(page).locator('.ship').innerText()).includes('One row per skin'));
     const pics = await inner(page).locator('.card', { hasText: 'Held work' }).locator('[role=img]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')));
-    check(g, `${root}: held work shows why, the CPU is told once, for everything together`, pics.join(' | ') === 'held: another check runs first, 2 more wait' && (await inner(page).locator('[aria-label$="percent of the CPU left"]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')).join())) === 'now: 62 percent of the CPU left,if everything runs now: 32 percent of the CPU left' && !/integrator|have not started/.test(t), pics.join(' | '));
+    check(g, `${root}: held work shows why, the CPU is told once, for everything together`, pics.join(' | ') === 'held: another check runs first, 2 more wait' && (await inner(page).locator('.cpu [role=img]').evaluateAll((a) => a.map((e) => e.getAttribute('aria-label')).join())) === 'CPU free: 62 percent,with one more check: 32 percent' && !/integrator|have not started/.test(t), pics.join(' | '));
     // the field is bifrost's, under the sealed page; what is written goes to home's MAIN, wherever the app is open
     const field = tid(page, 'schedule-field'), at = await field.boundingBox(), shell = await tid(page, 'app-page').boundingBox(), pageBox = await tid(page, 'app-frame').boundingBox();
     check(g, `${root}: the field and its key stand at the bottom, under the page and not in it`, at && at.y >= pageBox.y + pageBox.height && at.y + at.height <= shell.y + shell.height && shell.y + shell.height <= page.viewportSize().height && (await inner(page).locator('input, textarea').count()) === 0, JSON.stringify([at, pageBox, shell]));
@@ -1222,8 +1222,12 @@ async function groupR() {
     await until(async () => (await inner(page).getByRole('img', { name: 'moving' }).count()) === 1);
     check(g, `${root}: the page says it moves`, (await inner(page).getByRole('img', { name: 'moving' }).count()) === 1);
     await page.screenshot({ path: path.join(OUT, `releases-${root === LAB ? 'joined' : 'home'}.png`) });
+    const line = inner(page).locator('.card', { hasText: 'Night work' }).locator('.tell');
+    check(g, `${root}: the tap is answered on its card`, await until(async () => /^On hold\. It stays back until you let it go\./.test(await line.innerText())), await text(line));
     await hold.click();
-    check(g, `${root}: the same key lets it go`, await until(async () => !kept_(dir, 'feat/a')));
+    check(g, `${root}: the same key again keeps it and says so`, (await until(async () => /^Already on hold\./.test(await line.innerText()))) && kept_(dir, 'feat/a') === 'hold', await text(line));
+    await line.getByRole('button', { name: 'undo' }).click();
+    check(g, `${root}: undo lets it go and says where it is`, (await until(async () => !kept_(dir, 'feat/a'))) && (await until(async () => /^Taken back\. On tonight, by the rule\./.test(await line.innerText()))), await text(line));
     await inner(page).locator('.ship').first().click();
     // every artifact opens in the comment view (e2e/opened.ts), which frames the note
     await page.waitForURL(/\/artifacts\/comments\?name=release-r1\.html(&|$)/, { timeout: 15000 }).catch(() => {});
