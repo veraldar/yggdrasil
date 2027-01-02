@@ -86,7 +86,7 @@ async function rows(page: Page, app: string) {
   await expect(page.locator('.oz-row').filter({ hasText: 'share by link' })).toBeVisible();
 }
 
-const row = (page: Page, title: string) =>
+const row = (page: Page, title: string | RegExp) =>
   page
     .locator('.oz-row')
     .filter({ has: page.locator('.oz-r1 .t', { hasText: title }) })
@@ -501,8 +501,12 @@ test('no list: its row is today’s row, pixel for pixel', async ({ browser }) =
       await page.evaluate(() => document.fonts.ready);
       await page.waitForTimeout(1500);
       const of: Buffer[] = [];
-      for (const t of ['Release notes', 'albums', 'share by link', 'search index'])
-        of.push(await row(page, t).screenshot({ animations: 'disabled' }));
+      for (const t of ['Release notes', 'albums', 'share by link', 'search index']) {
+        // to the title's end: "albums" is also a word in a lead's title, and that row does have a list
+        const one = row(page, new RegExp(`${t}$`));
+        await expect(one.getByTestId('todo-count')).toHaveCount(0);
+        of.push(await one.screenshot({ animations: 'disabled' }));
+      }
       shots.push(of);
       await ctx.close();
     }
