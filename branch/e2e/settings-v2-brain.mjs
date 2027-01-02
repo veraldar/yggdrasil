@@ -136,7 +136,8 @@ const usesOf = (name, root) => ({
 const offer = (name, model, extra) => ({ id: `${whereOf(name).provider}/${model}`, name: model, ...whereOf(name), loaded: null, loading: false, size: null, fits: null, load_s: null, ...extra });
 const JOB = { decision: 'the decision', rollup: 'shortening a chat', card: 'the card summary', hello: 'the hello', stt: 'voice to text' };
 function offersOf(name, id) {
-  if (name !== 'omarchy') return [offer(name, 'glm-5.3-flash', { loaded: null }), offer(name, 'glm-5.3', { loaded: null })];
+  // (a service that says no model's type has no speech-to-text model to offer)
+  if (name !== 'omarchy') return id === 'stt' ? [] : [offer(name, 'glm-5.3-flash', { loaded: null }), offer(name, 'glm-5.3', { loaded: null })];
   if (id === 'stt') {
     return [
       offer(name, 'Qwen3-ASR-1.7B-8bit', { loaded: true, size: 1.4 * G, fits: null }),
