@@ -354,7 +354,7 @@ fn of_it(w: &[&str], at: usize) -> bool {
 
 /// Does the message itself say that something waits for the owner ("Draw the sign first. Go ahead with it; the lock waits
 /// for the owner.")? Then "it" is the work it orders, not the question.
-fn leaves_it_to_him(m: &str) -> bool {
+pub(crate) fn leaves_it_to_him(m: &str) -> bool {
     let low = m.to_lowercase();
     ["waits for the ", "waits on the ", "stays with the ", "is still with the ", "stays open for the ", "until the "].iter().any(|p| low.match_indices(p).any(|(i, _)| low[i + p.len()..].starts_with("owner") || low[i + p.len()..].starts_with("user")))
 }

@@ -53,6 +53,36 @@ async fn r0102_10_mains_own_yes_to_a_question_the_card_shows_no_more() {
     }
 }
 
+/// A yes of MAIN's that is a sentence of its own is to what the next sentence says. Red on 8c3837dd.
+#[tokio::test]
+async fn r0102_10_a_yes_that_stands_alone_is_to_the_next_sentence() {
+    for shows in ["", WAKE_BUDGET_NEEDS] {
+        let sends = |text: &str| {
+            let st = hidden("oy-10n", shows, &[("main", KEYS), ("his", "yes the oven may stay on")]);
+            let out = own_yes_refusal(&st, "main", "kid", text);
+            done(st);
+            out
+        };
+        for own in [
+            "Approved. Replace the two door keys on the next round.",
+            "The ovens come first. Yes, approved, go ahead. The lock lead replaces the baker's key tonight.",
+            "Approved.\n\nDo: replace both door keys and report.",
+        ] {
+            assert!(sends(own).is_some_and(|no| no.starts_with(OWN_YES_REFUSED)), "{shows:?} {own}");
+        }
+        for other in [
+            "Approved. Sweep the yard and throw the old flour sacks away.",
+            "On the flour sacks: go ahead and throw the old ones away. Then tell the lock lead where the yard is swept.",
+            "Go ahead. Sweep the yard; the two door keys stay as they are until the owner answers.",
+            "Go ahead. The two door keys: that waits for the owner. Sweep the yard.",
+            "The owner's words: \"yes the oven may stay on\". Leave it on, and sweep the yard.",
+            "Go ahead. The old note said \"replace both door keys on the next round\", and that page is gone. Sweep the yard.",
+        ] {
+            assert!(sends(other).is_none(), "{shows:?} {other}: {:?}", sends(other));
+        }
+    }
+}
+
 /// His comments on a page, quoted over several lines, are his words and not MAIN's: a "Point 2: yes" among them is no yes of
 /// MAIN's. Lines he did not write stay MAIN's own, and so does a yes outside the quote.
 #[tokio::test]

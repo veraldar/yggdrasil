@@ -2257,17 +2257,25 @@ fn without_his_long_quotes(door_messages: &[Value], message: &str) -> String {
 }
 
 /// Is the yes / go `message` says in its own words one to `question`: the sentence that says it, or the one before, speaks of
-/// it (two of its words; one, when that yes stands alone), or the message says nothing else?
+/// it (two of its words; one, when that yes stands alone), or the message says nothing else? After a yes that says nothing of
+/// its own ("Approved. Change the two locks.") the next sentence tells what it is to: two words of the question in MAIN's own
+/// words there, unless it leaves that to the owner.
 fn yes_to(message: &str, question: &str) -> bool {
-    topic(message).len() < 2
-        || message.lines().any(|line| {
-            let parts = crate::door_asks::sentences_of(line);
-            (0..parts.len()).any(|k| {
-                let says = &line[parts[k].clone()];
-                let need = if topic(says).len() < 2 { 1 } else { 2 };
-                crate::go_guard::own_yes(says).is_some() && shared(&line[parts[k.saturating_sub(1)].start..parts[k].end], question) >= need
-            })
-        })
+    if topic(message).len() < 2 {
+        return true;
+    }
+    let parts: Vec<(usize, &str)> = message.lines().enumerate().flat_map(|(n, line)| crate::door_asks::sentences_of(line).into_iter().map(move |r| (n, &line[r]))).filter(|(_, s)| !plain_words(s).is_empty()).collect();
+    (0..parts.len()).any(|k| {
+        let (line, says) = parts[k];
+        if crate::go_guard::own_yes(says).is_none() {
+            return false;
+        }
+        let own = topic(says);
+        let before = if k > 0 && parts[k - 1].0 == line { parts[k - 1].1 } else { "" };
+        let alone = own.iter().filter(|w| !matches!(w.as_str(), "approved" | "ahead")).count() < 2;
+        shared(&format!("{before} {says}"), question) >= if own.len() < 2 { 1 } else { 2 }
+            || (alone && parts.get(k + 1).is_some_and(|(_, next)| shared(&crate::go_guard::own_words(next), question) >= 2 && !crate::go_guard::leaves_it_to_him(next)))
+    })
 }
 
 /// The clock times written in `text` ("9:05" reads "09:05"), by position.
