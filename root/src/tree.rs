@@ -1460,7 +1460,7 @@ fn agrees(quoted: &str, question: &str) -> Option<(&'static str, bool)> {
         // ("looks good" is of the page he read, no yes to "may I start?")
         "sounds good" => Some(("ok", false)),
         "lets do it" | "let us do it" | "do it" => Some(("yes", false)),
-        "as you suggest" | "as you suggested" | "as suggested" | "do as you suggest" | "go with your suggestion" if plain_words(question).split_whitespace().any(|w| w.starts_with("suggest") || w.starts_with("recommend")) => Some(("yes", false)),
+        "as you suggest" | "as you suggested" | "as suggested" | "do as you suggest" | "do as you suggested" | "do what you suggest" | "do what you suggested" | "what you suggest" | "go with your suggestion" if plain_words(question).split_whitespace().any(|w| w.starts_with("suggest") || w.starts_with("recommend")) => Some(("yes", false)),
         _ => None,
     }
 }

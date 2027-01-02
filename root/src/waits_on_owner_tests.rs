@@ -71,6 +71,23 @@ fn r0102_11_only_an_answer_to_it_ends_a_question() {
     assert!(waits(&st).starts_with("none"), "{}", waits(&st));
 }
 
+/// He answers in the session itself, in a few plain words: they count there as they do when MAIN quotes them. Words that put it
+/// off or decide nothing leave it with him. BASE: "do what you suggest" left it open, and a go of MAIN's was refused.
+#[test]
+fn r0102_11_a_plain_answer_in_the_session_ends_it() {
+    for (said, ends) in [("do what you suggest", true), ("ok, do as you suggest", true), ("yes", true), ("no", true), ("not important", false), ("after sunday, not now", false), ("later", false)] {
+        let (st, t) = asked(&format!("plain-{}", said.replace([' ', ','], "-")), KEYS, &format!("The locks are old.\n\nQUESTION: {KEYS}"));
+        he_writes(&st, "lead", said, Value::Null, t + 5 * MIN);
+        quiet_turn(&st);
+        assert_eq!(!waits(&st).contains("the two cellar locks"), ends, "{said}: {}", waits(&st));
+        // the same words, quoted to the session by MAIN
+        let (st, t) = asked(&format!("quoted-{}", said.replace([' ', ','], "-")), KEYS, &format!("QUESTION: {KEYS}"));
+        with_session(&st, "main", |s| s.messages.push(reply(&format!("One question: {KEYS}"), t + MIN)));
+        he_writes(&st, "main", said, Value::Null, t + 5 * MIN);
+        assert_eq!(!hand_over(&st, "main", "lead", &format!("The owner, word for word: \"{said}\"")), ends, "{said}, quoted");
+    }
+}
+
 /// A send of MAIN's that went through, as it stands in MAIN's record.
 fn main_sends(st: &AppState, text: &str, at: u64) {
     let mut m = reply("On its way.", at);
