@@ -451,7 +451,7 @@ pub async fn answers_now(st: &AppState, root: &str, wait_ms: u64) -> (bool, bool
 /// The wg door's peer list when this host runs one (`YGG_PEERS_VIA` names it): `[{id, up, …}]`.
 /// None when there is no door (a bare-URL peer list) or the door does not answer — the root then
 /// counts as down, never stalled.
-async fn wg_state(st: &AppState) -> Option<Value> {
+pub(crate) async fn wg_state(st: &AppState) -> Option<Value> {
     let base = st.config.peers.via.split("/_wg/").next()?;
     let v: Value = tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -524,7 +524,7 @@ pub fn health(st: &AppState) -> Vec<Value> {
                 "voice": crate::voice::clean(&pick("voice")), "voice_rev": pick("voice_rev").as_u64().unwrap_or(0),
                 // what that root's brain can supply (null: older than skins)
                 "caps": if caps.is_object() { caps } else { Value::Null },
-                "os": hw["os"], "arch": hw["arch"], "cpus": hw["cpus"], "mem_gb": hw["mem_gb"],
+                "os": hw["os"], "arch": hw["arch"], "cpus": hw["cpus"], "mem_gb": hw["mem_gb"], "machine": hw["machine"],
                 "running": if reachable { r["load"]["running"].clone() } else { json!(0) },
                 "sessions": r["load"]["sessions"],
                 "models": models,

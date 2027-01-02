@@ -12,6 +12,8 @@ The prompt is the turn's message (claude and copilot: stdin; agy: one JSON user 
   "sleep N"                               naps N seconds first (a long tool run)
   "BASH-SLEEP N PIDFILE=<p>"              runs `sleep N` as a child of the CLI and waits for it (a Bash tool
                                           call); pids in <p>.child and <p>.cli
+  "BASH-BUSY <core> PIDFILE=<p>"          a Bash tool call that keeps one core busy (a shell, a loop under it), and a
+                                          second one once <p>.again exists; pids in <p>.cli, <p>.job, <p>.job2
   "tool:<json>" (a lead's script)         session_start steps run through the brain's HTTP API —
                                           POST /session {parentID: <the lead>, agent, ...} then
                                           POST /session/<child>/message — because a Claude Code
@@ -105,8 +107,28 @@ def bash_child(text):
     child.wait()
 
 
+def busy_child(text):
+    """"BASH-BUSY <core> PIDFILE=<path>": what claude's Bash tool does for a simulation (sim/load-e2e.py): a shell of
+    this process with a loop under it, pinned to one core."""
+    m = re.search(r"BASH-BUSY (\d+) PIDFILE=(\S+)", text)
+    if not m:
+        return
+    core, p = m.group(1), m.group(2)
+    def job(suffix):
+        return subprocess.Popen(["bash", "-c", f"taskset -c {core} python3 -c 'while True: pass' & echo $! > {p}{suffix}; wait"])
+    with open(p + ".cli", "w") as f:
+        f.write(str(os.getpid()))
+    shells = [job(".job")]
+    while not os.path.exists(p + ".again"):
+        time.sleep(0.3)
+    shells.append(job(".job2"))
+    for s in shells:
+        s.wait()
+
+
 def answer(text):
     bash_child(text)
+    busy_child(text)
     nap = re.search(r"\bsleep (\d+)", text)
     if nap:
         time.sleep(int(nap.group(1)))

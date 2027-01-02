@@ -1019,6 +1019,18 @@ pub fn root_answer(st: &AppState, mut d: Value) -> Value {
     }
     d["incognito"] = json!(inc);
     if !who.is_owner() {
+        // session titles (load.rs): the owner's only
+        if let Some(o) = d.as_object_mut() {
+            o.remove("why");
+        }
+        if let Some(o) = d["load"].as_object_mut() {
+            o.remove("top");
+        }
+        for r in d["roots"].as_array_mut().into_iter().flatten() {
+            if let Some(o) = r.as_object_mut() {
+                o.remove("why");
+            }
+        }
         let hidden = hidden_roots(st, Kind::Sessions);
         for r in d["roots"].as_array_mut().into_iter().flatten() {
             if r["name"].as_str().is_some_and(|n| hidden.contains(n)) && r["incognito"] == true {

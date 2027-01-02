@@ -99,6 +99,7 @@ mod harness;
 mod holds;
 mod jobs;
 mod killguard;
+mod load;
 #[cfg(test)]
 #[path = "peer_authority_1227_tests.rs"]
 mod peer_authority_1227_tests;
@@ -10788,6 +10789,7 @@ async fn main() {
                 let _ = tokio::task::spawn_blocking(move || {
                     restarts::alive(&one.data_dir);
                     jobs::sweep(&one);
+                    load::look(&one);
                 })
                 .await;
                 tokio::time::sleep(Duration::from_millis(jobs::every_ms())).await;
