@@ -27,6 +27,11 @@ fn quiet_turn(st: &AppState) {
 /// A lead asked `LOCKS` an hour ago and MAIN put it to the owner; `hidden`: a later turn of the lead's took it off the card.
 /// Then he writes `said` in session `to`; in the lead's own session, its turn on that ends.
 fn answered(tag: &str, hidden: bool, to: &str, said: &str) -> AppState {
+    answered_to(LOCKS, json!({ "1": "What the locksmith found", "2": "The two cellar locks: shall the locksmith change them at the next visit?" }), tag, hidden, to, said)
+}
+
+/// `answered`, for the question `q` and a page with these `points`.
+fn answered_to(q: &str, points: Value, tag: &str, hidden: bool, to: &str, said: &str) -> AppState {
     let st = tree_state(&format!("joint-{tag}-{hidden}"));
     let t = now_ms() - 60 * MIN;
     for (id, title, parent, agent) in [("main", "[MAIN]", None, "coordinator"), ("lead", "Cellar", Some("main"), "lead"), ("other", "Oven", Some("main"), "lead")] {
@@ -34,10 +39,10 @@ fn answered(tag: &str, hidden: bool, to: &str, said: &str) -> AppState {
         s.info["agent"] = json!(agent);
         st.sessions.lock().unwrap().insert(k, s);
     }
-    with_session(&st, "main", |s| s.messages.push(reply(&format!("Cellar asks: {LOCKS}"), t + MIN)));
+    with_session(&st, "main", |s| s.messages.push(reply(&format!("Cellar asks: {q}"), t + MIN)));
     with_session(&st, "lead", |s| {
-        s.messages.push(reply(&format!("The list is on [the page](/api/artifact/cellar.html).\n\nQUESTION: {LOCKS}"), t));
-        s.info["card"] = json!({ "status": "blocked", "needs": LOCKS, "needs_at": t, "asked_at": t + MIN });
+        s.messages.push(reply(&format!("The list is on [the page](/api/artifact/cellar.html).\n\nQUESTION: {q}"), t));
+        s.info["card"] = json!({ "status": "blocked", "needs": q, "needs_at": t, "asked_at": t + MIN });
         remember_put(&mut s.info["card"]);
     });
     if hidden {
@@ -45,7 +50,7 @@ fn answered(tag: &str, hidden: bool, to: &str, said: &str) -> AppState {
     }
     let mut m = owner_msg(said, t + 5 * MIN);
     if crate::points::comments(said).is_some() {
-        m["info"]["meta"]["points"] = json!({ "1": "What the locksmith found", "2": "The two cellar locks: shall the locksmith change them at the next visit?" });
+        m["info"]["meta"]["points"] = points;
     }
     with_session(&st, to, |s| s.messages.push(m.clone()));
     comments_settle(&st, to, &m);
@@ -102,6 +107,29 @@ fn r0102_10_11_an_answer_in_mains_chat_is_quoted_once() {
             let st = answered(&format!("open-{n}"), hidden, to, said);
             assert!(refused(&st, GO).is_some(), "hidden {hidden}, in {to}: {said}");
             let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+        }
+    }
+}
+
+/// The whole chain, for a yes on a page: on another point, the question stays on MAIN's list and MAIN's own go for it is
+/// refused; on the point that asks it, the question closes and the very same send passes. BASE (8c3837dd): a yes on any point
+/// closes it, and the go passes.
+#[test]
+fn r0102_10_12_a_yes_on_another_point_lets_no_go_of_mains_pass() {
+    const BUILD: &str = "Shall I build this, in this order: the drawer closes softly, then the new bread counter, then the keys for the bakers? I suggest yes.";
+    const SEND: &str = "Yes, go ahead and build it: the drawer, the bread counter, the keys.";
+    let points = json!({ "1": "The drawer closes softly. You can try it now: push the drawer and it closes.", "2": "Build all three, in this order: the soft drawer, the bread counter, the keys for the bakers?" });
+    for hidden in [false, true] {
+        for to in ["main", "lead"] {
+            for (point, closes) in [(1, false), (2, true)] {
+                let at = format!("hidden {hidden}, in {to}, point {point}");
+                let st = answered_to(BUILD, points.clone(), &format!("chain-{to}-{point}"), hidden, to, &format!("Comments on /api/artifact/cellar.html\n\nPoint {point}: yes"));
+                let list = crate::ledger::owner_now_line(&st, "main").unwrap_or_default();
+                assert_eq!(!list.contains("Shall I build this"), closes, "{at}: {list}");
+                let no = refused(&st, SEND);
+                assert_eq!(no.is_none(), closes, "{at}: {no:?}");
+                let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+            }
         }
     }
 }
