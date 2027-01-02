@@ -7,8 +7,11 @@
 # Needs: root/target/release/yggdrasil and branch/.next (npm run build) of this tree.
 # The app reaches home through sim/why-stub.mjs: byte for byte, until branch/e2e/roots-why.spec.ts says why a root
 # is slow or stale (the file $STATE/why.json).
-# WHY_REAL=1 (needs a brain with root/src/load.rs): the same spec's last test too, where the brain says it itself — home
-# reads a fixture pressure folder and no processes (never this machine's), and lab is stopped and continued by PID.
+# WHY_REAL=1 (needs a brain with root/src/load.rs, and a user systemd): the same spec's last test too, where the brain
+# says it itself, the way sim/load-e2e.py has it. Home runs in a unit of its own with the fake claude; the spec starts a
+# session there whose harness runs a busy loop. Home reads a fixture pressure folder and sees this run's processes only
+# (never the machine's others), so once over its limit it makes that job wait, and then says so. Lab is stopped and
+# continued by PID.
 # First, without a phone: a pending join survives two app restarts (joins-pending.json).
 # Ports 18510-18520 (P3_PORT_BASE moves them). State under ~/.cache/p3-app-tmp (STATE=…).
 # Stops only what it started, by PID. SHOTS=<dir> keeps the screenshots.
@@ -23,7 +26,20 @@ SHOTS=${SHOTS:-$STATE/shots}
 rm -rf "$STATE" && mkdir -p "$STATE"/{home,lab}/work "$STATE"/{stub,app} "$SHOTS"
 
 pids=()
-stop() { for p in "${pids[@]}"; do kill -CONT "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }
+# WHY_REAL: home's unit, the slice it stands in and the slice its job gives way in (no dash: `a-b.slice` is inside `a.slice`)
+WHY_UNIT=why-rig-home-$$ WHY_WORK=yggwhyrigwork$$.slice WHY_BG=yggwhyrig$$.slice
+stop() {
+  for p in "${pids[@]}"; do kill -CONT "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; done
+  if [ -n "${WHY_REAL:-}" ]; then
+    # the job's scope is PartOf home's unit: it ends with it
+    for u in "$WHY_UNIT.service" "$WHY_BG" "$WHY_WORK"; do
+      systemctl --user stop "$u" 2>/dev/null || true
+      systemctl --user reset-failed "$u" 2>/dev/null || true
+    done
+    systemctl --user revert "$WHY_BG" "$WHY_WORK" 2>/dev/null || true
+  fi
+  wait 2>/dev/null || true
+}
 trap stop EXIT
 
 # the brains read each harness's model list at start (`opencode models`, `codex debug models`):
@@ -38,24 +54,46 @@ pids+=($!)
 brain() { # name port peers [extra env…]
   local n=$1 port=$2 peers=$3
   shift 3
-  env -i PATH="$RPATH" HOME="$STATE/$n" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK" \
-    YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock YGG_UPSTREAM_MODEL=mock \
-    YGG_PROVIDERS="$STATE/$n/none.json" YGG_PROFILES="$STATE/$n/agents.json" \
-    YGG_ARTIFACTS_DIR="$STATE/$n/artifacts" YGG_DATA_DIR="$STATE/$n/data" YGG_PROJECT_DIR="$STATE/$n/work" \
-    YGG_LISTEN="127.0.0.1:$port" YGG_ROOT_NAME="$n" YGG_PEER_TOKEN="$PEER" YGG_PEERS="$peers" "$@" \
-    "$YGG_BIN" >"$STATE/$n.log" 2>&1 &
-  pids+=($!)
+  local run=(env -i PATH="$RPATH" HOME="$STATE/$n" YGG_UPSTREAM_BASE_URL="http://127.0.0.1:$MOCK"
+    YGG_UPSTREAM_STYLE=anthropic YGG_UPSTREAM_API_KEY=mock YGG_UPSTREAM_MODEL=mock
+    YGG_PROVIDERS="$STATE/$n/none.json" YGG_PROFILES="$STATE/$n/agents.json"
+    YGG_ARTIFACTS_DIR="$STATE/$n/artifacts" YGG_DATA_DIR="$STATE/$n/data" YGG_PROJECT_DIR="$STATE/$n/work"
+    YGG_LISTEN="127.0.0.1:$port" YGG_ROOT_NAME="$n" YGG_PEER_TOKEN="$PEER" YGG_PEERS="$peers" "$@" "$YGG_BIN")
+  if [ -n "${WHY_REAL:-}" ] && [ "$n" = home ]; then
+    # a brain moves only what sits in its own unit, and names that unit as what the moved job is part of
+    systemd-run --user --quiet --collect --unit="$WHY_UNIT" --slice="$WHY_WORK" -p MemoryMax=2G -p MemorySwapMax=512M \
+      -p StandardOutput=append:"$STATE/$n.log" -p StandardError=append:"$STATE/$n.log" --working-directory="$STATE/$n" "${run[@]}"
+  else
+    "${run[@]}" >"$STATE/$n.log" 2>&1 &
+    pids+=($!)
+  fi
 }
 HOME_ENV=() LAB_ENV=() APP_ENV=() PW_ENV=()
 if [ -n "${WHY_REAL:-}" ]; then
-  mkdir -p "$STATE"/pressure/{hub,session,app}.slice "$STATE/proc"
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" # systemd-run and systemctl --user
+  YGG_BIN=$(realpath "$YGG_BIN")                             # home starts from its own folder
+  mkdir -p "$STATE"/pressure/{hub,session,app}.slice "$STATE/proc" "$STATE/fake"
+  # home's harness: the fake claude, whose "BASH-BUSY" is a Bash tool call that keeps a core busy
+  ln -s "$ROOT/sim/fake-harness/fake-cli.py" "$STATE/fake/claude"
+  echo '{"agent":{"build":{"harness":"claude","model":"opus"}}}' >"$STATE/home/agents.json"
+  # the processes home sees: those that carry this run's mark (home's, and what its harness starts)
+  MARK=why-rig-$$
+  python3 -B -c 'import importlib.util as u, sys, threading
+s = u.spec_from_file_location("load_e2e", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+m.view(sys.argv[2], sys.argv[3], threading.Event())' "$ROOT/sim/load-e2e.py" "$MARK" "$STATE/proc" >"$STATE/view.log" 2>&1 &
+  pids+=($!)
   echo 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0' >"$STATE/pressure/app.slice/cpu.pressure"
   DOOR=why-rig-door
-  QUICK=(YGG_DOOR_TOKEN=$DOOR YGG_JOBS_MS=500 YGG_PEERS_POLL_MS=1000 YGG_STALE_MS=6000 YGG_LOAD_PROC="$STATE/proc" YGG_LOAD_SLICE=ygg-why-rig.slice)
-  HOME_ENV=("${QUICK[@]}" YGG_LOAD_PRESSURE_DIR="$STATE/pressure")
+  QUICK=(YGG_DOOR_TOKEN=$DOOR YGG_JOBS_MS=500 YGG_PEERS_POLL_MS=1000 YGG_STALE_MS=6000 YGG_LOAD_PROC="$STATE/proc" YGG_LOAD_SLICE="$WHY_BG")
+  # one small loop is a "big job" here, and one with the view to itself still keeps someone waiting (sim/load-e2e.py).
+  # The fake harness comes first in PATH; XDG_RUNTIME_DIR and the bus are what moving a process needs
+  HOME_ENV=("${QUICK[@]}" YGG_LOAD_PRESSURE_DIR="$STATE/pressure" YGG_LOAD_BIG=0.15 YGG_LOAD_TREE=0.15 YGG_LOAD_REST=0
+    LOADRIG="$MARK" PATH="$STATE/fake:$RPATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR"
+    DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}")
   LAB_ENV=("${QUICK[@]}" YGG_LOAD_LIMIT=1000)
   APP_ENV=(YGG_DOOR_TOKEN=$DOOR)
-  PW_ENV=(PW_WHY_PRESSURE="$STATE/pressure/app.slice/cpu.pressure" PW_DOOR_TOKEN=$DOOR)
+  CORE=$(python3 -c 'import os; print(max(os.sched_getaffinity(0)))')
+  PW_ENV=(PW_WHY_PRESSURE="$STATE/pressure/app.slice/cpu.pressure" PW_DOOR_TOKEN=$DOOR PW_WHY_CORE="$CORE" PW_WHY_JOB="$STATE/why-job")
 fi
 brain home "$HOMEP" "lab=http://127.0.0.1:$LABP" "${HOME_ENV[@]}"
 brain lab "$LABP" "home=http://127.0.0.1:$HOMEP" YGG_ROOT_MAIN=1 YGG_HOME_ROOT=home "${LAB_ENV[@]}"
