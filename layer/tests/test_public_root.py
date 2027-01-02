@@ -197,7 +197,7 @@ def test_a_renamed_root_is_followed_by_its_main(fake, start):
     run.stop()
     run.paths.chosen.write_text(json.dumps({"name": "oak", "brain": fake.url, "main": "ses_main"}))
     fake.home = dict(fake.home, name="larch")
-    again = start(brain=fake.url)
+    again = start(brain="", app="")  # not told: only its MAIN says it is the same root
     until(lambda: again.root("larch"))
     assert json.loads(again.paths.chosen.read_text())["name"] == "larch"
 
