@@ -1,4 +1,5 @@
 """Install, update, roll back, uninstall in a scratch home, compared byte for byte."""
+import errno
 import json
 import os
 import shutil
@@ -366,7 +367,7 @@ STEPS = [(os, n) for n in ("mkdir", "replace", "rename", "symlink", "unlink", "r
     (shutil, "copy2"), (shutil, "copyfile"), (shutil, "copytree")]
 
 
-def interrupted(monkeypatch, step, action):
+def interrupted(monkeypatch, step, action, error=Interrupted):
     """Run `action`, broken off right after its `step`th change to the disk. False: it has fewer steps."""
     done = [0]
 
@@ -375,7 +376,7 @@ def interrupted(monkeypatch, step, action):
             out = real(*a, **kw)
             done[0] += 1
             if done[0] == step:
-                raise Interrupted
+                raise error
             return out
         return call
 
@@ -473,6 +474,83 @@ def test_an_uninstall_broken_off_after_any_step_can_be_run_again(source, tmp_pat
         left = {k: v for k, v in files(home).items() if not (v == ("dir",) and k not in before)}
         assert left == before, f"broken off after step {step}"
     assert step > 10, step
+
+
+def test_uninstall_without_the_backups_takes_out_only_what_is_ours(source, isolated, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "LAYER", source / "layer")
+    user_home(isolated, config='{"door": "https://mine.example", "hosts": ["box.example"]}\n')
+    own_plugin(isolated, "folder")
+    hook = isolated / ".config/omarchy/hooks/post-update.d/ygg-layer"
+    hook.write_text("echo mine\n")
+    unit = isolated / ".config/systemd/user/ygg-layer.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Unit]\n")
+    options = {"door": "https://home.example", "page": None, "brand": None}
+    installer.Installer(Paths(str(isolated)), real=False).install(options, True)
+    shutil.rmtree(isolated / ".local/state/yggdrasil/layer-backups")
+    installer.Installer(Paths(str(isolated)), real=False).uninstall()
+    assert "the backup of" in capsys.readouterr().out
+    right, whole = bar(isolated)
+    assert [e["id"] for e in right] == ["omarchy.tray", "omarchy.agents", "omarchy.audio"]
+    assert right[1] == {"id": "omarchy.agents"} and whole["plugins"] == [{"id": "someone.else"}]
+    assert json.loads((isolated / ".config/yggdrasil/layer.json").read_text()) == {
+        "door": "https://mine.example", "hosts": ["box.example"]}
+    assert (isolated / ".config/omarchy/extensions/omarchy-menu.jsonc").read_text() == MENU
+    assert not hook.exists() and not unit.exists()
+    assert not (isolated / ".config/omarchy/plugins/yggdrasil.roots").exists()
+    assert not (isolated / ".local/share/yggdrasil/layer").exists()
+    assert not (isolated / ".local/state/yggdrasil/layer-install").exists()
+
+
+def test_a_full_disk_during_uninstall_is_one_sentence_and_a_second_run_finishes(source, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "LAYER", source / "layer")
+    options = {"door": "https://home.example", "page": None, "brand": None}
+    step, said = 0, 0
+    while True:
+        step += 1
+        home = tmp_path / f"h{step}"
+        home.mkdir()
+        user_home(home, config='{"door": "https://mine.example"}\n')
+        before = files(home)
+        installer.Installer(Paths(str(home)), real=False).install(options, True)
+        stopped = []
+
+        def uninstall():
+            try:
+                installer.main(["uninstall", "--root", str(home)])
+            except SystemExit as e:
+                stopped.append(str(e))
+
+        interrupted(monkeypatch, step, uninstall, OSError(errno.ENOSPC, "No space left on device", "/made/up"))
+        if not stopped:
+            if step > 10 and not (home / ".local/state/yggdrasil/layer-install").exists():
+                break
+            continue
+        said += 1
+        assert "stopped halfway: No space left on device (" in stopped[0] and "run the same command again" in stopped[0], stopped
+        try:
+            installer.main(["uninstall", "--root", str(home)])
+        except SystemExit as gone:  # the last step: only our own empty folders can be left
+            assert "nothing installed" in str(gone)
+        left = {k: v for k, v in files(home).items() if not (v == ("dir",) and k not in before)}
+        assert left == before, f"disk full after step {step}"
+    assert said > 10, said
+
+
+def test_an_older_release_over_a_newer_one_says_so(source, isolated, monkeypatch, capsys):
+    monkeypatch.setattr(installer, "LAYER", source / "layer")
+    user_home(isolated)
+    options = {"door": "https://home.example", "page": None, "brand": None}
+
+    def put(version):
+        monkeypatch.setattr(installer, "VERSION", version)
+        (source / "layer/service/ygglayer/__init__.py").write_text(f'VERSION = "{version}"\nCONTRACT = 1\n')
+        installer.Installer(Paths(str(isolated)), real=False).install(options, True)
+        return capsys.readouterr().out
+
+    assert "older" not in put("1.9.0")
+    assert "older" not in put("1.10.0") and "older" not in put("1.10.0")
+    assert "release 1.10.0 is installed, and this puts the older 1.9.0 over it" in put("1.9.0")
 
 
 def test_only_our_snapshots_are_removed(source, isolated):

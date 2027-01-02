@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,20 @@ def clear(path):
 
 def files_of(folder):
     return {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file() and "__pycache__" not in f.parts}
+
+
+def number(version):
+    return tuple(int(x) for x in version.split(".") if x.isdigit())
+
+
+def version_in(release):
+    """The version of the release installed in that folder; "" when there is none to read."""
+    try:
+        text = (release / "service/ygglayer/__init__.py").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    found = re.search(r'^VERSION = "([0-9.]+)"', text, re.M)
+    return found.group(1) if found else ""
 
 
 def panel_print(files):
@@ -138,8 +153,11 @@ class Installer:
         untouched = not entry["edited"] and sha(raw) in entry["ours"]
         if entry["existed"] and sha(raw) == entry["ours"][0]:
             return  # it already is what it was
+        lost = entry["existed"] and not Path(entry["backup"]).is_file()  # asked before a new one is written
         self.backup(path)
-        if not untouched:
+        if lost:
+            print(f"note: the backup of {path} is gone: only what is ours is taken out of it")
+        if lost or not untouched:
             take_out(entry, raw)
         elif entry["existed"]:
             write_atomic(path, Path(entry["backup"]).read_bytes(), path.stat().st_mode & 0o777)
@@ -530,6 +548,10 @@ class Installer:
         record = self.load()
         first = record is None
         missing = self.missing_dirs()
+        had = version_in(self.current)
+        if number(had) > number(VERSION):
+            print(f"note: release {had} is installed, and this puts the older {VERSION} over it. To go back to it: "
+                  f"{os.environ.get('YGG_LAYER_PROG', 'install.sh')} rollback")
         record = record or {"dirs": [], "menu_existed": self.paths.menu.exists()}
         record["dirs"] = sorted(set(record["dirs"]) | missing)
         cfg = load_config(self.paths)
@@ -595,13 +617,16 @@ class Installer:
                   *record.get("sync", {}).get("sets", [])]
         for key, path in (("unit", self.paths.unit), ("hook", self.paths.hook)):
             entry, raw = record.get(key), read_bytes(path)
-            if not entry:
-                continue
+            if not entry or entry["existed"] and raw is not None and sha(raw) == entry["ours"][0]:
+                continue  # nothing of ours there, or it already is what it was
+            kept = entry["existed"] and Path(entry["backup"]).is_file()  # asked before a new one is written
             if raw is not None and sha(raw) not in entry["ours"]:
                 self.backup(path)  # the user edited our file: kept with the backups
-            if entry["existed"]:
+            if kept:
                 shutil.copy2(entry["backup"], path)
             else:
+                if entry["existed"]:
+                    print(f"note: the backup of {path} is gone: ours is taken away")
                 path.unlink(missing_ok=True)
         link = self.paths.link
         if link.is_symlink() and os.readlink(link) == record.get("link"):
@@ -611,6 +636,9 @@ class Installer:
         if "config_mode" in record and config.exists():
             os.chmod(config, record["config_mode"])
         before = record.get("panel_before")
+        if before and not present(Path(before)):
+            print(f"note: the backups are gone: the panel that was at {self.paths.plugin} before cannot be put back")
+            before = None
         if self.panel_is_ours(record) or not present(self.paths.plugin):
             self.put_panel(Path(before) if before else None)
         elif not (before and self.paths.plugin.is_dir() and files_of(self.paths.plugin) == files_of(Path(before))):
@@ -674,6 +702,15 @@ def main(argv=None):
         fail("do not run this as root: it installs into your own desktop, as your own user. Nothing was changed.")
     installer = Installer(Paths(args.root), real=not args.root)
     require_own_home(installer.paths)
+    try:
+        run(installer, args)
+    except OSError as error:  # a full disk, a folder that cannot be written
+        where = f" ({error.filename})" if error.filename else ""
+        fail(f"{args.command} stopped halfway: {error.strerror or error}{where}. Put that right and run the same command again: "
+             "it finishes the job.")
+
+
+def run(installer, args):
     if args.command == "install":
         require_omarchy(panel=not args.no_panel)
         options = {"brain": discover.local(args.brain), "app": discover.local(args.app),
