@@ -2105,25 +2105,56 @@ pub(crate) const OWN_YES_REFUSED: &str = "not sent: that session's QUESTION for 
 /// R0102-10 (01-01 10:45 and 11:05: MAIN's own yes, twice, to a question about two keys it had put to him at 10:10; two turns
 /// of the session's without a question had emptied its card, and both went out): the state is `card_asking`.
 fn own_yes_refusal(st: &AppState, caller: &str, target: &str, message: &str) -> Option<String> {
-    let said = crate::go_guard::own_yes(message)?;
-    let (q, quote) = {
+    crate::go_guard::own_yes(message)?;
+    let (said, q, quote) = {
         let sessions = st.sessions.lock().unwrap();
         let (door, t) = (sessions.get(caller)?, sessions.get(target)?);
+        let mine = without_his_long_quotes(&door.messages, message);
+        let said = crate::go_guard::own_yes(&mine)?;
         let (card, title) = (card_asking(&sessions, caller, t), title_of(t));
         if !leaves_open(st, &sessions, caller, target, &card, message) {
             return None;
         }
         let q = card["needs"].as_str().unwrap_or_default();
         // (the card shows no question: the go may be to the work it has now)
-        if !holds_question(t) && !yes_to(message, q) {
+        if !holds_question(t) && !yes_to(&mine, q) {
             return None;
         }
-        (clip(q, 120), passing_quote(&door.messages, &card, &ask_on(&sessions, caller, q, &title, target)))
+        (said, clip(q, 120), passing_quote(&door.messages, &card, &ask_on(&sessions, caller, q, &title, target)))
     };
     Some(format!(
         "{OWN_YES_REFUSED} \u{201c}{said}\u{201d}. Its question (\u{201c}{q}\u{201d}) is the user's: only their own answer, quoted, settles it. Send the work without a yes or go of yours, or put the question to the user.{}",
         quote.map(|q| format!(" {q}")).unwrap_or_default()
     ))
+}
+
+/// `message` without the owner's words it quotes over several lines. R0102-10 (replay, 01-01 07:50 #11739: his numbered
+/// comments on a page, quoted whole, would have been refused for a yes under one of his points): `go_guard::own_words` ends every
+/// quote at the end of its line, so the lines after the first read as the sender's. Only what he wrote is left out: the whole
+/// quote, or each of its lines (two words or more), stands word for word in one message of his.
+fn without_his_long_quotes(door_messages: &[Value], message: &str) -> String {
+    let words = |t: &str| format!(" {} ", plain_words(&strip_links(t)));
+    let mut his: Option<Vec<String>> = None;
+    let mut out = message.to_string();
+    for (open, close) in [('“', '”'), ('«', '»'), ('"', '"')] {
+        let mut from = 0;
+        while let Some(i) = out[from..].find(open).map(|i| from + i) {
+            let after = i + open.len_utf8();
+            let Some(end) = out[after..].find(close).map(|j| after + j) else { break };
+            let span = &out[after..end];
+            let wrote = span.contains('\n') && {
+                let his = his.get_or_insert_with(|| door_messages.iter().filter(|m| crate::asks::is_owner_turn(m)).map(|m| words(&message_text(m))).collect());
+                let (whole, lines) = (words(span), span.lines().map(words).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>());
+                !lines.is_empty() && his.iter().any(|t| t.contains(&whole) || lines.iter().all(|l| l.split_whitespace().count() >= 2 && t.contains(l.as_str())))
+            };
+            from = end + close.len_utf8();
+            if wrote {
+                out.replace_range(i..from, " ");
+                from = i + 1;
+            }
+        }
+    }
+    out
 }
 
 /// Is the yes / go `message` says in its own words one to `question`: the sentence that says it, or the one before, speaks of
@@ -2381,7 +2412,10 @@ fn opens_at(chars: &[(usize, char)]) -> Option<usize> {
 /// read back to the start of the sentence (`words_before`): #512's "the 01:33 \"owner's build go\" was MAIN's"
 /// sits after a `;` and quotes MAIN.
 ///
-/// With each span, the clock times said beside it: in those words before it, else in the bracket right after it.
+/// With each span, the clock times said beside it: in those words before it, else in the bracket right after it. For a quote
+/// inside a bracket, only the times in that bracket, unless the three words before it are of his words or their time ("owner's
+/// 11:56 words (\"…\")"): else a time before it dates what the bracket explains (R0102-16, replay #3997: "<time>: owner
+/// RATIFIED the rule in AGENTS.md (\"<words of some minutes before>\")").
 fn fact_attributed_spans(fact: &str) -> Vec<(String, Vec<String>)> {
     let owned = |ctx: &str| {
         let c = ctx.to_lowercase().replace('’', "'");
@@ -2402,7 +2436,12 @@ fn fact_attributed_spans(fact: &str) -> Vec<(String, Vec<String>)> {
             let near: String = raw.chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
             if span.split_whitespace().count() >= 3 && (owned(&ctx) || owned(&near)) {
                 let beside = |t: &str| clock_times(t).into_iter().map(|(_, t)| t).collect::<Vec<_>>();
-                let mut times = beside(raw);
+                let at: Vec<(usize, char)> = raw.char_indices().collect();
+                let inside = opens_at(&at).map(|k| at[k].0).filter(|k| {
+                    let said = |w: &str| !clock_times(w).is_empty() || SPOKE_WORDS.contains(&w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().as_str());
+                    !raw[..*k].split_whitespace().rev().take(3).any(said)
+                });
+                let mut times = beside(&raw[inside.unwrap_or(0)..]);
                 if times.is_empty() {
                     let rest = fact[after + j + close.len_utf8()..].trim_start();
                     times = rest.strip_prefix('(').and_then(|r| r.split_once(')')).map(|(b, _)| beside(b)).unwrap_or_default();
