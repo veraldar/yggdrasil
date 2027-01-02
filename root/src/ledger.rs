@@ -28,6 +28,9 @@
 //! Broken one from then on.
 //! R0101-29/31: a repair nobody was handed ends too when a release carries its id, and a "tell the owner" item that is no
 //! longer true ends on a reason that says so (`says_outdated`).
+//! R0102-15/26/27/28: a repair made without a commit ends on its own session's report (`fixed_without_commit`); "nothing
+//! to fix" counts when its own session said it; a review that names a repair does not hold it; and an Owner's call that
+//! an event settled, or that is half a line and no question, can be let go (`settled_by`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
@@ -671,7 +674,9 @@ fn find_more(s: &str) -> Option<usize> {
 /// Owner's call: Wi-Fi or Ethernet" are two items each (a part may hold both).
 fn split_embedded(s: &str) -> Vec<String> {
     const MARKS: [&str; 4] = ["MAIN itself:", "MAIN itself —", "Owner's call:", "Owner’s call:"];
-    let at = MARKS.iter().filter_map(|m| s.find(m)).filter(|i| *i > 0).min();
+    // R1230-22: a label the line quotes ("treat \"Owner's call: …?\" lines as questions") starts no item of its own
+    let quoted = |i: usize| s[..i].matches('"').count() % 2 == 1 || s[..i].matches('“').count() > s[..i].matches('”').count();
+    let at = MARKS.iter().flat_map(|m| s.match_indices(m)).map(|(i, _)| i).filter(|i| *i > 0 && !quoted(*i)).min();
     match at {
         Some(i) => {
             let head = s[..i].trim().trim_end_matches(['-', ';', ' ', '.']).trim();
@@ -1486,7 +1491,9 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
     let now = now_ms();
     let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
     // R1230-11: a pitch or a design is no builder: it does not end the wait of an item the owner said yes to
-    let builds = !crate::ask_turn::role_of(st, name, input).is_some_and(|r| crate::ask_turn::READERS.contains(&r.as_str()));
+    // R0102-26: nor does it hold a repair its brief names (an oracle asked about 12-21 held R1222-41, could not be closed
+    // for it, and MAIN skipped the repair to close it)
+    let builds = !crate::ask_turn::role_of(st, name, input).is_some_and(|r| r == "oracle" || crate::ask_turn::READERS.contains(&r.as_str()));
     // R1225-15: what a New item takes — a review started with its id in the brief
     let pitch_start = name == "session_start" && matches!(input["agent"].as_str().map(str::trim), Some("review" | "architect"));
     edit(st, door, |d| {
@@ -1494,7 +1501,7 @@ pub fn after_tool(st: &AppState, door: &str, name: &str, input: &Value, output: 
         for i in d.items.iter_mut().filter(|i| (i.is_open() || i.wait_slot || i.in_work()) && !matches!(i.kind.as_str(), "Alert" | "Owner's call") && (i.kind != "MAIN itself" || i.asks_send())) {
             let need = i.need.max(1);
             let by_id = mentions_id(brief, &i.id) || mentions_id(title, &i.id);
-            if i.is_pitch() && !(pitch_start && by_id) || i.approved.is_some() && !(builds && by_id) {
+            if i.is_pitch() && !(pitch_start && by_id) || i.approved.is_some() && !(builds && by_id) || i.kind == "Broken" && !builds {
                 continue;
             }
             // quoting the text closes only an item that takes one session (a MAIN-itself send: its id only)
@@ -1627,13 +1634,69 @@ fn keep_branches(d: &mut Door, session: &str, lead: bool, done: bool, text: &str
     any
 }
 
-/// A session's report reached the door (`tree::deliver`).
+/// A session's report reached the door (`tree::deliver`): the branches it names are kept, and an item of its own that it
+/// says is fixed without a commit is over (R0102-27) — no release will ever carry that one.
 pub fn on_branch(st: &AppState, door: &str, ev: &Value) {
     let text: String = ["headline", "summary", "body", "body_tail"].iter().filter_map(|k| ev[*k].as_str()).collect::<Vec<_>>().join("\n");
-    if branches_in(&text).is_empty() {
+    let (branches, no_commit) = (!branches_in(&text).is_empty(), says_no_commit(&text));
+    if !branches && !no_commit {
         return;
     }
-    edit(st, door, |d| ((), keep_branches(d, ev["from"].as_str().unwrap_or_default(), ev["profile"] == "lead", ev["status"] == "done", &text)));
+    let (from, lead) = (ev["from"].as_str().unwrap_or_default(), ev["profile"] == "lead");
+    let now = now_ms();
+    edit(st, door, |d| {
+        let mut any = branches && keep_branches(d, from, lead, ev["status"] == "done", &text);
+        for i in d.items.iter_mut().filter(|i| no_commit && i.in_work() && i.need <= 1 && i.sessions.iter().any(|s| s == from)) {
+            // its fix is on a branch no release has (a lead's branches may be of its other work)
+            if i.branches.iter().any(|b| b.session == from && b.release.is_none() && (b.whole || !lead)) {
+                continue;
+            }
+            let Some(said) = fixed_without_commit(&text, &i.id) else { continue };
+            i.state = "closed".into();
+            i.closed_by = Some(ClosedBy { how: "fixed".into(), session: Some(from.to_string()), reason: Some(format!("its session: {}", clip(&said, 200))), at: now });
+            any = true;
+        }
+        ((), any)
+    });
+}
+
+/// R0102-27: where a report says item `id` is fixed and that there was nothing to commit ("R0101-38 is fixed. I switched
+/// the service off. There was no code change"): in one line, with no other item and no commit named in between.
+fn fixed_without_commit(text: &str, id: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut fixed = None;
+        for (s, asks) in sentences(line) {
+            let ids = ids_in(&s);
+            if !ids.is_empty() {
+                fixed = (!asks && ids.iter().any(|x| x == id) && says_fixed(&s)).then(|| s.trim().to_string());
+            }
+            if !crate::shipped::commit_words(&s).is_empty() {
+                fixed = None;
+            }
+            if fixed.is_some() && says_no_commit(&s) {
+                return fixed;
+            }
+        }
+        None
+    })
+}
+
+/// "… is fixed", "switched off" — not "not fixed yet", "will be fixed", "half fixed".
+fn says_fixed(s: &str) -> bool {
+    const NOT_YET: &[&str] = &["not", "never", "isnt", "t", "until", "till", "once", "when", "if", "after", "before", "will", "ll", "be", "half", "partly", "almost", "nearly", "nothing", "no"];
+    let w = tokens(s);
+    (0..w.len()).any(|k| {
+        let said = matches!(w[k].as_str(), "fixed" | "repaired" | "resolved" | "solved" | "done") || (w[k] == "switched" && w.get(k + 1).is_some_and(|x| x == "off"));
+        said && !w[k.saturating_sub(3)..k].iter().any(|x| NOT_YET.contains(&x.as_str()))
+    })
+}
+
+/// "There was no code change", "fixed without a commit", "nothing to release" — not "no commit yet", "no code change since …".
+fn says_no_commit(text: &str) -> bool {
+    const SAYS: &[&str] =
+        &["no code change", "no code changes", "no code changed", "no code was changed", "no commit", "no commits", "without a commit", "without any commit", "without a code change", "nothing to commit", "nothing to release", "nothing to deploy"];
+    let t = format!(" {} ", norm(text));
+    SAYS.iter().any(|p| t.match_indices(&format!(" {p} ")).any(|(i, m)| !t[i + m.len()..].starts_with("so far ") && !t[i + m.len()..].split(' ').next().is_some_and(|n| matches!(n, "yet" | "since" | "hash" | "message" | "in" | "on" | "from" | "names" | "of"))))
 }
 
 /// What sessions about to be closed last said, for one that reported before branches were kept: `(id, a lead, done, words)`.
@@ -1703,6 +1766,55 @@ fn says_outdated(reason: &str) -> bool {
 fn says_no_fix(reason: &str) -> bool {
     let t = format!(" {} ", norm(reason));
     [" nothing to fix ", " no fix needed ", " not a bug ", " duplicate of "].iter().any(|p| t.contains(p))
+}
+
+/// R0102-28 (01-01 17:49): R1222-41, a crash loop, was let go on "nothing to fix: the review session's artifact is final"
+/// — another session's work. That there is nothing to fix is what a session of the item itself reports: it names the item,
+/// or the item is the only one it has and it names none.
+/// (Asked before the ledger's lock is taken: `unsaved` is called with the sessions held.)
+fn own_report_no_fix(st: &AppState, door: &str, id: &str) -> bool {
+    let d = read(st, door, |d| d.clone());
+    let Some(i) = d.items.iter().find(|i| i.id.eq_ignore_ascii_case(id)) else { return false };
+    let sessions = st.sessions.lock().unwrap();
+    i.sessions.iter().filter_map(|s| Some((s, sessions.get(s)?))).any(|(id, s)| {
+        let only = d.items.iter().filter(|x| x.sessions.contains(id)).count() == 1;
+        let said = s.messages.iter().filter(|m| m["info"]["role"] == "assistant").map(crate::message_text);
+        said.flat_map(|t| t.lines().map(String::from).collect::<Vec<_>>()).any(|l| {
+            let ids = ids_in(&l);
+            says_no_fix(&l) && (ids.contains(&i.id) || (only && ids.is_empty()))
+        })
+    })
+}
+
+/// R0102-15: what ended an Owner's call put to him, without his words — by the brain's own record, never by what the
+/// reason claims:
+/// - it is no question: its words begin inside a quotation, the half of a line `split_embedded` cut in two (R1220-14);
+/// - the root it asks about was in no list when it was put to him and has joined since (R1227-44: sif). `joined`: each
+///   root's name with the time its MAIN first came up here. The reason names the root.
+fn settled_by(i: &Item, reason: &str, joined: &[(String, u64)]) -> Option<String> {
+    let t = &i.text;
+    let half = match t.find(['"', '”', '“']) {
+        Some(q) => t[q..].starts_with('”') || (t[q..].starts_with('"') && t.matches('"').count() % 2 == 1 && !t[..q].is_empty() && !t[..q].ends_with(char::is_whitespace)),
+        None => false,
+    };
+    if half {
+        return Some("half a line of a report, never a question".into());
+    }
+    let asked = i.closed_by.as_ref().map_or(i.opened_at, |c| c.at);
+    joined.iter().find(|(name, at)| *at > asked && mentions_id(t, name) && mentions_id(reason, name)).map(|(name, at)| format!("{name} joined {}, after it was asked", crate::usage::short_time(*at)))
+}
+
+/// The roots that ever joined this one: each name with the first time its MAIN was here (`[MAIN] sif`).
+fn joined_roots(st: &AppState) -> Vec<(String, u64)> {
+    let mut first: BTreeMap<String, u64> = BTreeMap::new();
+    for s in st.sessions.lock().unwrap().values() {
+        let (Some(root), Some(at)) = (s.info["remote"]["root"].as_str(), s.info["time"]["created"].as_u64()) else { continue };
+        let Some(name) = s.info["title"].as_str().and_then(|t| t.strip_prefix("[MAIN] ")) else { continue };
+        for n in [name, root] {
+            first.entry(n.to_lowercase()).and_modify(|t| *t = at.min(*t)).or_insert(at);
+        }
+    }
+    first.into_iter().collect()
 }
 
 /// R1224-13: does `message` carry the owner's own words, quoted — a faithful quote of a message of his
@@ -1997,16 +2109,27 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
     }
     let now = now_ms();
     let his: Vec<Value> = st.sessions.lock().unwrap().get(door).map(|s| s.messages.clone()).unwrap_or_default();
+    let joined = joined_roots(st);
+    let reported = says_no_fix(reason) && own_report_no_fix(st, door, id);
     edit(st, door, |d| {
-        let Some(i) = d.items.iter_mut().find(|i| i.id.eq_ignore_ascii_case(id)) else {
+        let Some(k) = d.items.iter().position(|i| i.id.eq_ignore_ascii_case(id)) else {
             let open: Vec<String> = d.items.iter().filter(|i| i.is_open()).map(|i| i.id.clone()).collect();
             return (Err(format!("no ledger item {id}; open: {}", if open.is_empty() { "none".into() } else { open.join(", ") })), false);
         };
+        // R0102-28: of an item some session has, "nothing to fix" is that session's word, and a duplicate names the other item
+        let twin = || norm(reason).contains("duplicate of") && ids_in(reason).iter().any(|x| *x != d.items[k].id && d.items.iter().any(|i| i.id == *x));
+        let no_fix = says_no_fix(reason) && (reported || (d.items[k].sessions.is_empty() && !d.items[k].in_work()) || twin());
+        let i = &mut d.items[k];
         if i.is_asked() {
+            if let Some(why) = settled_by(i, reason, &joined) {
+                i.state = "closed".into();
+                i.closed_by = Some(ClosedBy { how: "settled".into(), reason: Some(format!("{why} ({})", clip(reason, 120))), at: now, ..Default::default() });
+                return (Ok(format!("closed {} ({}): {why}", i.id, clip(&i.text, LABEL_CHARS))), true);
+            }
             let at = i.closed_by.as_ref().map_or(0, |c| c.at);
             return (
                 Err(format!(
-                    "{} was put to the owner {} and waits for his answer — it is not skipped: when he answers it, route_answered {} with his own words, quoted. Never ask it again.",
+                    "{} was put to the owner {} and waits for his answer — it is not skipped: when he answers it, route_answered {} with his own words, quoted. Never ask it again. Without him it ends only when the root it asks about has joined since (name the root in the reason).",
                     i.id,
                     crate::usage::short_time(at),
                     i.id
@@ -2017,10 +2140,10 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
         // R1226-21: "dispatched", "pushed" or "merged" is no end: only a fix that runs, or none to make, is
         if i.in_work() {
             let live = says_live(reason);
-            if !live && !says_no_fix(reason) && !owner_no(&his, reason) {
+            if !live && !no_fix && !owner_no(&his, reason) {
                 return (
                     Err(format!(
-                        "{} is in work with {} and stays open until its fix is live: it closes by itself when a deployed release carries its branch or a commit that names {}. A fix no release carries: route_skip it once it runs, with where as the reason (\"live on …\"); no fix to make: \"nothing to fix: …\" or \"duplicate of …\"; or the owner's own no, quoted.",
+                        "{} is in work with {} and stays open until its fix is live: it closes by itself when a deployed release carries its branch or a commit that names {}. A fix no release carries: route_skip it once it runs, with where as the reason (\"live on …\"); no fix to make: \"nothing to fix: …\" once its own session reported that, or \"duplicate of <id>\"; or the owner's own no, quoted.",
                         i.id,
                         i.sessions.join(", "),
                         i.id
@@ -2055,6 +2178,18 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
                 )),
                 false,
             );
+        }
+        // R0102-28: some of the sessions it takes have it, and MAIN says that is enough ("the lead owns it"): a hand-off is no end
+        if i.to_build() && !i.sessions.is_empty() && !for_the_cap(reason) && !says_live(reason) && !no_fix && !owner_no(&his, reason) {
+            i.need = i.sessions.len() as u32;
+            i.state = "dispatched".into();
+            return (Ok(format!("{} needs no further session: it is in work with {} and closes by itself when its fix is live", i.id, i.sessions.join(", "))), true);
+        }
+        // R1229-7, R0102-28: a full cap holds nothing that takes no session (12-28 and 12-30: fourteen facts to keep and
+        // messages to send were let go for it, for good)
+        let starts = format!("{} {}", i.text, i.target).contains("session_start");
+        if i.kind == "MAIN itself" && !i.asks_tell() && !starts && at_cap && for_the_cap(reason) {
+            return (Err(format!("{} is not skipped: it takes no free slot ({}). Do it now: librarian_remember naming its id, or session_send with its id in the message.", i.id, clip(&i.text, 120))), false);
         }
         // R1225-15: a pitch is not let go on a reason: at the cap it waits for a slot; else only his quoted no drops it
         if i.is_pitch() && !at_cap && !owner_no(&his, reason) {
@@ -2094,7 +2229,7 @@ pub fn skip(st: &AppState, door: &str, id: &str, reason: &str, at_cap: bool) -> 
                 true,
             );
         }
-        i.wait_slot = at_cap && (i.is_pitch() || ((i.approved.is_some() || matches!(i.kind.as_str(), "Broken" | "Other" | "More")) && for_the_cap(reason)));
+        i.wait_slot = at_cap && (i.is_pitch() || ((i.approved.is_some() || matches!(i.kind.as_str(), "Broken" | "Other" | "More") || (i.kind == "MAIN itself" && starts)) && for_the_cap(reason)));
         let tail = if i.wait_slot { " — it waits for a slot: it is open again once one of your sessions closes" } else { "" };
         (Ok(format!("skipped {} ({}): {reason}{tail}", i.id, clip(&i.text, LABEL_CHARS))), true)
     })

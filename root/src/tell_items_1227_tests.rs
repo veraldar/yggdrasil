@@ -237,6 +237,7 @@ async fn a_closed_session_leaves_its_unreleased_fix_on_the_list() {
     let o = close(&draft, json!({ "cancel": true })).await;
     assert!(o.ok && o.output.contains(&ids[2]), "{}", o.output);
     assert!(work_line(&m, &main).contains(&ids[2]), "the item outlives it");
+    with_session(&m.st, &page, |s| s.messages.push(make_message(&page, "assistant", vec![text_part("Nothing to fix: the line was right.")])));
     ledger::skip(&m.st, &main, &ids[3], "nothing to fix: the line was right", false).unwrap();
     let o = close(&page, json!({})).await;
     assert!(o.ok && !o.output.contains(&ids[3]), "{}", o.output);
