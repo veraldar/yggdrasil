@@ -397,7 +397,7 @@ pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
         .filter_map(|id| {
             let s = sessions.get(&id)?;
             let card = &s.info["card"];
-            let Some(q) = card["needs"].as_str().filter(|n| !n.trim().is_empty()) else {
+            let Some(q) = crate::tree::question_on(card) else {
                 return left_open(&sessions, door, s).map(|(question, at)| Held { title: s.info["title"].as_str().unwrap_or("a session").to_string(), question, asked_at: Some(at) });
             };
             let asked_at = card["asked_at"].as_u64().or(card["answered_without_owner"]["told_at"].as_u64());
@@ -427,7 +427,7 @@ fn put_questions(st: &AppState, door: &str) -> Vec<(String, String)> {
         .values()
         .filter(|s| !crate::tree::is_archived(s))
         .filter_map(|s| {
-            let q = match s.info["card"]["needs"].as_str().filter(|n| !n.is_empty()) {
+            let q = match crate::tree::question_on(&s.info["card"]) {
                 Some(n) => s.info["card"]["asked_at"].is_number().then(|| n.to_string())?,
                 None => left_open(&sessions, door, s)?.0,
             };
