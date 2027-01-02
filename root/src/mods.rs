@@ -1026,6 +1026,10 @@ pub async fn get_peer_mods(State(st): State<AppState>, headers: HeaderMap, Path(
     }
 }
 
+/// How long "off" waits for a joined root to say what it runs: with the 10 s of the change itself, less than the 15 s after
+/// which the phone gives up.
+const OFF_ASK_MS: u64 = 3000;
+
 /// `PUT /root/{name}/mods` — home's app, with the door: `name` stores it itself.
 pub async fn put_peer_mods(State(st): State<AppState>, ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap, Path(name): Path<String>, Json(body): Json<Value>) -> Response {
     if !addr.ip().is_loopback() {
@@ -1051,12 +1055,17 @@ pub async fn put_peer_mods(State(st): State<AppState>, ConnectInfo(addr): Connec
     };
     if matches!(op, Op::On { .. } | Op::Off) {
         // what it runs by its own word: home's memory may be from before a change made there
-        let now = match ask_root(&st, &name, "GET", "/root/mods", None, 10_000).await {
-            Ok(v) => v,
+        let wait = if op == Op::Off { OFF_ASK_MS } else { 10_000 };
+        let now = match ask_root(&st, &name, "GET", "/root/mods", None, wait).await {
+            Ok(v) => Some(v),
+            // "off" needs no answer: what home remembers is then what was on
+            Err(_) if op == Op::Off => None,
             Err(r) => return r,
         };
-        remember(&st, &name, &now, None, None);
-        if let Op::On { sha, from } = &op {
+        if let Some(now) = &now {
+            remember(&st, &name, now, None, None);
+        }
+        if let (Op::On { sha, from }, Some(now)) = (&op, &now) {
             let was = now["mods"][&id]["sha256"].as_str();
             if let Err(r) = refuse_step_back(&st, &name, &id, sha, was) {
                 return r;

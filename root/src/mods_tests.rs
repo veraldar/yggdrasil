@@ -887,17 +887,20 @@ struct Fake {
     /// what it answers; `knows_from` is in it or not
     says: Arc<Mutex<Value>>,
     asked: Arc<AtomicUsize>,
+    /// how long its answer to "what is on?" takes (ms)
+    late: Arc<AtomicUsize>,
 }
 
 /// home with one joined root `far`, which is a [`Fake`].
 async fn with_fake(tag: &str, says: Value) -> (AppState, String, Fake) {
     use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
-    let fake = Fake { up: Arc::new(true.into()), says: Arc::new(Mutex::new(says)), asked: Default::default() };
+    let fake = Fake { up: Arc::new(true.into()), says: Arc::new(Mutex::new(says)), asked: Default::default(), late: Default::default() };
     let app = Router::new()
         .route(
             "/root/mods",
             get(|State(f): State<Fake>| async move {
                 f.asked.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(f.late.load(Ordering::SeqCst) as u64)).await;
                 if f.up.load(Ordering::SeqCst) { Ok(Json(f.says.lock().unwrap().clone())) } else { Err(StatusCode::BAD_GATEWAY) }
             })
             .put(|State(f): State<Fake>, Json(b): Json<Value>| async move {
@@ -905,6 +908,10 @@ async fn with_fake(tag: &str, says: Value) -> (AppState, String, Fake) {
                     return Err(StatusCode::BAD_GATEWAY);
                 }
                 let mut s = f.says.lock().unwrap();
+                if b["op"] == "off" {
+                    s["mods"].as_object_mut().unwrap().remove(b["id"].as_str().unwrap());
+                    return Ok(Json(s.clone()));
+                }
                 s["mods"][b["id"].as_str().unwrap()] = json!({ "sha256": b["sha256"], "version": b["pack"]["version"], "name": "kanban", "grants": {} });
                 Ok(Json(s.clone()))
             }),
@@ -2164,4 +2171,27 @@ async fn a_tap_that_never_arrives_is_kept() {
     assert_eq!((tap(&one, None).await.0, declined(&st, "far")), (502, json!(["0.2.0", "0.3.0"])));
     // a yes counts the same
     assert_eq!((tap(&three, None).await.0, declined(&st, "far")), (502, json!(["0.2.0"])));
+}
+
+/// "Off" does not wait for a slow root to say what it runs: the phone gives up after 15 s. Home's memory says what was on.
+/// "On" does wait: without that answer a step back could not be refused.
+#[tokio::test]
+async fn off_goes_on_without_the_answer_of_a_slow_root() {
+    let (st, url, far) = with_fake("off-slow", json!({ "root": "far", "rev": 0, "mods": {}, "knows_from": true })).await;
+    let c = |v: &str| repo("slow", &card("kanban", v, &["sessions.read"], &[]));
+    let (old, bad) = (c("0.2.0"), c("0.3.0"));
+    offer_for(&url, &old, "far").await;
+    turn_on(&url, "far", "kanban", &sha_of(&old)).await;
+    offer_for(&url, &bad, "home").await;
+    assert_eq!(far.says.lock().unwrap()["mods"]["kanban"]["version"], "0.3.0");
+    far.late.store(60_000, Ordering::SeqCst);
+    let (asked, began) = (far.asked.load(Ordering::SeqCst), Instant::now());
+    let r = put_mods(&url, "far", json!({ "op": "off", "id": "kanban" })).await;
+    assert_eq!((r.0, far.says.lock().unwrap()["mods"].clone()), (200, json!({})), "{:?}", r.1);
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}: with 10 s for the change itself that must stay under 15 s", began.elapsed());
+    assert_eq!(far.asked.load(Ordering::SeqCst), asked + 1, "it was asked");
+    // longer than "off" waits; and what was on before it is known from home's memory
+    far.late.store(3500, Ordering::SeqCst);
+    turn_on(&url, "far", "kanban", &sha_of(&old)).await;
+    assert_eq!(declined(&st, "far"), json!(["0.3.0"]));
 }
