@@ -82,8 +82,12 @@ with tempfile.TemporaryDirectory() as t:
 
     # a machine of its own: the ticks since the start, the memory, who holds the heavy lock and who waits for it
     proc, runtime, slice_ = (f"{t}/{d}" for d in ("proc", "runtime", "slice"))
+    # where the login's runtime folder lives, in memory: /proc/locks names a disk by its own number, and stat gives another one
+    # for a file on btrfs, so the real jobs' lock must not sit wherever TMPDIR points
+    shm = tempfile.TemporaryDirectory(prefix="plan-test-", dir="/dev/shm") if os.path.isdir("/dev/shm") else None
+    runtime = shm.name if shm else runtime
     for d in (proc, runtime, slice_):
-        os.makedirs(d)
+        os.makedirs(d, exist_ok=True)
     open(f"{runtime}/ygg-heavy.lock", "w").close()
     lock, ticks = os.stat(f"{runtime}/ygg-heavy.lock"), [100000, 50000]
     ino = f"{os.major(lock.st_dev):02x}:{os.minor(lock.st_dev):02x}:{lock.st_ino}"
