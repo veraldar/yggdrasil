@@ -156,6 +156,9 @@ mod route_live_1226_tests;
 #[path = "route_0101_tests.rs"]
 mod route_0101_tests;
 #[cfg(test)]
+#[path = "route_0102_tests.rs"]
+mod route_0102_tests;
+#[cfg(test)]
 #[path = "tell_items_1227_tests.rs"]
 mod tell_items_1227_tests;
 #[cfg(test)]

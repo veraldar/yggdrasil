@@ -107,6 +107,11 @@ async fn a_skip_of_an_item_in_work_must_say_it_is_live() {
     let r = ledger::skip(&m.st, &main, &a, "live on hub since 08:10, brain.env restored", false);
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(how(&m, &main, &a).as_deref(), Some("live"));
+    // changed on purpose by R0102-28: that there is nothing to fix is what its own session reported
+    let fixer = m.session("Fix", "fix", Some(&main));
+    hand(&m, &main, &b, &fixer);
+    assert!(ledger::skip(&m.st, &main, &b, "nothing to fix: the timer was right", false).is_err());
+    with_session(&m.st, &fixer, |s| s.messages.push(make_message(&fixer, "assistant", vec![text_part("Nothing to fix: the timer was right.")])));
     assert!(ledger::skip(&m.st, &main, &b, "nothing to fix: the timer was right", false).is_ok());
     assert!(!tree::snapshot(&m.st, &main).contains("ROUTE in work"));
     let _ = std::fs::remove_dir_all(&m.dir);
