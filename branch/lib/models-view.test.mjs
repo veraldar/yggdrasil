@@ -1,7 +1,7 @@
 // The words of the models page (lib/models-view.ts). Run: node --test lib/models-view.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fitsWord, gb, modelLine, modelName, normalizeServers, perfNote, normalizeThinking, perfRows, placeLine, split, thinkNote, thinkOrder, thinkWord } from './models-view.ts';
+import { fitsWord, gb, memoryLine, modelLine, modelName, normalizeServers, perfNote, normalizeThinking, perfRows, placeLine, split, thinkNote, thinkOrder, thinkWord } from './models-view.ts';
 
 const G = 2 ** 30;
 const [mac] = normalizeServers({
@@ -69,4 +69,11 @@ test('how long MAIN thinks: the words, and a brain that has no such setting', ()
   assert.deepEqual(thinkOrder([...levels, { id: 'auto' }]).map((l) => l.id), ['off', 'low', 'medium', 'high', 'auto']);
   assert.match(thinkNote(at('auto')), /ask and start nothing$/);
   assert.equal(normalizeThinking({ servers: [] }), null);
+});
+
+test('memory in one line: what is in it, of what the server allows now', () => {
+  assert.equal(memoryLine({ used: 34 * G, max: 55 * G }), '34 of 55 GB in use');
+  assert.equal(memoryLine({ used: 0, max: 55 * G }), '0 of 55 GB in use');
+  assert.equal(memoryLine({ used: 2 * G }), '2 GB in use');
+  assert.equal(memoryLine(null), '');
 });

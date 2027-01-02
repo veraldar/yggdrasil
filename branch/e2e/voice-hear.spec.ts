@@ -1,7 +1,7 @@
 import { join } from 'path';
 import { type Page, type Route, expect, test } from '@playwright/test';
 
-/** The voice block's two "hear it" keys show they are waiting from the tap until the preview's first sound. The speech answer is
+/** The "hear it" key of each language's page shows it is waiting from the tap until the preview's first sound. The speech answer is
  *  held by the test, so "waiting" lasts as long as the test says. (playwright.voice-hear.config.ts) */
 const SHOTS = process.env.PW_SHOTS || '';
 const key = (p: Page, l: 'en' | 'fr') => p.getByTestId(`voice-hear-${l}`);
@@ -10,22 +10,28 @@ const key = (p: Page, l: 'en' | 'fr') => p.getByTestId(`voice-hear-${l}`);
 type Ev = { t: number; what: string };
 const evs = (p: Page) => p.evaluate(() => (window as unknown as { __ev: Ev[] }).__ev);
 
-async function open(page: Page) {
+async function open(page: Page, l: 'en' | 'fr' = 'en') {
   const asks: Route[] = [];
+  let own: Record<string, string> = {};
   await page.route('**/api/voices**', (r) =>
     r.fulfill({
       json: {
         on: true,
         voices: [
           { id: 'af_heart', lang: 'en' },
+          { id: 'am_michael', lang: 'en' },
           { id: 'ff_siwis', lang: 'fr' },
         ],
         today: { en: 'af_heart', fr: 'ff_siwis' },
-        home: {},
-        own: {},
+        home: own,
+        own,
       },
     })
   );
+  await page.route('**/api/roots/omarchy/voice', (r) => {
+    own = r.request().postDataJSON().voice;
+    return r.fulfill({ json: { voice: own } });
+  });
   // a line given up is also told to the route (DELETE, lib/speech-ask.ts): that is no second ask
   await page.route('**/api/tts/stream', (r) =>
     r.request().method() === 'POST' ? void asks.push(r) : r.fulfill({ status: 204 })
@@ -51,8 +57,8 @@ async function open(page: Page) {
       }
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ['aria-busy'] });
   });
-  await page.goto('/settings');
-  await expect(key(page, 'en')).toBeEnabled();
+  await page.goto(`/roots/omarchy/models/tts-${l}`);
+  await expect(key(page, l)).toBeEnabled();
   return asks;
 }
 /** 1.5 s of a tone, as the app's route answers */
@@ -82,14 +88,14 @@ for (const l of ['en', 'fr'] as const) {
   test(`${l}: the key waits from the tap until the first sound, its words and size as before`, async ({
     page,
   }) => {
-    const asks = await open(page);
+    const asks = await open(page, l);
     const still = await look(page, l);
     await key(page, l).click();
     await expect(key(page, l)).toHaveAttribute('aria-busy', 'true', { timeout: 1000 });
     await expect.poll(() => asks.length).toBe(1);
     await page.waitForTimeout(1500); // the voice is still being made
     await expect(key(page, l)).toHaveAttribute('aria-busy', 'true');
-    await expect(key(page, l === 'en' ? 'fr' : 'en')).toHaveAttribute('aria-busy', 'false');
+    await expect(key(page, l === 'en' ? 'fr' : 'en')).toHaveCount(0); // one language a page
     const waiting = await look(page, l);
     expect(still.moves).toBe('none');
     expect(waiting).toEqual({ ...still, moves: 'oz-glide' });
@@ -117,19 +123,21 @@ test('no voice comes (the server refuses): the key does not wait on', async ({ p
   await expect(key(page, 'en')).toHaveAttribute('aria-busy', 'false', { timeout: 5000 });
 });
 
-test('the other key tapped while the first one waits: only the last one waits, until its own sound', async ({
+test('another voice heard while the first one waits: the key waits on, until the new voice’s sound', async ({
   page,
 }) => {
   const asks = await open(page);
   await key(page, 'en').click();
   await expect.poll(() => asks.length).toBe(1);
-  await key(page, 'fr').click();
+  await page.getByTestId('voice-opt-en-am_michael').click();
+  await expect(page.getByTestId('voice-now-en')).toHaveText('am_michael');
+  await key(page, 'en').click();
   await expect.poll(() => asks.length).toBe(2);
+  expect(asks[1].request().postData()).toContain('am_michael');
   await page.waitForTimeout(500);
-  await expect(key(page, 'en')).toHaveAttribute('aria-busy', 'false');
-  await expect(key(page, 'fr')).toHaveAttribute('aria-busy', 'true');
+  await expect(key(page, 'en')).toHaveAttribute('aria-busy', 'true'); // the first line's end is not this one's
   await say(asks[1]);
-  await expect(key(page, 'fr')).toHaveAttribute('aria-busy', 'false', { timeout: 5000 });
+  await expect(key(page, 'en')).toHaveAttribute('aria-busy', 'false', { timeout: 5000 });
 });
 
 test('reduced motion: nothing moves, the wait still shows', async ({ page }) => {

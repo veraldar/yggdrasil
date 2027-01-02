@@ -101,13 +101,16 @@ export async function voiceOfRoot(
 }
 
 /** what the settings block shows: home's choice and `root`'s (null: its brain has no voices, or is not known here) */
-export async function choicesFor(root: string): Promise<{ home: Choice; own: Choice | null; isHome: boolean }> {
+export async function choicesFor(
+  root: string
+): Promise<{ home: Choice; own: Choice | null; isHome: boolean; name: string }> {
   choiceSaved(); // a settings page is read rarely and must show what is stored now
   const c = await choices(ASK_MS, Date.now);
-  if (!c) return { home: {}, own: null, isHome: !root };
+  if (!c) return { home: {}, own: null, isHome: !root, name: root };
   const isHome = !root || root === c.home;
   const at = isHome ? c : rowOf(c, root);
-  return { home: c.voice, own: at && !at.old ? at.voice : null, isHome };
+  const name = isHome ? c.home : (rowOf(c, root)?.name ?? root);
+  return { home: c.voice, own: at && !at.old ? at.voice : null, isHome, name };
 }
 
 /** tests */

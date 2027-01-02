@@ -10,6 +10,7 @@ import { MayUsePill, OldNote, SvHead, useMayUse } from '@/components/sv';
 import { byRole, roleTag } from '@/lib/agents';
 import { absentLine, harnessState, roleWarning } from '@/lib/harnesses';
 import { normalizeProvidersResponse } from '@/lib/providers';
+import { mergeProviders } from '@/lib/uses';
 import { useRootIdentity } from '@/components/root-identity';
 import { useRootBundle } from '@/lib/use-root-bundle';
 
@@ -30,7 +31,7 @@ function Harnesses({ rootId }: { rootId: string }) {
   useEffect(() => {
     fetch(`/api/roots/${enc}/provider`, { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => setProvNames(normalizeProvidersResponse(d).providers.map((p) => p.name)))
+      .then((d) => setProvNames(mergeProviders(normalizeProvidersResponse(d).providers).map(({ p }) => p.name)))
       .catch(() => setProvNames(null));
   }, [enc]);
 

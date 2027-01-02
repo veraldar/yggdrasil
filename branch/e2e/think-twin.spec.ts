@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
 /** How long MAIN thinks, end to end on a twin (sim/think-level/twin.sh): the phone's tap, the twin's real brain and
- *  the real model server. Each level is tapped on the models page, then MAIN gets one message, and the brain's own
+ *  the real model server. Each level is tapped in MAIN's block of the settings page, then MAIN gets one message, and the brain's own
  *  log says what its turn asked of the server (`think=`; high sends nothing = 0). */
 const T = process.env.TWIN_DIR!;
 const BRAIN = 'http://127.0.0.1:4250';
@@ -29,8 +29,8 @@ async function turn(page: Page, text = 'Which is larger, 17 times 23 or 19 times
   return out;
 }
 
-test('a tap on the models page changes what MAIN asks of the model', async ({ page }) => {
-  await page.goto('/roots/twin/models');
+test('a tap in MAIN’s block changes what MAIN asks of the model', async ({ page }) => {
+  await page.goto('/roots/twin/settings#main');
   const think = page.getByTestId('thinking');
   const tap = async (name: string, level: string) => {
     await think.getByRole('button', { name }).click();

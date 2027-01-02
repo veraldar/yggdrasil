@@ -1,7 +1,7 @@
 'use client';
 
 /** /settings — home's own settings, ONE page for the root (rev 3.1, owner 12-24 14:02), in this order: about · skin (the SkinPicker: one row
- *  per installed skin, its own themes as cards) · voice · harnesses › · roles › (Settings v2: both live
+ *  per installed skin, its own themes as cards) · models (which model does which job, the voices too) · harnesses › · roles › (Settings v2: both live
  *  under the home root, /roots/<home>/harnesses and /roots/<home>/roles) · walk-through · voice tests · MAIN (MAIN's own session settings,
  *  the same component as /session/main/settings, which now lands here at #main). The header is the title only: no key of any kind (the
  *  phone's back is the way out). Picking a world applies at once via next-themes — one data-theme attribute on <html>. */
@@ -14,9 +14,9 @@ import { AppsBlock } from '@/components/apps/apps-block';
 import { HomeTrustBlock } from '@/components/home-trust';
 import { IncognitoMark } from '@/components/perms/incognito';
 import { PermsRow } from '@/components/perms/perms-row';
+import { ModelsBlock } from '@/components/models-block';
 import { HOME_ROOT_KEY, type Tree } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
-import { VoiceBlock } from '@/components/voice-block';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { useLibrary } from '@/lib/mods-client';
 import { VERSION } from '@/lib/version';
@@ -127,8 +127,17 @@ export default function SettingsPage() {
         />
       )}
 
-      {/* the voice home speaks in, and every root that picked none */}
-      {homeRoot && <VoiceBlock rootId={homeRoot} rootName={homeRoot} isHome reachable />}
+      {/* which model does which job on home, the voices included */}
+      {homeRoot && (
+        <ModelsBlock
+          rootId={homeRoot}
+          slug={encodeURIComponent(homeRoot)}
+          rootName={homeRoot}
+          homeName={homeRoot}
+          isHome
+          reachable
+        />
+      )}
 
       {/* the simple menu (owner feedback): rows, nothing else — harnesses and roles open their
           pages under the home root; walk-through re-walks in the test room; voice tests toggle
@@ -167,13 +176,6 @@ export default function SettingsPage() {
               </span>
             )}
           </li>
-          {homeBase && (
-            <li className="prow">
-              <Link href={`${homeBase}/models`} data-testid="models-link" className="oz-k bar">
-                <span className="truncate">models ›</span>
-              </Link>
-            </li>
-          )}
           <li className="prow">
             <PermsRow root={homeRoot} slug={encodeURIComponent(homeRoot)} />
           </li>
@@ -231,7 +233,7 @@ export default function SettingsPage() {
       )}
 
       {/* MAIN's own session settings, last (rev 3.1 P5): the home root's MAIN is the session `main` */}
-      <MainBlock slug="main" />
+      <MainBlock slug="main" root={homeRoot} />
     </main>
   );
 }

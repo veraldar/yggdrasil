@@ -2655,14 +2655,14 @@ async function groupX(b) {
       chk(`(r5, ${tag}) ${u}: the skin block is headed "skin" (not "skin and theme", not "theme")`, bl.skinHead === 'skin', String(bl.skinHead));
       // (rev 3.1 P3/P4) block order by test id
       if (u === '/settings') {
-        const want = ['settings-about', 'root-skin-block', 'settings-rows', 'main-block'];
+        const want = ['settings-about', 'root-skin-block', 'models-block', 'settings-rows', 'main-block'];
         const at = want.map((id) => bl.order.find((x) => x.id === id)?.top);
-        chk(`(r5, ${tag}) /settings: about · skin · the rows · MAIN, in that order (by test id: ${ids.join(' › ')})`, ascending(at) && bl.mainBlock != null && bl.skin != null, JSON.stringify({ at, ids }));
+        chk(`(r5, ${tag}) /settings: about · skin · models · the rows · MAIN, in that order (by test id: ${ids.join(' › ')})`, ascending(at) && bl.mainBlock != null && bl.skin != null, JSON.stringify({ at, ids }));
         chk(`(r5, ${tag}) /settings: the rows in the app's own order — harnesses ›, roles ›, walk-through, voice tests (all before MAIN, after the skin block)`, bl.skin < bl.harn && bl.roles > bl.harn && bl.walk > bl.roles && bl.vt > bl.walk && bl.vt < bl.mainBlock && /\/harnesses$/.test(bl.harnHref || '') && /\/roles$/.test(bl.rolesHref || ''), JSON.stringify(bl));
       } else {
-        const want = u === '/roots/lab/settings' ? ['root-skin-block', 'root-rows-block', 'root-info-block', 'main-block', 'root-danger-block'] : ['root-skin-block', 'root-rows-block', 'root-info-block', 'main-block'];
+        const want = u === '/roots/lab/settings' ? ['root-skin-block', 'models-block', 'root-rows-block', 'root-info-block', 'main-block', 'root-danger-block'] : ['root-skin-block', 'models-block', 'root-rows-block', 'root-info-block', 'main-block'];
         const at = want.map((id) => bl.order.find((x) => x.id === id)?.top);
-        chk(`(r5, ${tag}) ${u}: skin · harnesses ›/roles › · this host · MAIN${u === '/roots/lab/settings' ? ' · remove lab (last)' : ' (no remove: home)'}, in that order (by test id: ${ids.join(' › ')})`, ascending(at) && bl.first === 'root-skin-block' && bl.harnHref === `/roots/${bl.root}/harnesses` && bl.rolesHref === `/roots/${bl.root}/roles` && bl.host > bl.roles, JSON.stringify({ at, ids, bl }));
+        chk(`(r5, ${tag}) ${u}: skin · models · harnesses ›/roles › · this host · MAIN${u === '/roots/lab/settings' ? ' · remove lab (last)' : ' (no remove: home)'}, in that order (by test id: ${ids.join(' › ')})`, ascending(at) && bl.first === 'root-skin-block' && bl.harnHref === `/roots/${bl.root}/harnesses` && bl.rolesHref === `/roots/${bl.root}/roles` && bl.host > bl.roles, JSON.stringify({ at, ids, bl }));
         chk(`(r5, ${tag}) ${u}: the MAIN block is that root's MAIN (${u === '/roots/lab/settings' ? 'its proxy main-lab' : 'main'})`, bl.settingsRowsSlug === (u === '/roots/lab/settings' ? 'main-lab' : 'main'), String(bl.settingsRowsSlug));
       }
       // (rev 3.1 P2) the header is the title only: no a, no button, no roots key, no back key, no ⋮, not a link
@@ -2671,9 +2671,9 @@ async function groupX(b) {
       chk(`(r6, ${tag}) ${u}: no "look · per root" block, no look row, no "MAIN's session ›" row, no "· settings ›" row anywhere`, bl.look === 0 && !(await p.getByText(/look · per root|MAIN.s session|· settings ›/).count()), JSON.stringify(bl.look));
       // the MAIN block: its own session settings, in MAIN's order, with MAIN's locks and no delete block
       const mh = bl.heads.filter((h) => h !== 'think' && h !== 'what changes');
-      chk(`(r6, ${tag}) ${u}: the MAIN block shows MAIN · name · role · runs on · if it runs out · model · steps · notifications, in that order (think and "what changes" only when there is something), and no "session" (delete) block`, JSON.stringify(mh) === JSON.stringify(['MAIN', 'name', 'role', 'runs on', 'if it runs out', 'model', 'steps', 'notifications']), JSON.stringify(bl.heads));
+      chk(`(r6, ${tag}) ${u}: the MAIN block shows MAIN · name · role · runs on · steps · notifications, in that order (think and "what changes" only when there is something; its model is the models block's), and no "session" (delete) block`, JSON.stringify(mh) === JSON.stringify(['MAIN', 'name', 'role', 'runs on', 'steps', 'notifications']), JSON.stringify(bl.heads));
       const mm = await p.evaluate(() => { const b = document.querySelector('[data-testid="main-block"]'); const nameIn = b.querySelector('input[aria-label="session name"]'); return { ro: nameIn?.readOnly === true, role: b.querySelector('[data-testid="role-block"]')?.innerText.replace(/\s+/g, ' ') || '', del: [...b.querySelectorAll('h2')].some((h) => h.textContent.trim() === 'session'), fb: b.querySelector('[data-testid="session-fallback-block"]')?.innerText.replace(/\s+/g, ' ') || '', engine: b.querySelector('[data-testid="engine-block"]')?.innerText.replace(/\s+/g, ' ') || '' }; });
-      chk(`(r6, ${tag}) ${u}: MAIN's name is read-only, its role is locked ("MAIN is the coordinator"), it never falls back, and it runs on the root`, mm.ro && /locked: MAIN is the coordinator/.test(mm.role) && /coordinator never falls back/.test(mm.fb) && /locked: MAIN always runs on the root/.test(mm.engine) && !mm.del, JSON.stringify(mm).slice(0, 400));
+      chk(`(r6, ${tag}) ${u}: MAIN's name is read-only, its role is locked ("MAIN is the coordinator"), it has no fallback to pick, and it runs on the root`, mm.ro && /locked: MAIN is the coordinator/.test(mm.role) && mm.fb === '' && /locked: MAIN always runs on the root/.test(mm.engine) && !mm.del, JSON.stringify(mm).slice(0, 400));
       const cards = await cardParts();
       const bad = cards.filter((c) => !(c.prev && c.name && c.sub && c.sw === 6 && c.cur && /oz-world/.test(c.cls)));
       chk(`(r5, ${tag}) ${u}: every theme is a card of today's world-card shape — picture, name, one line, six swatches, "current" or "kept" (${cards.length} cards)`, cards.length >= 8 && bad.length === 0, JSON.stringify(bad.slice(0, 3)));
@@ -3778,7 +3778,8 @@ async function groupY(b) {
       await cand.c.close();
     }
     // the settings pages (rev 3.1, master "Group y"): their blocks are compared one element at a time. The base is the release head (slice H),
-    // which has the skin block and the MAIN block itself; the one named difference is the voice block (12-26). The version line ("bifrost · <version>") differs
+    // which has the skin block and the MAIN block itself; the named differences are the `models` block (where the "models ›" row and the voice
+    // block were) and MAIN's block without "if it runs out" and "model". The version line ("bifrost · <version>") differs
     // between two builds by definition and is hidden in both.
     if (!process.env.E2E_Y_PAGES || process.env.E2E_Y_PAGES.split(',').includes('settings')) {
       const rowsSel = '[data-testid="root-rows-block"]';
@@ -3800,6 +3801,8 @@ async function groupY(b) {
         if (!base && FLAGOFF_RED === 'named') await q.evaluate(() => document.querySelector('[data-testid="main-block"]')?.remove());
         const info = await q.evaluate(() => {
           for (const li of document.querySelectorAll('.oz-kv li')) if (/bifrost/i.test(li.textContent || '')) li.style.visibility = 'hidden';
+          // named difference: the "models ›" row is gone (the `models` block says it all); out of the base too, before the shot
+          document.querySelector('[data-testid="models-link"]')?.closest('li')?.remove();
           const h2 = [...document.querySelectorAll('main > section > h2, main > div > section > h2')].map((x) => x.textContent.trim());
           return { h2, skin: document.querySelector('[data-testid="root-skin-block"] > h2')?.textContent.trim() ?? null, main: !!document.querySelector('[data-testid="main-block"]'), keys: document.querySelector('header.oz-head')?.querySelectorAll('a, button').length ?? -1, ui: document.documentElement.getAttribute('data-ui') };
         });
@@ -3842,9 +3845,10 @@ async function groupY(b) {
           }
           chk(`${bl.name}: the block both builds share is pixel-equal to the branch point (2-level tolerance)`, !!both && px.frac === 0, `${bs.n}/${cs.n} element(s); ${px.n} of ${px.outside} px differ by more than 2 levels${noisy ? ` (after taking out ${noisy} noise pixels)` : ''}; ${px.soft} more by 1-2 levels${px.n > 0 ? ', rows ' + [...px.rows].slice(0, 6).join(',') : ''}`);
         }
-        // named difference, 12-26: the voice block (voice per root), right after the skin block, when the branch point is from before it
-        const want = first.b.h2.includes('voice') ? first.b.h2 : first.b.h2.flatMap((h) => (h === 'skin' ? [h, 'voice'] : [h]));
-        chk('the same blocks in both builds, in one order (skin block, then the voice block, MAIN block last, a header with no key)', want.join() === first.c.h2.join() && first.b.skin === 'skin' && first.c.skin === 'skin' && first.b.main && first.c.main && first.b.keys === 0 && first.c.keys === 0, JSON.stringify(first));
+        // named differences: `models` right after the skin block (the voice block's place); MAIN's block has no "if it runs out" and no "model"
+        const same = (h2) => h2.filter((h) => !['voice', 'models', 'if it runs out', 'model'].includes(h)).join();
+        const c2 = first.c.h2;
+        chk('the same blocks in both builds, in one order (skin block, then the models block, MAIN block last, a header with no key)', same(first.b.h2) === same(c2) && c2[c2.indexOf('skin') + 1] === 'models' && !c2.includes('voice') && first.b.skin === 'skin' && first.c.skin === 'skin' && first.b.main && first.c.main && first.b.keys === 0 && first.c.keys === 0, JSON.stringify(first));
       }
     }
     }

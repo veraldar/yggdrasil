@@ -1,6 +1,6 @@
 'use client';
 
-/** Session settings — name / role / runs on / model / think blocks (shared
+/** Session settings — name / role / runs on / model / think blocks; MAIN's have no model and no fallback (shared
  *  theme CSS: .oz-blk + oz tokens). Instant-apply:
  *  no save button, every control commits on tap/blur, like the header mode
  *  toggle — a role or an engine switch says first what it changes ("what
@@ -17,6 +17,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ErrorBox } from '@/components/app/error-box';
 import { SessionRootMark } from '@/components/perms/incognito';
+import { ThinkBlock } from '@/components/think-block';
 import {
   type AgentDetail,
   type AgentRow,
@@ -140,7 +141,18 @@ function Refusal({ msg }: { msg: string }) {
 /** Rev 3.1 (R8): this IS the session settings — the page /session/<slug>/settings renders it, and a root's settings page renders it again
  *  (`embedded`) as its "MAIN" block for that root's MAIN session (slug `main` on home, `main-<root>` on a joined root): the same fields,
  *  the same saves, the same root-aware roster. Embedded it has no page frame (<main>) and no title bar of its own. */
-export function SessionSettings({ slug, embedded = false }: { slug: string; embedded?: boolean }) {
+export function SessionSettings({
+  slug,
+  embedded = false,
+  root,
+  rootName,
+}: {
+  slug: string;
+  embedded?: boolean;
+  /** embedded: the root whose MAIN this is (its think level is that root's), by id, and the name it wears */
+  root?: string;
+  rootName?: string;
+}) {
   const router = useRouter();
   const [info, setInfo] = useState<SessionInfo | null>(null);
   const [nameInput, setNameInput] = useState(slug);
@@ -769,7 +781,7 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
             </div>
           </details>
         )}
-        {rootProviders.length > 0 && (isMain || engine === 'root') && (
+        {rootProviders.length > 0 && !isMain && engine === 'root' && (
           <div className="flex flex-col gap-2 pt-0" data-testid="runs-on-providers">
             {pickProviders.map((p) => {
               const isZai = p.type === 'zai' || p.id === 'zai' || p.id === 'yggdrasil';
@@ -861,21 +873,17 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
 
       {/* IF IT RUNS OUT — the role's fallback chain (from GET /agent), read-only here with a
           link into the role editor */}
-      {info && (
+      {info && !isMain && (
         <section className="oz-blk" data-testid="session-fallback-block">
           <h2>if it runs out</h2>
           {(() => {
             const rRow = !noRole && agent ? roleRow(agent) : null;
-            const lockedChain = isMain || attached || rRow?.pinned === true;
+            const lockedChain = attached || rRow?.pinned === true;
             const chain = lockedChain ? [] : parseFallbackChain(rRow?.fallback);
             if (lockedChain) {
               return (
                 <p className="note pt-3!">
-                  {isMain
-                    ? 'locked · coordinator never falls back'
-                    : attached
-                      ? 'locked · terminal conversation never falls back'
-                      : 'locked · never falls back'}
+                  {attached ? 'locked · terminal conversation never falls back' : 'locked · never falls back'}
                 </p>
               );
             }
@@ -976,100 +984,104 @@ export function SessionSettings({ slug, embedded = false }: { slug: string; embe
         </section>
       )}
 
-      <section className="oz-blk">
-        <h2>model</h2>
-        <div>
-          <button
-            aria-expanded={pickOpen}
-            onClick={() => {
-              setPickOpen((o) => !o);
-              setFilter('');
-            }}
-            className="oz-pick"
-          >
-            <span className="truncate">
-              {run
-                ? `${modelKey(run)}${onDefault ? ' · default' : ''}`
-                : onDefault
-                  ? 'brain default · not reported'
-                  : loadErr.session
-                    ? "couldn't load this session — retrying"
-                    : 'loading…'}
-            </span>
-            <span>{pickOpen ? '▲' : '›'}</span>
-          </button>
-        </div>
-        {pickOpen && (
-          <div className="pt-0">
-            <input
-              autoFocus
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="/ filter…"
-              aria-label="filter models"
-              className="oz-field h-9 text-xs"
-            />
-            <ul className="oz-mlist mt-1.5 max-h-64 overflow-y-auto">
-              {modelList.map((m) => {
-                const active = listed(model) === listKey(m.providerID, m.id);
-                return (
-                  <li key={`${m.providerID}/${m.id}`}>
-                    <button
-                      aria-pressed={active}
-                      disabled={m.reachable === false}
-                      onClick={() => {
-                        // keep the chosen think level only if the new model
-                        // has it too; otherwise fall to the model default
-                        const keep = run?.variant && m.variants.includes(run.variant);
-                        void patch(
-                          {
-                            model: {
-                              providerID: m.providerID,
-                              modelID: m.id,
-                              variant: keep ? run!.variant : undefined,
-                            },
-                          },
-                          'model'
-                        );
-                        setPickOpen(false);
-                      }}
-                    >
-                      <span className="truncate">
-                        {modelName(m.providerID, m.id)}
-                        {onHarness && m.name && (
-                          <span className="text-[var(--oz-dim)]"> · {m.name}</span>
-                        )}
-                        {m.lan && <span className="text-[var(--oz-dim)]"> · LAN</span>}
-                        {m.noQuota && <span className="text-[var(--oz-dim)]"> · no quota</span>}
-                        {m.reachable === false && (
-                          <span className="text-[var(--oz-danger)]"> · unreachable</span>
-                        )}
-                        {listed(info?.defaultModel) === listKey(m.providerID, m.id) && ' · default'}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-              {!modelList.length && (
-                <li className="px-0.5 py-2 text-[11px] text-[var(--oz-dim)]">
-                  {!providers
-                    ? loadErr.models
-                      ? `couldn't load models — ${loadErr.models} · retrying`
-                      : 'loading models…'
-                    : filter.trim()
-                      ? `no model matches “${filter.trim()}”`
-                      : 'the brain offers no models'}
-                </li>
-              )}
-            </ul>
+      {/* MODEL — MAIN's is picked in its root's `models` block, not here */}
+      {!isMain && (
+        <section className="oz-blk">
+          <h2>model</h2>
+          <div>
+            <button
+              aria-expanded={pickOpen}
+              onClick={() => {
+                setPickOpen((o) => !o);
+                setFilter('');
+              }}
+              className="oz-pick"
+            >
+              <span className="truncate">
+                {run
+                  ? `${modelKey(run)}${onDefault ? ' · default' : ''}`
+                  : onDefault
+                    ? 'brain default · not reported'
+                    : loadErr.session
+                      ? "couldn't load this session — retrying"
+                      : 'loading…'}
+              </span>
+              <span>{pickOpen ? '▲' : '›'}</span>
+            </button>
           </div>
-        )}
-        {refused?.block === 'model' && <Refusal msg={refused.msg} />}
-      </section>
+          {pickOpen && (
+            <div className="pt-0">
+              <input
+                autoFocus
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="/ filter…"
+                aria-label="filter models"
+                className="oz-field h-9 text-xs"
+              />
+              <ul className="oz-mlist mt-1.5 max-h-64 overflow-y-auto">
+                {modelList.map((m) => {
+                  const active = listed(model) === listKey(m.providerID, m.id);
+                  return (
+                    <li key={`${m.providerID}/${m.id}`}>
+                      <button
+                        aria-pressed={active}
+                        disabled={m.reachable === false}
+                        onClick={() => {
+                          // keep the chosen think level only if the new model
+                          // has it too; otherwise fall to the model default
+                          const keep = run?.variant && m.variants.includes(run.variant);
+                          void patch(
+                            {
+                              model: {
+                                providerID: m.providerID,
+                                modelID: m.id,
+                                variant: keep ? run!.variant : undefined,
+                              },
+                            },
+                            'model'
+                          );
+                          setPickOpen(false);
+                        }}
+                      >
+                        <span className="truncate">
+                          {modelName(m.providerID, m.id)}
+                          {onHarness && m.name && (
+                            <span className="text-[var(--oz-dim)]"> · {m.name}</span>
+                          )}
+                          {m.lan && <span className="text-[var(--oz-dim)]"> · LAN</span>}
+                          {m.noQuota && <span className="text-[var(--oz-dim)]"> · no quota</span>}
+                          {m.reachable === false && (
+                            <span className="text-[var(--oz-danger)]"> · unreachable</span>
+                          )}
+                          {listed(info?.defaultModel) === listKey(m.providerID, m.id) && ' · default'}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+                {!modelList.length && (
+                  <li className="px-0.5 py-2 text-[11px] text-[var(--oz-dim)]">
+                    {!providers
+                      ? loadErr.models
+                        ? `couldn't load models — ${loadErr.models} · retrying`
+                        : 'loading models…'
+                      : filter.trim()
+                        ? `no model matches “${filter.trim()}”`
+                        : 'the brain offers no models'}
+                  </li>
+                )}
+              </ul>
+            </div>
+          )}
+          {refused?.block === 'model' && <Refusal msg={refused.msg} />}
+        </section>
+      )}
 
       {/* THINK — the selected model's real levels (none: no block); the session's current one
           is highlighted, tapping it again falls back to the model default */}
-      {run && run.variants.length > 0 && (
+      {isMain && root && <ThinkBlock rootId={root} root={rootName || root} />}
+      {!isMain && run && run.variants.length > 0 && (
         <section className="oz-blk" data-testid="think-block">
           <h2>think</h2>
           <div className="oz-chips">

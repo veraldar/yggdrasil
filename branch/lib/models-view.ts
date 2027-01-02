@@ -90,6 +90,15 @@ export function gb(bytes?: number | null): string {
   return `${n >= 10 ? Math.round(n) : Math.round(n * 10) / 10} GB`;
 }
 
+/** "34 of 55 GB in use": what is in memory, of what the server allows now */
+export function memoryLine(m: ModelServer['memory']): string {
+  const { used, max } = m ?? {};
+  if (used == null || (!used && !max)) return '';
+  const u = gb(used) || '0 GB';
+  if (!max) return `${u} in use`;
+  return `${u.replace(/ GB$/, '')} of ${gb(max)} in use`;
+}
+
 const secs = (s: number) =>
   s < 1 ? 'under 1 s' : s < 90 ? `about ${Math.round(s)} s` : `about ${Math.round(s / 60)} min`;
 

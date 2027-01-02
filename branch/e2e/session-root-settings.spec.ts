@@ -43,22 +43,25 @@ test("loki's MAIN: runs on loki's root alone, on qwen3.8-27b-uncensored — noth
   const chips = block.locator(':scope > .oz-chips button');
   await expect(chips).toHaveText(['root']);
   await expect(block.getByTestId('more-engines')).toHaveCount(0);
-  // its models: one group, loki's, with its one model (the one it runs)
-  const groups = block.getByTestId('runs-on-providers').locator('.oz-pgrp');
-  await expect(groups).toHaveCount(1);
-  await expect(groups.first().locator('.oz-pl > span').first()).toHaveText('loki');
-  const models = groups.first().locator('.oz-chips button');
-  await expect(models).toHaveText(['qwen3.8-27b-uncensored']);
-  await expect(models.first()).toHaveAttribute('aria-pressed', 'true');
   await expect(block.getByTestId('engine-note')).toHaveText('locked: MAIN always runs on the root');
-  // the model block: loki's model, as the default
-  const pick = page.locator('section.oz-blk:has(> h2:text-is("model")) .oz-pick');
-  await expect(pick).toContainText('yggdrasil/qwen3.8-27b-uncensored');
-  // nothing of home's anywhere on the page
-  const text = await page.locator('main, body').first().innerText();
-  for (const home of ['glm', 'z.ai', 'Claude Code', 'Antigravity', 'opencode', 'Codex']) {
-    expect(text, `home's ${home} on loki's settings`).not.toContain(home);
-  }
+  // MAIN's model is not picked here: it is the `text, MAIN` line of loki's models block
+  await expect(page.getByTestId('main-block').getByTestId('runs-on-providers')).toHaveCount(0);
+  await expect(page.getByTestId('use-main').getByTestId('use-model')).toHaveText(
+    'qwen3.8-27b-uncensored'
+  );
+  // nothing of home's in loki's MAIN block or on its MAIN's page of models
+  const nothingOfHomes = async (text: string) => {
+    for (const home of ['glm', 'z.ai', 'Claude Code', 'Antigravity', 'opencode', 'Codex']) {
+      expect(text, `home's ${home} on loki's settings`).not.toContain(home);
+    }
+  };
+  await nothingOfHomes(await page.getByTestId('main-block').innerText());
+  await page.goto('/roots/loki/models/main');
+  const choices = page.getByTestId('choice');
+  await expect(choices).toHaveCount(1, { timeout: 20_000 });
+  await expect(choices).toHaveAttribute('data-model', /qwen3\.8-27b-uncensored$/);
+  await expect(choices.getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  await nothingOfHomes(await page.getByTestId('use-page').innerText());
 });
 
 test("a home session keeps home's engines and models (the fix reads another root only for its sessions)", async ({
@@ -82,18 +85,17 @@ test("a home session keeps home's engines and models (the fix reads another root
 test("lab's MAIN: its second provider's model has one name and can be picked (12-26 omarchy-lab)", async ({
   page,
 }) => {
-  await open(page, 'main-lab');
-  const block = page.locator('section.oz-blk:has(> h2:text-is("model"))');
-  const pick = block.locator('.oz-pick');
-  await expect(pick).toContainText('yggdrasil/glm-5.3-flash', { timeout: 20_000 });
-  await pick.click();
-  const row = block.locator('.oz-mlist button', { hasText: 'qwen4-35b' });
-  await shot(page, 'lab-list');
+  await open(page, 'main-lab'); // the cookie
+  await page.goto('/roots/lab/models/main');
   // home has no such model: the pick is lab's to judge, not home's
-  await row.click();
-  await expect(pick).toContainText('qwen4-35b');
+  const row = page.locator('[data-testid="choice"][data-model="omlx/qwen4-35b"]');
+  await expect(row).toBeVisible({ timeout: 20_000 });
+  await shot(page, 'lab-list');
+  await row.getByRole('button').click();
+  await expect(row.getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await expect(row.getByRole('button')).toHaveAttribute('aria-pressed', 'true', { timeout: 20_000 });
   await shot(page, 'lab-picked');
-  expect((await pick.innerText()).match(/\S*qwen4-35b/)?.[0]).toBe('omlx/qwen4-35b');
   await expect(page.locator('body')).not.toContainText('unknown model');
 });
 
@@ -103,17 +105,15 @@ test("lab's settings page: MAIN's block loads lab's MAIN though its id is not it
   await open(page, 'main-lab'); // the cookie
   await page.goto('/roots/lab/settings');
   const main = page.getByTestId('main-block');
-  await expect(main.getByTestId('runs-on-providers')).toBeVisible({ timeout: 20_000 });
+  await expect(main.getByTestId('engine-note')).toBeVisible({ timeout: 20_000 });
   await shot(page, 'lab-root-page');
   await expect(main).toHaveAttribute('data-main-slug', 'main-lab');
-  // the group wears lab's name, not its id
-  await expect(main.locator('.oz-pgrp .oz-pl > span').first()).toHaveText('lab');
-  // lab's own models, as one group: not home's
-  await expect(main.locator('.oz-pgrp .oz-chips button')).toHaveText([
-    'glm-5.3-flash',
-    'omlx/qwen4-35b',
-  ]);
   await expect(main).not.toContainText("couldn't load this session");
+  // lab's own models, one line for each: the repeated one once, not home's glm-5.3
+  await page.goto('/roots/lab/models/main');
+  await expect(page.getByTestId('choice')).toHaveCount(2, { timeout: 20_000 });
+  await expect(page.getByTestId('use-models')).toContainText('glm-5.3-flash');
+  await expect(page.getByTestId('use-models')).toContainText('qwen4-35b');
 });
 
 test('home: a provider that repeats the upstream is one group, and a session saved on it shows its chip (12-26)', async ({

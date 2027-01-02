@@ -1,8 +1,8 @@
 // Voice per root on the skins rig (sim/skins/rig.sh, a slot of its own): the real app, a home brain (skin0) and two more
 // roots (lab, moss), the fake speech door. Chromium at phone widths, EMULATED, not a real phone. No live voice, ever.
 //   SLOT=1 RIG=… PACKS=… node e2e.cjs <outdir>
-//   A  picked in the settings block, spoken on real pages: lab's session in lab's voice, moss (none) and home in home's
-//   B  the block at 320/360/390/420 px in the three sets; "hear it"; refusals
+//   A  picked on the language's page (models → text to voice), spoken on real pages: lab's session in lab's voice, moss (none) and home in home's
+//   B  that page's block at 320/360/390/420 px in the three sets; "hear it"; refusals
 //   C  a voice that goes away, a door without a list, a door that refuses, a failed save
 //   (through an update and a roll-back of lab's brain: old-brain.sh)
 require('./guard.cjs');
@@ -61,10 +61,10 @@ const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'in
     p.on('pageerror', (e) => console.log('pageerror', String(e).slice(0, 200)));
     return p;
   };
-  /** the settings page of a root, its voice block filled */
-  const settings = async (p, root) => {
-    await p.goto(`${APP}/roots/${root}/settings`, { waitUntil: 'domcontentloaded' });
-    await p.waitForFunction(() => { const e = document.querySelector('[data-testid="voice-now-en"]'); return e && !e.textContent.includes('…'); }, null, { timeout: 20000 });
+  /** a root's page of one language's voice, filled */
+  const settings = async (p, root, l = 'en') => {
+    await p.goto(`${APP}/roots/${root}/models/tts-${l}`, { waitUntil: 'domcontentloaded' });
+    await p.waitForFunction((l) => { const e = document.querySelector(`[data-testid="voice-now-${l}"]`); return e && !e.textContent.includes('…'); }, l, { timeout: 20000 });
     await until(async () => (await p.getByTestId('voice-block').getAttribute('data-root')) === root);
   };
   const now = (p, l) => p.getByTestId(`voice-now-${l}`).innerText();
@@ -93,13 +93,11 @@ const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'in
   let p = await phone();
   check('A1 nobody chose: all three speak in today\'s voice', JSON.stringify([(await spoken(p, 'lab', 'One.')).voice, (await spoken(p, 'moss', 'Two.')).voice, (await spoken(p, 'home', 'Three.')).voice]) === '["af_heart","af_heart","af_heart"]');
   await settings(p, 'lab');
-  check('A2 lab starts as "same as home"', (await p.getByTestId('voice-same-on').getAttribute('aria-pressed')) === 'true' && (await now(p, 'en')) === 'af_heart', await now(p, 'en'));
-  await p.getByTestId('voice-same-off').click();
+  check('A2 lab starts as "same as home"', (await p.getByTestId('voice-opt-en-home').getAttribute('aria-pressed')) === 'true' && (await now(p, 'en')) === 'af_heart', await now(p, 'en'));
   await sleep(300);
-  check('A2 "off" alone saves nothing', JSON.stringify(await labOwn()) === '{}', await labOwn());
-  await p.getByTestId('voice-pick-en').click();
+  check('A2 opening the page saves nothing', JSON.stringify(await labOwn()) === '{}', await labOwn());
   const opts = await p.getByTestId('voice-list-en').locator('button').allInnerTexts();
-  check('A3 the list: home\'s first, then the six English', opts.length === 7 && opts[0] === 'home’s · af_heart' && opts.includes('bm_george'), opts);
+  check('A3 the list: home\'s first, then the six English', opts.length === 7 && opts[0] === 'same as home · af_heart' && opts.includes('bm_george'), opts);
   await p.getByTestId('voice-opt-en-bf_emma').click();
   await until(async () => (await labOwn())?.en === 'bf_emma');
   check('A3 picked: kept on lab itself, in a file of its own', JSON.parse(fs.readFileSync(path.join(RIG, 'lab/data/voice.json'), 'utf8')).voice.en === 'bf_emma', await labOwn());
@@ -125,7 +123,6 @@ const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'in
       const q = await phone(w);
       await settings(q, 'lab');
       const ui = await until(async () => { const u = (await q.evaluate(() => document.documentElement.getAttribute('data-ui'))) || 'plain'; return u === set && u; }, 6000);
-      await q.getByTestId('voice-pick-en').click();
       await q.getByTestId('voice-block').scrollIntoViewIfNeeded();
       const bad = await q.evaluate(() => {
         const b = document.querySelector('[data-testid="voice-block"]');
@@ -149,6 +146,7 @@ const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'in
   await p.getByTestId('voice-hear-en').click();
   let r = await until(async () => (await reqs())[at]);
   check('B2 hear it: one fixed line in the row\'s voice', r?.voice === 'am_michael' && r.input === 'This is how lab sounds.', r);
+  await settings(p, 'lab', 'fr');
   await p.getByTestId('voice-hear-fr').click();
   r = await until(async () => (await reqs())[at + 1]);
   check('B2 in French too, with the French code of that voice', r?.voice === 'ff_siwis' && r.lang_code === 'f' && r.input === 'Voici la voix de lab.', r);
@@ -158,23 +156,26 @@ const packs = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(PACKS, 'in
     check(`B3 refused (400): ${why}`, (await put('lab', v)).status === 400);
   check('B3 a refused save changes nothing', (await labOwn()).en === 'am_michael');
   await p.goto(`${APP}/settings`, { waitUntil: 'domcontentloaded' });
+  const homeEn = p.getByTestId('use-tts-en');
+  await homeEn.getByRole('link').click({ timeout: 20000 });
+  await p.waitForURL(/\/models\/tts-en$/, { timeout: 20000 });
   await until(async () => (await p.getByTestId('voice-now-en').innerText().catch(() => '')) === 'am_michael');
-  await p.getByTestId('voice-pick-en').click();
-  check('B4 home: no "same as home", the first choice is the default', (await p.getByTestId('voice-same-on').count()) === 0 && (await p.getByTestId('voice-opt-en-home').innerText()) === 'default · af_heart');
+  check('B4 home: no "same as home", the first choice is the default', (await p.getByTestId('voice-opt-en-home').innerText()) === 'default · af_heart');
   await p.getByTestId('voice-block').screenshot({ path: path.join(OUT, 'block-home.png') });
   await p.getByTestId('voice-opt-en-home').click();
   await until(async () => JSON.stringify((await j(`${BRAIN}/root`)).d.voice) === '{}');
   check('B4 back to the default: home\'s choice is cleared', (await spoken(p, 'home', 'The default again.')).voice === 'af_heart');
-  await settings(p, 'lab');
-  await p.getByTestId('voice-same-on').click();
-  await until(async () => JSON.stringify(await labOwn()) === '{}');
-  check('B5 "same as home: on" clears both languages', JSON.stringify(await labOwn()) === '{}', await labOwn());
+  for (const l of ['en', 'fr']) {
+    await settings(p, 'lab', l);
+    await p.getByTestId(`voice-opt-${l}-home`).click();
+    await until(async () => !(await labOwn())?.[l]);
+  }
+  check('B5 "same as home" on each language\'s page clears lab\'s choices', JSON.stringify(await labOwn()) === '{}', await labOwn());
 
   // ── C ──
   await put('lab', { en: 'bf_emma' });
   await p.route('**/api/roots/lab/voice', (x) => x.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"lab did not answer"}' }));
   await settings(p, 'lab');
-  await p.getByTestId('voice-pick-en').click();
   await p.getByTestId('voice-opt-en-af_bella').click();
   await until(async () => (await p.getByTestId('voice-note').count()) > 0);
   check('C1 a save that fails goes back, with its line', (await now(p, 'en')) === 'bf_emma' && (await p.getByTestId('voice-note').innerText()) === 'lab did not answer', await now(p, 'en'));

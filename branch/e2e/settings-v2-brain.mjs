@@ -1,7 +1,8 @@
 // A fake hub brain for the Settings v2 e2e (e2e/settings-v2.spec.ts): the routes the contract
 // names, with five roots — omarchy (home), omarchy-lab (same host: shares Claude Code's sign-in),
 // hub (Claude Code only), thor-old (an old brain: no /harness, no GET /agent, no provider route),
-// loki (off). Run: `node e2e/settings-v2-brain.mjs <port>`. Nothing here is the real brain.
+// loki (off). It also answers as the speech server (/v1/audio/voices), so the app's own voice routes run.
+// Run: `node e2e/settings-v2-brain.mjs <port>`. Nothing here is the real brain.
 import http from 'node:http';
 
 const ROLE_NAMES = [
@@ -71,6 +72,8 @@ function mkRoot(name, o) {
     roles,
     harness,
     providers: o.providers,
+    uses: {},
+    voice: {},
     seen: Date.now() / 1000,
   };
 }
@@ -84,19 +87,68 @@ const prov = (id, name, type, dialect, baseURL, extra = {}) => ({
 
 // GET /root/models (root/src/models.rs): the Mac's oMLX, a hosted service, a server that is off
 const G = 2 ** 30;
+const MAC_URL = 'http://192.168.50.1:8000/v1';
 const MAC = {
   kind: 'omlx', host: '192.168.50.1:8000', place: 'lan', names: ['upstream', 'Mac oMLX'], default: true, error: null,
-  memory: { used: 34 * G, max: 78 * G },
+  memory: { used: 34 * G, max: 55 * G },
   speed: { read_tps: 912.4, write_tps: 43.2, requests: 120, since_s: 7200, loads: 3 },
   busy: { active: 1, waiting: 0 },
   models: [
     { id: 'mlx-community--qwen4-35b-a3b-uncensored-heretic-4bit-dwq', alias: 'qwen4-35b-uncensored', loaded: true, used: true, size: 21 * G, type: 'llm', context: 262144, load_s: 10.2, fits: null },
     { id: 'Kokoro-82M-bf16', loaded: true, used: false, size: 0.3 * G, type: 'tts', load_s: 0.2, fits: null },
+    { id: 'Qwen3-ASR-1.7B-8bit', loaded: true, used: false, size: 1.4 * G, type: 'audio_stt', load_s: 1.2, fits: null },
+    { id: 'Qwen3-TTS-12Hz-1.7B-Elise', loaded: false, used: false, size: 3.7 * G, type: 'audio_tts', load_s: 2.4, fits: 'now' },
+    { id: 'bge-small', loaded: false, used: false, size: 0.1 * G, type: 'llm', context: 512, load_s: 0.2, fits: 'now' },
+    { id: 'parakeet-tdt-0.6b', loaded: false, used: false, size: 2.3 * G, type: 'audio_stt', load_s: 1.9, fits: 'now' },
     { id: '0x36--elephant-1-9B-MLX-4bit', loaded: false, used: false, size: 6 * G, type: 'llm', context: 131072, load_s: 3.1, fits: 'now' },
     { id: 'mlx-community--a-model-with-a-very-long-name-that-must-not-push-the-page-wide-60B-8bit', loaded: false, size: 60 * G, type: 'llm', load_s: 31, fits: 'room' },
     { id: 'big-120b', loaded: false, size: 90 * G, type: 'llm', load_s: 46, fits: 'no' },
   ],
 };
+// the speech server's list (GET /v1/audio/voices)
+const VOICES = [
+  ...['af_heart', 'af_bella', 'am_michael', 'am_fenrir'].map((id) => ({ id, lang: 'en', model: 'mlx-community/Kokoro-82M-bf16', lang_code: 'a' })),
+  ...['bf_emma', 'bm_george'].map((id) => ({ id, lang: 'en', model: 'mlx-community/Kokoro-82M-bf16', lang_code: 'b' })),
+  { id: 'elise', lang: 'fr', model: 'mlx-community/Qwen3-TTS-12Hz-1.7B-Elise', lang_code: 'french' },
+  { id: 'ff_siwis', lang: 'fr', model: 'mlx-community/Kokoro-82M-bf16', lang_code: 'f' },
+];
+
+// GET /root/uses (root/src/uses.rs): what each job of a root runs on, and what it could
+const bare = (id) => (id ? id.slice(id.indexOf('/') + 1) : null);
+const whereOf = (name) =>
+  name === 'omarchy'
+    ? { provider: 'omlx', provider_name: 'Mac oMLX', runs_on: 'the Mac', place: 'lan' }
+    : { provider: 'zai', provider_name: 'z.ai', runs_on: null, place: 'remote' };
+const USES = ['main', 'decision', 'rollup', 'card', 'hello', 'stt'];
+function useRow(name, root, id) {
+  const main = root.roles.coordinator.model;
+  const saved = id === 'main' ? main : (root.uses[id] ?? null);
+  // voice to text is no provider's model until one is picked
+  const runs = id === 'stt' ? saved : saved || main;
+  return { id, model: saved, runs, name: bare(runs), ...(runs ? whereOf(name) : { provider: null, provider_name: null, runs_on: null, place: null }) };
+}
+const usesOf = (name, root) => ({
+  root: name,
+  main: root.roles.coordinator.model,
+  level: root.roles.coordinator.variant || 'high',
+  uses: USES.map((id) => useRow(name, root, id)),
+});
+const offer = (name, model, extra) => ({ id: `${whereOf(name).provider}/${model}`, name: model, ...whereOf(name), loading: false, ...extra });
+function offersOf(name, id) {
+  if (name !== 'omarchy') return [offer(name, 'glm-5.3-flash', { loaded: null }), offer(name, 'glm-5.3', { loaded: null })];
+  if (id === 'stt') {
+    return [
+      offer(name, 'Qwen3-ASR-1.7B-8bit', { loaded: true, size: 1.4 * G, fits: null }),
+      offer(name, 'parakeet-tdt-0.6b', { loaded: false, size: 2.3 * G, fits: 'now' }),
+    ];
+  }
+  const qwen = offer(name, 'qwen4-35b-uncensored', { loaded: true, size: 31 * G, fits: null, ...(id === 'decision' ? { ms: 800 } : {}) });
+  const elephant = offer(name, 'elephant-1-9B', { loaded: false, size: 5 * G, fits: 'now', load_s: 3.2, ...(id === 'decision' ? { ms: 600 } : {}) });
+  return id === 'main'
+    ? [qwen, offer(name, 'a-model-with-a-very-long-name-that-must-not-push-the-page-wide-60B-8bit', { loaded: false, size: 60 * G, fits: 'room' }), offer(name, 'big-120b', { loaded: false, size: 90 * G, fits: 'no' })]
+    : [qwen, elephant];
+}
+
 // how long the coordinator's model may think (root/src/think.rs); hub runs on a service that takes no level
 const thinkingOf = (name, root) => ({
   level: root.roles.coordinator.variant || 'high', settable: name !== 'hub',
@@ -117,9 +169,15 @@ export function makeState() {
         codex: { signed_in: false },
         opencode: { signed_in: true },
       },
+      // the Mac's server twice, as a real home has it: once from the start file, once added by hand
       providers: [
-        prov('zai', 'z.ai', 'zai', 'anthropic', 'https://api.z.ai/api/anthropic', { env: true }),
-        prov('mac-omlx', 'Mac oMLX', 'openai-compatible', 'openai', 'http://192.168.50.1:8000/v1'),
+        prov('yggdrasil', 'upstream', 'openai-compatible', 'openai', MAC_URL, { env: true }),
+        prov('zai', 'z.ai', 'zai', 'anthropic', 'https://api.z.ai/api/anthropic'),
+        prov('omlx', 'Mac oMLX', 'openai-compatible', 'openai', MAC_URL, {
+          same_as: 'yggdrasil',
+          runs_on: 'the Mac',
+          models: ['qwen4-35b-uncensored'],
+        }),
       ],
     }),
     'omarchy-lab': mkRoot('omarchy-lab', {
@@ -157,6 +215,9 @@ export function makeState() {
     const r = roots.omarchy.roles[n];
     defaults[n] = { harness: r.harness, model: r.model, variant: r.variant, fallback: r.fallback ?? [], prompt: r.prompt };
   }
+  // home's MAIN runs on the Mac's model and thinks "auto" (so the first look is on)
+  roots.omarchy.roles.coordinator.model = 'omlx/qwen4-35b-uncensored';
+  roots.omarchy.roles.coordinator.variant = 'auto';
   return { roots, defaults, log: [] };
 }
 
@@ -173,6 +234,7 @@ function describeProvider(p) {
   return {
     id: p.id, name: p.name, type: p.type, dialect: p.dialect, baseURL: p.baseURL,
     key: p.key, models: p.models, auto: p.auto, env: p.env,
+    same_as: p.same_as ?? null, runs_on: p.runs_on ?? null,
     reachable: { ok: p.reach != null, ms: p.reach },
   };
 }
@@ -236,9 +298,15 @@ export function startBrain(port) {
       Object.assign(st, makeState());
       return json(res, 200, { ok: true });
     }
+    if (p === '/v1/audio/voices') return json(res, 200, { complete: true, voices: VOICES });
+    if (p === '/root/uses' && method === 'GET') return json(res, 200, usesOf('omarchy', st.roots.omarchy));
+    if (p === '/provider' && method === 'GET') {
+      return json(res, 200, { providers: st.roots.omarchy.providers.map(describeProvider) });
+    }
     if (p === '/root' && method === 'GET') {
       return json(res, 200, {
         name: 'omarchy',
+        voice: st.roots.omarchy.voice,
         hardware: { os: 'linux', arch: 'x86_64', cpus: 16, mem_gb: 64 },
         load: { running: 0 },
         models: ['glm-5.3-flash'],
@@ -252,6 +320,8 @@ export function startBrain(port) {
           models: [],
           theme: st.roots[n].theme,
           theme_rev: 1,
+          // an old brain says nothing about voices
+          ...(st.roots[n].old ? {} : { voice: st.roots[n].voice }),
         })),
       });
     }
@@ -325,6 +395,41 @@ export function startBrain(port) {
       if (root.old) return oldPeer();
       return json(res, 200, { root: name, model: 'qwen4-35b-uncensored', servers: name === 'hub' ? [HOSTED] : [MAC, HOSTED, OFF], thinking: thinkingOf(name, root) });
     }
+    if (rest === 'voice' && method === 'PUT') {
+      if (root.old) return oldPeer();
+      if (body.voice === null) root.voice = {};
+      else
+        for (const [l, v] of Object.entries(body.voice)) {
+          if (v) root.voice[l] = v;
+          else delete root.voice[l];
+        }
+      return json(res, 200, { voice: root.voice });
+    }
+    if (rest === 'uses' && method === 'GET') {
+      if (root.old) return oldPeer();
+      return json(res, 200, usesOf(name, root));
+    }
+    m = /^uses\/([^/]+)$/.exec(rest);
+    if (m) {
+      const id = m[1];
+      if (root.old) return oldPeer();
+      if (!USES.includes(id)) return json(res, 404, { error: `no use ${id}` });
+      if (method === 'GET') {
+        return json(res, 200, { ...useRow(name, root, id), root: name, main: root.roles.coordinator.model, level: root.roles.coordinator.variant || 'high', offers: offersOf(name, id) });
+      }
+      if (method === 'PUT') {
+        if (id === 'stt' && !root.home) return json(res, 400, { error: 'voice to text is set on the home root' });
+        const model = body?.model ?? null;
+        if (model === null && id === 'main') return json(res, 400, { error: 'MAIN needs a model of its own' });
+        const o = offersOf(name, id).find((x) => x.id === model);
+        if (model !== null && !o) return json(res, 400, { error: `${model} is not offered` });
+        if (o?.fits === 'no') return json(res, 400, { error: `${model} does not fit into that computer's memory` });
+        if (id === 'main') root.roles.coordinator.model = model;
+        else if (model === null) delete root.uses[id];
+        else root.uses[id] = model;
+        return json(res, 200, usesOf(name, root));
+      }
+    }
     if (rest === 'harness' && method === 'GET') {
       if (root.old) return oldPeer();
       const rows = [
@@ -383,6 +488,8 @@ export function startBrain(port) {
     m = /^provider\/([^/]+)$/.exec(rest);
     if (m && method === 'DELETE') {
       if (root.old) return oldPeer();
+      // a provider MAIN or a use is saved on stays (uses.rs `held`)
+      if (String(root.roles.coordinator.model || '').startsWith(`${m[1]}/`)) return json(res, 400, { error: 'MAIN runs on it' });
       root.providers = root.providers.filter((x) => x.id !== m[1]);
       return json(res, 200, { providers: root.providers.map(describeProvider) });
     }

@@ -816,7 +816,8 @@ if on app; then
       echo "LIVEKIT_API_KEY=$LK_KEY"
       echo "LIVEKIT_API_SECRET=$LK_SECRET"
     fi
-    for k in TTS_MODEL TTS_MODEL_EN TTS_VOICE_EN TTS_MODEL_FR TTS_VOICE_FR VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+    # STT_MODEL(_ROOMS): the voice agent's, repeated here so the settings page can say what voice to text runs on
+    for k in STT_MODEL STT_MODEL_ROOMS TTS_MODEL TTS_MODEL_EN TTS_VOICE_EN TTS_MODEL_FR TTS_VOICE_FR VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
       v=$(cfg "$k"); [ -n "$v" ] && echo "$k=$v"
     done
   } >"$BF_CONF/app.env.new"
@@ -940,7 +941,7 @@ if on agent; then
       echo "AGENT_HTTP_PORT=$AGENT_PORT"
       # the phone's TTS over the voice room (through the trunk): the app's /api/tts/stream on loopback
       echo "APP_URL=http://127.0.0.1:$APP_PORT"
-      for k in STT_MODEL TTS_MODEL TTS_VOICE VOICE_MODEL; do v=$(cfg "$k"); [ -n "$v" ] && echo "$k=$v"; done
+      for k in STT_MODEL STT_MODEL_ROOMS TTS_MODEL TTS_VOICE VOICE_MODEL; do v=$(cfg "$k"); [ -n "$v" ] && echo "$k=$v"; done
     } >"$BF_CONF/agent.env.new"
     place_secret "$BF_CONF/agent.env.new" "$BF_CONF/agent.env" bifrost-agent.service "agent env (generated: LiveKit secret)"
     unit_from bifrost-agent.service

@@ -65,4 +65,18 @@
 
   /* an unavailable part of a joined root */
   .sv-old { font-size: 11.5px; line-height: 1.6; color: var(--oz-dim); border: 1px dashed var(--oz-border); padding: 8px 10px; }
+
+  /* models by use: one tappable line per job (what it is, the model, where it runs) */
+  .sv-list.use > li { padding: 0; }
+  .use .hit { display: flex; gap: 10px; align-items: center; width: 100%; padding: 9px 2px; text-align: left; min-width: 0; }
+  .use .hit > .t { flex: 1; min-width: 0; }
+  .use .hit > .go { flex: none; color: var(--oz-dim); }
+  .use small { display: block; font-size: 11px; line-height: 1.5; color: var(--oz-dim); overflow-wrap: anywhere; }
+  .use em { display: block; font-style: normal; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+  .use em.dim { color: var(--oz-dim); }
+  .oz-grp { font-size: 10.5px; color: var(--oz-info); padding-top: 12px; }
+
+  /* a model that can be picked for a use */
+  .sv-list > li > button.sv-pick { display: block; width: 100%; text-align: left; min-width: 0; }
+  .sv-list > li > button.sv-pick:disabled { opacity: .55; }
 }

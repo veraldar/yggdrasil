@@ -83,6 +83,10 @@ export type ProviderInfo = {
   env?: boolean;
   /** its models that are the install provider's again (same address and key) */
   twins?: string[];
+  /** the install provider it repeats: same address, dialect and key, so the same server */
+  sameAs?: string | null;
+  /** what the computer it runs on is called ("the Mac"), where that was said */
+  runsOn?: string | null;
 };
 
 export type ProvidersState = {
@@ -294,6 +298,8 @@ export function normalizeProvidersResponse(raw: unknown): ProvidersState {
       twins: Array.isArray(p.twins)
         ? p.twins.filter((m): m is string => typeof m === 'string')
         : [],
+      sameAs: typeof p.same_as === 'string' && p.same_as ? p.same_as : null,
+      runsOn: typeof p.runs_on === 'string' && p.runs_on ? p.runs_on : null,
     });
   }
 

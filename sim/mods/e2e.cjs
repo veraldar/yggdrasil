@@ -211,8 +211,9 @@ async function groupA() {
     const { ctx, page } = await phone();
     await go(page, origin + url);
     await page.waitForTimeout(5000);
-    // what later releases added on purpose, taken out before the comparison: the settings pages' "models ›" row (12-27) and "permissions ›" row (12-29)
-    const added = await page.evaluate(() => [...document.querySelectorAll('[data-testid="models-link"], [data-testid="permissions-link"]')].map((e) => (e.closest('li') || e).remove()).length);
+    // what later releases added on purpose, taken out before the comparison: the settings pages' "permissions ›" row (12-29); and what they
+    // rebuilt, out of both: the "models ›" row and the voice block, now the `models` block, and MAIN's block (its model moved there)
+    const added = await page.evaluate(() => [...document.querySelectorAll('[data-testid="models-link"], [data-testid="permissions-link"], [data-testid="voice-block"], [data-testid="models-block"], [data-testid="main-block"]')].map((e) => (e.closest('li') || e).remove()).length);
     // Copilot is an engine since 12-30: the build before apps prints the brain's bare id, this one its name
     await page.evaluate(() => [...document.querySelectorAll('main button')].filter((b) => /^copilot$/i.test(b.textContent.trim())).forEach((b) => b.remove()));
     const dom = await page.evaluate(() => [...document.querySelectorAll('main')].map((m) => m.outerHTML).join('\n'));

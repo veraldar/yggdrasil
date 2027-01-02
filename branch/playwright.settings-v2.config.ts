@@ -51,6 +51,12 @@ export default defineConfig({
         BIFROST_AUTH: 'tailnet',
         BIFROST_DEVICES_FILE: '/tmp/sv2-devices.json',
         PORT: String(APP),
+        // the fake brain answers as the speech server too; the rest is what a home's app env says of its voices
+        SPEACHES_URL: `http://127.0.0.1:${BRAIN}/v1`,
+        TTS_VOICE_FR: 'elise',
+        TTS_MODEL_FR: 'mlx-community/Qwen3-TTS-12Hz-1.7B-Elise',
+        STT_MODEL: 'mlx-community/Qwen3-ASR-1.7B-8bit',
+        STT_MODEL_ROOMS: 'main-hub=cohere-2-nano',
       },
     },
   ],

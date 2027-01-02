@@ -7,7 +7,7 @@
  *                   (each computer keeps its own); the home root's world is the app's
  *    harnesses ›    /roots/<root>/harnesses — what runs a session there (and root's providers)
  *    roles ›        /roots/<root>/roles — every role, the full editor
- *    models ›       /roots/<root>/models — what its model servers have loaded, could load, how fast
+ *    models         which model does which job here (a tap: /roots/<root>/models/<use>), the voices too
  *    this computer  state, system, cpu, memory, models, joined
  *    remove         (not the home root; works while it is off too)
  *  A computer that is off keeps what home last knew of it, greyed and read-only. A save a
@@ -20,13 +20,13 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MainBlock } from '@/components/app/main-block';
 import { AppsBlock } from '@/components/apps/apps-block';
+import { ModelsBlock } from '@/components/models-block';
 import { IncognitoMark } from '@/components/perms/incognito';
 import { PermsRow } from '@/components/perms/perms-row';
 import { useRootIdentity } from '@/components/root-identity';
 import { HOME_ROOT_KEY } from '@/components/roots-sheet';
 import { SkinPicker } from '@/components/skin/skin-picker';
 import { useSkinScope } from '@/components/skin/skin-provider';
-import { VoiceBlock } from '@/components/voice-block';
 import { useTrunkMode } from '@/lib/auth-mode';
 import { ROOTS_PATH } from '@/lib/home-path';
 import { usePinState } from '@/lib/pinned';
@@ -366,7 +366,17 @@ function RootSettings({ rootId }: { rootId: string }) {
         </p>
       )}
 
-      <VoiceBlock rootId={rootId} rootName={rootName} isHome={isHome} reachable={reachable} />
+      {/* which model does which job here, the voices included (the block waits to know whose page this is) */}
+      {(settings || cachedHome) && (
+        <ModelsBlock
+          rootId={rootId}
+          slug={hs}
+          rootName={rootName}
+          homeName={isHome ? rootName : cachedHome}
+          isHome={isHome}
+          reachable={reachable || !settings}
+        />
+      )}
 
       {/* v1 model form (§4.1 item 13, §5.6 F7): shown in trunk mode when the root has no model;
           disabled unless the pinned channel is "end to end" so the key never crosses unpinned TLS */}
@@ -502,11 +512,6 @@ function RootSettings({ rootId }: { rootId: string }) {
             </Link>
           </li>
           <li className="prow">
-            <Link href={`/roots/${hs}/models`} data-testid="models-link" className="oz-k bar">
-              <span className="truncate">models ›</span>
-            </Link>
-          </li>
-          <li className="prow">
             <PermsRow root={rootId} slug={hs} />
           </li>
         </ul>
@@ -570,6 +575,8 @@ function RootSettings({ rootId }: { rootId: string }) {
       {(isHome || settings || cachedHome) && (
         <MainBlock
           key={rootName}
+          root={rootId}
+          name={rootName}
           slug={isHome ? 'main' : proxySlug(rootName)} // home titles it by the name it wears, not its id (12-26 sigyn)
           gone={!reachable}
         />

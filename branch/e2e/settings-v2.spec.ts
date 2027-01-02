@@ -4,7 +4,8 @@ import { type Page, expect, test } from '@playwright/test';
 /**
  * Settings v2 at 390 px on a fake hub brain (playwright.settings-v2.config.ts; nothing live):
  * home A1→A2→A3→A4 (add)→A5→A6→A7→A8→A9→A10, one joined root H1→H6, an old root (thor-old: no
- * /harness, no GET /agent) and an off one (loki), the /agents redirects. Shots: PW_SHOTS=<dir>.
+ * /harness, no GET /agent) and an off one (loki), the /agents redirects; models by use (the `models`
+ * block, each use's page, the providers and a provider's page, MAIN's block). Shots: PW_SHOTS=<dir>.
  */
 const SHOTS = process.env.PW_SHOTS || '';
 const BRAIN = `http://127.0.0.1:${process.env.SV2_BRAIN_PORT || 18602}`;
@@ -65,11 +66,11 @@ test('home: settings → harnesses → root → add provider → program → may
   await expect(page).toHaveURL(/\/harnesses\/root$/);
   await expect(page.getByTestId('root-default-model')).toHaveText('glm-5.3-flash');
   const rows = page.getByTestId('provider-row');
+  // the Mac's server is saved twice (start file and by hand): one line, under the saved name
   await expect(rows).toHaveCount(2);
-  await expect(rows.first()).toContainText('picked at install');
-  await expect(rows.first().getByTestId('provider-line')).toHaveText(
-    'anthropic API · api.z.ai/api/anthropic · key on omarchy'
-  );
+  await expect(rows.first().getByTestId('provider-line')).toHaveText('api.z.ai');
+  await expect(rows.nth(1)).toContainText('Mac oMLX');
+  await expect(rows.nth(1).getByTestId('provider-line')).toHaveText('192.168.50.1:8000 · on the Mac');
   await expect(rows.nth(1)).toContainText('LAN');
   await expect(rows.nth(1)).toContainText('reachable ✓');
   await noOverflow(page, 'A3');
@@ -93,17 +94,16 @@ test('home: settings → harnesses → root → add provider → program → may
   expect(puts[0]).toContain('"type":"openrouter"');
   expect(puts[0]).toContain('sk-or-secret-1234');
 
-  // A5 — the install provider reads as a row; it is the start file's, so read-only
-  await page.locator('[data-testid="provider-row"][data-provider="zai"] button').click();
-  await expect(page.getByTestId('provider-env')).toContainText("picked at install · set in omarchy's start file");
-  await shot(page, 'A5-install-provider');
-  await page.getByTestId('provider-close').click();
-  // edit then delete (two taps)
-  await page.locator('[data-testid="provider-row"][data-provider="openrouter"] button').click();
+  // A5 — a tap opens the provider's own page; edit then delete (two taps), back on the list
+  await page.locator('[data-testid="provider-row"][data-provider="openrouter"] a').click();
+  await expect(page).toHaveURL(/\/roots\/omarchy\/providers\/openrouter$/);
+  await page.getByTestId('provider-edit-btn').click();
   await expect(page.getByTestId('provider-key')).toHaveAttribute('placeholder', /leave blank/);
   await page.getByTestId('provider-delete').click();
   await expect(page.getByTestId('provider-delete')).toHaveText('tap again to delete');
   await page.getByTestId('provider-delete').click();
+  await expect(page).toHaveURL(/\/harnesses\/root$/);
+  await expect(page.getByTestId('provider-saved')).toHaveText('openrouter removed from omarchy');
   await expect(page.getByTestId('provider-row')).toHaveCount(2);
   expect((await brainLog(page)).some((l) => l === 'DELETE /root/omarchy/provider/openrouter')).toBe(true);
 
@@ -331,57 +331,263 @@ test('/agents moved under the home root', async ({ page }) => {
   await expect(page.getByTestId('role-editor')).toBeVisible();
 });
 
-test('models: what is loaded, what could be, how fast; an old and an off root in one line', async ({ page }) => {
-  await page.goto('/roots/omarchy-lab/settings');
-  await page.getByTestId('models-link').click();
-  await expect(page).toHaveURL(/\/roots\/omarchy-lab\/models$/);
-  const mac = page.locator('[data-testid=model-server][data-host="192.168.50.1:8000"]');
-  await expect(mac.getByTestId('models-loaded').getByTestId('model-row')).toHaveCount(2);
-  const used = mac.getByTestId('models-loaded').getByTestId('model-row').first();
-  await expect(used).toContainText('qwen4-35b-uncensored');
-  await expect(used).toContainText('in use here');
-  await expect(used).toContainText('llm · 21 GB · 256k context · loads in about 10 s');
-  await expect(mac.getByTestId('models-could').getByTestId('model-row')).toHaveCount(3);
-  await expect(mac.getByTestId('models-could')).toContainText('fits now');
-  await expect(mac.getByTestId('models-could')).toContainText('needs room');
-  await expect(mac.getByTestId('models-could')).toContainText('too large');
-  await expect(mac.getByTestId('server-perf')).toContainText('34 GB of 78 GB');
-  await expect(mac.getByTestId('server-perf')).toContainText('43 tokens/s');
-  await expect(page.getByTestId('server-error')).toHaveText('10.0.0.9:11434 is not answering');
-  // how long MAIN thinks: its own setting, saved on that root's coordinator and on nothing else
-  const think = page.getByTestId('thinking');
-  await expect(think.getByRole('button')).toHaveText(['off', 'short', 'medium', 'long', 'auto']);
-  await expect(think.getByRole('button', { name: 'long' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('thinking-note')).toContainText('no limit');
-  await think.getByRole('button', { name: 'short' }).click();
-  await expect(think).toHaveAttribute('data-level', 'low');
-  await expect(page.getByTestId('thinking-note')).toHaveText('it thinks for up to 300 tokens, then it answers');
-  await expect(think.getByRole('button', { name: 'short' })).toHaveAttribute('aria-pressed', 'true');
-  const saves = (await brainLog(page)).filter((l) => l.startsWith('PUT') && l.includes('/agent/coordinator'));
-  expect(saves).toHaveLength(1);
-  expect(saves[0]).toContain('/root/omarchy-lab/agent/coordinator');
-  await page.reload();
-  await expect(think).toHaveAttribute('data-level', 'low');
-  await think.getByRole('button', { name: 'auto' }).click();
-  await expect(page.getByTestId('thinking-note')).toContainText('ask and start nothing');
-  await noOverflow(page, 'models');
-  await shot(page, 'models-lab');
+/** the speech server of the rig is the fake brain on loopback; on the page it stands on the Mac, as at home */
+async function speechOnTheMac(page: Page) {
+  await page.route('**/api/voices**', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), host: '192.168.50.1' } });
+  });
+}
+const use = (page: Page, id: string) => page.getByTestId(`use-${id}`);
+const model = (page: Page, id: string) => use(page, id).getByTestId('use-model');
+const where = (page: Page, id: string) => use(page, id).getByTestId('use-where');
+const choice = (page: Page, id: string) => page.locator(`[data-testid="choice"][data-model="${id}"]`);
+const puts = async (page: Page, start: string) => (await brainLog(page)).filter((l) => l.startsWith(start));
 
-  await page.goto('/roots/hub/models');
-  await expect(page.getByTestId('model-server')).toHaveCount(1);
-  await expect(page.getByTestId('model-server')).toContainText('glm-5.3-flash');
-  await expect(page.getByTestId('server-perf')).toHaveCount(0);
-  // its model's server takes no level: nothing to press, and it says so
+test('F1: one models block on both settings pages, a line per use; no models key, no voice block', async ({ page }) => {
+  await page.request.get(`${BRAIN}/__reset`);
+  await speechOnTheMac(page);
+  await page.goto('/settings');
+  const block = page.getByTestId('models-block');
+  await expect(block).toHaveAttribute('data-state', 'ok');
+  await expect(model(page, 'main')).toHaveText('qwen4-35b-uncensored');
+  await expect(where(page, 'main')).toHaveText('on the Mac · Mac oMLX');
+  await expect(use(page, 'main').getByRole('link')).toHaveAttribute('href', '/roots/omarchy/models/main');
+  await expect(use(page, 'roles').getByRole('link')).toHaveAttribute('href', '/roots/omarchy/roles');
+  await expect(model(page, 'stt')).toHaveText('Qwen3-ASR-1.7B-8bit');
+  await expect(where(page, 'stt')).toHaveText('on the Mac · Mac oMLX');
+  await expect(model(page, 'tts-en')).toHaveText('Kokoro-82M-bf16 · voice af_heart');
+  await expect(model(page, 'tts-fr')).toHaveText('Qwen3-TTS-12Hz-1.7B-Elise · voice elise');
+  await expect(model(page, 'decision')).toHaveText('same as MAIN');
+  await expect(where(page, 'decision')).toHaveText('on: MAIN thinks auto');
+  for (const id of ['rollup', 'card', 'hello']) await expect(model(page, id)).toHaveText('same as MAIN');
+  // the order of the storyboard's F1
+  expect(await block.locator('li[data-testid^="use-"]').evaluateAll((l) => l.map((e) => e.getAttribute('data-testid')))).toEqual(
+    ['main', 'roles', 'stt', 'tts-en', 'tts-fr', 'decision', 'rollup', 'card', 'hello'].map((i) => `use-${i}`)
+  );
+  await expect(page.getByTestId('models-link')).toHaveCount(0);
+  await expect(page.getByTestId('voice-block')).toHaveCount(0);
+  await noOverflow(page, 'F1');
+  await shot(page, 'F1-home');
+
+  // a joined root: its own models; voice to text is home's to set; it thinks "long", so no first look
+  await page.goto('/roots/omarchy-lab/settings');
+  await expect(page.getByTestId('models-block')).toHaveAttribute('data-state', 'ok');
+  await expect(model(page, 'main')).toHaveText('glm-5.3-flash');
+  await expect(where(page, 'main')).toHaveText('z.ai');
+  await expect(where(page, 'decision')).toHaveText('off: MAIN thinks “long”');
+  await expect(where(page, 'stt')).toContainText('set on omarchy');
+  await expect(use(page, 'stt').getByRole('link')).toHaveCount(0);
+  await expect(use(page, 'tts-en').getByRole('link')).toHaveAttribute('href', '/roots/omarchy-lab/models/tts-en');
+  await expect(page.getByTestId('models-link')).toHaveCount(0);
+  await expect(page.getByTestId('root-info-block')).toContainText('glm-5.3-flash');
+  await noOverflow(page, 'F1 lab');
+  await shot(page, 'F1-lab');
+
+  // a root whose room has its own voice-to-text shows that one
+  await page.goto('/roots/hub/settings');
+  await expect(model(page, 'stt')).toHaveText('cohere-2-nano');
+});
+
+test('F2: a pick shows on the settings page; "same as MAIN" stores nothing; the old address leads here', async ({ page }) => {
+  await page.request.get(`${BRAIN}/__reset`);
+  await speechOnTheMac(page);
+  await page.goto('/settings');
+  await use(page, 'decision').getByRole('link').click();
+  await expect(page).toHaveURL(/\/roots\/omarchy\/models\/decision$/);
+  await expect(page.getByTestId('use-state')).toHaveText('on: MAIN thinks auto');
+  await expect(page.getByTestId('use-models')).toContainText('Mac oMLX');
+  await expect(choice(page, 'same').getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  // not measured under today's prompt: the time only
+  await expect(choice(page, 'same')).toContainText('qwen4-35b-uncensored · 0.8 s');
+  await expect(choice(page, 'omlx/elephant-1-9B')).toContainText('not loaded');
+  await expect(choice(page, 'omlx/elephant-1-9B')).toContainText('0.6 s · takes 5 GB more');
+  await expect(page.getByTestId('use-models')).not.toContainText('right ');
+  await noOverflow(page, 'F2');
+  await shot(page, 'F2-decision');
+  await choice(page, 'omlx/elephant-1-9B').getByRole('button').click();
+  await expect(choice(page, 'omlx/elephant-1-9B').getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  expect(await puts(page, 'PUT /root/omarchy/uses/')).toEqual(['PUT /root/omarchy/uses/decision {"model":"omlx/elephant-1-9B"}']);
+  await page.goBack();
+  await expect(model(page, 'decision')).toHaveText('elephant-1-9B');
+  await use(page, 'decision').getByRole('link').click();
+  await choice(page, 'same').getByRole('button').click();
+  await expect(choice(page, 'same').getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  expect((await puts(page, 'PUT /root/omarchy/uses/decision')).at(-1)).toBe('PUT /root/omarchy/uses/decision {"model":null}');
+
+  // text, MAIN: no "same as MAIN"; one that does not fit cannot be picked, one that needs room can and says so
+  await page.goto('/roots/omarchy/models/main');
+  await expect(choice(page, 'omlx/qwen4-35b-uncensored').getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  await expect(choice(page, 'same')).toHaveCount(0);
+  await expect(choice(page, 'omlx/big-120b').getByRole('button')).toBeDisabled();
+  await expect(choice(page, 'omlx/big-120b')).toContainText('too large for this server');
+  const long = choice(page, 'omlx/a-model-with-a-very-long-name-that-must-not-push-the-page-wide-60B-8bit');
+  await expect(long).toContainText('another model has to leave first');
+  await expect(long.getByRole('button')).toBeEnabled();
+  await noOverflow(page, 'F2 main');
+  await shot(page, 'F2-main');
+  await long.getByRole('button').click();
+  await expect(long.getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  await page.goto('/settings');
+  await expect(model(page, 'main')).toContainText('a-model-with-a-very-long-name');
+  await noOverflow(page, 'F1 long name');
+
+  // the models page's old address is the settings page's block
+  await page.goto('/roots/omarchy-lab/models');
+  await expect(page).toHaveURL(/\/roots\/omarchy-lab\/settings#models$/);
+  await page.goto('/roots/omarchy/models');
+  await expect(page).toHaveURL(/\/settings#models$/);
+  await expect(page).not.toHaveURL(/\/roots\//);
+  await page.goto('/roots/omarchy/models/nonsense');
+  await expect(page).toHaveURL(/\/roots\/omarchy\/settings#models$/);
+});
+
+test('F2 voice to text: picked on home, read on every other root', async ({ page }) => {
+  await page.request.get(`${BRAIN}/__reset`);
+  await speechOnTheMac(page);
+  await page.goto('/roots/omarchy/models/stt');
+  await expect(choice(page, 'same').getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  await expect(choice(page, 'same')).toContainText('Qwen3-ASR-1.7B-8bit');
+  await shot(page, 'F2-stt');
+  await choice(page, 'omlx/parakeet-tdt-0.6b').getByRole('button').click();
+  await expect(choice(page, 'omlx/parakeet-tdt-0.6b').getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+  expect(await puts(page, 'PUT /root/omarchy/uses/stt')).toEqual(['PUT /root/omarchy/uses/stt {"model":"omlx/parakeet-tdt-0.6b"}']);
+  await page.goto('/settings');
+  await expect(model(page, 'stt')).toHaveText('parakeet-tdt-0.6b');
+
+  await page.goto('/roots/omarchy-lab/models/stt');
+  await expect(page.getByTestId('stt-elsewhere')).toHaveText('set on omarchy');
+  await expect(page.getByTestId('use-models')).toContainText('parakeet-tdt-0.6b');
+  await expect(page.getByTestId('use-models').getByRole('button')).toBeDisabled();
+});
+
+test('F2 voices per language: the voice decides the model; "same as home" is the first choice', async ({ page }) => {
+  await page.request.get(`${BRAIN}/__reset`);
+  await page.goto('/roots/omarchy/models/tts-en');
+  await expect(page.getByTestId('voice-now-en')).toHaveText('af_heart');
+  await expect(page.getByTestId('voice-model')).toHaveText('Kokoro-82M-bf16');
+  await expect(page.getByTestId('voice-opt-en-home')).toHaveText('default · af_heart');
+  await expect(page.getByTestId('voice-list-en').getByRole('button')).toHaveCount(7);
+  await page.getByTestId('voice-opt-en-bf_emma').click();
+  await expect(page.getByTestId('voice-now-en')).toHaveText('bf_emma');
+  expect(await puts(page, 'PUT /root/omarchy/voice')).toEqual(['PUT /root/omarchy/voice {"voice":{"en":"bf_emma"}}']);
+  await noOverflow(page, 'F2 voice');
+  await shot(page, 'F2-voice-en');
+
+  await page.goto('/roots/omarchy/models/tts-fr');
+  await expect(page.getByTestId('voice-model')).toHaveText('Qwen3-TTS-12Hz-1.7B-Elise');
+  await shot(page, 'F2-voice-fr');
+  await page.getByTestId('voice-opt-fr-ff_siwis').click();
+  await expect(page.getByTestId('voice-model')).toHaveText('Kokoro-82M-bf16');
+
+  // a joined root that picked none speaks in home's
+  await page.goto('/roots/hub/models/tts-en');
+  await expect(page.getByTestId('voice-opt-en-home')).toHaveText('same as home · bf_emma');
+  await expect(page.getByTestId('voice-opt-en-home')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('voice-now-en')).toHaveText('bf_emma');
+  await page.getByTestId('voice-opt-en-am_michael').click();
+  await expect(page.getByTestId('voice-now-en')).toHaveText('am_michael');
+  await page.getByTestId('voice-opt-en-home').click();
+  await expect(page.getByTestId('voice-now-en')).toHaveText('bf_emma');
+  expect((await puts(page, 'PUT /root/hub/voice')).at(-1)).toBe('PUT /root/hub/voice {"voice":{"en":null}}');
+
+  await page.goto('/roots/thor-old/models/tts-en');
+  await expect(page.getByTestId('voice-note')).toHaveText('thor-old needs an update for this');
+  await expect(page.getByTestId('voice-opt-en-home')).toBeDisabled();
+});
+
+test('F4: a provider’s page: where it runs, memory, every model with what it is for; MAIN’s stays', async ({ page }) => {
+  await page.request.get(`${BRAIN}/__reset`);
+  await speechOnTheMac(page);
+  await page.goto('/roots/omarchy/harnesses/root');
+  await noOverflow(page, 'F3');
+  await shot(page, 'F3-providers');
+  await page.locator('[data-testid="provider-row"][data-provider="omlx"] a').click();
+  await expect(page).toHaveURL(/\/roots\/omarchy\/providers\/omlx$/);
+  await expect(page.getByTestId('fact-runs-on')).toContainText('the Mac · 192.168.50.1:8000');
+  await expect(page.getByTestId('provider-state')).toHaveText('reachable ✓');
+  await expect(page.getByTestId('fact-memory')).toContainText('34 of 55 GB in use');
+  const loaded = page.getByTestId('models-loaded').getByTestId('model-row');
+  await expect(loaded).toHaveCount(3);
+  await expect(loaded.filter({ hasText: 'qwen4-35b-uncensored' })).toContainText('used for: text, MAIN');
+  await expect(loaded.filter({ hasText: 'Kokoro-82M' })).toContainText('used for: text to voice, english');
+  await expect(loaded.filter({ hasText: 'Qwen3-ASR' })).toContainText('used for: voice to text');
+  const could = page.getByTestId('models-could').getByTestId('model-row');
+  await expect(could).toHaveCount(3);
+  await expect(could.first()).toContainText('used for: text to voice, français');
+  await expect(could.nth(1)).toContainText('not used by omarchy');
+  const more = page.getByTestId('models-more');
+  await expect(more.locator('summary')).toHaveText('+ 3 more ›');
+  await more.locator('summary').click();
+  await expect(more.getByTestId('model-row')).toHaveCount(3);
+  await expect(more).toContainText('too large');
+  await noOverflow(page, 'F4');
+  await shot(page, 'F4-provider');
+
+  // what MAIN runs on cannot be removed: the brain's own line
+  await page.getByTestId('provider-edit-btn').click();
+  await page.getByTestId('provider-delete').click();
+  await page.getByTestId('provider-delete').click();
+  await expect(page.getByTestId('provider-error')).toHaveText('MAIN runs on it');
+
+  // the install provider alone (hub) is the start file's: a page with no edit
+  await page.goto('/roots/hub/harnesses/root');
+  await expect(page.getByTestId('provider-row')).toContainText('picked at install');
+  await page.locator('[data-testid="provider-row"] a').click();
+  await expect(page.getByTestId('provider-env')).toContainText("picked at install · set in hub's start file");
+  await expect(page.getByTestId('provider-edit-btn')).toHaveCount(0);
+});
+
+test('F5: MAIN’s block has no model and no fallback; "think" is there', async ({ page }) => {
+  await page.request.get(`${BRAIN}/__reset`);
+  await page.goto('/settings');
+  const main = page.getByTestId('main-block');
+  const think = main.getByTestId('thinking');
+  await expect(think.getByRole('button')).toHaveText(['off', 'short', 'medium', 'long', 'auto']);
+  await expect(think.getByRole('button', { name: 'auto' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(main.getByTestId('runs-on-providers')).toHaveCount(0);
+  await expect(main.getByTestId('session-fallback-block')).toHaveCount(0);
+  await expect(main.locator('h2', { hasText: /^(model|if it runs out)$/ })).toHaveCount(0);
+  await expect(main).not.toContainText('never falls back');
+  await expect(main.getByTestId('engine-note')).toHaveText('locked: MAIN always runs on the root');
+  await main.scrollIntoViewIfNeeded();
+  await shot(page, 'F5-main');
+  await think.getByRole('button', { name: 'long' }).click();
+  await expect(think).toHaveAttribute('data-level', 'high');
+  expect(await puts(page, 'PUT /root/omarchy/agent/coordinator')).toEqual([
+    'PUT /root/omarchy/agent/coordinator {"variant":"high"}',
+  ]);
+  await page.reload();
+  await expect(where(page, 'decision')).toHaveText('off: MAIN thinks “long”');
+  await noOverflow(page, 'F5');
+
+  // another root's MAIN: its own level, saved there; one whose server takes none says so
+  await page.goto('/roots/omarchy-lab/settings');
+  await page.getByTestId('main-block').getByTestId('thinking').getByRole('button', { name: 'short' }).click();
+  await expect(page.getByTestId('thinking')).toHaveAttribute('data-level', 'low');
+  await expect(page.getByTestId('thinking-note')).toHaveText('it thinks for up to 300 tokens, then it answers');
+  expect(await puts(page, 'PUT /root/omarchy-lab/agent/coordinator')).toHaveLength(1);
+  await page.goto('/roots/hub/settings');
   await expect(page.getByTestId('thinking').getByRole('button', { name: 'short' })).toBeDisabled();
   await expect(page.getByTestId('thinking-note')).toContainText('takes no thinking level');
+});
 
-  await page.goto('/roots/thor-old/models');
-  await expect(page.getByTestId('models-error')).toHaveText('thor-old needs an update for this');
-  await page.goto('/roots/loki/models');
-  await expect(page.getByTestId('models-error')).toHaveText('loki did not answer');
+test('models on an old root and an off one: MAIN’s model and the voices stay, one plain line', async ({ page }) => {
+  await page.request.get(`${BRAIN}/__reset`);
+  await page.goto('/roots/thor-old/settings');
+  const block = page.getByTestId('models-block');
+  await expect(block).toHaveAttribute('data-state', 'old');
+  await expect(page.getByTestId('models-note')).toHaveText('thor-old needs an update for this');
+  await expect(model(page, 'main')).toHaveText('glm-5.3-flash');
+  await expect(use(page, 'main').getByRole('link')).toHaveCount(0);
+  await expect(model(page, 'tts-en')).toContainText('voice af_heart');
+  await expect(use(page, 'decision')).toHaveCount(0);
+  await noOverflow(page, 'old');
+  await shot(page, 'F1-old');
 
-  await page.goto('/settings');
-  await page.getByTestId('models-link').click();
-  await expect(page).toHaveURL(/\/roots\/omarchy\/models$/);
-  await expect(page.getByTestId('model-server')).toHaveCount(3);
+  await page.goto('/roots/loki/settings');
+  await expect(page.getByTestId('models-note')).toHaveText('loki is off: last known');
+  await expect(use(page, 'main').getByRole('link')).toHaveCount(0);
+  await expect(use(page, 'tts-en').getByRole('link')).toHaveCount(0);
+  await shot(page, 'F1-off');
 });
