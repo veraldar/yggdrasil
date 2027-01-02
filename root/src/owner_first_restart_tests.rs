@@ -152,3 +152,23 @@ async fn a_roll_up_is_not_the_reply_to_a_waiting_report() {
     assert_eq!(st.sessions.lock().unwrap()[&main].inbox[0]["delivered"], false, "its report is back in the inbox");
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
+
+/// A closed session stays as it is: nothing in it comes back.
+#[tokio::test]
+async fn a_closed_session_is_left_alone_after_a_restart() {
+    let (st, main, _) = brain("r0102-left-closed", Model::default()).await;
+    let ms = vec![
+        wake(&main, 1, 1_000, true),
+        msg(&main, "s1", "user", "Q7 from the lead", 1_500, "", json!({ "from": { "session": "ses_lead", "title": "Lead" }, "gave_way": true })),
+        msg(&main, "q1", "user", "Q1 please", 2_000, "", json!({ "key": "k1" })),
+        msg(&main, "a1", "assistant", "ANSWER: Q1", 3_000, "q1", json!({})),
+    ];
+    load(&st, &main, ms.clone(), &[1]);
+    assert_eq!(left_waiting(&st, &[]).len(), 1, "open, it would be taken up");
+    st.sessions.lock().unwrap().get_mut(&main).unwrap().info["archived"] = json!(true);
+    resume_after_restart(&st, &[]);
+    assert_eq!(record(&st, &main), ms);
+    assert_eq!(st.sessions.lock().unwrap()[&main].inbox[0]["delivered"], true);
+    assert!(!st.wakes.lock().unwrap().contains(&main));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
