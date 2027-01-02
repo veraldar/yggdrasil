@@ -45,11 +45,15 @@ const eye = () => {
   requestAnimationFrame(f);
 };
 
+let clean = () => {};
 (async () => {
   const { packDir } = await import(path.join(process.env.YGG_SKIN || path.join(os.homedir(), 'Work/skins/ygg-skin'), 'kit/lib/pack.mjs'));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wait-look-'));
   const tok = fs.readFileSync(path.join(RIG, 'door-token'), 'utf8').trim();
   const pack = {};
+  // the stand-ins carry the real skins' ids: they leave the rig's library again, or a check after this one meets them instead of the real packs
+  const mine = [];
+  clean = () => mine.splice(0).forEach((sha) => fs.rmSync(path.join(RIG, 'data/skins', sha), { recursive: true, force: true }));
   const b = await chromium.launch();
   // the stand-in picture: three transparent squares (a canvas with alpha is written as the .webp the contract asks for)
   const art = await b.newPage();
@@ -77,6 +81,7 @@ const eye = () => {
     fs.writeFileSync(path.join(d, 'PACK.sha256'), text);
     const r = await fetch(`${BRAIN}/skins/install`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ygg-door': tok }, body: JSON.stringify({ dir: d }) });
     if (!r.ok) throw new Error(`${id} did not install: ${r.status} ${await r.text()}`);
+    if (!real) mine.push(sha256);
     pack[id] = { id, sha256, look: m.looks[0], theme: null };
   }
   fs.rmSync(dir, { recursive: true });
@@ -169,8 +174,10 @@ const eye = () => {
   }
   await wear(null);
   await b.close();
+  clean();
   process.exit(bad ? 1 : 0);
 })().catch((e) => {
   console.error(e);
+  clean();
   process.exit(1);
 });
