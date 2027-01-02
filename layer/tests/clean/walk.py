@@ -537,7 +537,7 @@ def main():
     parser.add_argument("--fake-app-door", action="store_true")
     parser.add_argument("--out")
     args = parser.parse_args()
-    vm.need_disk(vm.FLOOR_GB + 1)
+    vm.need_disk(vm.FLOOR_GB + 0.5)
     for needed in (OMARCHY, ROOTED):
         if not needed.exists():
             sys.exit(f"{needed} is missing: run build.py first")

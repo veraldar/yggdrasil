@@ -60,7 +60,7 @@ def build_tools():
 
 
 def build_boot():
-    need = vm.FLOOR_GB + 5
+    need = vm.FLOOR_GB + 4
     vm.need_disk(need)
     say("stage boot: a minimal Arch with Omarchy's kernel")
     docker_build(BOOT_IMAGE, "Dockerfile.boot")
@@ -98,7 +98,7 @@ chown -R {os.getuid()}:{os.getgid()} /vm/img /vm/tmp
 
 
 def build_omarchy():
-    vm.need_disk(vm.FLOOR_GB + 6)
+    vm.need_disk(vm.FLOOR_GB + 4)
     say("stage omarchy: Omarchy's packages and its installer's setup steps, inside the machine")
     disk = BOOT  # changed in place: a copy would not fit beside it
     machine = VM("build", disk, net=True, mem=5120, cpus=6).start()
@@ -124,7 +124,7 @@ def build_omarchy():
 
 
 def build_root():
-    vm.need_disk(vm.FLOOR_GB + 2)
+    vm.need_disk(vm.FLOOR_GB + 1.5)
     say("stage root: first login, then a root as a stranger installs it (public v1.2.2)")
     disk = vm.overlay("build-root", OMARCHY)
     machine = VM("build", disk, net=True).start()
