@@ -10,7 +10,6 @@ use super::tests::{owner_msg, sess, tree_state};
 use super::*;
 use crate::AppState;
 
-const HOUR: u64 = 3_600_000;
 const OWNER_1313: &str = "lead shoyld stay lomguer than other sessions";
 const OWNER_1348: &str = "https://ap.veraldar.org/session/main?id=ses_d22c5891bc9d45e8b961bdb58dd25734 msg_6fe2038804614e6392acf7840b4a89e6 I don t fully agree, a lead on a project unless we dessided its paused should still be present in your context and rhusnin the list , the iot lead in that sense stays, a lead is not like an other sessions it handles more and it go one forever unless told diferently, it can not work for a while but its topics... should staynin coorinator context. What do you think?";
 
@@ -21,11 +20,17 @@ const F518: &str = "Owner, 13:48 CET 12-24: \"a lead on a project unless we dess
 const F518_CHANGED: &str = "Owner, 13:48 CET 12-24: \"a lead on a project is closed after an hour idle and leaves your context\"";
 const F512: &str = "R1224-32: early-start speech waits for the owner's own words (asked 12-24 01:40 and 07:00, no answer yet); the 01:33 \"owner's build go\" was MAIN's own words, not his.";
 
+/// The latest time that reads `hhmm` on the brain's clock (R1231-23 reads the time a fact gives).
+pub(super) fn last(hhmm: &str) -> u64 {
+    let now = now_ms() / 60_000 * 60_000;
+    (1..=1500).map(|m| now - m * 60_000).find(|t| crate::provider::local_time(*t).get(11..16) == Some(hhmm)).unwrap_or(now)
+}
+
 fn setup(st: &AppState, role: &str) {
     let mut m = st.sessions.lock().unwrap();
     let (k, mut main) = sess("main", "[MAIN]", None, json!({}));
     main.info["agent"] = json!(role);
-    main.messages = vec![owner_msg(OWNER_1313, now_ms() - 12 * HOUR), owner_msg(OWNER_1348, now_ms() - 11 * HOUR)];
+    main.messages = vec![owner_msg(OWNER_1313, last("13:13")), owner_msg(OWNER_1348, last("13:48"))];
     m.insert(k, main);
 }
 

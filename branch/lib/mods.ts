@@ -117,9 +117,14 @@ export const askedAtOpen = (wants: string[], sites: string[], root: string): str
 export const offersFor = (all: Offer[], root: string): Offer[] =>
   root ? all.filter((o) => o.state === 'open' && (o.for === root || (o.by ?? o.built_by) === root)) : [];
 
-/** where an offer's card sits: before the owner's first message after it (a session's report or the brain's own
- *  line is not one), else at the end. A message just sent from here has no time yet and counts as after. */
-export function offerSlot(msgs: { role: string; time?: number; from?: unknown; auto?: unknown }[], at: number): number {
+/** where an offer's card sits among the loaded messages: before the owner's first message after it (a session's report or
+ *  the brain's own line is not one), else at the end. A message just sent from here has no time yet and counts as after.
+ *  An offer older than all of them belongs above them: at the top when there is nothing older, and with `more` still to be
+ *  loaded -1, not drawn: its place is not known yet, and the end is not it. */
+export function offerSlot(msgs: { role: string; time?: number; from?: unknown; auto?: unknown }[], at: number, more = false): number {
+  const oldest = msgs.find((m) => m.time)?.time;
+  if (more && !oldest) return -1;
+  if (oldest && oldest > at) return more ? -1 : 0;
   const i = msgs.findIndex((m) => m.role === 'user' && !m.from && !m.auto && (!m.time || m.time > at));
   return i < 0 ? msgs.length : i;
 }

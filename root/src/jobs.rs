@@ -74,15 +74,17 @@ fn save(data: &std::path::Path, book: &Book) {
 }
 
 /// The unit of a cgroup path when it is one of its own: "…/app.slice/gates.service" → "gates.service". A slice, the
-/// login's own scopes, the brain's unit (`mine`) and the scope a job waits in (load.rs: its processes are still their
-/// session's own, and a scope that ends is no job that ended) hold no job.
+/// login's own scopes, a desktop app's ("app-org.x-12.scope", "app-x@autostart.service"), the brain's unit (`mine`) and the
+/// scope a job waits in (load.rs: its processes are still their session's own, and a scope that ends is no job that
+/// ended) hold no job. 01-01: "app-auto-gate.service" read as a desktop app's, so a gate that waited six hours was on no
+/// list.
 pub(crate) fn unit_of(cgroup: &str, mine: &str) -> Option<String> {
     let line = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?;
     if line == mine {
         return None;
     }
     let unit = line.rsplit('/').find(|p| p.ends_with(".service") || p.ends_with(".scope"))?;
-    let shared = unit.starts_with("session-") || unit.starts_with("user@") || unit.starts_with("app-") || unit.starts_with("tmux") || unit.starts_with("ygg-bg-");
+    let shared = unit.starts_with("session-") || unit.starts_with("user@") || (unit.starts_with("app-") && (unit.ends_with(".scope") || unit.contains('@'))) || unit.starts_with("tmux") || unit.starts_with("ygg-bg-");
     (!shared && !mine.ends_with(unit)).then(|| unit.to_string())
 }
 

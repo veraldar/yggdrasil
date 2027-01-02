@@ -18,8 +18,10 @@ import { type Page, expect, test } from '@playwright/test';
  *  that follows the contract (e2e/perms-brain.mjs). Each test reads what the brain was TOLD, not only
  *  what the page shows, where a change is involved. Stack: playwright.permissions.config.ts */
 
-const APP = Number(process.env.E2E_PERMS_PORT || 8291);
-const BRAIN = Number(process.env.E2E_PERMS_BRAIN_PORT || 4291);
+// one app and one fake brain per worker: each on ports of its own, a hundred apart
+const SLOT = 100 * Number(process.env.TEST_PARALLEL_INDEX || 0);
+const APP = Number(process.env.E2E_PERMS_PORT || 8291) + SLOT;
+const BRAIN = Number(process.env.E2E_PERMS_BRAIN_PORT || 4291) + SLOT;
 const APP_DIR = path.resolve(process.env.E2E_PERMS_APP_DIR || path.join(__dirname, '..'));
 const SHOTS = process.env.PERMS_SHOTS || '';
 const DOOR = 'e2e-door-word';
@@ -91,7 +93,12 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  app?.kill('SIGKILL');
+  // gone before the next one takes the port
+  if (app && app.exitCode === null && app.signalCode === null) {
+    const gone = new Promise((done) => app.once('exit', done));
+    app.kill('SIGKILL');
+    await gone;
+  }
   brain?.closeAllConnections();
   brain?.close();
   if (state) rmSync(state, { recursive: true, force: true });
@@ -502,6 +509,11 @@ for (const ui of ['plain', 'soft', 'edge'] as const) {
     await byId(page, 'incognito-sign').click();
     await page.waitForTimeout(500);
     expect(await changes()).toEqual([]);
+    // the tap went through the tile into the root, whose page reads the tree again, and every check is
+    // done: what the handlers in `wear` still say is no finding. Waiting for them is not enough: when
+    // the skin's route ends during the wait, Playwright stops intercepting, the browser answers the
+    // tree's read itself, and the handler's late fulfill fails the test
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 }
 
@@ -616,112 +628,117 @@ test('a file of a root that is off is read-only; of an old root, it says so', as
 
 /* ---------------- what it looks like ---------------- */
 
-test('screenshots', async ({ browser }) => {
-  test.skip(!SHOTS, 'PERMS_SHOTS=<dir> writes them');
-  test.setTimeout(8 * 60_000);
-  mkdirSync(SHOTS, { recursive: true });
+test.describe('screenshots', () => {
+  // six settings, each a test with a limit of its own; side by side where there are workers
+  test.describe.configure({ mode: 'parallel' });
   for (const ui of ['plain', 'soft', 'edge'] as const) {
     for (const [size, viewport] of [
       ['390', { width: 390, height: 844 }],
       ['desk', { width: 1280, height: 860 }],
     ] as const) {
-      const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
-      const page = await context.newPage();
-      await page.addInitScript(() => {
-        localStorage.setItem('bifrost-door', 'v2');
-        localStorage.setItem('bifrost-first-turn', '1');
-      });
-      await wear(page, ui);
-      await ctl({ reset: true });
-      homeFiles();
-      const shot = async (name: string) => {
-        await page.waitForTimeout(900);
-        await page.screenshot({ path: path.join(SHOTS, `${ui}-${size}-${name}.png`) });
-      };
-      const settle = () => page.waitForTimeout(600);
+      test(`${ui} ${size}`, async ({ browser }) => {
+        test.skip(!SHOTS, 'PERMS_SHOTS=<dir> writes them');
+        test.setTimeout(4 * 60_000);
+        mkdirSync(SHOTS, { recursive: true });
+        const context = await browser.newContext({ viewport, serviceWorkers: 'block' });
+        const page = await context.newPage();
+        await page.addInitScript(() => {
+          localStorage.setItem('bifrost-door', 'v2');
+          localStorage.setItem('bifrost-first-turn', '1');
+        });
+        await wear(page, ui);
+        await ctl({ reset: true });
+        homeFiles();
+        const shot = async (name: string) => {
+          await page.waitForTimeout(900);
+          await page.screenshot({ path: path.join(SHOTS, `${ui}-${size}-${name}.png`) });
+        };
+        const settle = () => page.waitForTimeout(600);
 
-      await open(page, '/roots/loki/settings');
-      await expect(byId(page, 'permissions-rule')).toHaveText('its own');
-      // a reachable root: nothing around the row is greyed
-      await expect(byId(page, 'root-settings')).toHaveAttribute('data-reachable', 'on');
-      await settle();
-      await shot('01-settings');
-      await open(page, '/roots/loki/permissions');
-      await expect(byId(page, 'perms-table')).toBeVisible();
-      await shot('02-permissions');
-      await cell(page, 'artifacts', 'delete').click();
-      await shot('03-cell-open');
-      await byId(page, 'phone-row').click();
-      await byId(page, 'phone-row').scrollIntoViewIfNeeded();
-      await shot('04-phone');
-      await open(page, '/roots/loki/permissions/thor');
-      await cell(page, 'sessions', 'get').click();
-      await byId(page, 'choice-none').click();
-      await expect(byId(page, 'pair-default')).toBeEnabled();
-      await shot('05-pair');
-      await open(page, '/roots/thor/permissions');
-      await expect(byId(page, 'perms-off')).toBeVisible();
-      await shot('06-off');
-      await open(page, '/session/probe-run');
-      await bar(page);
-      await shot('07-bar-off');
-      await byId(page, 'incognito-key').click();
-      await expect(byId(page, 'incognito-mark')).toBeVisible();
-      await shot('08-bar-on');
-      await ctl({ roots: { loki: { save: 'ignore' } } });
-      await byId(page, 'incognito-mark').click();
-      await expect(byId(page, 'perms-note')).toBeVisible();
-      await shot('09-save-failed');
-      await ctl({ roots: { loki: { save: 'ok' } } });
-      await open(page, '/roots/loki/permissions');
-      await expect(byId(page, 'perms-incognito')).toBeVisible();
-      await shot('10-incognito-page');
-      await open(page, '/roots');
-      await expect(byId(page, 'incognito-sign')).toBeVisible();
-      await shot('11-tiles');
-      await allRoots(page);
-      await expect(byId(page, 'incognito-files')).toBeVisible();
-      await shot('12-all-roots');
-      await fileKey(page, 'hub-plan.html').click();
-      await expect(byId(page, 'file-panel')).toBeVisible();
-      await shot('13-file');
-      await byId(page, 'file-rename').click();
-      await shot('14-rename');
-      await ctl({ roots: { hub: { rules: { phone: { delete_artifacts: true } } } } });
-      await open(page, '/artifacts');
-      await fileKey(page, 'hub-plan.html').click();
-      await byId(page, 'file-delete').click();
-      await shot('15-confirm');
-      await open(page, '/roots/thor/artifacts');
-      await fileKey(page, 'thor-bench.html').click();
-      await shot('16-file-off');
-      // a save whose answer is lost: the mark and the key are not sure
-      await ctl({ roots: { loki: { rules: { incognito: true }, save: 'dropped' } } });
-      await open(page, '/session/probe-run');
-      // a tap before the root's rules are read only reads them: nothing is saved
-      await expect(await bar(page)).toHaveAttribute('data-state', 'on');
-      await byId(page, 'incognito-key').click();
-      await expect(byId(page, 'incognito-mark')).toHaveAttribute('data-state', 'unsure');
-      await shot('17-unsure');
-      await ctl({ reset: true });
-      homeFiles();
-      await ctl({
-        roots: {
-          loki: { rules: { phone: { delete_artifacts: true } }, held: ['loki-notes.html'] },
-        },
+        await open(page, '/roots/loki/settings');
+        await expect(byId(page, 'permissions-rule')).toHaveText('its own');
+        // a reachable root: nothing around the row is greyed
+        await expect(byId(page, 'root-settings')).toHaveAttribute('data-reachable', 'on');
+        await settle();
+        await shot('01-settings');
+        await open(page, '/roots/loki/permissions');
+        await expect(byId(page, 'perms-table')).toBeVisible();
+        await shot('02-permissions');
+        await cell(page, 'artifacts', 'delete').click();
+        await shot('03-cell-open');
+        await byId(page, 'phone-row').click();
+        await byId(page, 'phone-row').scrollIntoViewIfNeeded();
+        await shot('04-phone');
+        await open(page, '/roots/loki/permissions/thor');
+        await cell(page, 'sessions', 'get').click();
+        await byId(page, 'choice-none').click();
+        await expect(byId(page, 'pair-default')).toBeEnabled();
+        await shot('05-pair');
+        await open(page, '/roots/thor/permissions');
+        await expect(byId(page, 'perms-off')).toBeVisible();
+        await shot('06-off');
+        await open(page, '/session/probe-run');
+        await bar(page);
+        await shot('07-bar-off');
+        await byId(page, 'incognito-key').click();
+        await expect(byId(page, 'incognito-mark')).toBeVisible();
+        await shot('08-bar-on');
+        await ctl({ roots: { loki: { save: 'ignore' } } });
+        await byId(page, 'incognito-mark').click();
+        await expect(byId(page, 'perms-note')).toBeVisible();
+        await shot('09-save-failed');
+        await ctl({ roots: { loki: { save: 'ok' } } });
+        await open(page, '/roots/loki/permissions');
+        await expect(byId(page, 'perms-incognito')).toBeVisible();
+        await shot('10-incognito-page');
+        await open(page, '/roots');
+        await expect(byId(page, 'incognito-sign')).toBeVisible();
+        await shot('11-tiles');
+        await allRoots(page);
+        await expect(byId(page, 'incognito-files')).toBeVisible();
+        await shot('12-all-roots');
+        await fileKey(page, 'hub-plan.html').click();
+        await expect(byId(page, 'file-panel')).toBeVisible();
+        await shot('13-file');
+        await byId(page, 'file-rename').click();
+        await shot('14-rename');
+        await ctl({ roots: { hub: { rules: { phone: { delete_artifacts: true } } } } });
+        await open(page, '/artifacts');
+        await fileKey(page, 'hub-plan.html').click();
+        await byId(page, 'file-delete').click();
+        await shot('15-confirm');
+        await open(page, '/roots/thor/artifacts');
+        await fileKey(page, 'thor-bench.html').click();
+        await shot('16-file-off');
+        // a save whose answer is lost: the mark and the key are not sure
+        await ctl({ roots: { loki: { rules: { incognito: true }, save: 'dropped' } } });
+        await open(page, '/session/probe-run');
+        // a tap before the root's rules are read only reads them: nothing is saved
+        await expect(await bar(page)).toHaveAttribute('data-state', 'on');
+        await byId(page, 'incognito-key').click();
+        await expect(byId(page, 'incognito-mark')).toHaveAttribute('data-state', 'unsure');
+        await shot('17-unsure');
+        await ctl({ reset: true });
+        homeFiles();
+        await ctl({
+          roots: {
+            loki: { rules: { phone: { delete_artifacts: true } }, held: ['loki-notes.html'] },
+          },
+        });
+        await open(page, '/roots/loki/artifacts');
+        await fileKey(page, 'loki-notes.html').click();
+        await byId(page, 'file-delete').click();
+        await expect(byId(page, 'file-confirm')).toContainText('a copy stays on');
+        await shot('18-copy');
+        await byId(page, 'file-keep').click();
+        await ctl({ roots: { loki: { write: 'never' } } });
+        await byId(page, 'file-delete').click();
+        await byId(page, 'file-delete-yes').click();
+        await expect(byId(page, 'file-lost')).toBeVisible();
+        await shot('19-lost');
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+        await context.close();
       });
-      await open(page, '/roots/loki/artifacts');
-      await fileKey(page, 'loki-notes.html').click();
-      await byId(page, 'file-delete').click();
-      await expect(byId(page, 'file-confirm')).toContainText('a copy stays on');
-      await shot('18-copy');
-      await byId(page, 'file-keep').click();
-      await ctl({ roots: { loki: { write: 'never' } } });
-      await byId(page, 'file-delete').click();
-      await byId(page, 'file-delete-yes').click();
-      await expect(byId(page, 'file-lost')).toBeVisible();
-      await shot('19-lost');
-      await context.close();
     }
   }
 });

@@ -257,7 +257,27 @@ function fakeC3(ms, status, body) {
   return { f, asked };
 }
 
-test('the race: C3 in time → its line, said as written (mood tag kept for the tone)', async () => {
+/** the test's own clock, for the checks that say WHEN a line is said: time moves only by `tick`, so
+ *  a busy machine cannot change the answer. `watch` says whether a promise has settled, and on what */
+function testClock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_765_000_000_000 });
+  // setImmediate stays real: it lets every pending promise (the body's json too) run first
+  const settle = () => new Promise((r) => setImmediate(r));
+  const tick = async (ms) => {
+    await settle();
+    t.mock.timers.tick(ms);
+    await settle();
+  };
+  const watch = (p) => {
+    const w = { done: false, value: undefined };
+    p.then((value) => Object.assign(w, { done: true, value }));
+    return w;
+  };
+  return { tick, watch };
+}
+
+test('the race: C3 in time → its line, said as written (mood tag kept for the tone)', async (t) => {
+  const { tick, watch } = testClock(t);
   const { f } = fakeC3(200, 200, {
     line: '[calm] Thor here — two jobs running, both quiet. Want a summary?',
     root: 'thor',
@@ -265,50 +285,65 @@ test('the race: C3 in time → its line, said as written (mood tag kept for the 
     waiting: 2,
     id: 'msg_line1',
   });
-  const at = Date.now();
-  const l = await S.raceLine(
-    S.askLine(
-      'ses_proxy_thor',
-      { heard_after: null, lang: 'en', from: 'omarchy', heard: 'switch to tour', budget_ms: 2300 },
-      f
-    ),
-    { root: 'thor', lang: 'en', at }
+  const said = watch(
+    S.raceLine(
+      S.askLine(
+        'ses_proxy_thor',
+        {
+          heard_after: null,
+          lang: 'en',
+          from: 'omarchy',
+          heard: 'switch to tour',
+          budget_ms: 2300,
+        },
+        f
+      ),
+      { root: 'thor', lang: 'en', at: Date.now() }
+    )
   );
-  assert.deepEqual(l, {
+  await tick(199);
+  assert.equal(said.done, false, 'nothing said before it landed');
+  await tick(1);
+  assert.equal(said.done, true, 'said as soon as it landed');
+  assert.deepEqual(said.value, {
     text: '[calm] Thor here — two jobs running, both quiet. Want a summary?',
     from: 'brain',
     fallback: false,
     id: 'msg_line1',
   });
-  assert.ok(Date.now() - at < 1_000, 'said as soon as it landed');
 });
 
-test('C3 past 2 s (a slow hop) is waited on, not covered by a fallback: its line said when it lands', async () => {
+test('C3 past 2 s (a slow hop) is waited on, not covered by a fallback: its line said when it lands', async (t) => {
+  const { tick, watch } = testClock(t);
   const { f } = fakeC3(2_400, 200, {
     line: 'Thor here, a bit late. Anything for me?',
     fallback: false,
     id: 'msg_late',
   });
-  const at = Date.now();
-  const l = await S.raceLine(
-    S.askLine(
-      'ses_proxy_thor',
-      { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
-      f
-    ),
-    { root: 'thor', lang: 'en', at }
+  const said = watch(
+    S.raceLine(
+      S.askLine(
+        'ses_proxy_thor',
+        { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
+        f
+      ),
+      { root: 'thor', lang: 'en', at: Date.now() }
+    )
   );
-  const took = Date.now() - at;
-  assert.deepEqual(l, {
+  await tick(2_399);
+  assert.equal(said.done, false, 'no fallback while C3 is still on its way');
+  await tick(1);
+  assert.equal(said.done, true, 'said when it landed');
+  assert.deepEqual(said.value, {
     text: 'Thor here, a bit late. Anything for me?',
     from: 'brain',
     fallback: false,
     id: 'msg_late',
   });
-  assert.ok(took >= 2_350 && took < 2_700, `said when it landed (took ${took} ms)`);
 });
 
-test("a hung root (B4 step 11): home's 504 at ~3.1 s is the verdict — the notice, no fallback before it", async () => {
+test("a hung root (B4 step 11): home's 504 at ~3.1 s is the verdict — the notice, no fallback before it", async (t) => {
+  const { tick, watch } = testClock(t);
   const { f } = fakeC3(3_050, 504, { error: 'omarchy-lab did not answer in time' });
   const at = Date.now();
   const answer = S.askLine(
@@ -316,18 +351,21 @@ test("a hung root (B4 step 11): home's 504 at ~3.1 s is the verdict — the noti
     { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
     f
   );
-  const l = await S.raceLine(answer, { root: 'omarchy-lab', lang: 'en', at, from: 'omarchy' });
-  const took = Date.now() - at;
-  assert.deepEqual(l, {
+  const said = watch(S.raceLine(answer, { root: 'omarchy-lab', lang: 'en', at, from: 'omarchy' }));
+  await tick(3_049);
+  assert.equal(said.done, false, 'no fallback before the verdict');
+  await tick(1);
+  assert.equal(said.done, true, 'at the verdict');
+  assert.deepEqual(said.value, {
     text: "Omarchy-lab isn't answering — you're still on omarchy.",
     from: 'phone',
     fallback: true,
     dead: true,
   });
-  assert.ok(took >= 3_000 && took < 3_300, `at the verdict (took ${took} ms)`);
 });
 
-test('no answer at all → the fallback at 4.0 s, never later (the late answer still arrives)', async () => {
+test('no answer at all → the fallback at 4.0 s, never later (the late answer still arrives)', async (t) => {
+  const { tick, watch } = testClock(t);
   const { f } = fakeC3(4_200, 200, {
     line: 'Thor here, far too late?',
     fallback: false,
@@ -339,14 +377,22 @@ test('no answer at all → the fallback at 4.0 s, never later (the late answer s
     { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
     f
   );
-  const l = await S.raceLine(answer, { root: 'thor', lang: 'en', at });
-  const took = Date.now() - at;
-  assert.deepEqual(l, { text: 'Thor here. Anything for me?', from: 'phone', fallback: true });
-  assert.ok(took >= 3_950 && took < 4_300, `fallback at the 4.0 s cap (took ${took} ms)`);
+  const said = watch(S.raceLine(answer, { root: 'thor', lang: 'en', at }));
+  await tick(3_999);
+  assert.equal(said.done, false, 'C3 is waited on up to the cap');
+  await tick(1);
+  assert.equal(said.done, true, 'fallback at the 4.0 s cap');
+  assert.deepEqual(said.value, {
+    text: 'Thor here. Anything for me?',
+    from: 'phone',
+    fallback: true,
+  });
+  await tick(200);
   assert.equal((await answer).id, 'msg_42', 'its message is still marked heard');
 });
 
-test('the race: C3 404 (an old root) or a failure that is no verdict → the fallback at once', async () => {
+test('the race: C3 404 (an old root) or a failure that is no verdict → the fallback at once', async (t) => {
+  const { tick, watch } = testClock(t);
   for (const [status, body] of [
     [404, { error: 'not found' }],
     [502, { error: 'an older root', root_status: 404 }],
@@ -354,21 +400,23 @@ test('the race: C3 404 (an old root) or a failure that is no verdict → the fal
     [200, { line: '' }],
   ]) {
     const { f } = fakeC3(30, status, body);
-    const at = Date.now();
-    const l = await S.raceLine(
-      S.askLine(
-        'ses_proxy_thor',
-        { heard_after: null, lang: 'fr', from: 'omarchy', heard: '', budget_ms: 1300 },
-        f
-      ),
-      { root: 'thor', lang: 'fr', at }
+    const said = watch(
+      S.raceLine(
+        S.askLine(
+          'ses_proxy_thor',
+          { heard_after: null, lang: 'fr', from: 'omarchy', heard: '', budget_ms: 1300 },
+          f
+        ),
+        { root: 'thor', lang: 'fr', at: Date.now() }
+      )
     );
+    await tick(30);
+    assert.equal(said.done, true, `no wait for the budget on ${status}`);
     assert.deepEqual(
-      l,
+      said.value,
       { text: 'Thor ici. Quelque chose pour moi ?', from: 'phone', fallback: true },
       `status ${status}`
     );
-    assert.ok(Date.now() - at < 500, `no wait for the budget on ${status}`);
   }
   const thrown = await S.raceLine(
     S.askLine('x', { heard_after: null, lang: 'en', from: '', heard: '', budget_ms: 1 }, () =>
@@ -479,7 +527,7 @@ test('the note under the dock: shown, then gone', async () => {
   off();
 });
 
-test('afterSpeech: waits for the deck to go quiet; nothing to say → nothing to wait for', async () => {
+test('afterSpeech: waits for the deck to go quiet; nothing to say → nothing to wait for', async (t) => {
   let phase = 'loading';
   const subs = new Set();
   const set = (p) => {
@@ -496,13 +544,14 @@ test('afterSpeech: waits for the deck to go quiet; nothing to say → nothing to
   await w;
   assert.equal(subs.size, 0, 'unsubscribed');
   phase = 'idle';
-  const at = Date.now();
-  await S.afterSpeech(() => ({ phase }), sub);
-  assert.ok(Date.now() - at < 2_000);
+  const { tick, watch } = testClock(t);
+  const quiet = watch(S.afterSpeech(() => ({ phase }), sub));
+  await tick(1_999);
+  assert.equal(quiet.done, true, 'under 2 s, not the 60 s cap');
 });
 
 test("C3 dead-root rule: the brain's 502/503/504 without root_status = dead; 404-root / the app's own / 400 = fallback", async () => {
-  const at = Date.now();
+  // each race has its own 4 s window: one shared start would need all of them inside it
   const race = (status, body, o = {}) =>
     S.raceLine(
       S.askLine(
@@ -510,7 +559,7 @@ test("C3 dead-root rule: the brain's 502/503/504 without root_status = dead; 404
         { heard_after: null, lang: 'en', from: 'omarchy', heard: '', budget_ms: 2300 },
         fakeC3(20, status, body).f
       ),
-      { root: 'thor', lang: 'en', at, from: 'omarchy', ...o }
+      { root: 'thor', lang: 'en', at: Date.now(), from: 'omarchy', ...o }
     );
   assert.deepEqual(await race(502, { error: 'thor is not answering' }), {
     text: "Thor isn't answering — you're still on omarchy.",

@@ -2,6 +2,9 @@
 //   node sim/mods/e2e.cjs <groups|all> [outdir]      env: PW (playwright path) SLOT RIG APPS_DIR SKINS_DIR
 //   a  no app anywhere: every page's <main> and its pixels equal those of the app from before apps (rig BASE_APP)
 //   c  the offer card and the turn-on sheet: their words, "not now", a message that copies the card draws nothing (G11)
+//   o  where a card stands: never at the end for an offer older than the loaded part, in its place once that is loaded, on top
+//      when nothing is older; the tap of a page that was open before, on a version the root has left behind, is refused.
+//      OFFERS_ON=base runs it against BASE_APP: give it a build from before this rule and it is the red arm
 //   h  turned on = there: the key is in the ⋮ bar of MAIN and of a root's list with no header edit, the settings name what it
 //      still has to ask for, one tap opens it and asks; × keeps it out, off and on again brings it back (12-27)
 //   k  header keys: ×, the + tray, add, off → skipped and kept in the stored layout, on again → back in its place (G4)
@@ -188,6 +191,10 @@ const painted = async (page, loc) => {
 };
 
 // ── a: nothing changes while there is no app ──
+// What a later release changed on purpose in the app under test, allowed exactly as it is: the chat's paper clip moved
+// into a part it shares with the comment line under a page, and that part says type="button". Same pixels. This one
+// opening tag, once: the same attribute elsewhere, or anything more on this button, is still a difference.
+const PAPER_CLIP = ['<button type="button" aria-label="attach" class="oz-k">', '<button aria-label="attach" class="oz-k">'];
 async function groupA() {
   const g = 'a';
   if (!BASE) return check(g, 'the rig has the app from before apps (BASE_APP)', false, 'none');
@@ -213,7 +220,7 @@ async function groupA() {
     const png = await page.screenshot({ animations: 'disabled', caret: 'hide', mask: [page.locator('.oz-band'), page.locator('[data-testid="settings-about"]')] });
     await ctx.close();
     // what may differ between two looks a few seconds apart: ages, generated ids
-    return { dom: dom.replace(/reachable \d+ ?ms/g, 'reachable MS').replace(/\b\d+\.\d+\.\d+-[\w.-]+/g, 'VERSION').replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png, added };
+    return { dom: (origin === APP ? dom.replace(...PAPER_CLIP) : dom).replace(/reachable \d+ ?ms/g, 'reachable MS').replace(/\b\d+\.\d+\.\d+-[\w.-]+/g, 'VERSION').replace(/\b\d+ ?(s|m|h|d|min)\b( ago)?/g, 'AGE').replace(/\b\d{1,2}:\d{2}\b/g, 'TIME').replace(/«[^»]*»|:r[0-9a-z]+:/g, 'ID'), png, added };
   };
   for (const [name, url] of pages) {
     let before = await look(BASE, url);
@@ -227,6 +234,8 @@ async function groupA() {
       let i = 0;
       while (before.dom[i] === after.dom[i]) i++;
       at = `dom differs at ${i}: …${before.dom.slice(i - 80, i + 80)}… vs …${after.dom.slice(i - 80, i + 80)}…`;
+      // both whole, for the rest of the difference
+      for (const [side, x] of [['before', before], ['after', after]]) fs.writeFileSync(path.join(OUT, `a-${name.replace(/\W+/g, '-')}-${side}.html`), x.dom);
     }
     check(g, `${name}: <main> is the same as before apps`, before.dom === after.dom && after.dom.length > 500, at || `${after.dom.length} chars`);
     const same = before.png.equals(after.png);
@@ -297,6 +306,109 @@ async function groupC() {
   check(g, 'turned on for that root, not for home', 'kanban' in (await rootMods(LAB)) && !('kanban' in (await rootMods(HOME))));
   check(g, 'no page error', page.errors.length === 0, page.errors.join(' | '));
   await ctx.close();
+}
+
+// ── o: where a card stands among the messages ──
+async function groupO() {
+  const g = 'o';
+  const url = `${process.env.OFFERS_ON === 'base' ? BASE : APP}/session/main?id=${SID}`;
+  await offEverything();
+  const made = await offer('leads');
+  await sleep(1500); // the messages below come after it and are in the past all the same
+  // the transcript as /api/session/main/messages answers it: the brain's own answer with other messages in it, the newest
+  // `limit` of them. What sessions report reaches this page as MAIN's replies alone, hours of them with no word of the owner's
+  const say = (role, text, time) => ({ id: `msg_${time}`, role, text, time, images: [], files: [], ...(role === 'assistant' && { done: true }) });
+  const reports = (n) => Array.from({ length: n }, (_, i) => say('assistant', `report ${i + 1} came in`, made.at + 20 + i * 5));
+  const before = [say('user', 'the word before the offer', made.at - 60_000), say('assistant', 'the reply before the offer', made.at - 50_000)];
+  const after = say('user', 'the word after the offer', made.at + 10);
+  const open = async (list) => {
+    const { ctx, page } = await phone();
+    await page.route(/\/api\/session\/main\/messages\?/, async (route) => {
+      const response = await route.fetch().catch(() => null);
+      if (!response) return route.abort().catch(() => {});
+      const limit = Number(new URL(route.request().url()).searchParams.get('limit') || 0);
+      const last = list.at(-1);
+      await route
+        .fulfill({ response, json: limit ? list.slice(-limit) : list, headers: { ...response.headers(), 'x-total-count': String(list.length), 'x-run-state': `${last.id}|${last.time}|assistant` } })
+        .catch(() => {});
+    });
+    const told = page.waitForResponse((r) => /\/api\/mods\/offers$/.test(r.url()) && r.ok());
+    await go(page, url);
+    const offers = (await (await told).json()).offers.filter((o) => o.state === 'open').map((o) => o.id);
+    await page.locator(`[data-mid="${list.at(-1).id}"]`).waitFor({ timeout: 30000 });
+    await page.waitForTimeout(1500);
+    return { ctx, page, offers };
+  };
+  // the cards and the messages between them, from the top
+  const order = (page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('main [data-mid], main [data-testid="app-offer"]')].map((e) =>
+        e.dataset.mid ? /report \d+ came in|the (word|reply) (before|after) the offer/.exec(e.textContent)?.[0] || '?' : `card ${e.dataset.app}`
+      )
+    );
+  const near = (rows, app) => {
+    const i = rows.indexOf(`card ${app}`);
+    return i < 0 ? 'no card' : [rows[i - 1] ?? 'top', rows[i + 1] ?? 'end'].join(' < card < ');
+  };
+  const up = (page) =>
+    page.evaluate(() => {
+      const box = [...document.querySelectorAll('main div')].find((e) => e.scrollHeight > e.clientHeight + 50 && getComputedStyle(e).overflowY === 'auto');
+      box.scrollTop = 40;
+      requestAnimationFrame(() => (box.scrollTop = 0));
+    });
+
+  {
+    const { ctx, page, offers } = await open([...before, after, ...reports(130)]);
+    const rows = await order(page);
+    check(g, 'the page knows the open offer and has reports only', offers.join() === 'leads' && rows.filter((r) => /^report/.test(r)).length === 60 && !rows.includes(after.text), `${offers} · ${rows.length} rows`);
+    check(g, 'an offer older than the loaded part: no card above the message field', near(rows, 'leads') === 'no card', near(rows, 'leads'));
+    await page.screenshot({ path: path.join(OUT, 'o-reports-only.png') });
+    await until(async () => {
+      if ((await order(page)).includes(after.text)) return true;
+      await up(page);
+      await page.waitForTimeout(700);
+      return false;
+    });
+    await page.waitForTimeout(500);
+    const all = await order(page);
+    check(g, 'scrolled up until it is loaded: the card stands in its place', near(all, 'leads') === `${before[1].text} < card < ${after.text}`, near(all, 'leads'));
+    await tid(page, 'app-offer').first().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(OUT, 'o-in-its-place.png') });
+    check(g, 'no page error', page.errors.length === 0, page.errors.join(' | '));
+    await ctx.close();
+  }
+  {
+    const { ctx, page } = await open(reports(40));
+    const rows = await order(page);
+    check(g, 'older than the whole history: the card is on top, not at the end', near(rows, 'leads') === 'top < card < report 1 came in', near(rows, 'leads'));
+    await ctx.close();
+  }
+  {
+    const { ctx, page } = await open([...before, after, ...reports(130)]);
+    await offer('usage');
+    await page.locator('[data-testid="app-offer"][data-app="usage"]').waitFor({ timeout: 30000 });
+    const rows = await order(page);
+    check(g, 'a fresh offer shows at the end, with older history still to load', near(rows, 'usage') === 'report 130 came in < card < end', near(rows, 'usage'));
+    await ctx.close();
+  }
+  {
+    // the card of 0.1.0 is on screen; the root goes on to 0.2.0 and this page does not hear of it
+    await offer('kanban');
+    const { ctx, page } = await open(before);
+    const card = page.locator('[data-testid="app-offer"][data-app="kanban"]');
+    await card.waitFor({ timeout: 30000 });
+    await page.route(/\/api\/mods\/offers$/, (route) => route.abort());
+    await on(HOME, 'kanban2');
+    await card.getByTestId('offer-turn-on').click();
+    await tid(page, 'turn-on-yes').click();
+    const words = await tid(page, 'turn-on-error').innerText({ timeout: 10000 }).catch(() => 'no refusal');
+    check(g, 'a tap on the card of an older version is refused in words, and the root keeps the newer one', /already runs kanban 0\.2\.0; 0\.1\.0 is older and no longer offered/.test(words) && (await rootMods(HOME)).kanban?.version === '0.2.0', `${words} · runs ${(await rootMods(HOME)).kanban?.version}`);
+    await page.unroute(/\/api\/mods\/offers$/);
+    await card.waitFor({ state: 'detached', timeout: 30000 }).catch(() => {});
+    check(g, 'the page hears of it: the card is gone', (await card.count()) === 0);
+    await ctx.close();
+  }
+  await offEverything();
 }
 
 // ── h: an app that was turned on is on the root's pages ──
@@ -604,7 +716,20 @@ async function groupS() {
   await key.waitFor();
   check(g, 'the open app has the key in its bar', /update to 0\.2\.0[\s\S]*0\.1\.0/.test(await text(tid(page, 'app-bar'))), await text(tid(page, 'app-bar')));
   // the first opening asks for access, over everything else: that is answered first
-  await tid(page, 'ask-once').click();
+  await tid(page, 'ask-once').click().catch(async (e) => {
+    // missing once in a gate under load (01-01): tells an app that stopped from a call that hangs
+    const say = (v) => Promise.resolve(v).catch((x) => `(${x.message.split('\n')[0]})`);
+    await say(page.screenshot({ path: path.join(OUT, 'no-ask.png') }));
+    const shown = tid(page, 'app-page');
+    console.log('NOASK', JSON.stringify({
+      apps: await say(rootMods(HOME)),
+      errors: page.errors,
+      state: await say(shown.getAttribute('data-state', { timeout: 2000 })),
+      page: await say(shown.innerText({ timeout: 2000 })),
+      frame: await say(inner(page).locator('body').innerText({ timeout: 2000 })),
+    }));
+    throw e;
+  });
   await tid(page, 'app-ask').waitFor({ state: 'detached' });
   await page.screenshot({ path: path.join(OUT, 'update-in-the-bar.png') });
   await key.click();
@@ -612,6 +737,29 @@ async function groupS() {
   check(g, 'it names what the new version also reads, for this root', new RegExp(`on ${HOME}\\?[\\s\\S]*New: it wants to read harness usage`).test(await text(up)), await text(up));
   await tid(page, 'update-yes').click();
   check(g, 'one tap: the open app is the new version, the key is gone', await until(async () => / 0\.2\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())) && (await rootMods(HOME)).kanban.version === '0.2.0', await text(tid(page, 'app-bar')).catch((e) => e.message));
+
+  // a version that asks for nothing new: no card, no key, no tap. LAB is on 0.1.0 again, which did not name usage: it waits
+  await op(LAB, { op: 'off', id: 'kanban' }); // straight back to an older version is refused
+  await op(LAB, { op: 'on', id: 'kanban', sha256: packs.kanban.sha });
+  await offer('kanban3', HOME);
+  check(g, 'a version that asks for nothing new goes on by itself', await until(async () => (await rootMods(HOME)).kanban.version === '0.3.0'), (await rootMods(HOME)).kanban.version);
+  check(g, 'the root it asks more of stays where it was', (await rootMods(LAB)).kanban.version === '0.1.0', (await rootMods(LAB)).kanban.version);
+  await go(page, `${APP}/settings/apps`);
+  await k.waitFor();
+  check(g, 'the library offers it for that root only', (await text(k)) === `kanban 0.1.0 0.3.0 ready for ${LAB} · built by ${HOME} update`, await text(k));
+  await go(page, MAIN());
+  await openApp(page, 'kanban');
+  check(g, 'the app opens as the new version, with no key to update it', await until(async () => / 0\.3\.0 /.test(await text(tid(page, 'app-bar')).catch(() => '')) && !(await key.count())), await text(tid(page, 'app-bar')).catch((e) => e.message));
+  await page.screenshot({ path: path.join(OUT, 'updated-by-itself.png') });
+  check(g, 'no offer card asks about it', (await page.locator('[data-testid="app-offer"][data-app="kanban"]').count()) === 0);
+
+  // back to the version before, offered again and tapped: the next look leaves it there, and the key is there to go on again
+  await on(HOME, 'kanban2');
+  await offer('kanban3', HOME);
+  await page.waitForTimeout(3000);
+  check(g, 'the version the owner went back from does not come back by itself', (await rootMods(HOME)).kanban.version === '0.2.0', (await rootMods(HOME)).kanban.version);
+  await go(page, `${APP}/roots/${HOME}/apps/kanban`);
+  check(g, 'its page has the key to take it again', await until(async () => (await text(key)) === 'update to 0.3.0'), await text(key).catch((e) => e.message));
 
   // "ask": only the draft of MAIN, a draft already there is kept, nothing is sent
   await go(page, `${APP}/settings/apps`);
@@ -1126,7 +1274,7 @@ const kept_ = (dir, id) => {
   }
 };
 
-const GROUPS = { a: groupA, c: groupC, h: groupH, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, r: groupR, d: groupD };
+const GROUPS = { a: groupA, c: groupC, o: groupO, h: groupH, k: groupK, p: groupP, s: groupS, x: groupX, y: groupY, q: groupQ, r: groupR, d: groupD };
 (async () => {
   browser = await chromium.launch();
   const list = WHAT === 'all' ? Object.keys(GROUPS) : [...WHAT];

@@ -976,7 +976,7 @@ pub fn log_again(refused: &Refused, line: &str, now: u64) -> Option<String> {
 
 /// Reads another root's brain makes on a timer: their refusals are not somebody asking.
 fn polled(method: &str, path: &str) -> bool {
-    matches!((method, path), ("GET", "/file/artifacts" | "/session/status") | ("POST", "/event/feed"))
+    matches!((method, path), ("GET", "/file/artifacts" | "/session/status" | "/root/mods") | ("POST", "/event/feed"))
 }
 
 /// One line in this root's MAIN per (who, kind, verb) per hour at most; no model turn.

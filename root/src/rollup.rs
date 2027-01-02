@@ -240,9 +240,23 @@ An item marked \"asked …, no answer yet\" was put to the owner and is still wa
 the owner\" as asked <when>, no answer yet — never as answered or settled (only his own words answer it), and never ask it again.\n\
 Owed by the agent (to hand off, or in work and not live yet; not the owner's): {}.\n\
 Done — never list these as open or waiting on anyone: {}.\n\
-An ask, a \"waiting on you\" or an open item in the lines that is not in this ledger is not waiting on the owner: leave it out (the sessions' own open questions are shown live every turn).",
+An ask, a \"waiting on you\" or an open item in the lines or an earlier roll-up that is not in this ledger is never listed as waiting on the owner. \
+If it is a question to the owner that no later line answers, drops or withdraws, keep it as an open point under its own topic, with its page; else leave it out.",
         list(owed),
         list(done)
+    )
+}
+
+/// R0101-17: what the agent has yet to tell the owner or to store (`ledger::still_to_say`), by id alone: its words are of
+/// the day it was filed ("the fix is not started"), and a roll-up read them as the state of things.
+pub fn to_say_note(ids: &[String]) -> String {
+    if ids.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nStill to tell or store — lines the agent has yet to say to the owner or to put in the librarian; no work and not waiting on the \
+owner. Keep them as one line of their own, \"Still to tell or store: <ids>\", with these ids and no words about them: {}.",
+        ids.join(", ")
     )
 }
 
@@ -261,12 +275,178 @@ pub fn cutoff_label(ms: u64) -> String {
     t.get(5..).unwrap_or(&t).to_string()
 }
 
+/// How every stored roll-up opens, and what the brain's facts under it do.
+pub const HEADING: &str = "[This roll-up covers the conversation up to ";
+pub const FACTS: &str = "[Facts known now";
+
+/// Heads the owner's numbered answers under a roll-up (`answers_block`).
+pub const ANSWERS: &str = "[The owner's numbered answers of the last week, word for word, written by the brain:]";
+
+/// R0101-20 (01-01 00:56): his 19 answers of 12-31 23:07 were in the lines of a roll-up, and it kept none of them. Like
+/// the releases they are the brain's to write, whole, each time anew from the stored messages: `said` = `(when, text)`,
+/// oldest first. The newest go in first, `ANSWERS_CHARS` in all; one with no room left for it
+/// is named in a line with its date and page, so that an older answer does not stand there as his last word.
+pub fn answers_block(said: &[(String, String)]) -> String {
+    const ANSWERS_CHARS: usize = 8_000;
+    let mut left = ANSWERS_CHARS;
+    let mut lines: Vec<String> = Vec::new();
+    for (when, text) in said.iter().rev() {
+        let n = text.chars().count();
+        if n > left {
+            let page = text.trim_start().strip_prefix("Comments on ").and_then(|r| r.split_whitespace().next());
+            let what = page.map_or("a numbered message".to_string(), |p| format!("his comments on {p}"));
+            lines.push(format!("{when} OWNER: [{what}, {n} characters, too long to show here: it may change an older answer above, read it in the conversation]"));
+            continue;
+        }
+        left -= n;
+        lines.push(format!("{when} OWNER: {text}"));
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!("\n\n{ANSWERS}\n{}", lines.join("\n"))
+}
+
+/// Heads what waits on the owner under a roll-up (`waiting_block`).
+pub const WAITING: &str = "[What waits on the owner, written by the brain from the route ledger at ";
+
+/// 01-01 23:19: MAIN's roll-up listed eleven questions as waiting that the owner had answered up to a day before. The
+/// request named the three that did wait and said "ONLY these"; the model copied the others from the roll-up before it.
+/// So this list too is the brain's to write, each time anew from the ledger (`ledger::rollup_lists`), and the
+/// model's goes (`without_waiting`). It is right as of `at`; the line every turn carries is newer (`ledger::owner_now_line`).
+pub fn waiting_block(at: &str, waiting: &[String]) -> String {
+    let items = if waiting.is_empty() { "nothing".to_string() } else { waiting.iter().map(|w| format!("- {w}")).collect::<Vec<_>>().join("\n") };
+    format!("\n\n{WAITING}{at}; your sessions' own questions, and what was answered since, are in the line \"Owner's list now\" of each turn:]\n{items}")
+}
+
+/// Heads the points of a dropped waiting list that the ledger does not know (`without_waiting`).
+pub const OPEN_POINTS: &str = "**Open points the route ledger does not hold (gone once a later line answers one):**";
+
+/// What the ledger does not know of one point of a waiting list: nothing of one that opens with a route id or says
+/// "nothing"; of one that names an id further on, the parts (`points_of`) that name none.
+fn not_in_ledger(point: &str) -> Option<String> {
+    let said = point.trim_start_matches(|c: char| !c.is_alphabetic());
+    let id_first = crate::names_route_id(said.split_whitespace().next().unwrap_or_default());
+    if id_first || ["", "nothing", "none"].contains(&said.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_lowercase().as_str()) {
+        return None;
+    }
+    let left: Vec<&str> = points_of(said).into_iter().filter(|p| !crate::names_route_id(p)).collect();
+    (!left.is_empty()).then(|| format!("{}{}", &point[..point.len() - said.len()], left.join("; ")))
+}
+
+/// `line` cut at each `; ` that stands in no bracket.
+fn points_of(line: &str) -> Vec<&str> {
+    let (mut out, mut from, mut depth) = (Vec::new(), 0, 0i32);
+    for (i, c) in line.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ';' if depth <= 0 => {
+                out.push(line[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(line[from..].trim());
+    out
+}
+
+/// `summary` without the list of what waits on the owner that the model wrote: the line that opens it ("Waiting on the
+/// owner …", as a heading, a bold line or a line with a colon) and the list under it. A line that says it all by itself
+/// ("Waiting on the owner: nothing.") goes alone. Everything else stays as it is.
+/// A point of it that names no route id is a question the ledger does not know, and no list of the brain's has it (01-01:
+/// two such were open, and their sessions' cards held them no more): it stays where it stood, as an open point.
+pub fn without_waiting(summary: &str) -> String {
+    let bare = |l: &str| l.trim_start_matches(|c: char| c.is_whitespace() || "#*_->•\"".contains(c)).to_lowercase();
+    let opens = |l: &str| ["waiting on the owner", "waiting on the user", "waiting for the owner", "waits on the owner"].iter().any(|w| bare(l).starts_with(w));
+    // `## …` = its depth, `**…**` alone on its line = below them all
+    let heading = |l: &str| {
+        let t = l.trim();
+        let depth = t.chars().take_while(|c| *c == '#').count();
+        if depth > 0 { Some(depth) } else { (t.len() > 4 && t.starts_with("**") && t.trim_end_matches(':').ends_with("**")).then_some(7) }
+    };
+    let item = |l: &str| {
+        let t = l.trim_start();
+        t.len() < l.len() || ["- ", "* ", "• "].iter().any(|b| t.starts_with(b)) || t.split_once(['.', ')']).is_some_and(|(n, r)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && r.starts_with(' '))
+    };
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let lines: Vec<&str> = summary.lines().collect();
+    let (mut out, mut i): (Vec<String>, usize) = (Vec::new(), 0);
+    while i < lines.len() {
+        let l = lines[i];
+        i += 1;
+        if !opens(l) {
+            out.push(l.to_string());
+            continue;
+        }
+        let (depth, point) = (heading(l), item(l));
+        let mut points: Vec<String> = Vec::new();
+        // not a heading, and it goes on after its colon (or has none and is a point of a list): the line is the whole list
+        let end = l.trim_end().trim_end_matches(['*', '_']);
+        let alone = depth.is_none() && !end.ends_with(':') && (point || end.contains(": ") || end.contains(":** "));
+        if alone {
+            let said = l.split_once(":** ").or_else(|| l.split_once(": ")).map_or("", |(_, said)| said);
+            points = points_of(said).into_iter().map(|p| format!("{}{}- {p}", &l[..indent(l)], if point { "  " } else { "" })).collect();
+        }
+        // `held`: a line of it was read; `listed`: one of them was a point
+        let (mut held, mut listed, mut gap) = (false, false, false);
+        while !alone && i < lines.len() {
+            let n = lines[i];
+            if n.trim().is_empty() {
+                gap = held;
+                i += 1;
+                continue;
+            }
+            // a deeper heading belongs to it; after a list or a gap only more of the list does
+            let on = match (heading(n), depth) {
+                (Some(h), Some(d)) => h > d,
+                (Some(_), None) => false,
+                // (a point of a list holds only what is set under it)
+                (None, _) if point => indent(n) > indent(l),
+                (None, _) => item(n) || !(listed || gap),
+            };
+            if !on {
+                break;
+            }
+            let sub = heading(n).is_some();
+            if !sub {
+                // what is set under a point, and a line that runs on, is that point's
+                match points.last_mut() {
+                    Some(p) if held && !gap && (!item(n) || indent(n) > indent(p)) => *p += &format!("\n{n}"),
+                    _ => points.push(if item(n) { n.to_string() } else { format!("- {n}") }),
+                }
+            }
+            (held, listed, gap) = (!sub, !sub && (listed || item(n)), false);
+            i += 1;
+        }
+        let open: Vec<String> = points.iter().filter_map(|p| not_in_ledger(p)).collect();
+        if !open.is_empty() {
+            out.push(format!("{}{}{OPEN_POINTS}", &l[..indent(l)], if point { "- " } else { "" }));
+            out.extend(open);
+        }
+        // what follows stands apart, as it did
+        if !alone && i < lines.len() && out.last().is_some_and(|o| !o.trim().is_empty()) {
+            out.push(String::new());
+        }
+    }
+    out.join("\n").trim_end().to_string()
+}
+
+/// A stored roll-up without what the brain wrote under it: what waits on the owner, his answers, the releases.
+pub fn summary_alone(stored: &str) -> &str {
+    let s = crate::shipped::without_kept(stored);
+    let s = s.split_once(ANSWERS).map_or(s, |(s, _)| s.trim_end());
+    s.split_once(WAITING).map_or(s, |(s, _)| s.trim_end())
+}
+
 /// The stored summary: its cutoff first, so the reader knows where it stops.
 pub fn stamped(cutoff: &str, summary: &str) -> String {
     if cutoff.is_empty() {
         summary.to_string()
     } else {
-        format!("[This roll-up covers the conversation up to {cutoff}; what came after it, and is not in the lines below, is not here.]\n{}", summary.trim_start())
+        format!("{HEADING}{cutoff}; what came after it, and is not in the lines below, is not here.]\n{}", summary.trim_start())
     }
 }
 
@@ -278,7 +458,7 @@ pub fn stamped(cutoff: &str, summary: &str) -> String {
 /// roll-up itself (`summary`) lists in the same words is not said twice.
 pub fn facts_line(engine: &str, model: &str, release: &str, shipped: &crate::shipped::Shipped, summary: &str) -> String {
     let rel = if release.is_empty() { String::new() } else { format!("; the live release is {release}") } + &shipped.facts(summary);
-    format!("[Facts known now — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
+    format!("{FACTS} — they override any engine, model or release the roll-up above names: you run on {engine} · {model}{rel}.]")
 }
 
 /// Puts `line(summary)` at the end of the roll-up summary in `convo` (the assistant message right after the
@@ -341,8 +521,8 @@ pub fn entries(convo: &[Value]) -> Vec<String> {
                 out.push(user_line(m, c));
                 continue;
             }
-            // (the releases under an earlier roll-up are the brain's lines: written anew, never summarized)
-            let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else if summary { crate::shipped::without_kept(c).to_string() } else { c.to_string() };
+            // (the releases and answers under an earlier roll-up are the brain's lines: written anew, never summarized)
+            let c = if role == "tool" { clip(c, TRANSCRIPT_TOOL_CHARS) } else if summary { summary_alone(c).to_string() } else { c.to_string() };
             let label = if summary { "EARLIER ROLL-UP".to_string() } else { role.to_uppercase() };
             out.push(format!("{label}: {c}\n\n"));
         }

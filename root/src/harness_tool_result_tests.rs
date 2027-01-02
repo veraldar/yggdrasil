@@ -13,6 +13,10 @@ fn rig(tag: &str) -> (AppState, std::path::PathBuf, String, Run) {
         served: None,
         msg: make_message(&sid, "assistant", vec![]),
         text: String::new(),
+        hold: false,
+        held: None,
+        opens_step: false,
+        tail: String::new(),
         started: std::time::Instant::now(),
         first_delta_ms: None,
         upstream_calls: 0,
@@ -23,7 +27,7 @@ fn rig(tag: &str) -> (AppState, std::path::PathBuf, String, Run) {
         session: sid.clone(),
         queue_ms: 0,
         think: 0,
-        think_off: false, heard: Default::default(),
+        think_less: false, retry_held: false, heard: Default::default(),
         vision: false,
     };
     (st, dir, sid, run)

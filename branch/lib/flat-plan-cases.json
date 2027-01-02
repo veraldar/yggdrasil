@@ -1,0 +1,17 @@
+[
+  { "words": "I'll fix it tonight, and after that everything is green.", "plan": "feel calm \"Each sentence\": focused, informative \"Then the room road\": frustrated \"just great\": sarcastic \"I'll fix\": determined, inviting /feel" },
+  { "words": "All is quiet.", "plan": "feel calm /feel" },
+  { "words": "All is quiet.", "plan": "feel \"All is quiet\": calm /feel" },
+  { "words": "All is quiet.", "plan": "Feel calm \"All is quiet\": calm" },
+  { "words": "The page is up.", "plan": "feel calm \"The page\": proud \"is" },
+  { "words": "The page is up.", "plan": "feel calm \"The page\": proud \"is up\"" },
+  { "words": "The page is up.", "plan": "feel calm \"The page\": proud \"is up\":" },
+  { "words": "I feel calm about it, and I'm happy to help.", "plan": null },
+  { "words": "Stay calm, feel free to ask.", "plan": null },
+  { "words": "The block ends with /feel", "plan": null },
+  { "words": "How do you feel? The command is /feel", "plan": null },
+  { "words": "Type feel calm \"one\": happy /feel and then read on.", "plan": null },
+  { "words": "I feel this way: \"fine\": calm", "plan": null },
+  { "words": "It is how I feel", "plan": null },
+  { "words": "Feel calm", "plan": null }
+]

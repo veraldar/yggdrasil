@@ -353,6 +353,11 @@ Description=yggdrasil home root: the hub's services, out of systemd-oomd's reach
 # builds and rigs together), level with the desktop's own session.slice
 CPUWeight=500
 EOF
+  # YGG_ENV_FILE (R1231-49): a model set for the home root is saved to the file the brain starts from. Unnamed,
+  # it went to ~/.config/yggdrasil/yggdrasil.env, which the brain's unit never loads. The apps name the same file
+  # (they read the model server's address in it). A line in a unit's own env file still wins: EnvironmentFile=
+  # beats Environment=.
+  local model_file="Environment=\"YGG_ENV_FILE=$CONF/brain.env\""
   cat >"$UNITS/$P-app.service" <<EOF
 [Unit]
 Description=yggdrasil home root: the public app (ap.veraldar.org, devices mode) → brain :4101
@@ -362,6 +367,7 @@ After=network-online.target
 Slice=$P.slice
 WorkingDirectory=$HUB/current/app
 EnvironmentFile=$CONF/app-public.env
+$model_file
 CPUWeight=500
 ExecStart=$NODE server.mjs
 Restart=on-failure
@@ -441,6 +447,7 @@ After=network-online.target
 Slice=$P.slice
 WorkingDirectory=$HUB/current/app
 EnvironmentFile=$CONF/app-tailnet.env
+$model_file
 CPUWeight=500
 ExecStart=$NODE server.mjs
 Restart=on-failure
@@ -462,6 +469,7 @@ After=network-online.target
 Slice=$P.slice
 WorkingDirectory=%h
 EnvironmentFile=$CONF/brain.env
+$model_file
 CPUWeight=300
 ExecStart=$HUB/current/bin/yggdrasil
 OOMPolicy=continue

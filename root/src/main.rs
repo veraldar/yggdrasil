@@ -130,6 +130,9 @@ mod mac_memory_1226_tests;
 #[path = "claim_conditional_tests.rs"]
 mod claim_conditional_tests;
 #[cfg(test)]
+#[path = "plan_notes_tests.rs"]
+mod plan_notes_tests;
+#[cfg(test)]
 #[path = "route_turn_tests.rs"]
 mod route_turn_tests;
 #[cfg(test)]
@@ -151,6 +154,9 @@ mod route_r1225_tests;
 #[path = "route_live_1226_tests.rs"]
 mod route_live_1226_tests;
 #[cfg(test)]
+#[path = "route_0101_tests.rs"]
+mod route_0101_tests;
+#[cfg(test)]
 #[path = "tell_items_1227_tests.rs"]
 mod tell_items_1227_tests;
 #[cfg(test)]
@@ -165,6 +171,15 @@ mod asked_rollup_1223_tests;
 #[cfg(test)]
 #[path = "rollup_1224_tests.rs"]
 mod rollup_1224_tests;
+#[cfg(test)]
+#[path = "rollup_memory_tests.rs"]
+mod rollup_memory_tests;
+#[cfg(test)]
+#[path = "rollup_waiting_tests.rs"]
+mod rollup_waiting_tests;
+#[cfg(test)]
+#[path = "rollup_not_told_tests.rs"]
+mod rollup_not_told_tests;
 #[cfg(test)]
 #[path = "stale_state_clock_tests.rs"]
 mod stale_state_clock_tests;
@@ -189,6 +204,8 @@ mod mods_tests;
 mod packs;
 mod peers;
 mod perms;
+mod plan_tail;
+mod points;
 mod profiles;
 // the provider layer's whole API (provider.rs): its stream-error classification and opencode
 // catalog have no brain caller yet
@@ -198,6 +215,7 @@ mod relay;
 mod restarts;
 mod rollup;
 mod rollup_gate;
+mod spoken;
 mod roots;
 mod run_lines;
 mod skin_builtin;
@@ -217,6 +235,9 @@ mod shipped;
 mod shipped_1227_tests;
 #[cfg(test)]
 mod linked_1227_tests;
+mod live_claims;
+#[cfg(test)]
+mod status_truth_0101_tests;
 mod switch;
 mod think;
 #[cfg(test)]
@@ -696,7 +717,7 @@ fn call_feel(call: &ToolCall) -> Option<&'static str> {
 /// Only the model's own word, and only where the reply (`parts` so far + `text`) has no plan or mood tag of its own.
 fn add_call_feel(text: &mut String, parts: &Value, feel: Option<&str>) {
     let Some(feel) = feel else { return };
-    let planned = |t: &str| !split_feel_blocks(t).1.is_empty() || !shield_mood_tags(t).1.is_empty();
+    let planned = |t: &str| !split_feel_blocks(t).1.is_empty() || plan_tail::closing_plan(t).is_some() || !shield_mood_tags(t).1.is_empty();
     let before = parts.as_array().into_iter().flatten().filter(|p| p["type"] == "text").any(|p| planned(p["text"].as_str().unwrap_or_default()));
     if before || planned(text) || text.trim().is_empty() || is_quiet(text) {
         return;
@@ -1224,6 +1245,46 @@ fn sanitize_for_speech(s: &str, max_words: usize) -> String {
     out
 }
 
+/// R1231-25: the words a spoken reply holds already — every text of the message is one speech, so the cap counts
+/// them together. Its feeling plans and mood tags are not spoken.
+fn spoken_words(msg: &Value) -> usize {
+    msg["parts"].as_array().into_iter().flatten().filter(|p| p["type"] == "text" && p["notice"] != true).map(|p| {
+        let (words, _) = split_feel_blocks(p["text"].as_str().unwrap_or_default());
+        let (words, tags) = shield_mood_tags(&words);
+        words.split_whitespace().filter(|w| !is_tag_token(w, tags.len())).count()
+    }).sum()
+}
+
+/// The longest closing line that is said when the cap is spent.
+const CLOSING_WORDS: usize = 40;
+
+/// What the cap leaves for `text`, the next text of `msg`. Spent, or nearly: room for its first sentence, whole —
+/// a turn that explained at length still says how it ended.
+fn words_left(msg: &Value, text: &str, max: usize) -> usize {
+    let spoken = spoken_words(msg);
+    let left = max.saturating_sub(spoken);
+    if spoken == 0 || left >= CLOSING_WORDS {
+        return left;
+    }
+    let (line, _) = split_feel_blocks(&sanitize_for_speech(text, CLOSING_WORDS));
+    let first = line.split_whitespace().position(|w| w.ends_with(['.', '!', '?'])).map_or(CLOSING_WORDS, |i| i + 1);
+    left.max(first)
+}
+
+/// `text` with the brain's own sentence `tail` after its words, ahead of its feeling plan.
+fn with_spoken_tail(text: &str, tail: &str) -> String {
+    let (mut words, plans) = split_feel_blocks(text);
+    // no block: the plan may stand flattened at the end, and stays there byte for byte
+    let flat = if plans.is_empty() { plan_tail::cut_plan(&mut words) } else { String::new() };
+    let mut out = [words.trim(), tail].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+    for p in plans {
+        out.push_str("\n\n");
+        out.push_str(&p);
+    }
+    out.push_str(&flat);
+    out
+}
+
 /// A written pointer at the end of a spoken reply (`… it's on its way. → Notes app lead`: the coordinator's prompt and
 /// the tool results ask for it) whose name the reply already said: the shaping below takes the arrow out and the bare
 /// name was read aloud after the last sentence (12-25). A name not said before stays.
@@ -1617,7 +1678,7 @@ fn load_sessions(dir: &std::path::Path) -> HashMap<String, Session> {
                 Some(id) => {
                     // a session saved on Gemini CLI (gone 11-14) continues on Antigravity; a card
                     // question its session never asked leaves (RH, eval 12-05)
-                    if harness::migrate_session(&mut s.info) | tree::drop_invented_needs(&mut s) {
+                    if harness::migrate_session(&mut s.info) | tree::drop_invented_needs(&mut s) | tree::drop_old_close_time(&mut s.info) {
                         persist(dir, &id, &s);
                     }
                     out.insert(id, s);
@@ -2315,12 +2376,21 @@ pub(crate) const USER_MESSAGE_LINE: &str = "[the user's message]";
 /// A woken manager's "nothing worth saying" reply.
 fn is_quiet(text: &str) -> bool {
     let t = text.trim().trim_matches(|c: char| c == '.' || c == '*');
-    if t.eq_ignore_ascii_case("(quiet)") {
+    // R0101-35 (12-31: "Quiet" and "Quiet." reached the owner as replies, #11233 #11571; "(q quiet)" under one, #11211):
+    // the bare word is the marker too, and so is one the model began twice
+    if t.eq_ignore_ascii_case("quiet") || marker(t) {
         return true;
     }
     // eval 12-18 B6: a mistyped marker ("(qiuet)", #7692) is the marker: one parenthesised word
     // within one edit or transposition of "quiet". The app's `isQuietReply` is the same rule.
     t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|w| near_quiet(&w.to_lowercase()))
+}
+
+/// "(quiet)", or with a first try at the word in front, spaced or not: "(q quiet)", "(ququiet)". The app's rule is the
+/// same: both tests read branch/lib/quiet-forms.json.
+fn marker(t: &str) -> bool {
+    let Some(w) = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).map(str::to_ascii_lowercase) else { return false };
+    w.strip_suffix("quiet").is_some_and(|tried| "quiet".starts_with(tried.trim_end()))
 }
 
 /// Is `w` one insertion, deletion, substitution or adjacent swap away from "quiet"?
@@ -2388,17 +2458,31 @@ fn strip_quiet_marker(text: &str) -> String {
     if is_quiet(text) {
         return text.to_string();
     }
-    let mut out: Vec<&str> = text.lines().filter(|l| !is_quiet(l)).collect();
+    // (the word without its brackets can be a heading: `strip_quiet_word`)
+    let mut out: Vec<&str> = text.lines().filter(|l| !is_quiet(l) || !l.contains('(')).collect();
     if let Some(last) = out.last_mut() {
         let t = last.trim_end();
-        // a byte cut 7 from the end may fall inside a character ("…– hello": 10 panics on the live
-        // brain.log, 11-2x → 12-02); "(quiet)" is ASCII, so a tail that is not on a boundary is not it
-        if t.len() > 7 && t.is_char_boundary(t.len() - 7) && t[t.len() - 7..].eq_ignore_ascii_case("(quiet)") {
-            *last = t[..t.len() - 7].trim_end();
+        // (cut at the bracket itself: a byte count from the end may fall inside a character, 10 panics 11-2x → 12-02)
+        if let Some(at) = t.rfind('(').filter(|&at| at > 0 && marker(&t[at..])) {
+            *last = t[..at].trim_end();
         }
     }
     let joined = out.join("\n");
-    if joined.trim().is_empty() { text.to_string() } else if joined.len() == text.len() { text.to_string() } else { joined.trim_end().to_string() }
+    if joined.trim().is_empty() { text.to_string() } else if joined.len() == text.len() { text.to_string() } else { joined.trim_start_matches('\n').trim_end().to_string() }
+}
+
+/// R0101-35 (12-31 #11447: "Quiet." over a real answer): a coordinator's marker without its brackets, beside an answer:
+/// the plain word alone on the first or the last line, a blank line between it and the rest. "**Quiet**" is a heading.
+/// Only for the coordinator: it alone is told to answer "(quiet)".
+fn strip_quiet_word(text: &str) -> String {
+    let word = |l: &str| l.trim().trim_end_matches('.').eq_ignore_ascii_case("quiet");
+    let t = text.trim();
+    let rest = match (t.split_once('\n'), t.rsplit_once('\n')) {
+        (Some((first, rest)), _) if word(first) && rest.split('\n').next().is_some_and(|l| l.trim().is_empty()) => rest,
+        (_, Some((rest, last))) if word(last) && rest.rsplit('\n').next().is_some_and(|l| l.trim().is_empty()) => rest,
+        _ => return text.to_string(),
+    };
+    rest.trim_matches('\n').trim_end().to_string()
 }
 
 /// R1228-10 (12-27 22:19, #10145): `BRAIN_SAID_MARK` is for the model's eyes, on the lines the brain wrote into the
@@ -4398,7 +4482,14 @@ async fn post_message(
                 return switch::root_unreachable(&root, stalled);
             }
         }
-        with_session(&st, &id, |s| tree::mark_working(&mut s.info));
+        with_session(&st, &id, |s| {
+            // his own words go to it, and no record here holds them: the question he was given is his session's again
+            if meta["person"] == "owner" {
+                let put = s.info["card"]["put"]["at"].clone();
+                tree::end_put(&mut s.info["card"], &put);
+            }
+            tree::mark_working(&mut s.info)
+        });
         let wants = if is_async { relay::Wants::Async } else if want_sse { relay::Wants::Sse } else { relay::Wants::Plain };
         return match relay::forward(&st, &id, &root, &rid, parts, body.modality, meta, wants).await {
             Ok(f) if is_async => Json(json!({ "turn_id": f.turn_id, "origin": Value::Null, "sessionID": id, "status": "queued" })).into_response(),
@@ -4824,6 +4915,10 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // R1223-17: the owner's own words answer an Owner's call that was put to them
     if prof.name == "coordinator" && speaker_of(&user_msg) == "OWNER" {
         ledger::owner_said(st, id, &message_text(&user_msg));
+        // R0101-21: what the points of the page he comments on ask, before the page is written anew
+        if let Some(p) = points::asked(st, id, &message_text(&user_msg)) {
+            user_msg["info"]["meta"]["points"] = p;
+        }
     }
     // root-coord: the door's owner turn carries every undelivered report, frozen on the
     // message at creation (rendered as `[inbox since your last turn]` — cache law)
@@ -5204,7 +5299,7 @@ fn lock_data_dir(dir: &std::path::Path) -> Result<std::fs::File, String> {
 
 /// Rebuilds the upstream conversation from stored messages. Assistant messages replay
 /// their steps: text, then the step's tool calls, then one `tool` message per result —
-/// a tool part closes a step, the next text part opens a new one. Unfinished tool parts
+/// a tool part closes a step, the next text part (or a tool part marked `opens_step`) opens a new one. Unfinished tool parts
 /// (no result) are skipped: the upstream rejects a call without its result.
 fn upstream_history(messages: &[Value]) -> Vec<Value> {
     fn flush(out: &mut Vec<Value>, text: &mut String, calls: &mut Vec<Value>, results: &mut Vec<Value>, voice: bool) {
@@ -5388,6 +5483,10 @@ fn upstream_history(messages: &[Value]) -> Vec<Value> {
                     let status = state["status"].as_str().unwrap_or_default();
                     if status != "completed" && status != "error" {
                         continue;
+                    }
+                    // R1231-24: its step's text was held back, so no text part parts it from the step before (cache law)
+                    if p["opens_step"] == true && !calls.is_empty() {
+                        flush(&mut out, &mut text, &mut calls, &mut results, voice);
                     }
                     calls.push(json!({ "id": p["callID"], "type": "function",
                         "function": { "name": p["tool"], "arguments": state["input"].to_string() } }));
@@ -5796,6 +5895,15 @@ struct ToolCall {
 struct Run {
     msg: Value,
     text: String,
+    /// R1231-24: a coordinator's voice turn that has said a line already: this step's text is not streamed (it
+    /// would be spoken as it is written). Beside further calls it goes to `held`; at the turn's end it is the closing line.
+    hold: bool,
+    /// the newest held text: the closing line when the turn ends without writing one
+    held: Option<String>,
+    /// this step's text went to `held`: its first call says so (`opens_step`), for no text part stands before it
+    opens_step: bool,
+    /// R1231-26: the brain's own sentence after the spoken reply (what did not start, and why), never cut by the word cap
+    tail: String,
     started: std::time::Instant,
     /// Reviewer metric gap closed: ms from run start to the first streamed
     /// content delta — the REAL time-to-first-sound the voice user feels.
@@ -5818,8 +5926,10 @@ struct Run {
     queue_ms: u64,
     /// LAT think=<budget_tokens sent upstream, 0 = no thinking param> (wire proof)
     think: u64,
-    /// root-coord: this run's steps go out with thinking off (the empty-step retry)
-    think_off: bool,
+    /// root-coord: this run's steps go out with little thinking (from the empty-step retry on)
+    think_less: bool,
+    /// the step under way is that retry: its text is held until the step is over (`let_go`)
+    retry_held: bool,
     /// the turn being answered carries an image: it runs on a vision model
     vision: bool,
     /// G1: what the assembly dropped this run (fold cap + roll-up range), captured with every step
@@ -5846,23 +5956,101 @@ impl Run {
         parts.len() - 1
     }
 
-    /// Lands the streamed text of the current step as a text part.
-    fn flush_text(&mut self, voice: Option<(bool, usize)>) {
-        let text = strip_quiet_marker(&strip_brain_said(&std::mem::take(&mut self.text)));
+    /// R0101-16: the text of the empty-step retry, once, when that step is over: what is the model talking to itself
+    /// gives way to one plain line (to nothing when the step `called` a tool: the turn goes on, or when a spoken line is
+    /// held back: that one closes the turn, R1231-24). Never an empty reply.
+    fn let_go(&mut self, called: bool) {
+        if std::mem::take(&mut self.retry_held) && spoken::talks_to_itself(&self.text) {
+            eprintln!("LAT-EMPTY session={} the retry thought out loud ({} chars) — not shown", self.session, self.text.len());
+            self.text = if called || self.held.is_some() { String::new() } else { spoken::NO_ANSWER.to_string() };
+        }
+    }
+
+    /// Lands the streamed text of the current step as a text part. Returns the brain's note when it went into an
+    /// earlier text instead (`flat_line`).
+    fn flush_text(&mut self, voice: Option<(bool, usize)>) -> Option<String> {
+        self.let_go(false); // (a retry cut or stopped halfway)
+        let text = std::mem::take(&mut self.text);
+        let text = strip_quiet_marker(&strip_brain_said(&spoken::without_roll_up(&text)));
+        let tail = std::mem::take(&mut self.tail);
+        if text.is_empty() && tail.is_empty() {
+            return None;
+        }
+        let text = match voice {
+            Some((true, max)) => sanitize_for_speech(&text, words_left(&self.msg, &text, max)),
+            _ => text,
+        };
+        if text.is_empty() && !tail.is_empty() && let Some(line) = self.flat_line() {
+            line["text"] = json!(with_spoken_tail(line["text"].as_str().unwrap_or_default(), &tail));
+            return Some(tail);
+        }
+        let text = if tail.is_empty() { text } else { with_spoken_tail(&text, &tail) };
         if !text.is_empty() {
-            let text = match voice {
-                Some((true, max)) => sanitize_for_speech(&text, max),
-                _ => text,
-            };
-            if !text.is_empty() {
-                self.push_part(text_part(&text));
+            self.push_part(text_part(&text));
+        }
+        None
+    }
+
+    /// The reply's last text when a flattened plan closes it. The app reads the texts as one, so a note that has no
+    /// words of its own cannot be a text after that one: the plan would show.
+    fn flat_line(&mut self) -> Option<&mut Value> {
+        let last = self.msg["parts"].as_array_mut()?.iter_mut().rev().find(|p| p["type"] == "text" && p["notice"] != true)?;
+        let text = last["text"].as_str()?;
+        (split_feel_blocks(text).1.is_empty() && plan_tail::closing_plan(text).is_some()).then_some(last)
+    }
+
+    /// The brain's notes under the reply, every one through here: `mark` gets the words and appends, and what it
+    /// appended stands ahead of the feeling plan that closes them. A spoken reply's notes go to the tail, said after
+    /// the cap and never cut by it (R1231-25).
+    fn note_reply(&mut self, mark: impl FnOnce(&str) -> String) {
+        let plan = plan_tail::cut_plan(&mut self.text);
+        let own = self.text.trim_end().to_string();
+        let marked = mark(&own);
+        let voice = answers_voice(&self.msg);
+        match marked.strip_prefix(&own) {
+            Some(notes) if voice || (own.is_empty() && plan.is_empty() && self.flat_line().is_some()) => {
+                let notes = if voice { sanitize_words(notes, usize::MAX, 0) } else { notes.trim().to_string() };
+                self.tail = [notes, std::mem::take(&mut self.tail)].join(" ").trim().to_string();
+                self.text = own;
             }
+            _ => self.text = marked,
+        }
+        self.text.push_str(&plan);
+    }
+
+    /// R1231-24: text written beside further calls once the turn has said its line: not spoken, not in the reply.
+    /// Its words stay on record (`info.meta.held`). Whether there was any.
+    fn hold_text(&mut self) -> bool {
+        let text = std::mem::take(&mut self.text);
+        if text.trim().is_empty() || is_quiet(&text) {
+            return false;
+        }
+        match self.msg["info"]["meta"]["held"].as_array_mut() {
+            Some(a) => a.push(json!(text)),
+            None => self.msg["info"]["meta"]["held"] = json!([text]),
+        }
+        self.held = Some(text);
+        true
+    }
+
+    /// `flush_text`, and a text that was held back while it was written is streamed now, as it is stored.
+    async fn flush_spoken(&mut self, st: &AppState, id: &str, tx: &mpsc::Sender<Event>, voice: Option<(bool, usize)>) {
+        let had = self.msg["parts"].as_array().map_or(0, Vec::len);
+        let noted = self.flush_text(voice);
+        let new = || self.msg["parts"].as_array().filter(|ps| ps.len() > had).and_then(|ps| ps.last()?["text"].as_str());
+        if self.hold && let Some(said) = noted.as_deref().or_else(new) {
+            send_delta(st, id, tx, &format!("\n\n{said}")).await;
         }
     }
 
     /// Closes the message: pending text kept, interrupted tool calls marked as errors,
     /// and at least one text part (the PWA reads the reply from text parts).
     fn finish(&mut self, interrupted: &str) {
+        self.let_go(false); // (a retry that thought out loud is no closing line)
+        // cut before its closing line: what it wrote last is kept, as it always was
+        if self.text.trim().is_empty() && let Some(held) = self.held.take() {
+            self.text = held;
+        }
         self.flush_text(None);
         drop_lone_quiet_parts(&mut self.msg);
         let now = now_ms();
@@ -6940,6 +7128,10 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
     let mut run = Run {
         msg,
         text: String::new(),
+        hold: false,
+        held: None,
+        opens_step: false,
+        tail: String::new(),
         started: std::time::Instant::now(),
         first_delta_ms: None,
         upstream_calls: 0,
@@ -6950,7 +7142,8 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
         session: id.to_string(),
         queue_ms,
         think: 0,
-        think_off: false,
+        think_less: false,
+        retry_held: false,
         heard: Arc::default(),
         dropped: context::Dropped::default(),
         served: None,
@@ -7023,6 +7216,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                 // the card names who serves NOW (it used to catch up only when the turn ended)
                 record_serving_engine(st, id, engine_word(to.engine), &to.model);
                 run.text.clear();
+                run.held = None;
                 if run.tool_count() == 0 {
                     // (the lines about earlier moves of this turn stay)
                     run.msg["parts"].as_array_mut().unwrap().retain(|p| p["notice"] == true);
@@ -7056,6 +7250,7 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                 // (a second round after a wait starts on the home engine again, carrying done-state)
                 *served_engine.lock().unwrap() = first.engine;
                 run.text.clear();
+                run.held = None;
                 run.first_delta_ms = None;
                 run.first_token_seen = false;
                 let mut cur = first.clone();
@@ -7641,7 +7836,7 @@ async fn harness_loop(
         }
         with_session(st, id, |s| s.info["harness"] = next);
     }
-    run.text = out.text;
+    run.text = if session_profile(st, id).name == "coordinator" { strip_quiet_word(&out.text) } else { out.text };
     run.flush_text(None);
     Ok(())
 }
@@ -7808,6 +8003,7 @@ async fn agent_loop(
                 roll_convo(st, id, &mut convo).await;
             }
         }
+        run.hold = door && answers_voice(&run.msg) && !said_before(run).trim().is_empty();
         let said = run.text.len();
         let calls = match relay(st, id, &convo, tx, run).await {
             Ok(c) => c,
@@ -7837,14 +8033,28 @@ async fn agent_loop(
             }
             Err(e) => return Err(e),
         };
+        if run.retry_held {
+            run.let_go(!calls.is_empty());
+            // (a spoken turn that has said its line: `flush_spoken` says what is left of this step)
+            if !run.hold {
+                send_delta(st, id, tx, &run.text).await;
+            }
+        }
+        let held_now = run.hold && !calls.is_empty() && run.hold_text();
+        run.opens_step = held_now;
         // root-coord: a step that came back with nothing (GLM can spend the whole token cap
         // thinking: sim research-build 11-12, 273 s, 60k reasoning chars, no text, no tools)
-        // is retried ONCE with thinking off and a one-line nudge to act
-        if calls.is_empty() && run.text.trim().is_empty() && !run.think_off {
-            run.think_off = true;
-            eprintln!("LAT-EMPTY session={id} step came back empty (reasoning_chars={}) — retrying once with thinking off", run.reasoning_chars);
+        // is retried ONCE with little thinking and a one-line nudge to act. R0101-15 (12-31 #11445, #11451, #11495): it
+        // was none at all, and qwen4 then thinks in the reply itself, in front of the owner
+        if calls.is_empty() && run.text.trim().is_empty() && !run.think_less {
+            (run.think_less, run.retry_held) = (true, true);
+            eprintln!("LAT-EMPTY session={id} step came back empty (reasoning_chars={}) — retrying once with little thinking", run.reasoning_chars);
             convo.push(json!({ "role": "user", "content": format!("(Your previous response came back empty — the thinking ran out of room. Do not deliberate further: act now with your tools, or answer. {})", claims::NOT_FROM_USER) }));
             continue;
+        }
+        // R1231-24: the end came without a word, on the retry too: what it wrote last is the closing line
+        if calls.is_empty() && run.text.trim().is_empty() && let Some(held) = run.held.take() {
+            run.text = held;
         }
         // root-coord: a door answering an outcome wake with (quiet) is retried ONCE — the user is
         // waiting for that result (11-13: a MAIN whose history held a run of quiet replies kept
@@ -7897,7 +8107,11 @@ async fn agent_loop(
                 continue;
             }
             eprintln!("TREE refused-start-open session={id} — still not started: marked");
-            run.text = owed.mark(&run.text);
+            if answers_voice(&run.msg) {
+                run.tail = claims::say_not_started(&owed.open);
+            } else {
+                run.note_reply(|words| owed.mark(words));
+            }
         }
         // 12-25: a wake's reply that asks the owner again what he was already given gets ONE retry when nothing else
         // is left, or when the same line holds other news; else that line is just dropped when the reply is stored
@@ -7920,22 +8134,31 @@ async fn agent_loop(
             let claim = if sent_this_turn {
                 claims::unsent_arrow_claim(&run.text, &sent_titles, &open.iter().map(|o| o.0.clone()).collect::<Vec<_>>())
             } else {
-                claims::dispatch_claim_with(&run.text, refused_this_turn || ledger::has_open_work(st, id))
+                // R0101-36: "the lead is on it" is a status line while that lead is at work, unless a send was refused, or
+                // the owner's own message orders or reports something: then it is said of that ("where is it?" gets a status)
+                let asked = messages.iter().rev().find(|m| m["info"]["role"] == "user" && !is_compaction(m)).map(message_text).unwrap_or_default();
+                let own = asked.rsplit(USER_MESSAGE_LINE).next().unwrap_or_default();
+                let new_work = is_direct_turn(&messages) && ask_turn::kind(own) != ask_turn::Kind::Question;
+                let busy: Vec<String> = if refused_this_turn || new_work { Vec::new() } else { open.iter().filter(|o| claims::at_work(&o.1)).map(|o| o.0.clone()).collect() };
+                claims::dispatch_claim_at(&run.text, refused_this_turn || ledger::has_open_work(st, id), claims::AtWork { titles: &busy, turn: &asked })
             };
             let missing = files::missing_artifact_links(st, Some(id), &run.text);
             let unreported = claims::done_claim(&run.text, &open);
+            // R0101-32: "live", "shipped", "gone" about work no release holds, whatever its session reported
+            let not_live = live_claims::check(st, id, &run.text);
             // 12-17 (#7608): "closed" about a session that is open
             let still_open = claims::closed_claim(&run.text, &open);
             // R1228-12: "I'll build 4 after 2" beside sends that went through; the turn's earlier lines count too,
             // once (they are shown already: after the retry only the new text is read)
             let promise = claims::unbacked_promise(&run.text, &handed).or_else(|| (!claim_nudged).then(|| claims::unbacked_promise(&said_before(run), &handed)).flatten());
-            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() || promise.is_some() {
+            if claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() || promise.is_some() || not_live.is_some() {
                 if !claim_nudged && !run.voice_note {
                     claim_nudged = true;
                     eprintln!(
-                        "TREE claim-without-call session={id} claim={:?} missing={missing:?} unreported={:?} promise={promise:?} — retrying once",
+                        "TREE claim-without-call session={id} claim={:?} missing={missing:?} unreported={:?} promise={promise:?} not_live={:?} — retrying once",
                         claim.as_deref().unwrap_or(""),
-                        unreported.as_ref().map(|u| &u.1)
+                        unreported.as_ref().map(|u| &u.1),
+                        not_live.as_ref().map(|c| (&c.name, &c.commit))
                     );
                     let said = std::mem::take(&mut run.text);
                     convo.push(json!({ "role": "assistant", "content": said }));
@@ -7951,22 +8174,34 @@ async fn agent_loop(
                     if let Some((sent, title, status)) = &still_open {
                         ask = if claim.is_some() || !missing.is_empty() || unreported.is_some() || promise.is_some() { format!("{ask} {}", claims::closed_retry_text(sent, title, status)) } else { claims::closed_retry_text(sent, title, status) };
                     }
+                    if let Some(c) = &not_live {
+                        let other = claim.is_some() || !missing.is_empty() || unreported.is_some() || still_open.is_some() || promise.is_some();
+                        ask = if other { format!("{ask} {}", live_claims::retry_text(c)) } else { live_claims::retry_text(c) };
+                    }
                     convo.push(json!({ "role": "user", "content": ask }));
                     continue;
                 }
                 eprintln!("TREE claim-without-call session={id} — still unbacked after the retry: marked");
-                if claim.is_some() || !missing.is_empty() {
-                    run.text = claims::mark_unbacked(&run.text, claim.is_some(), &missing);
-                }
-                if let Some(p) = &promise {
-                    run.text = claims::mark_promise(&run.text, p);
-                }
-                if let Some((_, title, status)) = &unreported {
-                    run.text = claims::mark_unreported(&run.text, title, status);
-                }
-                if let Some((_, title, status)) = &still_open {
-                    run.text = claims::mark_still_open(&run.text, title, status);
-                }
+                let spoken = answers_voice(&run.msg); // (said aloud, a mark names no commit)
+                run.note_reply(|words| {
+                    let mut text = words.to_string();
+                    if claim.is_some() || !missing.is_empty() {
+                        text = claims::mark_unbacked(&text, claim.is_some(), &missing);
+                    }
+                    if let Some(p) = &promise {
+                        text = claims::mark_promise(&text, p);
+                    }
+                    if let Some((_, title, status)) = &unreported {
+                        text = claims::mark_unreported(&text, title, status);
+                    }
+                    if let Some((_, title, status)) = &still_open {
+                        text = claims::mark_still_open(&text, title, status);
+                    }
+                    if let Some(c) = &not_live {
+                        text = live_claims::mark(&text, c, spoken);
+                    }
+                    text
+                });
             }
         }
         if run.first_delta_ms.is_none() && calls.is_empty() {
@@ -7984,10 +8219,15 @@ async fn agent_loop(
             feel = calls.iter().find_map(call_feel).or(feel);
             add_call_feel(&mut run.text, &run.msg["parts"], feel);
         }
+        if door {
+            run.text = strip_quiet_word(&run.text);
+        }
         let text = run.text.clone();
         // speech shaping only when this reply will be spoken (a voice turn), never brain-wide
-        run.flush_text(Some((st.config.voice && run.voice_note, st.config.voice_max_words)));
+        let shaped = Some((st.config.voice && run.voice_note, st.config.voice_max_words));
+        run.flush_spoken(st, id, tx, shaped).await;
         if calls.is_empty() {
+            run.held = None; // the turn has its closing line
             // R1225-17 (12-24 07:46, #8709): the owed check ran only on the "line, then hand-off" fast end
             // above; a turn that opened with a tool call and ended on plain text ("Everything else routed
             // itself") ended with 8 route items owed and no nudge. The end of every door turn is checked too,
@@ -8021,7 +8261,7 @@ async fn agent_loop(
         }));
         // every turn kind, not only voice (evaluation 12-14, friction-duplicate-text-6546: 28 of 31
         // typed / inbox hand-off replies said themselves twice — the check was gated on voice_note)
-        let said = prof.name == "coordinator" && !text.trim().is_empty();
+        let said = prof.name == "coordinator" && (!text.trim().is_empty() || held_now);
         let mut step_calls: Vec<(String, Handoff)> = Vec::new();
         for call in calls {
             // F4: the 3rd identical call of a run (a failing one too) is not run again
@@ -8056,7 +8296,18 @@ async fn agent_loop(
         if voice {
             add_voice_tool_note(&mut convo);
         }
-        if let Some(stuck) = repeats.stuck().or_else(|| lookups.as_ref().and_then(|b| b.stuck())) {
+        let repeating = repeats.stuck();
+        // R0101-28 (12-31 #10985): the stop skipped the check every other end of a door turn has, so a route's "tell
+        // the owner" lines were never asked for. The turn hears once what it still owes, and may do it.
+        if let Some(b) = lookups.as_mut().filter(|b| repeating.is_none() && b.stuck().is_some() && !run.voice_note) {
+            let room = max.is_none_or(|m| step < m);
+            if let Some(nudge) = owed_route_nudge(st, id, run, &route_turn, (&mut route_extra, &mut route_cap, &mut route_last), room, true, "as the lookup budget ends the turn") {
+                b.one_more_step();
+                convo.push(json!({ "role": "user", "content": format!("(This turn has no more lookups: the next one ends it.) {nudge}") }));
+                continue;
+            }
+        }
+        if let Some(stuck) = repeating.or_else(|| lookups.as_ref().and_then(|b| b.stuck())) {
             eprintln!("LOOP-STUCK session={id} {stuck}");
             note_stop(st, id, tx, run, &stuck).await;
             return Err(stuck);
@@ -8111,8 +8362,15 @@ async fn agent_loop(
             }
             eprintln!("LAT-DISPATCH session={id} the line said before the dispatch is the reply — no second call");
             // a start refused earlier in the turn and never made again is said, not dropped
-            if !owed.open.is_empty() {
-                run.text = owed.mark("");
+            if voice {
+                // R1231-24: the held line said with the hand-off that went through is the closing line
+                run.text = run.held.take().unwrap_or_default();
+                add_call_feel(&mut run.text, &run.msg["parts"], feel);
+                run.tail = if owed.open.is_empty() { String::new() } else { claims::say_not_started(&owed.open) };
+                run.flush_spoken(st, id, tx, shaped).await;
+            } else if !owed.open.is_empty() {
+                run.text.clear();
+                run.note_reply(|words| owed.mark(words));
                 run.flush_text(None);
             }
             return Ok(());
@@ -8592,14 +8850,73 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     if limit == 0 || (!digests && rollup::est_tokens(&convo) <= limit) {
         return convo;
     }
+    let slot = st.run_locks.lock().unwrap().get(id).cloned();
+    // a range of days: keep the old summary at the head and the newest lines, cut the middle
+    let max_bytes = if digests { limit.max(10_000) * 3 } else { usize::MAX };
+    let Some(RollUp { start, cut, pair: [ask, sum] }) = write_roll_up(st, id, id, slot, &messages, digests, Sizes { read: max_bytes, written: 0 }).await else { return convo };
+    let live = &messages[start..];
+    let anchor = live[cut]["info"]["id"].clone();
+    let stored = with_session(st, id, |s| {
+        // R0101-19: one stored meanwhile (the rebuild of MAIN's memory) is not pushed out by one that never read it
+        if last_roll_up(&s.messages) != last_roll_up(&messages) {
+            return false;
+        }
+        let at = s.messages.iter().position(|m| m["info"]["id"] == anchor).unwrap_or(s.messages.len());
+        s.messages.splice(at..at, [ask.clone(), sum.clone()]);
+        true
+    });
+    if stored != Some(true) {
+        eprintln!("roll-up {id}: dropped, the last stored roll-up is no longer the one it read");
+        return convo;
+    }
+    for m in [&ask, &sum] {
+        publish(st, "message.updated", json!({ "info": m["info"] }));
+    }
+    let before = rollup::est_tokens(&convo);
+    let mut rolled: Vec<Value> = messages[..start + cut].to_vec();
+    rolled.extend([ask, sum.clone()]);
+    rolled.extend_from_slice(&live[cut..]);
+    let convo = upstream_history(&rolled);
+    let after = rollup::est_tokens(&convo);
+    eprintln!("roll-up {id}: {cut} message(s) summarized, ~{before} -> ~{after} tokens");
+    emit(st, tx, "session.compacted", json!({ "sessionID": id, "messageID": sum["info"]["id"],
+        "summarized": cut, "tokensBefore": before, "tokensAfter": after })).await;
+    convo
+}
+
+/// The id of the roll-up the history of `messages` starts at.
+fn last_roll_up(messages: &[Value]) -> Option<&str> {
+    messages.get(last_compaction(messages)).filter(|m| is_compaction(m)).and_then(|m| m["info"]["id"].as_str())
+}
+
+/// A roll-up that is written and not stored yet: it covers `messages[start..start + cut]`, and its `pair` (the ask and
+/// the summary) belongs in front of the message at `start + cut`.
+struct RollUp {
+    start: usize,
+    cut: usize,
+    pair: [Value; 2],
+}
+
+/// The bounds of a roll-up, in bytes.
+struct Sizes {
+    /// the most it reads: the middle of a longer range is left out
+    read: usize,
+    /// a summary shorter than this is a failed one
+    written: usize,
+}
+
+/// Writes the roll-up of `messages` (see `rollup_if_needed`) and stores nothing. `key` = whose failures and unfinished
+/// parts these are (`roll_parts`), `slot` = the run slot it is written in. `None`: nothing to cover, it gave its place
+/// up, or the model failed (logged).
+async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate::RunGate>>, messages: &[Value], digests: bool, sizes: Sizes) -> Option<RollUp> {
     // The tail starts at a user message and fits the keep budget (the current prompt always stays).
-    let start = last_compaction(&messages);
+    let start = last_compaction(messages);
     let live = &messages[start..];
     let cut = if digests {
         let at = digest_messages(live);
         match at.get(digest_drop_count(at.len())) {
             Some(&c) if digest_drop_count(at.len()) > 0 => c,
-            _ => return convo,
+            _ => return None,
         }
     } else {
         let (mut cut, mut acc) = (None, 0);
@@ -8617,58 +8934,70 @@ async fn rollup_if_needed(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, mes
     let mut covered = upstream_history(&live[..cut]);
     add_wake_reports(&mut covered, &live[..cut]);
     if !live[..cut].iter().any(|m| !is_compaction(m) && m["info"]["summary"] != true) {
-        return convo; // nothing new to fold in; in-run pruning is all that's left
+        return None; // nothing new to fold in; in-run pruning is all that's left
     }
     // R1219-8: the cutoff the summary covers (the newest covered message's time), a date-time
     let cutoff_ms = live[..cut].iter().rev().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).find_map(|m| m["info"]["time"]["created"].as_u64());
     let cutoff = cutoff_ms.map(rollup::cutoff_label).unwrap_or_default();
     let owner_list = rollup_owner_list(st, id);
+    // what waits on the owner is the brain's to write where there is a ledger: the model neither reads the old list nor
+    // keeps one of its own
+    if ledger::rollup_lists(st, id).is_some()
+        && let Some(at) = covered.iter().position(|m| m["content"] == rollup::COMPACTION_ASK)
+        && let Some(old) = covered.get_mut(at + 1).filter(|m| m["role"] == "assistant")
+    {
+        old["content"] = json!(rollup::without_waiting(rollup::summary_alone(old["content"].as_str().unwrap_or_default())));
+    }
     // R1224-15: what MAIN stored as a correction overrides the earlier roll-up it reads
-    let corrections = stored_corrections(&messages, now_ms());
+    let corrections = stored_corrections(messages, now_ms());
     let system = |cutoff: &str| rollup::with_corrections(rollup::prompt_for(digests, cutoff, owner_list.as_deref()), &corrections);
-    // a range of days: keep the old summary at the head and the newest lines, cut the middle
-    let max_bytes = if digests { st.config.rollup_tokens.max(10_000) * 3 } else { usize::MAX };
-    let parts = rollup::parts(rollup::entries(&covered), max_bytes, max_bytes / 4, "[the middle of this range is left out]");
-    let slot = st.run_locks.lock().unwrap().get(id).cloned();
-    let summary = match roll_parts(st, id, id, rollup_gate::Caller::AfterReply(slot), &parts, &system(""), &system(&cutoff)).await {
+    let parts = rollup::parts(rollup::entries(&covered), sizes.read, sizes.read / 4, "[the middle of this range is left out]");
+    let summary = match roll_parts(st, id, key, rollup_gate::Caller::AfterReply(slot), &parts, &system(""), &system(&cutoff), sizes.written).await {
         Ok(Some(s)) => s,
         Ok(None) => {
             eprintln!("roll-up {id}: gave its place up, something waits for this session (a later turn rolls up)");
             if digests {
                 digest_rollup_uncool(id);
             }
-            return convo;
+            return None;
         }
         Err(e) => {
             eprintln!("roll-up {id}: {e}; keeping full history");
-            return convo;
+            return None;
         }
     };
     let ask = make_message(id, "user", vec![json!({ "type": "compaction", "auto": true })]);
     // R1227-17: what shipped is written into MAIN's roll-up by the brain, never left to the summary
     let shipped = if session_profile(st, id).name == "coordinator" { shipped::load(&st.data_dir).kept() } else { String::new() };
-    let mut sum = make_message(id, "assistant", vec![text_part(&(rollup::stamped(&cutoff, &summary) + &shipped))]);
+    let (summary, waiting) = match ledger::rollup_lists(st, id) {
+        Some((waiting, _, _)) => (rollup::without_waiting(&summary), rollup::waiting_block(&rollup::cutoff_label(now_ms()), &waiting)),
+        None => (summary, String::new()),
+    };
+    let mut sum = make_message(id, "assistant", vec![text_part(&(rollup::stamped(&cutoff, &summary) + &waiting + &rollup::answers_block(&numbered_answers(&messages[..start + cut], now_ms())) + &shipped))]);
     sum["info"]["summary"] = json!(true);
     sum["info"]["mode"] = json!("compaction");
     sum["info"]["time"]["completed"] = json!(now_ms());
-    let anchor = live[cut]["info"]["id"].clone();
-    with_session(st, id, |s| {
-        let at = s.messages.iter().position(|m| m["info"]["id"] == anchor).unwrap_or(s.messages.len());
-        s.messages.splice(at..at, [ask.clone(), sum.clone()]);
-    });
-    for m in [&ask, &sum] {
-        publish(st, "message.updated", json!({ "info": m["info"] }));
-    }
-    let before = rollup::est_tokens(&convo);
-    let mut rolled: Vec<Value> = messages[..start + cut].to_vec();
-    rolled.extend([ask, sum.clone()]);
-    rolled.extend_from_slice(&live[cut..]);
-    let convo = upstream_history(&rolled);
-    let after = rollup::est_tokens(&convo);
-    eprintln!("roll-up {id}: {cut} message(s) summarized, ~{before} -> ~{after} tokens");
-    emit(st, tx, "session.compacted", json!({ "sessionID": id, "messageID": sum["info"]["id"],
-        "summarized": cut, "tokensBefore": before, "tokensAfter": after })).await;
-    convo
+    Some(RollUp { start, cut, pair: [ask, sum] })
+}
+
+/// R0101-20: the owner's own messages of the last week that answer by number ("1 yes 2 no …", or the comments he sends
+/// back from a page, whatever its points are called), whole, with their date and time (`rollup::answers_block`).
+fn numbered_answers(messages: &[Value], now: u64) -> Vec<(String, String)> {
+    const ANSWERS_MS: u64 = 7 * 86_400_000;
+    messages
+        .iter()
+        .filter(|m| asks::is_owner_turn(m))
+        .filter_map(|m| {
+            let at = m["info"]["time"]["created"].as_u64().filter(|t| now.saturating_sub(*t) <= ANSWERS_MS)?;
+            let text = message_text(m);
+            let from_a_page = || text.trim_start().starts_with("Comments on ") && text.lines().any(|l| l.trim_start().starts_with("Point "));
+            if !from_a_page() && tree::numbered_texts(&text).is_none() {
+                return None;
+            }
+            let text = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+            Some((provider::local_time(at), text))
+        })
+        .collect()
 }
 
 /// R1224-16 (evaluation 12-24): the one-time re-roll of MAIN. Its roll-ups #8532 (12-22 14:19), #8590 and
@@ -8736,6 +9065,152 @@ async fn reroll_session(st: &AppState, id: &str) {
     let _ = rollup_if_needed(st, id, &tx, msgs, true).await;
     let after = st.sessions.lock().unwrap().get(id).map_or(0, |s| s.messages.iter().filter(|m| is_compaction(m)).count());
     eprintln!("REROLL {id}: {}", if after > before { "rolled up again" } else { "no new roll-up yet; the next reply's roll-up covers it" });
+}
+
+/// R0101-19: the one-time rebuild of MAIN's memory. From 12-31 19:12 roll-ups were written without thinking and kept next
+/// to nothing (R0101-14), and each reads the one before it. The last whole one is #11389 (12-31 19:19 CET).
+///
+/// These are the first damaged ones, one a record, each by the id of its summary. A roll-up always reads the one before
+/// it (`write_roll_up`, their only writer), so every later one of that session was built on this one, whoever wrote it and
+/// whenever: all of them go, up to the moment of the swap. Such an id still in the record of a root's own MAIN is the one
+/// sign that the rebuild is to be done there; once it is gone, it is done. Where none ever was, nothing happens. So each
+/// root has the whole list, and no root is named in it.
+const FIRST_DAMAGED: &[&str] = &[
+    "msg_5b6e65f30a9b4595a17fe2f8d89325d9", // 12-31 21:04 CET, rebuilt 01-01 23:19
+    "msg_6a291466c5a34e75839305784ad791d4", // 01-01 17:04 CET, half of the one before it
+    "msg_c90c438ec7ae458f847078803dd949c5", // 01-01 20:25 CET, the first of its record: next to nothing of what it covers
+];
+/// Between two looks at a rebuild that did not go through (a failed roll-up waits by itself: `roll_parts`).
+const REBUILD_EVERY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 10 * 60_000 });
+/// It is given up after this many failed tries in a row, counted over restarts (`rollup-backoff.json`; their waits, 10
+/// minutes to 3 hours, add up to some 17 hours) ...
+const REBUILD_TRIES: u64 = 10;
+/// ... and fourteen days after the first damaged one was written (the joined roots take a release some days after home):
+/// later the good ones of weeks would go with it.
+const REBUILD_MS: u64 = 14 * 86_400_000;
+
+/// What one try at the rebuild came to. Nothing was changed but for `Done`.
+#[derive(Debug, PartialEq)]
+enum Rebuild {
+    Done,
+    Failed,
+    /// no try: it still waits after the last one
+    Waits,
+    /// the undo file could not be written: not before the next start
+    Off,
+}
+
+/// Runs beside everything, after each start of a root, while one of the `firsts` is in the record of its own MAIN. The
+/// new one is written first, over a copy of the conversation without the damaged ones, and only then put in their place,
+/// so a model that fails changes nothing. It holds no run slot, and any owner turn stops its call (`rollup_gate`).
+async fn rebuild_memory(st: &AppState, firsts: &[&str]) {
+    let main = {
+        let all = st.sessions.lock().unwrap();
+        all.iter()
+            .filter(|(_, s)| is_main_title(s.info["title"].as_str().unwrap_or_default()) && s.info["agent"] == "coordinator" && !roots::is_root_main(s))
+            .find_map(|(id, s)| {
+                let (at, first) = firsts.iter().filter_map(|f| Some((damaged_from(&s.messages, f)?, *f))).min()?;
+                Some((id.clone(), first, s.messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0)))
+            })
+    };
+    let Some((id, first, written)) = main else { return };
+    let mut tries = st.rolls.fails(&st.data_dir, &rebuild_key(&id));
+    while !is_draining(st) {
+        if tries >= REBUILD_TRIES || now_ms().saturating_sub(written) > REBUILD_MS {
+            eprintln!("REBUILD {id}: given up ({tries} failed tries, the first damaged roll-up is of {}), MAIN's memory stays as it is", rollup::cutoff_label(written));
+            return;
+        }
+        match rebuild_session(st, &id, first).await {
+            Rebuild::Done | Rebuild::Off => return,
+            Rebuild::Failed => tries += 1,
+            Rebuild::Waits => {}
+        }
+        tokio::time::sleep(REBUILD_EVERY).await;
+    }
+}
+
+/// Whose failures and unfinished parts the rebuild's are (`roll_parts`).
+fn rebuild_key(id: &str) -> String {
+    format!("{id}/rebuild")
+}
+
+/// The place of the `first` damaged roll-up (its ask) in `messages`.
+fn damaged_from(messages: &[Value], first: &str) -> Option<usize> {
+    let sum = messages.iter().position(|m| m["info"]["summary"] == true && m["info"]["id"] == first)?;
+    sum.checked_sub(1).filter(|&i| is_compaction(&messages[i]))
+}
+
+/// One try. What it takes out and what it puts in are kept in `data/rebuilt-r0101-<id>-<ms>.json`, each old message with
+/// the one it stood in front of: that undoes it. Each try that swaps has a file of its own. A brain stopped between that
+/// file and the record saves nothing of the swap, and the next start does it again.
+async fn rebuild_session(st: &AppState, id: &str, first: &str) -> Rebuild {
+    let Some(mut msgs) = st.sessions.lock().unwrap().get(id).map(|s| s.messages.clone()) else { return Rebuild::Off };
+    let Some(from) = damaged_from(&msgs, first) else { return Rebuild::Off };
+    let key = rebuild_key(id);
+    if st.rolls.waits(&st.data_dir, &key, now_ms()).is_some() {
+        return Rebuild::Waits;
+    }
+    let old: Vec<Value> = msgs.split_off(from);
+    // one that lost its memory too is no rebuild: it has half the length of the whole one before it, or more; where none
+    // is before it, it is longer than the damaged one
+    let length = |m: &Value| rollup::summary_alone(&message_text(m)).len();
+    let least = msgs.iter().rev().find(|m| m["info"]["summary"] == true).map_or_else(|| length(&old[1]) + 1, |m| length(m) / 2);
+    msgs.extend(old.into_iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true));
+    // MAIN's own roll-up waits while this one is written, and not while this one waits after a failure
+    let paused = digest_rollup_cooled(id);
+    // nothing is left out, however long the range
+    let Some(new) = write_roll_up(st, id, &key, None, &msgs, true, Sizes { read: usize::MAX, written: least }).await else {
+        if paused {
+            digest_rollup_uncool(id);
+        }
+        eprintln!("REBUILD {id}: no roll-up yet, MAIN's memory is as it was");
+        return Rebuild::Failed;
+    };
+    let anchor = msgs[new.start + new.cut]["info"]["id"].clone();
+    let keep = st.data_dir.join(format!("rebuilt-r0101-{id}-{}.json", now_ms()));
+    let mut gone = 0;
+    let done = with_session(st, id, |s| {
+        // the record as it stands now: one stored while this one was written read a damaged one, and goes too
+        let Some(from) = damaged_from(&s.messages, first) else { return Rebuild::Off };
+        let old = |i: usize, m: &Value| i >= from && (is_compaction(m) || m["info"]["summary"] == true);
+        if !s.messages.iter().enumerate().any(|(i, m)| !old(i, m) && m["info"]["id"] == anchor) {
+            return Rebuild::Failed;
+        }
+        let (mut removed, mut before) = (Vec::new(), Value::Null);
+        for (i, m) in s.messages.iter().enumerate().rev() {
+            if old(i, m) {
+                removed.push(json!({ "before": before, "message": m }));
+            } else {
+                before = m["info"]["id"].clone();
+            }
+        }
+        removed.reverse();
+        gone = removed.iter().filter(|r| r["message"]["info"]["summary"] == true).count();
+        let record = json!({ "added": new.pair.iter().map(|m| m["info"]["id"].clone()).collect::<Vec<_>>(), "removed": removed });
+        if let Err(e) = write_new(&keep, &record.to_string()) {
+            eprintln!("REBUILD {id}: left as it is, could not keep the old roll-ups in {}: {e}", keep.display());
+            return Rebuild::Off;
+        }
+        let all = std::mem::take(&mut s.messages);
+        s.messages = all.into_iter().enumerate().filter(|(i, m)| !old(*i, m)).map(|(_, m)| m).collect();
+        let at = s.messages.iter().position(|m| m["info"]["id"] == anchor).unwrap_or(s.messages.len());
+        s.messages.splice(at..at, new.pair.clone());
+        Rebuild::Done
+    })
+    .unwrap_or(Rebuild::Off);
+    if done == Rebuild::Done {
+        eprintln!("REBUILD {id}: one roll-up over {} message(s) in place of the {gone} since the first damaged one (kept in {})", new.cut, keep.display());
+    }
+    done
+}
+
+/// Writes a file that is not there yet; one that is stays as it is (an error). A write that fails leaves none behind.
+fn write_new(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    f.write_all(text.as_bytes()).inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
 }
 
 /// Max chars of one session's report a roll-up reads under a station digest: all of what the wake carried
@@ -8848,7 +9323,9 @@ fn names_route_id(text: &str) -> bool {
 
 /// R1222-48: a door's roll-up takes the owner's open list from its route ledger (`None`: no ledger).
 fn rollup_owner_list(st: &AppState, id: &str) -> Option<String> {
-    let ledger = ledger::rollup_lists(st, id).map(|(waiting, owed, done)| rollup::owner_list_note(&waiting, &owed, &done));
+    let ledger = ledger::rollup_lists(st, id).map(|(waiting, owed, done)| {
+        rollup::owner_list_note(&waiting, &owed, &done) + &rollup::to_say_note(&ledger::still_to_say(st, id))
+    });
     let withdrawn = door_asks::withdrawn_questions(st, id);
     if withdrawn.is_empty() {
         return ledger;
@@ -8884,7 +9361,7 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
     let parts = rollup::parts(rollup::entries(&convo[head..cut]), max_bytes, 0, "[the earlier part of this run is left out]");
     let stored = st.sessions.lock().unwrap().get(id).map(|s| stored_corrections(&s.messages, now_ms())).unwrap_or_default();
     let system = rollup::with_corrections(rollup::prompt_for(false, "", rollup_owner_list(st, id).as_deref()), &stored);
-    let summary = match roll_parts(st, id, &format!("{id}/run"), rollup_gate::Caller::InRun(id.to_string()), &parts, &system, &system).await {
+    let summary = match roll_parts(st, id, &format!("{id}/run"), rollup_gate::Caller::InRun(id.to_string()), &parts, &system, &system, 0).await {
         Ok(Some(s)) => s,
         Ok(None) => return false,
         Err(e) => {
@@ -8908,7 +9385,8 @@ async fn roll_convo(st: &AppState, id: &str, convo: &mut Vec<Value>) -> bool {
 /// the ones before it. `system` heads each call, `last` the final one (it names the cutoff). `Ok(None)`: it gave its
 /// place up before a call. `key` = whose failures and unfinished parts these are; after a failure nothing is sent
 /// until its wait is over (R1226-11: the skins lead's empty summary was sent again after each of 17 turns).
-async fn roll_parts(st: &AppState, id: &str, key: &str, caller: rollup_gate::Caller, parts: &[String], system: &str, last: &str) -> Result<Option<String>, String> {
+/// `least` = the bytes a summary must have (0: anything but nothing).
+async fn roll_parts(st: &AppState, id: &str, key: &str, caller: rollup_gate::Caller, parts: &[String], system: &str, last: &str, least: usize) -> Result<Option<String>, String> {
     if let Some((fails, until)) = st.rolls.waits(&st.data_dir, key, now_ms()) {
         return Err(format!("not sent, it failed {fails} time(s) and waits until {}", rollup::cutoff_label(until)));
     }
@@ -8922,9 +9400,9 @@ async fn roll_parts(st: &AppState, id: &str, key: &str, caller: rollup_gate::Cal
         let req = rollup::request(&head, &summary, &parts[i]);
         let Some(r) = st.rolls.run(&caller, || summarize(st, id, &req)).await else { return Ok(None) };
         summary = match r {
-            Ok(s) if !s.trim().is_empty() => s,
+            Ok(s) if !s.trim().is_empty() && s.len() >= least => s,
             bad => {
-                let why = bad.err().unwrap_or_else(|| "empty summary".into());
+                let why = bad.map_or_else(|e| e, |s| if s.trim().is_empty() { "empty summary".into() } else { format!("a summary of {} bytes, {least} or more are expected", s.len()) });
                 let (fails, until) = st.rolls.failed(&st.data_dir, key, now_ms());
                 return Err(format!("part {} of {n}: {why} (failure {fails}, next try after {})", i + 1, rollup::cutoff_label(until)));
             }
@@ -8944,7 +9422,7 @@ const ROLLUP_MAX_TOKENS: u64 = 16_384;
 async fn summarize(st: &AppState, id: &str, messages: &Value) -> Result<String, String> {
     let model = session_model(st, id);
     let convo = messages.as_array().cloned().unwrap_or_default();
-    side_call(st, &model, &convo, Some(ROLLUP_MAX_TOKENS)).await
+    side_call(st, &model, &convo, Some(ROLLUP_MAX_TOKENS), think::ROLLUP).await
 }
 
 /// Executes one call: stores a running tool part, emits `message.part.updated`, runs it,
@@ -8961,10 +9439,14 @@ async fn run_tool_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, run: &
     let parsed = serde_json::from_str::<Value>(args).map_err(|e| format!("invalid JSON arguments: {e}"));
     let input = parsed.as_ref().ok().cloned().unwrap_or_else(|| json!({ "raw": call.arguments }));
     let start = now_ms();
-    let idx = run.push_part(json!({
+    let mut part = json!({
         "type": "tool", "callID": call.id, "tool": call.name,
         "state": { "status": "running", "input": input, "time": { "start": start } },
-    }));
+    });
+    if std::mem::take(&mut run.opens_step) {
+        part["opens_step"] = json!(true);
+    }
+    let idx = run.push_part(part);
     let part = run.msg["parts"][idx].clone();
     replace_message(st, id, &run.msg);
     emit(st, tx, "message.part.updated", json!({ "sessionID": id, "part": part })).await;
@@ -9146,18 +9628,18 @@ fn vision_for(vision: &[String], model: String, image: bool, routed: impl Fn(&st
 /// own (a provider-routed id goes to its provider chain, as a turn's call does).
 async fn upstream_once(st: &AppState, model: &str, system: &str, user: &str, max_tokens: u64) -> Result<String, String> {
     let convo = [json!({ "role": "system", "content": system }), json!({ "role": "user", "content": user })];
-    side_call(st, model, &convo, Some(max_tokens)).await
+    side_call(st, model, &convo, Some(max_tokens), "off").await
 }
 
-/// A side call (roll-up, digest, switch line) on `model`: the same routing a turn uses (`ups_for`:
+/// A side call (roll-up, digest, switch line) on `model`, thinking at `level`: the same routing a turn uses (`ups_for`:
 /// the env upstream for its own models, a provider's chain for a routed id), first answer wins.
-async fn side_call(st: &AppState, model: &str, convo: &[Value], max_tokens: Option<u64>) -> Result<String, String> {
+async fn side_call(st: &AppState, model: &str, convo: &[Value], max_tokens: Option<u64>, level: &str) -> Result<String, String> {
     let ups = ups_for(st, model)?;
     let mut last = format!("no upstream serves {model}");
     for up in &ups {
         let mut tries = 0;
         let r = loop {
-            match side_call_on(st, up, convo, max_tokens).await {
+            match side_call_on(st, up, convo, max_tokens, level).await {
                 Err(e) if tries < MEMORY_WAITS_MS.len() && provider::is_memory_refusal(&e) => {
                     memory_wait(up, tries).await;
                     tries += 1;
@@ -9176,7 +9658,7 @@ async fn side_call(st: &AppState, model: &str, convo: &[Value], max_tokens: Opti
     Err(last)
 }
 
-async fn side_call_on(st: &AppState, up: &Up, convo: &[Value], max_tokens: Option<u64>) -> Result<String, String> {
+async fn side_call_on(st: &AppState, up: &Up, convo: &[Value], max_tokens: Option<u64>, level: &str) -> Result<String, String> {
     let _permit = st.upstream.acquire().await.map_err(|e| e.to_string())?;
     let cap = max_tokens.map_or(up.max_tokens, |m| m.min(up.max_tokens));
     if up.dialect == Dialect::Anthropic {
@@ -9213,9 +9695,9 @@ async fn side_call_on(st: &AppState, up: &Up, convo: &[Value], max_tokens: Optio
         body["max_tokens"] = json!(cap);
     }
     // R1229-25: thinking off was sent on the Anthropic wire only, so on the Mac every roll-up and digest thought at
-    // full length first
+    // full length first. R0101-14: a roll-up without any lost nearly all it read (`think::ROLLUP`)
     if think::takes(&st.http, &up.base_url, up.key.as_deref(), &up.model).await {
-        think::put(&mut body, "off");
+        think::put(&mut body, level);
     }
     let mut req = st.http.post(&url).json(&body);
     if let Some(key) = &up.key {
@@ -9512,7 +9994,7 @@ async fn relay_openai(
             eprintln!("LAT-CUT session={session_id} the reply reached its limit of {cap} tokens");
         }
     };
-    let variant = if run.think_off { "off" } else { variant };
+    let variant = if run.think_less { "low" } else { variant };
     // `high` is no limit: nothing to send, nobody to ask
     run.think = if variant != "high" && think::takes(&st.http, &up.base_url, up.key.as_deref(), model).await { think::put(&mut body, variant) } else { 0 };
     // G1: the exact wire body, captured before the key joins (the key rides headers, never here)
@@ -9563,7 +10045,9 @@ async fn relay_openai(
         if first_delta_ms.is_none() && !text.is_empty() {
             *first_delta_ms = Some(started.elapsed().as_millis() as u64);
         }
-        send_delta(st, session_id, tx, text).await;
+        if !run.hold && !run.retry_held {
+            send_delta(st, session_id, tx, text).await;
+        }
         for tc in m["tool_calls"].as_array().into_iter().flatten() {
             calls.push(ToolCall {
                 id: tc["id"].as_str().unwrap_or_default().into(),
@@ -9609,7 +10093,9 @@ async fn relay_openai(
                     full.push_str(&text);
                     run.first_token_seen = true;
                     first_delta_ms.get_or_insert(started.elapsed().as_millis() as u64);
-                    send_delta(st, session_id, tx, &text).await;
+                    if !run.hold && !run.retry_held {
+                        send_delta(st, session_id, tx, &text).await;
+                    }
                 }
             }
             for tc in delta["tool_calls"].as_array().into_iter().flatten() {
@@ -9635,7 +10121,9 @@ async fn relay_openai(
     }
     if !held.is_empty() {
         full.push_str(&held);
-        send_delta(st, session_id, tx, &held).await;
+        if !run.hold && !run.retry_held {
+            send_delta(st, session_id, tx, &held).await;
+        }
     }
     cut_by_cap(finish.as_deref());
     Ok(calls)
@@ -9689,7 +10177,8 @@ async fn relay_anthropic(
     let full = &mut run.text;
     // model, thinking and tools: the session's stamps and profile (session_upstream, in relay)
     let model = &up.model;
-    let variant = if run.think_off { "off".to_string() } else { variant.to_string() };
+    // (here a budget does not hold GLM back: the retry thinks not at all, as before)
+    let variant = if run.think_less { "off".to_string() } else { variant.to_string() };
     let thinking = anthropic::thinking_for(Some(&variant), cfg.think_high);
     run.think = thinking.as_ref().and_then(|t| t["budget_tokens"].as_u64()).unwrap_or(0);
     // G1: capture the body Value (never the request — the key is a header), then send it unchanged
@@ -9747,7 +10236,9 @@ async fn relay_anthropic(
         if first_delta_ms.is_none() && !text.is_empty() {
             *first_delta_ms = Some(started.elapsed().as_millis() as u64);
         }
-        send_delta(st, session_id, tx, &text).await;
+        if !run.hold && !run.retry_held {
+            send_delta(st, session_id, tx, &text).await;
+        }
         return Ok(rekey(calls));
     }
     let (mut lines, mut dec) = (anthropic::SseLines::default(), anthropic::Stream::default());
@@ -9763,7 +10254,9 @@ async fn relay_anthropic(
                 if first_delta_ms.is_none() && !text.is_empty() {
                     *first_delta_ms = Some(started.elapsed().as_millis() as u64);
                 }
-                send_delta(st, session_id, tx, &text).await;
+                if !run.hold && !run.retry_held {
+                    send_delta(st, session_id, tx, &text).await;
+                }
             }
             if dec.stopped {
                 break 'read;
@@ -10323,6 +10816,10 @@ async fn main() {
         let st = state.clone();
         tokio::spawn(async move { reroll_session(&st, &id).await });
     }
+    {
+        let st = state.clone();
+        tokio::spawn(async move { rebuild_memory(&st, FIRST_DAMAGED).await });
+    }
     let interrupted: Vec<String> = interrupted.into_iter().map(|(sid, _)| sid).filter(|sid| !resumed.contains(sid)).collect();
     let app = Router::new()
         .route("/session", get(list_sessions).post(create_session))
@@ -10427,6 +10924,7 @@ async fn main() {
     peers::spawn_watch(&state);
     relay::watch_lost(&state);
     ext::spawn_watch(&state);
+    mods::spawn_catch_up(&state);
     tokio::spawn(run_lines::watch_artifacts(state.clone()));
     spawn_harness_models(&state);
     spawn_discovery(&state);
@@ -10519,6 +11017,10 @@ mod rd_tests {
             served: None,
             msg: make_message(&sid, "assistant", vec![]),
             text: String::new(),
+            hold: false,
+            held: None,
+            opens_step: false,
+            tail: String::new(),
             started: std::time::Instant::now(),
             first_delta_ms: None,
             upstream_calls: 0,
@@ -10529,7 +11031,8 @@ mod rd_tests {
             session: sid.clone(),
             queue_ms: 0,
             think: 0,
-            think_off: false,
+            think_less: false,
+            retry_held: false,
             heard: Arc::default(),
             vision: false,
         };
@@ -10799,6 +11302,10 @@ mod speed_law_tests {
             served: None,
             msg: make_message("s", "assistant", vec![]),
             text: String::new(),
+            hold: false,
+            held: None,
+            opens_step: false,
+            tail: String::new(),
             started: std::time::Instant::now(),
             first_delta_ms: None,
             upstream_calls: 1,
@@ -10809,7 +11316,8 @@ mod speed_law_tests {
             session: "ses_t".into(),
             queue_ms: 42,
             think: 0,
-            think_off: false,
+            think_less: false,
+            retry_held: false,
             heard: Arc::default(),
             vision: false,
         }
@@ -11545,6 +12053,10 @@ mod feel_sanitize_tests {
             served: None,
             msg: make_message("s", "assistant", vec![]),
             text: OWNER_1825.into(),
+            hold: false,
+            held: None,
+            opens_step: false,
+            tail: String::new(),
             started: std::time::Instant::now(),
             first_delta_ms: None,
             upstream_calls: 1,
@@ -11555,7 +12067,8 @@ mod feel_sanitize_tests {
             session: "s".into(),
             queue_ms: 0,
             think: 0,
-            think_off: false,
+            think_less: false,
+            retry_held: false,
             heard: Arc::default(),
             vision: false,
         };
@@ -11580,6 +12093,10 @@ mod feel_sanitize_tests {
             served: None,
             msg: make_message("s", "assistant", vec![]),
             text: format!("{WORDS}\n\n{PLAN}"),
+            hold: false,
+            held: None,
+            opens_step: false,
+            tail: String::new(),
             started: std::time::Instant::now(),
             first_delta_ms: None,
             upstream_calls: 1,
@@ -11590,7 +12107,8 @@ mod feel_sanitize_tests {
             session: "s".into(),
             queue_ms: 0,
             think: 0,
-            think_off: false,
+            think_less: false,
+            retry_held: false,
             heard: Arc::default(),
             vision: false,
         };
@@ -11598,6 +12116,44 @@ mod feel_sanitize_tests {
         let text = run.msg["parts"][0]["text"].as_str().unwrap().to_string();
         assert!(text.contains("\n<feel>\ncalm\n\"Then the room road\": frustrated\n"), "{text:?}");
         assert!(text.starts_with("The voice path is done"));
+    }
+
+    /// R0101-16 with R1231-24: a spoken turn whose line is held back and whose empty step's retry thinks out loud closes
+    /// with that line, cut off or not; only with nothing held does the plain line stand in its place.
+    #[test]
+    fn a_retry_that_thinks_out_loud_gives_way_to_the_spoken_line_held_back() {
+        const ALOUD: &str = "The owner asked about the bell.\n\nMy reply should say nine.";
+        assert!(spoken::talks_to_itself(ALOUD));
+        let closing = |held: Option<&str>| {
+            let mut run = Run {
+                dropped: context::Dropped::default(),
+                served: None,
+                msg: make_message("s", "assistant", vec![]),
+                text: ALOUD.into(),
+                hold: true,
+                held: held.map(Into::into),
+                opens_step: false,
+                tail: String::new(),
+                started: std::time::Instant::now(),
+                first_delta_ms: None,
+                upstream_calls: 2,
+                retries: 0,
+                first_token_seen: false,
+                voice_note: true,
+                reasoning_chars: 0,
+                session: "s".into(),
+                queue_ms: 0,
+                think: 0,
+                think_less: true,
+                retry_held: true,
+                heard: Arc::default(),
+                vision: false,
+            };
+            run.finish("cut");
+            run.msg["parts"].as_array().unwrap().iter().filter_map(|p| p["text"].as_str()).collect::<String>()
+        };
+        assert_eq!(closing(Some("I sent it to the app lead.")), "I sent it to the app lead.");
+        assert_eq!(closing(None), spoken::NO_ANSWER);
     }
 }
 
@@ -11906,6 +12462,10 @@ mod voice_turn_tests {
             served: None,
             msg: make_message("s", "assistant", vec![]),
             text: String::new(),
+            hold: false,
+            held: None,
+            opens_step: false,
+            tail: String::new(),
             started: std::time::Instant::now(),
             first_delta_ms: None,
             upstream_calls: 1,
@@ -11916,7 +12476,8 @@ mod voice_turn_tests {
             session: "s".into(),
             queue_ms: 0,
             think: 0,
-            think_off: false,
+            think_less: false,
+            retry_held: false,
             heard: Arc::default(),
             vision: false,
         };
@@ -17344,6 +17905,10 @@ mod claim_guard_tests {
 
 /// The phone's poll of a session homed on another root (12-15 08:01–08:03: loki's stall cost 20
 /// failed answers): read incrementally, and answer fast when the line stalls (transcript_pull.rs).
+#[cfg(test)]
+#[path = "spoken_turn_1231_tests.rs"]
+mod spoken_turn_1231_tests;
+
 #[cfg(test)]
 mod transcript_poll_tests {
     use super::*;

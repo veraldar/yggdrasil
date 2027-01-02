@@ -16,7 +16,8 @@
  *  and "send back" under it. No artifact opens on its own without them: /api/artifact answers every
  *  such load with `commentsBounce` before it looks at the file (`opensOnItsOwn`), so nothing depends on
  *  what a page's writer put in it. That comment goes to the session that made the page (the brain's GET
- *  /artifacts/maker), or to MAIN when nobody knows which one did. */
+ *  /artifacts/maker), or to MAIN when nobody knows which one did. A page on another root goes to THAT
+ *  root's MAIN, and to nobody when it is not known here: never to home's (`goalOf`). */
 import { ARTIFACT_ENDINGS } from '@/lib/artifact-kind';
 
 export type Point = { id: string; to: string };
@@ -40,6 +41,8 @@ const TARGET_RE = /^[A-Za-z0-9_-]{1,60}$/;
 
 /** the box for the page as a whole; no page can mark a point with it */
 export const WHOLE = 'page';
+/** the words of a message that is files alone */
+export const FILES_ONLY = '(files attached)';
 /** the session that made a page */
 export type Maker = { session: string; title: string };
 /** where a page lies when not here: another root, and the session there that gave its link */
@@ -78,6 +81,21 @@ export const answersLine = (batches: Batch[], tapped: ReadonlySet<string>): stri
     .join(' · ');
 export const targetOf = (v: unknown, or: string = DEFAULT_TARGET): string =>
   typeof v === 'string' && TARGET_RE.test(v) ? v : or;
+
+/** what the foot calls another root's MAIN while it is not known here */
+export const THEIR_MAIN = "that computer's MAIN";
+/** whose page it is: another root's, or (`unsure`) nobody could say, as the look-up got no answer */
+export type Whose = { root?: string; unsure?: boolean };
+/** who a comment goes to; null = nobody yet: a page on another root whose MAIN is not known here, or one
+ *  nobody could say whose it is. Home's MAIN is only for a page that is surely home's */
+export const goalOf = (of: Whose, to: string | null, maker?: Maker | null): string | null =>
+  of.unsure ? null : of.root ? (maker?.session ?? null) : (to ?? maker?.session ?? DEFAULT_TARGET);
+export const goalLabel = (of: Whose, to: string | null, maker?: Maker | null): string => {
+  const goal = goalOf(of, to, maker);
+  return goal ? targetLabel(goal, maker) : of.unsure ? 'whoever made it' : THEIR_MAIN;
+};
+export const notSent = (of: Whose): string =>
+  `not sent: ${of.unsure ? 'could not look up who made this page' : `${THEIR_MAIN} is not known here now`}. Your words are kept — tap again.`;
 
 /** the session an opted-in page sends to; null = the page takes no comments */
 export function commentsTarget(html: string): string | null {

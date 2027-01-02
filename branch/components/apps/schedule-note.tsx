@@ -3,22 +3,23 @@
 /** The field under the open release schedule: what the owner writes goes to home's MAIN, and one tap opens MAIN. It is
  *  bifrost's own, outside the app's sealed page: an app never sends a message in the owner's name. */
 import { useEffect, useRef, useState } from 'react';
-import { CommentFoot } from '@/components/app/comment-foot';
-import { COMMENT_MAX, DEFAULT_TARGET } from '@/lib/artifact-comments';
+import { CommentFoot, FIELD_MAX_PX } from '@/components/app/comment-foot';
+import { COMMENT_MAX, DEFAULT_TARGET, FILES_ONLY } from '@/lib/artifact-comments';
 import { type Said, clock, dropKey, post, sendKey } from '@/lib/artifact-comments-send';
 import { scheduleMessage } from '@/lib/schedule-note';
+import { useFiles } from '@/lib/use-files';
 
 const NAME = 'release-schedule';
 const DRAFT = `ygg-comments:${NAME}:draft`;
-/** the field grows with the words up to this, then scrolls */
-const FIELD_MAX_PX = 120;
 
 export function ScheduleNote({ onOpenMain }: { onOpenMain: () => void }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<Said>(null);
+  const files = useFiles(DRAFT, (why) => setSaid({ tone: 'bad', text: why }));
   const words = text.trim();
+  const ready = (!!words || files.files.length > 0) && files.ready && !sending;
 
   const write = (t: string) => {
     setText(t);
@@ -43,13 +44,16 @@ export function ScheduleNote({ onOpenMain }: { onOpenMain: () => void }) {
   }, [text]);
 
   async function send() {
-    if (!words || sending) return;
+    if (!ready) return;
     setSending(true);
     setSaid(null);
-    const message = scheduleMessage(words);
-    const r = await post(DEFAULT_TARGET, message, sendKey(NAME, DEFAULT_TARGET, message));
+    const { refs } = files;
+    const message = scheduleMessage(words || FILES_ONLY);
+    const key = sendKey(NAME, DEFAULT_TARGET, message, refs);
+    const r = await post(DEFAULT_TARGET, message, key, refs);
     if (r.ok) {
       dropKey(NAME, DEFAULT_TARGET);
+      files.sent(refs);
       // words typed while it went stay
       if ((field.current?.value ?? '').trim() === words) write('');
       setSaid({ tone: 'ok', text: `sent to MAIN · ${clock()}` });
@@ -62,7 +66,8 @@ export function ScheduleNote({ onOpenMain }: { onOpenMain: () => void }) {
       <CommentFoot
         id="schedule"
         to="MAIN"
-        ready={!!words && !sending}
+        files={files}
+        ready={ready}
         sending={sending}
         onSend={() => void send()}
         said={said}
@@ -76,6 +81,7 @@ export function ScheduleNote({ onOpenMain }: { onOpenMain: () => void }) {
       >
         <textarea
           ref={field}
+          className="oz-ta"
           rows={1}
           value={text}
           onChange={(e) => {

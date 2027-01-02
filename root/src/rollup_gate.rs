@@ -155,6 +155,12 @@ impl RollGate {
         (until > now).then(|| (e["fails"].as_u64().unwrap_or(1), until))
     }
 
+    /// How many times in a row `key` has failed.
+    pub fn fails(&self, dir: &Path, key: &str) -> u64 {
+        let _disk = self.disk.lock().unwrap();
+        read(dir)[key]["fails"].as_u64().unwrap_or(0)
+    }
+
     fn edit(&self, dir: &Path, f: impl FnOnce(&mut serde_json::Map<String, Value>) -> bool) {
         let _disk = self.disk.lock().unwrap();
         let mut v = read(dir);

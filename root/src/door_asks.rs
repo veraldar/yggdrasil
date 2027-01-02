@@ -19,7 +19,7 @@
 //! with the trunk alerts (R1223-14): a request in the prompt did not hold on the model MAIN runs on.
 
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{AppState, message_text, now_ms};
 
@@ -80,7 +80,7 @@ pub fn asked_by_main(messages: &[Value], inbox: &[Value], e: &Value) -> Option<u
             return None; // the owner wrote after anything older: it was answered
         }
         let done = m["info"]["time"]["completed"].as_u64();
-        if m["info"]["role"] != "assistant" || m["info"]["meta"]["internal"] == true {
+        if m["info"]["role"] != "assistant" || m["info"]["meta"]["internal"] == true || m["info"]["summary"] == true {
             continue;
         }
         let Some(done) = done else { continue };
@@ -175,6 +175,11 @@ fn ask_words(e: &Value) -> Vec<String> {
     if crate::asks::question_in(body).is_some_and(|q| crate::tree::one_line(q, 300) == needs) {
         return crate::asks::questions_of(body);
     }
+    parts_of(needs)
+}
+
+/// The questions in a card's `needs`, one by one.
+pub(crate) fn parts_of(needs: &str) -> Vec<String> {
     needs.split("QUESTION:").map(|q| q.trim_matches(|c: char| c.is_whitespace() || c == '*').to_string()).filter(|q| !q.is_empty()).collect()
 }
 
@@ -309,7 +314,35 @@ pub fn carried_unsaid(messages: &[Value], o: &Value) -> bool {
     let Some(i) = messages.iter().position(|m| m["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.contains(&o["id"]))) else { return false };
     let done = |m: &&Value| m["info"]["role"] == "assistant" && m["info"]["time"]["completed"].is_number();
     messages[i..].iter().any(|m| done(&m) && m["info"]["parentID"] == messages[i]["info"]["id"])
-        && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && asks_it(&message_text(m), q))
+        // (a roll-up that names the question is the brain's own note: he did not see it)
+        && !messages[i..].iter().filter(done).any(|m| m["info"]["meta"]["internal"] != true && m["info"]["summary"] != true && asks_it(&message_text(m), q))
+}
+
+/// When the owner was given the question of report `o`: the first visible reply since the turn that carried it that asks
+/// it. None did (the wake was cut, or its reply left it out): he was not given it.
+pub fn put_time(messages: &[Value], o: &Value) -> Option<u64> {
+    let q = o["needs"].as_str().filter(|n| !n.is_empty())?;
+    let carried = messages.iter().position(|m| m["info"]["meta"]["events"].as_array().is_some_and(|ids| ids.contains(&o["id"])))?;
+    messages[carried..]
+        .iter()
+        .filter(|m| m["info"]["role"] == "assistant" && m["info"]["meta"]["internal"] != true && m["info"]["summary"] != true && asks_it(&message_text(m), q))
+        .find_map(|m| m["info"]["time"]["completed"].as_u64())
+}
+
+/// Does `text` ask anything?
+pub fn asks_any(text: &str) -> bool {
+    !questions(text).is_empty()
+}
+
+/// Does `text` ask something that has no word in common with `question`?
+pub fn asks_else(text: &str, question: &str) -> bool {
+    let q = said_words(question);
+    questions(text).iter().map(|s| said_words(s)).any(|s| s.len() >= 2 && s.is_disjoint(&q))
+}
+
+/// The sentence of `question` that asks, else all of it.
+pub fn asking(question: &str) -> String {
+    questions(question).into_iter().next().unwrap_or_else(|| question.to_string())
 }
 
 /// The byte ranges of the sentences of one line: each ends at a `.`, `!` or `?` (closing quotes, brackets and
@@ -354,7 +387,8 @@ pub struct Held {
 /// R1226-24: the open questions the sessions under `door` hold for the owner, the longest asked first: every one
 /// that was put to him, and a direct child's that was not yet (a grandchild's goes to its own lead first). As on
 /// the board (`tree::card_line`): one its done report settled is no question, and a session at work asks nothing
-/// new. Work another root asked for is that root's owner's.
+/// new. Work another root asked for is that root's owner's. One that was put to him and is on the card no more is still
+/// here (`tree::still_put`).
 pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
     let sessions = st.sessions.lock().unwrap();
     let running = st.running.lock().unwrap();
@@ -363,7 +397,9 @@ pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
         .filter_map(|id| {
             let s = sessions.get(&id)?;
             let card = &s.info["card"];
-            let q = card["needs"].as_str().filter(|n| !n.trim().is_empty())?;
+            let Some(q) = card["needs"].as_str().filter(|n| !n.trim().is_empty()) else {
+                return left_open(&sessions, door, s).map(|(question, at)| Held { title: s.info["title"].as_str().unwrap_or("a session").to_string(), question, asked_at: Some(at) });
+            };
             let asked_at = card["asked_at"].as_u64().or(card["answered_without_owner"]["told_at"].as_u64());
             let new = || s.info["parentID"] == door && !running.contains_key(&id);
             if crate::tree::is_archived(s) || s.info["report_to"]["root"].is_string() || crate::tree::question_settled(card) || !(asked_at.is_some() || new()) {
@@ -376,13 +412,27 @@ pub fn held_questions(st: &AppState, door: &str) -> Vec<Held> {
     out
 }
 
+/// `tree::still_put` of an open session of this root's own work under `door`.
+fn left_open(sessions: &HashMap<String, crate::Session>, door: &str, s: &crate::Session) -> Option<(String, u64)> {
+    if !s.info["card"]["put"].is_object() || crate::tree::is_archived(s) || s.info["report_to"]["root"].is_string() {
+        return None;
+    }
+    crate::tree::still_put(door, sessions.get(door).map_or(&[], |d| &d.messages), s)
+}
+
 /// The questions the owner was given and has not answered, of every open session: (question, title).
-fn put_questions(st: &AppState) -> Vec<(String, String)> {
+fn put_questions(st: &AppState, door: &str) -> Vec<(String, String)> {
     let sessions = st.sessions.lock().unwrap();
     sessions
         .values()
-        .filter(|s| !crate::tree::is_archived(s) && s.info["card"]["asked_at"].is_number())
-        .filter_map(|s| s.info["card"]["needs"].as_str().filter(|n| !n.is_empty()).map(|n| (n.to_string(), s.info["title"].as_str().unwrap_or_default().to_string())))
+        .filter(|s| !crate::tree::is_archived(s))
+        .filter_map(|s| {
+            let q = match s.info["card"]["needs"].as_str().filter(|n| !n.is_empty()) {
+                Some(n) => s.info["card"]["asked_at"].is_number().then(|| n.to_string())?,
+                None => left_open(&sessions, door, s)?.0,
+            };
+            Some((q, s.info["title"].as_str().unwrap_or_default().to_string()))
+        })
         .collect()
 }
 
@@ -405,6 +455,47 @@ pub fn withdrawn_questions(st: &AppState, door: &str) -> Vec<(String, String)> {
         .collect();
     out.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     out.into_iter().map(|(_, q, t)| (q, t)).collect()
+}
+
+/// R1231-14: the pages a text names, by their whole address ("bakery.example/go.html"; a file's name alone is its own). An
+/// artifact of ours is the same page on each of our hosts.
+pub(crate) fn pages(t: &str) -> HashSet<String> {
+    t.to_lowercase()
+        .split(|c: char| c.is_whitespace() || "()[]{}<>\"'`“”‘’,;!*|".contains(c))
+        .filter_map(|w| Some(w.split(['?', '#']).next()?.trim_end_matches(['.', ':', '/'])))
+        .map(|w| w.split_once("://").map_or(w, |(_, a)| a))
+        .map(|w| ["/roots/", "/api/artifact/"].iter().filter_map(|p| w.find(p)).min().map_or(w, |i| &w[i..]))
+        .filter(|w| w.rsplit('/').next().and_then(|f| f.rsplit_once('.')).is_some_and(|(stem, ext)| stem.chars().any(char::is_alphabetic) && matches!(ext, "html" | "htm" | "md" | "pdf" | "png" | "jpg" | "svg")))
+        .map(String::from)
+        .collect()
+}
+
+/// Are these the pages a question names? One it names by its file name alone ("old-menu.html") is the address that ends in
+/// it; whether there is but one such address, `tree::two_addresses` says.
+pub(crate) fn same_pages(his: &HashSet<String>, asked: &HashSet<String>) -> bool {
+    his == asked || (his.len() == 1 && asked.len() == 1 && asked.iter().all(|a| !a.contains('/') && his.iter().all(|h| h.ends_with(&format!("/{a}")))))
+}
+
+/// Does `span`, his words with a page in them, answer `question`: it asks whether that very page, and no other, goes or
+/// stays, and he says which ("<page> can go", "yes delete <page>")? A remark on the page is no answer, nor is any word
+/// on it to a question that only names it.
+pub(crate) fn page_answer(span: &str, question: &str) -> bool {
+    const SAYS: &[&str] = &["go", "gone", "remove", "removed", "delete", "deleted", "off", "down", "away", "stay", "stays", "keep", "kept", "yes", "no"];
+    const ROUND: &[&str] = &["can", "cannot", "cant", "may", "should", "must", "be", "is", "it", "that", "this", "page", "the", "please", "pls", "ok", "okay", "not", "dont", "do", "take", "leave", "now", "and"];
+    let (his, asked) = (pages(span), pages(question));
+    // ("…/a.html?v=2" has a "?" that ends no sentence)
+    let words = |t: &str| {
+        let t: Vec<&str> = t.split_whitespace().filter(|w| pages(w).is_empty() && !w.contains("://")).collect();
+        crate::tree::plain_words(&t.join(" ")).split_whitespace().map(String::from).collect::<Vec<_>>()
+    };
+    let rest = words(span);
+    let asks = words(&asking(question));
+    his.len() == 1
+        && same_pages(&his, &asked)
+        && same_pages(&his, &pages(&asking(question)))
+        && asks.iter().any(|w| matches!(w.as_str(), "off" | "down" | "away" | "remove" | "delete" | "keep" | "drop" | "unpublish" | "stay" | "go"))
+        && rest.iter().any(|w| SAYS.contains(&w.as_str()))
+        && rest.iter().all(|w| SAYS.contains(&w.as_str()) || ROUND.contains(&w.as_str()))
 }
 
 /// The files a text names (`~/setup.sh` → `setup.sh`), links left out.
@@ -444,8 +535,9 @@ const REPEAT_OTHER_WORDS: usize = 4;
 /// How a line says that something waits on the owner.
 const WAITS: &[&str] = &["waiting on you", "waits on you", "wait on you", "waiting for you", "waits for you", "wait for you", "on your desk", "parked on your", "unanswered"];
 /// What may stand before those words when they open the sentence ("What waits on you is unchanged", "Older owner
-/// calls still unanswered").
-const WAITS_LEAD: &[&str] = &["still", "also", "and", "now", "just", "what", "the", "all", "only", "older", "earlier", "same", "again", "open", "owner", "calls", "call", "questions", "question"];
+/// calls still unanswered"; R1231-19, 12-30 21:17 #10795: "It waits on your yes to …" at the end of a wake's reply, for a
+/// question put to him hours before).
+const WAITS_LEAD: &[&str] = &["it", "still", "also", "and", "now", "just", "what", "the", "all", "only", "older", "earlier", "same", "again", "open", "owner", "calls", "call", "questions", "question"];
 /// Its own words that it was said before.
 const SAID_BEFORE: &[&str] = &["still", "unchanged", "again", "same", "already", "unanswered", "earlier", "older", "before"];
 
@@ -512,10 +604,19 @@ fn recap(sentence: &str, rest: &str, known: &[(String, String)], fresh: &[(Strin
     if !(opens || suggested || (list && cut.is_some())) || fresh.iter().any(|(id, text)| crate::ledger::names_call(&whole, id, text)) {
         return None;
     }
-    if opens && head.split(|c: char| !c.is_alphanumeric()).any(|w| SAID_BEFORE.contains(&w)) {
+    // ("your key for the till", "your yes to delete the timer": said to wait on him, and maybe never asked: only as one he was)
+    let waits_for = says.map(|at| &head[at..]).and_then(|h| h.split_once(" your ")).map(|(_, t)| t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>()).filter(|w| !w.is_empty());
+    let word = |w: &String| matches!(w.as_str(), "yes" | "go" | "ok" | "word" | "words" | "call" | "calls" | "answer" | "answers" | "pick" | "picks" | "decision" | "decisions");
+    let waits_for = waits_for.filter(|w| !w.iter().take(3).any(word) || w.iter().any(|x| x == "to"));
+    if opens && waits_for.is_none() && head.split(|c: char| !c.is_alphanumeric()).any(|w| SAID_BEFORE.contains(&w)) {
         return Some(Recap::Only);
     }
-    let hit: Vec<&(String, String)> = known.iter().filter(|(q, _)| names_it(&whole, q)).collect();
+    // "your yes to <do>": the question has to ask for the same
+    let to_do = waits_for.as_ref().and_then(|w| w.iter().position(|x| x == "to").and_then(|i| w.get(i + 1))).filter(|v| v.chars().count() >= 3);
+    let hit: Vec<&(String, String)> = known
+        .iter()
+        .filter(|(q, _)| names_it(&whole, q) && to_do.is_none_or(|v| crate::tree::plain_words(q).split(' ').any(|w| crate::tree::stem(w) == crate::tree::stem(v))))
+        .collect();
     if hit.is_empty() {
         return None;
     }
@@ -564,7 +665,7 @@ pub fn re_asked(st: &AppState, door: &str, turn_id: &str, text: &str) -> Option<
     if text.trim().is_empty() || !turn_meta(st, door, turn_id).is_some_and(|(ask, wake)| wake && ask.is_null()) {
         return None;
     }
-    let put = put_questions(st);
+    let put = put_questions(st, door);
     let off = withdrawn_questions(st, door);
     let known = known_questions(st, door, &put);
     let fresh = crate::ledger::owner_calls(st, door, false);

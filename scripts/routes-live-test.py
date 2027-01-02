@@ -127,9 +127,24 @@ with tempfile.TemporaryDirectory() as t:
     deploy("hub-app hub-app-tailnet")
     live()
     check("half of a branch running is no live branch", [c in told()["heads"] for c in (half, whole)], [False, False])
+    # R0101-33: NOT LIVE is for a commit that runs in none of its units; the repository is named to tell it from another's
+    commit("branch/e2e/d.spec.ts", "a test alone")
+    test = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "fix/both")
+    commit("root/src/e.rs", "waits for the brain")
+    git("checkout", "-q", "main")
+    os.makedirs(f"{tree}/branch/lib", exist_ok=True)
+    with open(f"{tree}/root/src/e2.rs", "w") as f, open(f"{tree}/branch/lib/e2.ts", "w") as g:
+        f.write("x"), g.write("x")
+    git("add", "-A"), git("commit", "-qm", "both halves in one commit")
+    one = git("rev-parse", "HEAD")
     deploy("hub-brain")
     live()
-    both = told()["release"]
+    t = told()
+    check("a commit that runs in one of its two units, and a test that needs none, are in part", sorted(c for c in (one, test, half) if c in t["part"]), sorted([one, test]))
+    check("a commit no release holds is in neither list", [git("rev-parse", "fix/both") in t["part"], git("rev-parse", "fix/both") in t["commits"]], [False, False])
+    check("the repository it was read from", os.path.samefile(t["git"], f"{tree}/.git"), True)
+    both = t["release"]
     commit("root/src/d.rs", "later")
     deploy("hub-brain hub-app hub-app-tailnet")
     live()

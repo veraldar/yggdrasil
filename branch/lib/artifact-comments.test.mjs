@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,9 @@ registerHooks({
       return next(new URL(`./${spec.slice(6)}.ts`, import.meta.url).href, ctx);
     }
     if (spec === 'next/server') return next('next/server.js', ctx);
+    // lib's own files name each other without an ending
+    if (/^\.\/[\w-]+$/.test(spec) && /\/branch\/lib\//.test(ctx.parentURL ?? ''))
+      return next(`${spec}.ts`, ctx);
     return next(spec, ctx);
   },
   load(url, ctx, next) {
@@ -34,6 +38,22 @@ registerHooks({
 const dir = mkdtempSync(path.join(tmpdir(), 'artifact-comments-'));
 process.env.ARTIFACTS_DIR = dir;
 process.env.ARTIFACTS_MAIN_DIR = '';
+
+// the brain the app asks: what it answers is each test's own (`brainRows`)
+let brainRows = null;
+let copiesDown = true; // until its own test, the first to ask, has run
+const brain = createServer((req, res) => {
+  const copies = { root: 'home', label: 'home', copies: { 'copied.html': 'rt_lab' } };
+  const said = { '/session': brainRows, '/artifacts/copies': copiesDown ? null : copies }[req.url];
+  res.writeHead(said ? 200 : 404, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(said || { error: 'no' }));
+});
+await new Promise((up) => brain.listen(0, '127.0.0.1', up));
+process.env.OPENCODE_URL = `http://127.0.0.1:${brain.address().port}`;
+after(() => {
+  brain.closeAllConnections();
+  brain.close();
+});
 
 const PLAN =
   '<!doctype html><html><head><meta charset="utf-8"><meta name="ygg-comments" content="main"></head>' +
@@ -183,6 +203,14 @@ const put = async (name, body, headers = { 'content-type': 'application/json' })
   return { status: r.status, body: await r.json() };
 };
 
+test("nobody can say whose page it is: that is said, and home's MAIN is not the guess", async () => {
+  const { body } = await load('plan.html');
+  copiesDown = false;
+  assert.deepEqual(body, { store: {}, maker: null, unsure: true });
+  assert.equal(C.goalOf({ unsure: true }, null, null), null);
+  assert.equal(C.goalOf({ unsure: true }, 'main', null), null); // the page's own word is its root's
+});
+
 test('the box keeps a copy: a fresh phone reads back what was written', async () => {
   assert.deepEqual((await load('plan.html')).body, { store: {}, maker: null });
   assert.equal((await put('plan.html', { store: { 1: { t: 'one', at: 10 } } })).status, 200);
@@ -233,9 +261,67 @@ test('only a page that is here gets a file, and only the app writes it', async (
   assert.ok(!('yes' in got.body.store));
 });
 
-test("another root's page keeps no copy here", async () => {
-  const r = await copy.GET(new Request(`${URL_OF('plain.html')}&root=lab&session=ses_1`));
-  assert.deepEqual(await r.json(), { store: {}, maker: null });
+/** a brain that lists its sessions as the real one does: another root's MAIN is a row of its own here,
+ *  under its own id; what that root calls it is only in `remote.id` */
+const ROWS = [
+  { id: 'ses_home', title: '[MAIN]' },
+  {
+    id: 'ses_px_lab',
+    title: '[MAIN] lab',
+    remote: { root: 'rt_lab', id: 'ses_lab_main' },
+    card: { kind: 'root-main', root: 'rt_lab' },
+  },
+  {
+    id: 'ses_px_work',
+    title: 'Page maker',
+    remote: { root: 'rt_lab', id: 'ses_lab_work' },
+    card: { kind: 'session', root: 'rt_lab' },
+  },
+  {
+    id: 'ses_px_other',
+    title: '[MAIN] other',
+    remote: { root: 'rt_other', id: 'ses_other_main' },
+    card: { kind: 'root-main', root: 'rt_other' },
+  },
+];
+async function makerAt(q, rows = ROWS) {
+  brainRows = rows;
+  const r = await copy.GET(new Request(`${URL_OF('plain.html')}&${q}`));
+  brainRows = null;
+  return r.json();
+}
+
+test("another root's page goes to that root's MAIN, never to home's", async () => {
+  const lab = { store: {}, maker: { session: 'ses_px_lab', title: '[MAIN] lab' } };
+  // from a chat link (the session id is the other root's own), from a session there, from the list
+  assert.deepEqual(await makerAt('root=rt_lab&session=ses_lab_main'), lab);
+  assert.deepEqual(await makerAt('root=rt_lab&session=ses_lab_work'), lab);
+  assert.deepEqual(await makerAt('root=rt_lab'), lab);
+  assert.deepEqual(await makerAt('root=lab'), lab); // the name it wears
+  assert.equal((await makerAt('root=rt_other')).maker.session, 'ses_px_other');
+  // a root with no MAIN here: nobody, and the field says so (goalOf)
+  assert.deepEqual(await makerAt('root=rt_gone'), { store: {}, maker: null });
+  assert.deepEqual(await makerAt('root=rt_lab', null), { store: {}, maker: null }); // no answer
+});
+
+test("another root's page that lies here goes to that root's MAIN by its bare name too", async () => {
+  for (const f of ['copied.html', 'ours.html']) writeFileSync(path.join(dir, f), '<h1>x</h1>');
+  brainRows = ROWS;
+  const ask = async (f) => (await copy.GET(new Request(URL_OF(f)))).json();
+  const [theirs, ours] = [await ask('copied.html'), await ask('ours.html')];
+  brainRows = null;
+  assert.equal(theirs.maker?.session, 'ses_px_lab');
+  assert.equal(theirs.root, 'rt_lab'); // the field then never falls back to home's MAIN
+  assert.deepEqual(ours, { store: {}, maker: null });
+});
+
+test("who a comment goes to: home's MAIN only for a page of home's", () => {
+  const lab = { session: 'ses_px_lab', title: '[MAIN] lab' };
+  assert.equal(C.goalOf({}, null, null), 'main');
+  assert.equal(C.goalOf({}, 'plan-lead', null), 'plan-lead');
+  assert.equal(C.goalOf({}, null, { session: 'ses_1a', title: 'x' }), 'ses_1a');
+  assert.equal(C.goalOf({ root: 'rt_lab' }, null, lab), 'ses_px_lab');
+  assert.equal(C.goalOf({ root: 'rt_lab' }, null, null), null);
 });
 
 // ── the rule: no artifact opens on its own without the comment field and its send key ──
@@ -285,6 +371,12 @@ test('the view: the artifact, the field and the button, for every kind', () => {
     assert.match(
       html,
       /<button[^>]*aria-label="send to [^"]+"[^>]*data-testid="comments-send"[^>]*><svg/,
+      name
+    );
+    // the paper clip stands first, as in a session's footer (owner 01-01)
+    assert.match(
+      html,
+      /class="oz-dock[^"]*"><button[^>]*aria-label="attach"[^>]*class="oz-k"[^>]*>[\s\S]*?<input[^>]*type="file"[\s\S]*?<textarea[^>]*class="oz-ta"[\s\S]*?<button[^>]*class="oz-k ok"/,
       name
     );
   }

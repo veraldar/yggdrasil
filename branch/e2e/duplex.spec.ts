@@ -2,16 +2,19 @@ import { expect, test, type Page } from '@playwright/test';
 import { type Brain, message, privateLiveKit, serveApp, standInAgent, standInBrain, touchTap } from './fixtures/visibility-rig';
 
 /**
- * DUPLEX 12-17 — hands-free where nothing shuts the owner's mic (spec voice-duplex-spec.md rev 2).
+ * DUPLEX 12-17 — hands-free where nothing shuts the owner's mic (spec voice-duplex-spec.md rev 2). That holds on
+ * "new"; on "classic" (the default here) a turn they sent turns the mic off until the reply is over (lib/hf-mute.ts,
+ * e2e/hf-mute.spec.ts): the scenarios that talk over the reply after "over" tap the mic on first (tapMicOn).
  * The page IN hands-free on a private LiveKit; the voice agent is a stand-in that pushes what the
  * real one does (turn_state, free_state) and the room's view of the owner's mic is recorded: any
  * mute is a cut mid-sentence. Red on the live release (B1/B2 of 12-16), green on fix-duplex-voice:
- *   DX-1 a long turn is open while a run starts and a reply lands: the mic is never muted, the reply
+ *   DX-1 a long turn is open while a run starts and a reply lands: the mic is not muted by them, the reply
  *        is synthesized (card: synthesizing → wants to speak) but nothing plays; "over" (free_state
- *        + turn closed) → it plays within ~1 s; the mic stays live; the next words hold the next reply
+ *        + turn closed) → it plays within ~1 s; the mic stays live ("classic": off until the reply is over);
+ *        the next words hold the next reply
  *   DX-2 D1: a reply playing, the owner's real words open the turn → it pauses (no push for echo →
  *        no pause), stays paused through silence (D2), goes on at "over"
- *   DX-3 the tap on the bars while a turn is open sends it and never mutes
+ *   DX-3 the tap on the bars while a turn is open sends it and never mutes ("classic": the mic goes off)
  *   DX-4 D3: ▶ on the "wants to speak" card plays it now, the open turn does not pause it again
  *   DX-5 the turn opens while the reply is being made: held at its first audio
  *   DX-6 EARLY-START SPEECH (12-23): a reply streams — the agent forwards its first sentence while the run is
@@ -111,6 +114,9 @@ async function enterHandsFree(page: Page) {
     await touchTap(page, mic);
     const entered = await page.getByTestId('free-phase').waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
     if (entered || !(await mic.isVisible())) break;
+    // a loaded machine can take a tap for a hold, which sends a turn: let its "working" end first, or the
+    // next tap enters mid-run and the reply before this test's own is read first
+    await expect(page.getByTestId('working-row')).toHaveCount(0, { timeout: 15_000 });
   }
   await expect(page.getByTestId('free-phase')).toBeVisible({ timeout: 10_000 });
   await page.waitForTimeout(2_500);
@@ -118,14 +124,26 @@ async function enterHandsFree(page: Page) {
 }
 const mutes = async () => (await agent!.micEvents()).filter((e) => e.muted).length;
 const speaking = (page: Page) => page.getByRole('status', { name: 'speaking' });
+const bars = (page: Page) => page.getByTestId('free-strip');
+/** how often the owner's mic left the room: a mic that is off is released, not muted */
+const releases = async () => (await agent!.micPubs()).filter((e) => !e.on).length;
+/** "classic": "over" turned the mic off — to talk over what follows they tap the bars first */
+async function tapMicOn(page: Page) {
+  await expect(bars(page)).toHaveAttribute('data-mic', 'off');
+  await touchTap(page, bars(page));
+  await expect(bars(page)).toHaveAttribute('data-mic', 'on', { timeout: 5_000 });
+}
 /** the mic hears his voice (the fake capture device only beeps, and the page is told to ignore it) */
 const heSpeaks = (page: Page) => page.evaluate(() => (window as unknown as { __ozQuiet: { noteSound: () => void } }).__ozQuiet.noteSound());
 const paused = (page: Page) => page.getByRole('status', { name: 'paused' });
 
-test('DX-1: a turn is open while a run starts and a reply lands — the mic is never shut, the reply waits, "over" plays it', async ({ page }) => {
+for (const c of ['classic', 'new'] as const)
+test(`DX-1 ${c}: a turn is open while a run starts and a reply lands — the mic stays on, the reply waits, "over" plays it`, async ({ page }) => {
+  await conv(page, c);
   const said = await recordSpeech(page, 3, 1_200);
   await enterHandsFree(page);
   const m0 = await mutes();
+  const r0 = await releases();
   const p0 = await plays(page); // the page unlocks its audio once with a silent play: the baseline
   await agent!.pushTurn(true); // the owner is mid-sentence: the agent holds words, no "over"
   await page.waitForTimeout(600);
@@ -145,14 +163,19 @@ test('DX-1: a turn is open while a run starts and a reply lands — the mic is n
   // "over": the agent's free_state, then the turn closes
   await agent!.freeState('processing');
   await page.waitForTimeout(500);
-  expect.soft(await agent!.micMuted(), 'free_state after "over" never shuts the mic (B1)').toBe(false);
-  expect.soft(await plays(page), 'free_state alone plays nothing').toBe(p0);
+  // (the room learns of a released mic only after a renegotiation: wait for it, not for a fixed moment)
+  if (c === 'classic') await expect.soft.poll(() => agent!.micMuted(), { timeout: 3_000, message: 'classic: "over" releases the mic' }).toBeNull();
+  else {
+    expect.soft(await agent!.micMuted(), 'free_state after "over" never shuts the mic (B1)').toBe(false);
+    expect.soft(await plays(page), 'free_state alone plays nothing').toBe(p0);
+  }
   await agent!.pushTurn(false);
   await expect.soft.poll(() => plays(page), { timeout: 1_500, message: 'the held reply plays within ~1 s of "over"' }).toBeGreaterThan(p0);
   await expect.soft(speaking(page)).toBeVisible({ timeout: 3_000 });
-  expect.soft(await agent!.micMuted(), 'the mic stays live while it speaks (B2)').toBe(false);
+  expect.soft(await agent!.micMuted(), c === 'classic' ? 'classic: off while it speaks' : 'the mic stays live while it speaks (B2)').toBe(c === 'classic' ? null : false);
   // the reply ends; he talks again: a new turn, and the next reply is held again
   await expect(speaking(page)).toHaveCount(0, { timeout: 8_000 });
+  await expect(bars(page), 'the reply is over: the mic is on').toHaveAttribute('data-mic', 'on', { timeout: 5_000 });
   await agent!.pushTurn(true);
   brain.reply('DX-1 second reply: a follow-up.');
   await expect.soft.poll(() => said.filter((t) => t.includes('second reply')).length, { timeout: 25_000 }).toBe(1);
@@ -161,6 +184,7 @@ test('DX-1: a turn is open while a run starts and a reply lands — the mic is n
   expect.soft(await plays(page), 'the second reply waits for the next "over" too').toBe(p1);
   await agent!.pushTurn(false);
   expect.soft(await mutes() - m0, 'not one mute of the owner\'s mic in the whole scenario').toBe(0);
+  expect.soft(await releases() - r0, 'times the mic left the room').toBe(c === 'classic' ? 1 : 0);
 });
 
 test('DX-2: D1 — real words over a playing reply pause it; silence keeps it waiting; "over" goes on', async ({ page }) => {
@@ -207,19 +231,24 @@ test('DX-2b: his turn opens and closes again at once over a playing reply — th
   await expect(speaking(page)).toBeVisible({ timeout: 1_500 });
 });
 
-test('DX-3: the tap on the bars while a turn is open sends it and never shuts the mic', async ({ page }) => {
+for (const c of ['classic', 'new'] as const)
+test(`DX-3 ${c}: the tap on the bars while a turn is open sends it — the mic ${c === 'classic' ? 'goes off' : 'is never shut'}`, async ({ page }) => {
+  await conv(page, c);
   await recordSpeech(page, 3);
   await enterHandsFree(page);
   const m0 = await mutes();
+  const r0 = await releases();
+  const c0 = await agent!.commits();
   await agent!.pushTurn(true);
   await page.waitForTimeout(500);
   await touchTap(page, page.getByTestId('free-strip'));
-  await expect.poll(() => agent!.commits(), { timeout: 8_000 }).toBe(1);
+  await expect.poll(() => agent!.commits(), { timeout: 8_000 }).toBe(c0 + 1);
   await page.waitForTimeout(2_500);
-  expect.soft(await agent!.micMuted(), 'the tap-send never mutes (B)').toBe(false);
+  expect.soft(await agent!.micMuted(), c === 'classic' ? 'classic: the tap-send releases the mic' : 'the tap-send never mutes (B)').toBe(c === 'classic' ? null : false);
   await expect.soft(page.getByTestId('free-exit'), 'the red ■ is there in every state').toBeVisible();
   await agent!.pushTurn(false);
   expect.soft(await mutes() - m0).toBe(0);
+  expect.soft(await releases() - r0, 'times the mic left the room').toBe(c === 'classic' ? 1 : 0);
 });
 
 test('DX-4: D3 — ▶ on "wants to speak" plays it now; the open turn does not pause it', async ({ page }) => {
@@ -289,12 +318,15 @@ async function earlySwitchOff(page: Page) {
   await page.addInitScript(() => localStorage.setItem('oz-early-speech', '0'));
 }
 
-test('DX-6: a streaming reply — its first sentence is spoken before the run completes; the rest follows once', async ({ page }) => {
+for (const c of ['classic', 'new'] as const)
+test(`DX-6 ${c}: a streaming reply — its first sentence is spoken before the run completes; the rest follows once`, async ({ page }) => {
+  await conv(page, c);
   if (EARLY_OFF) await earlySwitchOff(page);
   const said = await recordSpeech(page, 3, 500);
   await enterHandsFree(page);
   await allHeard(page);
   const m0 = await mutes();
+  const r0 = await releases();
   const p0 = await plays(page);
   const S1 = 'DX-6 first sentence is ready.';
   const S2 = 'The second sentence follows it.';
@@ -331,7 +363,7 @@ test('DX-6: a streaming reply — its first sentence is spoken before the run co
   await page.waitForTimeout(3_400);
   await expect(page.getByTestId('working-row'), 'the run is still being written: working stays honest').toBeVisible();
   await page.waitForTimeout(3_200);
-  expect.soft(await agent!.micMuted(), 'the mic stays live').toBe(false);
+  expect.soft(await agent!.micMuted(), c === 'classic' ? 'classic: off since "over", while the reply is made and said' : 'the mic stays live').toBe(c === 'classic' ? null : false);
   // the agent strips the echo of ALL the units said so far (a unit's recognition comes back after the next one began)
   const ds = (await agent!.deckStates()).filter((d) => d.speaking && d.text);
   expect.soft(ds.length, 'deck_state told the agent its words').toBeGreaterThan(0);
@@ -350,6 +382,8 @@ test('DX-6: a streaming reply — its first sentence is spoken before the run co
   expect(said.some((t) => /first sentence/.test(t) && /closing tail/.test(t)), 'no unit repeats an earlier one').toBe(false);
   expect(said.some((t) => /feel|calm/i.test(t)), 'no plan in the words').toBe(false);
   expect.soft(await mutes() - m0, 'not one mute of the owner\'s mic').toBe(0);
+  expect.soft(await releases() - r0, 'times the mic left the room').toBe(c === 'classic' ? 1 : 0);
+  await expect(bars(page), 'the whole reply is said: the mic is on').toHaveAttribute('data-mic', 'on', { timeout: 5_000 });
   // the mic is back and nothing replays on the next idle
   const n = said.length;
   await page.waitForTimeout(3_000);
@@ -383,6 +417,7 @@ test('DX-8: the owner is talking when the early sentence lands — held, "wants 
   await agent!.pushTurn(true); // he is already saying his next turn
   const run = brain.startTurn('');
   await agent!.freeState('processing');
+  await tapMicOn(page); // he goes on talking: the mic is on again by his tap
   await page.waitForTimeout(500);
   expect(await agent!.early('T8', 1, 'DX-8 held sentence.')).toBe('ok');
   await expect(page.getByTestId('wants-to-speak')).toBeVisible({ timeout: 15_000 });
@@ -424,6 +459,7 @@ test('DX-15: his words come while the next unit of a playing early reply is bein
   await allHeard(page);
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
+  await tapMicOn(page);
   const run = brain.startTurn('');
   await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
   expect(await agent!.early('T15', 1, 'DX-15 one is playing.')).toBe('ok');
@@ -466,6 +502,7 @@ test('DX-16: talked over, the old early reply never finishes — the new reply i
   brain.ask('DX-16 owner turn one');
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
+  await tapMicOn(page);
   const run1 = brain.startTurn('');
   await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
   expect(await agent!.early('T16a', 1, 'DX-16 first one speaks for a while, then more words follow it.')).toBe('ok');
@@ -506,6 +543,7 @@ test('DX-17: talked over, the old early reply never finishes — the new turn\'s
   brain.ask('DX-17 owner turn one');
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
+  await tapMicOn(page);
   const run1 = brain.startTurn('');
   await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
   expect(await agent!.early('T17a', 1, 'DX-17 first one speaks for a while, then more words follow it.')).toBe('ok');
@@ -554,6 +592,7 @@ test(`${id}: talked over, ${when} — the answer at once, the report kept for "c
   const q1 = brain.ask(`${id} owner turn one`);
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
+  await tapMicOn(page);
   const run1 = brain.startTurn('', q1);
   await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
   expect(await agent!.early('T18a', 1, `${id} first one speaks for a while.`)).toBe('ok');
@@ -592,6 +631,7 @@ test('DX-19: talked over but nothing sent, then a report lands — the reply goe
   const q1 = brain.ask('DX-19 owner turn one');
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
+  await tapMicOn(page);
   const run1 = brain.startTurn('', q1);
   await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
   expect(await agent!.early('T19a', 1, 'DX-19 first one speaks for a while.')).toBe('ok');
@@ -632,6 +672,7 @@ test('DX-21: talked over, a report that shares words lands before the old reply,
   const id = 'DX-21';
   const said = await recordSpeech(page, 8, 300);
   const q1 = await earlyOpen(page, id);
+  await tapMicOn(page); // over the reply: it keeps playing
   await heSpeaks(page);
   await agent!.pushTurn(true); // he talks over it
   await page.waitForTimeout(500);
@@ -833,6 +874,7 @@ test('DX-14: talk-over of an early reply, then a new turn — the old reply\'s r
   brain.ask('DX-14 owner turn one');
   await agent!.freeState('processing');
   await agent!.pushTurn(false);
+  await tapMicOn(page);
   const run1 = brain.startTurn('');
   await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
   expect(await agent!.early('T14a', 1, 'DX-14 first reply starts here.')).toBe('ok');
@@ -1644,3 +1686,62 @@ test('DX-29m measure: first sound of a unit, and the silence before the next one
   console.log(`  [DX-29m] unit 1: first sound ${d.plays[0].t - d.asked[0]} ms after its ask · unit 2: ${next.t - d.asked[1]} ms after its ask, silence after unit 1 = ${next.t - d.ended[0].t} ms · silence inside unit 2 = ${d.plays.length > 2 ? d.plays[2].t - d.ended[1].t : 0} ms`);
   brain.endTurn(run, [SENT[0], ...two].join(' '));
 });
+
+// DX-30 (R1231-27, 12-30 19:01): the "run over" event of a spoken reply never reached the phone. The reply had been said
+// to its end, but the page went on waiting for it: the next turn's sentences were all refused, and its reply stayed silent.
+for (const [arm, pauseMs] of [['a: the next turn comes a while later', 9_000], ['b: the next turn comes at once', 0]] as const)
+  test(`DX-30${arm} — the reply before it is over, the new one speaks from its first sentence`, async ({ page }) => {
+    test.setTimeout(150_000);
+    const said = await recordSpeech(page, 1, 200);
+    await page.addInitScript(() => {
+      const w = window as unknown as { __lostIdle: number; EventSource: typeof EventSource };
+      w.__lostIdle = 0;
+      w.EventSource = class extends EventSource {
+        set onmessage(f: ((ev: MessageEvent) => void) | null) {
+          super.onmessage = f && ((ev: MessageEvent) => (this.url.includes('/api/run-events') && ev.data === 'idle' ? void w.__lostIdle++ : f(ev)));
+        }
+      } as typeof EventSource;
+    });
+    await enterHandsFree(page);
+    await allHeard(page);
+    brain.ask(`DX-30${arm[0]} owner turn one`);
+    await agent!.freeState('processing');
+    await agent!.pushTurn(false);
+    const run1 = brain.startTurn('');
+    await expect(page.getByTestId('working-row')).toBeVisible({ timeout: 15_000 });
+    const one = ['DX-30 they did not take.', 'The rule asks for a name.'];
+    for (const [i, t] of one.entries()) expect(await agent!.early(`T30${arm[0]}1`, i + 1, t)).toBe('ok');
+    await agent!.early(`T30${arm[0]}1`, 3, '', true);
+    await expect.poll(() => said.filter((t) => t.includes('asks for a name')).length, { timeout: 10_000 }).toBe(1);
+    brain.endTurn(run1, `${one.join(' ')} The list has not started.`); // the brain's own last line never came as a sentence
+    await expect(speaking(page)).toHaveCount(0, { timeout: 15_000 });
+    await page.waitForTimeout(pauseMs);
+    if (pauseMs) {
+      expect(said.filter((t) => t.includes('list has not started')), 'the rest of reply 1 is said without waiting for a next turn').toHaveLength(1);
+      await expect(bars(page), 'reply 1 is over, its event lost: the mic is on by itself').toHaveAttribute('data-mic', 'on', { timeout: 5_000 });
+    } else if ((await bars(page).getAttribute('data-mic')) === 'off') {
+      await touchTap(page, bars(page)); // at once = they tap the mic on to say it
+      await expect(bars(page)).toHaveAttribute('data-mic', 'on', { timeout: 5_000 });
+    }
+
+    brain.ask(`DX-30${arm[0]} owner turn two`);
+    await agent!.freeState('processing');
+    await agent!.pushTurn(false);
+    const run2 = brain.startTurn('');
+    await page.waitForTimeout(3_000); // the model thinks; the page has polled
+    const took = [await agent!.early(`T30${arm[0]}2`, 1, 'DX-30 two of them are leads.')];
+    await page.waitForTimeout(2_500);
+    if (pauseMs) {
+      expect(took[0], 'the new turn is not refused').toBe('ok');
+      expect(said.filter((t) => t.includes('two of them are leads')), 'and speaks while it is still being written').toHaveLength(1);
+    }
+    await expect(bars(page), 'reply 2 is still being written: the mic stays off, whatever of reply 1 was said meanwhile').toHaveAttribute('data-mic', 'off');
+    brain.endTurn(run2, 'DX-30 two of them are leads. Only you can close them.');
+    await expect.poll(() => said.join(' '), { timeout: 20_000, message: 'reply 2 is said to its end' }).toContain('Only you can close them');
+    await expect(speaking(page)).toHaveCount(0, { timeout: 15_000 });
+    await expect(bars(page), 'reply 2 is over, its event lost: the mic is on by itself').toHaveAttribute('data-mic', 'on', { timeout: 5_000 });
+    await page.waitForTimeout(3_000);
+    for (const t of [...one, 'list has not started', 'two of them are leads', 'Only you can close them'])
+      expect(said.filter((x) => x.includes(t.replace('DX-30 ', ''))), `once: ${t}`).toHaveLength(1);
+    expect(await page.evaluate(() => (window as unknown as { __lostIdle: number }).__lostIdle), 'the rig did lose the event').toBeGreaterThan(0);
+  });

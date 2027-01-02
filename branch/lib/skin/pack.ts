@@ -18,6 +18,8 @@ export type Manifest = {
   words?: string;
   voice?: Record<string, { voice: string; speed?: number }>;
   preview?: string;
+  /** contract 1.3: the skin's picture for the loading screen (lib/skin/wait-look.ts) */
+  wait?: string;
   channels: string[];
   poses: string[];
   recede: boolean;
@@ -108,6 +110,8 @@ export function parseManifest(raw: string | Uint8Array): Manifest | null {
     if (!safePath(m.preview)) return null;
     out.preview = m.preview;
   }
+  // a picture this host cannot use is no reason to refuse the pack: the loading screen has drawings of its own
+  if (safePath(m.wait) && m.wait.endsWith('.webp')) out.wait = m.wait;
   if (m.voice && typeof m.voice === 'object') {
     out.voice = {};
     for (const [k, v] of Object.entries(m.voice as Record<string, unknown>)) {

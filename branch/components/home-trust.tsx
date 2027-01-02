@@ -32,7 +32,12 @@ export function HomeAsks() {
       if (gone || document.visibilityState !== 'visible' || own()) return;
       try {
         const l = await homeList();
-        if (gone || !l) return; // no list here: never asked again on this page
+        if (gone) return;
+        if (!l) {
+          // no list here: never asked again on this page, not at a return to it either
+          document.removeEventListener('visibilitychange', seen);
+          return;
+        }
         setList(l);
         // a device taken over at the start brings its key on its first visit; afterwards renew before the 15-min pass ends
         const needsKey = l.devices.some((d) => d.id === l.me && !d.key);

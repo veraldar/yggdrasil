@@ -95,7 +95,7 @@ export function tellDeckState(room: Room | null, speaking: boolean, text = ''): 
  *  in the room and on every hands-free on/off. The agent decides by it whether a whole utterance can
  *  be a command ("switch to thor", a bare "yes") — a fresh room (hands-free start, every switch's
  *  jump) knew nothing before ("text" until one "… over"). Waits up to `ms` for the agent; an old
- *  agent fails the RPC: harmless. Fire and forget. `muted` (hands-free, the mute key): his mic is off on
+ *  agent fails the RPC: harmless. Fire and forget. `muted` (hands-free, the mic turned off: lib/hf-mute.ts): his mic is off on
  *  purpose — its silence is no lost line, and words still being recognised are finished and kept. */
 export async function tellPhoneMode(
   room: Room | null,

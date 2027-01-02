@@ -13,31 +13,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Typed } from '@/components/app/artifact-comment-bar';
 import { ArtifactCommentWhole } from '@/components/app/artifact-comment-whole';
-import { CommentFoot } from '@/components/app/comment-foot';
+import { CommentFoot, FIELD_MAX_PX } from '@/components/app/comment-foot';
 import {
   type Batch,
   COMMENT_MAX,
   DEFAULT_TARGET,
+  FILES_ONLY,
   type Maker,
   type Point,
   type Store,
   WHOLE,
   type Where,
+  type Whose,
   answerOf,
   answersLine,
   commentsMessage,
   commentsTarget,
+  goalLabel,
+  goalOf,
   isPage,
   marksPoints,
   mergeStores,
+  notSent,
   parseStore,
   pendingBatches,
   pointId,
   storeWithin,
-  targetLabel,
   targetOf,
   whereOf,
 } from '@/lib/artifact-comments';
+import { framedPage } from '@/lib/artifact-comments-frame';
 import {
   type Said,
   clock,
@@ -48,6 +53,7 @@ import {
   sendKey,
   storeKey,
 } from '@/lib/artifact-comments-send';
+import { useFiles } from '@/lib/use-files';
 
 /** how often the boxes are read and the frame's height set */
 const TICK_MS = 250;
@@ -82,7 +88,10 @@ export function ArtifactCommentsScreen() {
   const [name, setName] = useState('');
   const [main, setMain] = useState(DEFAULT_TARGET);
   const [maker, setMaker] = useState<Maker | null>(null);
-  const label = (to: string) => targetLabel(to, maker);
+  /** a page that lies here but is another root's names sessions of that root: all of it goes to that root's MAIN
+   *  (`maker`), and to nobody while that, or whose page it is, is not known here (goalOf) */
+  const [of, setOf] = useState<Whose>({});
+  const label = (to: string) => goalLabel(of, to, maker);
   const [problem, setProblem] = useState('');
   const [whole, setWhole] = useState<{
     name: string;
@@ -107,6 +116,9 @@ export function ArtifactCommentsScreen() {
   const [waiting, setWaiting] = useState<Batch[]>([]);
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<Said>(null);
+  /** the page is there and its points are known: until then another view may still take over the foot */
+  const [dressed, setDressed] = useState(false);
+  const files = useFiles(dressed ? storeKey(name) : '', (text) => setSaid({ tone: 'bad', text }));
 
   // the page's text first, through fetch: a run-out sign-in is renewed there (components/device-auth),
   // which a frame's own load cannot do
@@ -130,6 +142,7 @@ export function ArtifactCommentsScreen() {
         if (!live) return;
         kept.current = copy.store;
         setMaker(copy.maker);
+        setOf(copy.of);
         setMain(to);
         setName(n);
       })
@@ -238,12 +251,12 @@ export function ArtifactCommentsScreen() {
 
   /** the frame has the page: put the boxes in */
   const dress = useCallback(() => {
-    const doc = frame.current?.contentDocument;
+    const doc = framedPage(frame.current);
     // half a page (a slow line, a busy phone): boxes put in now would leave the points still to come
     // without one for good. The timer and the load event come back.
     if (!doc?.body || !name || doc.readyState === 'loading') return;
     const marked = [...doc.querySelectorAll<HTMLElement>('[data-comment]')];
-    if (doc.URL === 'about:blank' || doc.documentElement.dataset.taps) return; // not the page yet, or done
+    if (doc.documentElement.dataset.taps) return; // done
     // it says it marks points and none of them is one: the field for the whole page
     if (!marked.some((el) => pointId(el.dataset.comment)))
       return openWhole({ name, at: {}, to: main });
@@ -304,6 +317,7 @@ export function ArtifactCommentsScreen() {
     doc.addEventListener('change', () => read());
     const css = doc.defaultView!.getComputedStyle(doc.body);
     setGround(css.backgroundColor);
+    setDressed(true);
     if (wholeBox.current) {
       // words typed before the page was there stay
       const field = wholeBox.current;
@@ -317,6 +331,8 @@ export function ArtifactCommentsScreen() {
     }
     read();
     fit();
+    // the place the link named (#…), now that the boxes have their room
+    if (location.hash) doc.location.replace(doc.URL.split('#')[0] + location.hash);
   }, [name, main, read, fit, keep, owe, openWhole]);
 
   useEffect(() => {
@@ -345,25 +361,50 @@ export function ArtifactCommentsScreen() {
 
   async function send() {
     read();
-    const batches = pendingBatches(points.current, store.current);
-    if (!batches.length) return;
+    const { refs } = files;
+    if (!(pendingBatches(points.current, store.current).length || refs.length) || !files.ready)
+      return;
     setSending(true);
     setSaid(null);
+    // whose page it is, or that root's MAIN, was not found when the page opened: once more
+    let now = { of, maker };
+    if (!goalOf(of, main, maker)) {
+      now = await loadCopy(name);
+      setOf(now.of);
+      setMaker(now.maker);
+    }
+    const goal = goalOf(now.of, main, now.maker);
+    if (!goal) {
+      setSaid({ tone: 'bad', text: notSent(now.of) });
+      setSending(false);
+      return;
+    }
+    const label = (to: string) => goalLabel(now.of, to, now.maker);
+    const batches = pendingBatches(
+      points.current.map((p) => ({ ...p, to: goalOf(now.of, p.to, now.maker) ?? goal })),
+      store.current
+    );
+    // the files go where the page as a whole goes
+    if (refs.length && !batches.some((b) => b.to === goal))
+      batches.push({ to: goal, ids: [], items: [] });
     const done: string[] = [];
     let failed = '';
     for (const b of batches) {
       let to = b.to;
-      let text = commentsMessage(name, b.items);
-      let r = await post(to, text, sendKey(name, to, text));
-      if (r.gone && to !== DEFAULT_TARGET) {
-        text = commentsMessage(name, b.items, to);
+      const own = b.to === goal ? refs : [];
+      const words = b.items.length ? b.items : [{ id: WHOLE, text: FILES_ONLY, changed: false }];
+      let text = commentsMessage(name, words);
+      let r = await post(to, text, sendKey(name, to, text, own), own);
+      if (r.gone && !now.of.root && to !== DEFAULT_TARGET) {
+        text = commentsMessage(name, words, to);
         to = DEFAULT_TARGET;
-        r = await post(to, text, sendKey(name, to, text));
+        r = await post(to, text, sendKey(name, to, text, own), own);
       }
       if (!r.ok) {
         failed = `not sent to ${label(to)}: ${r.why}`;
         continue;
       }
+      files.sent(own);
       // what went, not what the box holds by now
       for (const i of b.items) {
         // a key tapped while it was on its way is weighed against what went, not against what was sent before
@@ -434,14 +475,15 @@ export function ArtifactCommentsScreen() {
       {/* the same bar as under any other artifact, always on the screen: its field is for the page as a
           whole, its key sends that and every box */}
       <div
-        className="sticky bottom-0 mt-auto border-t border-[var(--oz-border)] bg-[var(--oz-bg)] px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] text-[var(--oz-text)]"
+        className="sticky bottom-0 mt-auto bg-[var(--oz-bg)] px-3 pb-[max(var(--oz-gap),env(safe-area-inset-bottom))] text-[var(--oz-text)]"
         data-testid="comment-bar"
       >
         <CommentFoot
           id="comments"
           to={targets.join(', ')}
           n={n}
-          ready={!sending && n > 0}
+          files={files}
+          ready={!sending && (n > 0 || files.files.length > 0)}
           sending={sending}
           onSend={() => void send()}
           said={
@@ -452,6 +494,8 @@ export function ArtifactCommentsScreen() {
         >
           <textarea
             ref={wholeBox}
+            className="oz-ta"
+            style={{ maxHeight: FIELD_MAX_PX }}
             rows={1}
             maxLength={COMMENT_MAX}
             placeholder={`comment to ${targets.join(', ')}`}

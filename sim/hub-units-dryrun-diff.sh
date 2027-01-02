@@ -145,8 +145,9 @@ run_case() { # WHICH COPY CASE ACTIVE ENABLED CURL ENV… -- ARGS…
   # the detached unit's name carries the shell's PID: the one value that differs run to run
   sed -E 's/(units-[a-z0-9-]+-1764072000-)[0-9]+/\1PID/g' "$RUN/calls.log" >"$out.calls"
   sed -i -E 's/(units-[a-z0-9-]+-1764072000-)[0-9]+/\1PID/g' "$out.stdout" "$out.stderr"
+  # door-token is random at every deploy: its path and mode are compared, not its content
   (cd "$RUN" && find . -path ./calls.log -prune -o -path ./tree/scripts/hub-units.sh -prune -o -printf '%y %m %p\n' | LC_ALL=C sort |
-     while read -r y m p; do case $y in f) echo "$y $m $p $(sha256sum <"$p" | cut -c1-16)" ;; l) echo "$y $p -> $(readlink "$p")" ;; *) echo "$y $m $p" ;; esac; done) >"$out.files"
+     while read -r y m p; do case $y in f) h=random; [ "${p##*/}" = door-token ] || h=$(sha256sum <"$p" | cut -c1-16); echo "$y $m $p $h" ;; l) echo "$y $p -> $(readlink "$p")" ;; *) echo "$y $m $p" ;; esac; done) >"$out.files"
 }
 ALLU="hub-brain hub-librarian hub-cclive hub-voice-agent hub-app hub-app-tailnet hub-bridge hub-wg"
 DEF=(HUB_HOME="$RUN/home/.local/share/yggdrasil/hub" HUB_CONF="$RUN/home/.config/yggdrasil/hub" HUB_UNITS="$RUN/home/.config/systemd/user"
@@ -197,6 +198,16 @@ for c in "${CASES[@]}"; do
     fi
   done
 done
+# R1231-49: the brain and both apps name the model file the brain starts from (a model set for home is saved there)
+run_case new "$NEW" model-file "$ALLU" "$ALLU" ok HUB_UNITS_DETACHED=1 -- render
+U=$RUN/home/.config/systemd/user F=$RUN/home/.config/yggdrasil/hub/brain.env miss=''
+grep -qx "EnvironmentFile=$F" "$U/hub-brain.service" || miss=" hub-brain does not load brain.env"
+for u in hub-brain hub-app hub-app-tailnet; do
+  grep -qx "Environment=\"YGG_ENV_FILE=$F\"" "$U/$u.service" 2>/dev/null || miss="$miss $u"
+done
+if [ -z "$miss" ]; then echo "PASS model file: the brain and both apps name the brain.env the brain starts from"
+else fails=$((fails + 1)); echo "FAIL model file: no YGG_ENV_FILE=<conf>/brain.env in:$miss"; fi
+n=$((n + 1))
 # the control: one character changed in a unit file must be caught
 sed 's/^RestartSec=3$/RestartSec=4/' "$NEW" >"$SB/mutant.sh"
 run_case old "$OLD" control "$ALLU" "$ALLU" ok HUB_UNITS_DETACHED=1 -- render
