@@ -18,7 +18,10 @@ line, what each root is missing, and the night's batch, handed over on time. The
 The rule: repairs and security fixes go out as soon as they are green, day or night; everything else goes in one batch at
 night, and the joined roots follow the same night. The owner moves a line in the app (now, tonight, hold): the brain keeps
 that in choices.json (root/src/releases.rs). “Run everything now” moves all that waits to now and starts one train for it
-at once (run.json, by the brain): one run of the checks, at the front of the line of heavy jobs. Nothing ships with a red check, whatever was chosen, and what still waits for
+at once (run.json, by the brain): one run of the checks, at the front of the line of heavy jobs. A tap on “now” under one
+piece puts that piece's checks there too: next after the job that runs, in the order of the taps. The integrator is told
+at the next look, once per tap, and once more if it is taken back before the checks began; the page reads it per piece in
+`checks.first` ({at, told} or null). Nothing ships with a red check, whatever was chosen, and what still waits for
 the owner's yes is never handed over. A branch is finished when its session is: not while that waits for a job of its own,
 or a sub-session of it still works. The night's message names those, so that none is forgotten.
 
@@ -100,7 +103,7 @@ def records():
         fcntl.flock(lock, fcntl.LOCK_EX)
         path = os.path.join(DIR, "records.json")
         r = read(path, {})
-        for k in ("items", "seen", "trains", "checks", "told"):
+        for k in ("items", "seen", "trains", "checks", "told", "first"):
             r.setdefault(k, {})
         yield r
         write(path, r)
@@ -484,8 +487,10 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
         r = rec["items"].get(name, {})
         if r.get("dropped"):
             rec.get("told", {}).pop(name, None)
+            spend(rec, choices, name)
             continue
         if went_out(head, newest):
+            spend(rec, choices, name)
             rec.get("told", {}).pop(name, None)
             rec["seen"].pop(name, None)
             rec.get("titles", {}).pop(name, None)
@@ -545,6 +550,103 @@ def work(rec, choices, newest, sessions, busy, at, m=None):
         item["full"], item["train"] = head, (train or "")[:8] or None
         out.append(item)
     return out, later
+
+
+# ── the owner's own “now” on one piece: its checks go first ──────────────────
+
+
+def tapped(choice):
+    """Is this choice the owner's own tap on “now”, not one that “run everything now” wrote?"""
+    return bool(choice) and choice.get("choice") == "now" and "run" not in choice and bool(choice.get("at"))
+
+
+def spend(rec, choices, name):
+    """A piece that is live or dropped: its tap is used up, also while the brain still keeps the choice."""
+    c, known = choices.get(name), rec.get("first", {}).get(name)
+    if tapped(c) or known:
+        rec.setdefault("first", {})[name] = {"at": c["at"] if tapped(c) else known["at"], "spent": True}
+
+
+def note_taps(rec, choices, items):
+    """Each tap is kept once, by its time. A run started or taken back writes the choice anew: that is no tap."""
+    for i in items:
+        c = choices.get(i["id"])
+        if tapped(c) and rec["first"].get(i["id"], {}).get("at") != c["at"]:
+            rec["first"][i["id"]] = {"at": c["at"], "told": None}
+
+
+def put_first(rec, i):
+    r = rec["first"].get(i["id"])
+    return r if r and not r.get("spent") and i["choice"] == "now" else None
+
+
+def mark_first(rec, items):
+    """What the page is told per piece. It stands in `checks`, which the brain hands on whole."""
+    for i in items:
+        t = put_first(rec, i)
+        i["checks"]["first"] = {"at": t["at"], "told": bool(t.get("told"))} if t else None
+        if t and i["group"] == "now" and i["checks"]["state"] == "none":
+            i["waits"] = "you put it first: its checks are next"
+
+
+def first_step(i):
+    """What the integrator does about the checks of a piece that goes first."""
+    state = i["checks"]["state"]
+    if state == "green":
+        return "Its checks are green: nothing to start."
+    if state == "running":
+        return "Its checks run already: nothing to start."
+    if state == "repeating":
+        return "A red check of it is being tried again: if that run still waits in the line, start it again with `scripts/heavy.sh -f`. The tap passes no red check."
+    if state == "red":
+        return "Its checks are red: the tap passes none. When they can run again, they go first (`scripts/heavy.sh -f`)."
+    if i["train"]:
+        return f"It is in train {i['train']}, no check of it green yet. Your job for that train still waits in the line? Stop it (yours, nobody else's) and start it again with `scripts/heavy.sh -f`. It has the slot already: nothing to start."
+    return "Not in a train yet: give it a train of its own, or take other ready pieces along only if that costs it no time. Start its checks with `scripts/heavy.sh -f …` (or YGG_HEAVY_FIRST=1 in front of the gate script), the summary registered with `release-plan.py train SHA SUMMARY` before they start."
+
+
+def due_first(rec, items, choices, to):
+    """The owner tapped “now” under a piece: the integrator hears it at the next look, once. Taken back before its checks
+    began: once too. A piece that is unfinished, stopped or waits for a yes is handed over when that is over."""
+    if not to:
+        return
+    by = {i["id"]: i for i in items}
+    back = []
+    for name, t in list(rec["first"].items()):
+        if t.get("spent") or (choices.get(name) or {}).get("choice") == "now":
+            continue
+        i = by.get(name)
+        if t.get("told") and not i:
+            continue  # its line is away for a while: said when it is back
+        if t.get("told") and i["checks"]["state"] not in ("running", "green"):
+            back.append(i)
+        else:
+            del rec["first"][name]  # never heard of, or its checks run: they are finished, not cut
+    if back:
+        where = lambda i: {"hold": "Now on hold: take it out of the train, the deploy refuses a commit that holds it.",
+                           "tonight": "Now on tonight: it goes with tonight's batch."}.get(i["choice"], "Back to the rule: " + ("it still ships when green, in its usual turn." if i["goes"] == "now" else "it goes with tonight's batch."))
+        text = "[release plan] The owner took “now” back in the app before its checks began: it no longer goes first.\n" + "\n".join(f"{line(i)}\n  {where(i)}" for i in back)
+        text += "\nA job of yours that waits at the front only for this: stop it, and queue it the usual way or leave the piece out. A job that has the slot is finished, never cut."
+        if wake(to, f"{text}\n{HOW}"):
+            for i in back:
+                del rec["first"][i["id"]]
+                rec["told"][i["id"]] = f"{i['full']} {'hold' if i['group'] == 'hold' else i['goes']}"
+    waiting = sorted((i for i in items if i["group"] == "now" and put_first(rec, i)), key=lambda i: rec["first"][i["id"]]["at"])
+    new = [i for i in waiting if not rec["first"][i["id"]]["told"]]
+    if not new:
+        return
+    text = "[release plan] The owner tapped “now” in the app: these checks go next in line, after the job that runs. You do it, as for “run everything now”.\n"
+    text += "\n".join(f"{n}. {line(i, mark=False)[2:]}\n   {first_step(i)}" for n, i in enumerate(new, 1))
+    if any(i["checks"]["state"] not in ("running", "green") for i in new):
+        queue = [i["id"] for i in waiting if i["checks"]["state"] == "none"]
+        if len(queue) > 1:
+            text += f"\nThe order of the taps, of all that have no check green yet: {', then '.join(queue)}. Those not in a train yet may share one."
+        text += "\nStop no job that runs, and no job another session has waiting. Two `heavy.sh -f` jobs have no order between them: a job of yours that waits with -f and must come after: stop it, queue the one that goes first, and queue yours again once that one holds the slot."
+    text += "\nA tap only says when: nothing ships with a red check, it is no yes for work that waits for one, and unfinished work does not ship."
+    if wake(to, f"{text}\n{HOW}"):
+        for i in new:
+            rec["first"][i["id"]]["told"] = int(now() * 1000)
+            rec["told"][i["id"]] = f"{i['full']} {i['goes']}"
 
 
 # ── what shipped, and the roots ──────────────────────────────────────────────
@@ -682,8 +784,9 @@ def wake(to, text):
         return False
 
 
-def line(i):
-    return f"- {i['title']}: {i['id']} at {i['head']} ({i['kind']}; checks: {i['checks']['line']})" + (f"\n  ({i['beside']}. Does that cover it? Then `drop` it.)" if i.get("beside") else "") + (f"\n  (its session has a question open: {i['asks']} About this work? Then it waits for the answer.)" if i.get("asks") else "")
+def line(i, mark=True):
+    first = "\n  (the owner tapped “now” on it: its checks go first)" if mark and i["checks"].get("first") else ""
+    return f"- {i['title']}: {i['id']} at {i['head']} ({i['kind']}; checks: {i['checks']['line']})" + first + (f"\n  ({i['beside']}. Does that cover it? Then `drop` it.)" if i.get("beside") else "") + (f"\n  (its session has a question open: {i['asks']} About this work? Then it waits for the answer.)" if i.get("asks") else "")
 
 
 HOW = "Register the merged commit's gate summary with `scripts/release-plan.py train SHA SUMMARY`; the deploy refuses a red, unfinished or missing one. A branch that is not for release: `release-plan.py drop BRANCH WHY`. The owner reads each title in the app: where one does not say in plain words what the work does, `release-plan.py title BRANCH TEXT`."
@@ -756,6 +859,8 @@ def due(rec, items, rows, to, at, later=()):
             told[i["id"]] = key
         if told.get(i["id"]) == key:
             continue
+        if to and i["group"] == "now" and (put_first(rec, i) or {}).get("told", 0) is None:
+            continue  # the owner's tap hands it over (due_first)
         if i["group"] == "now" and at - i["ready_at"] / 1000 >= SETTLED_S:
             fresh.append((i, key))
         elif i["group"] == "hold" and i["id"] in told:
@@ -847,9 +952,30 @@ def brief(items, ships, rows, night, m, at, run=None):
         out += ["", f"RUN EVERYTHING NOW: tapped by the owner at {clock(run['at'])}"] + [f"{x['title']}: {say[x['step']]}" for x in run["items"]]
     why = {"queue": "another check run is going and only one goes at a time (this is not a lack of CPU)", "night": f"it goes with tonight's batch, which starts at {night.get('from', '23:00')}", "next": "nothing blocks it, it is next in line", "nobody": "it is finished, but nobody has put it in the plan"}
     place = {"now": "ships as soon as its checks are green", "tonight": "goes with tonight's batch", "yes": "waits for the owner's yes", "hold": "on hold", "found": "finished, in nobody's plan", "building": "still being built"}
+    def put(i):
+        """What the owner's own “now” on a piece means for it, in words."""
+        t, state = i["checks"].get("first"), i["checks"]["state"]
+        if not t:
+            return []
+        if i["group"] == "building":
+            means = "its checks go first once it is finished"
+        elif i["group"] == "yes":
+            means = "that is not a yes: it still waits for one"
+        elif i["group"] == "hold":
+            means = "its work is stopped, the tap does not lift that"
+        elif state == "red":
+            means = "a check is red, and a tap passes none"
+        elif state == "none":
+            means = "its checks go next in line, after the job that runs; " + ("the release lead has been told" if t["told"] else "the release lead has not been told yet")
+        else:
+            return []
+        return [f"   the owner tapped now on it at {clock(t['at'])}: {means}"]
+
+    ahead = any(i["checks"].get("first") and i["group"] == "now" and i["checks"]["state"] == "none" for i in items)
     out += ["", "NOT SHIPPED YET"]
     for n, i in enumerate(items, 1):
-        out += [f"{n}. {i['title']}", f"   place: {place[i['group']]}", f"   held because: {why[i['held']]}" if i.get("held") in why else f"   now: {i['waits']}", f"   checks: {'not started' if i['checks']['state'] == 'none' else i['checks']['line']}"]
+        reason = "nothing blocks it; what the owner put first goes before it" if i.get("held") == "next" and ahead and not i["checks"].get("first") else why.get(i.get("held"))
+        out += [f"{n}. {i['title']}", f"   place: {place[i['group']]}", *put(i), f"   held because: {reason}" if reason and not (i["checks"].get("first") and i.get("held") == "next") else f"   now: {i['waits']}", f"   checks: {'not started' if i['checks']['state'] == 'none' else i['checks']['line']}"]
     out += [] if items else ["nothing"]
     batch = [i["title"] for i in items if i["group"] == "tonight"]
     out += ["", "TONIGHT'S BATCH", f"{night['line']}{': ' + '; '.join(batch) if batch else ''}"] + [f"did not ship last night: {x}" for x in night.get("late", [])]
@@ -875,9 +1001,12 @@ def scan():
         newest = done[-1]["sha"]
         rec["trains"] = {k: t for k, t in rec["trains"].items() if at - t["at"] < KEEP_DAYS * DAY}
         rec["checks"] = {k: c for k, c in rec["checks"].items() if at - max(x["at"] for x in c.values()) < KEEP_DAYS * DAY}
-        choices = read(os.path.join(DIR, "choices.json"), {})
+        kept = read(os.path.join(DIR, "choices.json"), None)
+        choices = kept or {}
         box = machine(rec, at)
         items, later = work(rec, choices, newest, sessions, busy, at, box)
+        note_taps(rec, choices, items)
+        mark_first(rec, items)
         ships = shipped(done, at)
         rows = roots(me, ships, read(view_path, {}).get("roots", []), at)
         reach(ships, rows)
@@ -886,7 +1015,10 @@ def scan():
         due_run(rec, items, to)
         if run:
             run["handed"] = bool(rec["run"].get("told"))
+        if kept is not None:  # a file that does not read takes nothing back
+            due_first(rec, items, choices, to)
         due(rec, items, rows, to, at, later)
+        mark_first(rec, items)  # whom it has reached by now
         took = gate_took(rec)
         night = night_view(rec, items, to, at)
     said = moments(items, ships, rows, at)

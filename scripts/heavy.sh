@@ -18,7 +18,8 @@
 #                      the job starts, so a gate may unset YGGDRASIL_SESSION_ID. A bare `systemd-run` starts with no
 #                      id at all: there the job is refused until it says whose it is ("none" = nobody's).
 #   -f / YGG_HEAVY_FIRST=1   to the front of the line: after the job that runs now, before the ones that wait. For the
-#                      release gate of a run the owner asked for ("run everything now" in the schedule), nothing else.
+#                      release gates the owner asked for in the schedule, nothing else: "run everything now", and "now"
+#                      under one piece. Two -f jobs have no order between them.
 #   nested (a gate that runs another gate)     no second lock: it is inside the first one's limit already
 #   no user systemd (CI, a VM, macOS)          no limit to give: the job runs as it is, said on stderr
 # When the job ends, what it left running in the scope is stopped: a rig that must stay up does not go through here.
