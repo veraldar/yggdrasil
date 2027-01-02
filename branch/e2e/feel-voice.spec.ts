@@ -111,6 +111,14 @@ async function capture(page: Page, name: string, want: { emo: string; stance: st
       .catch(() => false);
     if (ok) {
       await page.waitForTimeout(280);
+      // the lit word's colour fades in over 250 ms (brand.css): read it once the fade is over, also on a busy machine
+      await page
+        .waitForFunction(
+          () => !document.querySelector('[data-testid="speech-caption"] .oz-mark')?.getAnimations().length,
+          null,
+          { timeout: 5_000, polling: 'raf' }
+        )
+        .catch(() => {});
       const s = await look(page);
       if (s.emo === want.emo && s.stance === want.stance && want.word.test(s.word)) {
         await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
