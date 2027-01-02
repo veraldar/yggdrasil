@@ -169,12 +169,12 @@ DOOR = Path(os.environ.get("YGG_DOOR_PASS") or Path(__file__).resolve().parents[
 
 
 @pytest.fixture
-def door(start):
+def door(start, fake):
     """The app's own pass-through (branch/app/layer/pass.ts) in front of the running service."""
     if not DOOR.is_file() or not shutil.which("node"):
         pytest.skip("the app door is not in this tree (YGG_DOOR_PASS names its pass.ts)")
     port = free_port()
-    env = child_env(YGG_LAYER_URL=f"http://127.0.0.1:{start.port}")
+    env = child_env(YGG_LAYER_URL=f"http://127.0.0.1:{start.port}", OPENCODE_URL=fake.url)  # an app says its brain
     proc = subprocess.Popen(["node", str(Path(__file__).with_name("door.mjs")), DOOR.resolve().as_uri(), str(port)], env=env)
 
     def listening():
