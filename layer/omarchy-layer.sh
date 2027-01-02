@@ -41,19 +41,24 @@ main() {
   fi
   [ "$(id -u)" != 0 ] || die "do not run this as root: it installs into your own desktop, as your own user. Nothing was changed."
 
-  local data=${XDG_DATA_HOME:-$HOME/.local/share}
-  [ -z "$root" ] || data=$root/.local/share
-  local installed=$data/yggdrasil/layer/current/install.sh
-  if [ "$command" != install ]; then   # the installed release does it itself: no download, works offline
-    [ -f "$installed" ] || die "the layer is not installed here. Nothing was changed."
-    exec sh "$installed" "$command" "$@"
+  export YGG_LAYER_PROG="bash omarchy-layer.sh"
+  local data=${XDG_DATA_HOME:-$HOME/.local/share} state=${XDG_STATE_HOME:-$HOME/.local/state}
+  [ -z "$root" ] || { data=$root/.local/share; state=$root/.local/state; }
+  local tool installed
+  if [ "$command" != install ]; then   # what was kept at the install does it: no download, works offline
+    # the kept copy is the newest installed, and stays when the root's own --uninstall took the releases
+    for installed in "$state/yggdrasil/layer-install/program/install.sh" "$data/yggdrasil/layer/current/install.sh"; do
+      [ ! -f "$installed" ] || exec sh "$installed" "$command" "$@"
+    done
+    # a record with no program left beside it is undone by this release's own, downloaded below
+    [ -f "$state/yggdrasil/layer-install/installed.json" ] && [ -n "$LAYER_RELEASE" ] ||
+      die "the layer is not installed here. Nothing was changed."
+  else
+    for tool in omarchy-shell omarchy-plugin-validate; do
+      command -v "$tool" >/dev/null ||
+        die "this needs Omarchy with its shell (Omarchy 4 or newer); $tool was not found. Nothing was changed."
+    done
   fi
-
-  local tool
-  for tool in omarchy-shell omarchy-plugin-validate; do
-    command -v "$tool" >/dev/null ||
-      die "this needs Omarchy with its shell (Omarchy 4 or newer); $tool was not found. Nothing was changed."
-  done
   for tool in curl ssh-keygen sha256sum tar python3; do
     command -v "$tool" >/dev/null || die "$tool is needed and was not found. Nothing was changed."
   done
@@ -62,7 +67,7 @@ main() {
     local here
     here=$(dirname "$(readlink -f "$0")")
     [ -f "$here/install.sh" ] || die "this copy of omarchy-layer.sh belongs to no release: download it from the releases page"
-    exec sh "$here/install.sh" install "$@"
+    exec sh "$here/install.sh" "$command" "$@"
   fi
 
   local base=${YGG_LAYER_RELEASES:-https://github.com/veraldar/yggdrasil/releases/download/omarchy-layer-v$LAYER_RELEASE}
@@ -97,7 +102,7 @@ main() {
   tar -xzf "$tmp/$package" -C "$tmp/unpacked" --no-same-owner || die "could not unpack $package. Nothing was changed."
   local top=$tmp/unpacked/omarchy-layer-$LAYER_RELEASE
   [ "$(cat "$top/VERSION" 2>/dev/null)" = "$LAYER_RELEASE" ] || die "$package holds another release than $LAYER_RELEASE. Nothing was changed."
-  sh "$top/install.sh" install "$@"
+  sh "$top/install.sh" "$command" "$@"
 }
 
 # all of it is read before any of it runs: a download cut off halfway does nothing

@@ -261,7 +261,7 @@ def tokens_of(raw, now):
         return None
 
 
-def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, tokens=None, health=None, now=None):
+def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, tokens=None, health=None, now=None, has_trunk=False):
     """overview: GET /api/roots (with `home`); home_self: GET /root; tree: GET /tree;
     peers: {root id: rows of /root/<id>/sessions, or None when not read}."""
     door = cfg["door"]
@@ -373,7 +373,8 @@ def build(cfg, at, overview, home_self=None, tree=None, peers=None, usage=None, 
         "roots": roots,
         "tokens": tokens_of(tokens, int(time.time() * 1000) if now is None else now),
         "limits": limits_of(usage),
-        "links": {"page": page_url(cfg), "trunk": cfg["trunk"] or f"{door}/trunk", "relay": cfg["relay"] or None},
+        "links": {"page": page_url(cfg), "trunk": cfg["trunk"] or (f"{door}/trunk" if has_trunk else None),
+                  "relay": cfg["relay"] or None},
         "health": health or empty_health(),
     }
     return snapshot, asks

@@ -191,7 +191,8 @@ class Page:
             f'<div class="lvb"><div class="lvbar"><h1>roots</h1><span class="pg">{e(self.home)}</span><small>{self.summary_line()}</small></div>'
             f'<div class="lds">{groups}</div></div>'
             f'<p class="lvft"><span>{today} · {self.freshness()} · {self.health_word()}</span>'
-            f'<a href="{self.href(self.s["links"]["trunk"])}">trunk ↗</a></p>'
+            + (f'<a href="{self.href(self.s["links"]["trunk"])}">trunk ↗</a>' if self.s["links"]["trunk"] else "")
+            + "</p>"
         )
 
     # ------------------------------------------------------------ network, tokens, trunk
@@ -399,8 +400,11 @@ input[type=radio]{position:absolute;opacity:0}
 
 def render(snapshot, view, door, now=None):
     now = int(time.time() * 1000) if now is None else now
+    # the last view holds the health checks too: without a trunk it is named by those
+    links = (snapshot or {}).get("links") or {}
+    names = dict(VIEWS) if links.get("trunk") or links.get("relay") else dict(VIEWS, trunk="Health")
     nav = "".join(
-        f'<a href="/layer{"/" + v if v else ""}"{" aria-current=page" if v == view else ""}>{name}</a>' for v, name in VIEWS.items()
+        f'<a href="/layer{"/" + v if v else ""}"{" aria-current=page" if v == view else ""}>{name}</a>' for v, name in names.items()
     )
     if snapshot is None:
         body = '<p class="stale">Not known yet: the home root has not answered.</p>'
@@ -414,7 +418,7 @@ def render(snapshot, view, door, now=None):
         )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>Yggdrasil layer — {VIEWS[view]}</title><style>{STYLE}</style></head>"
+        f"<title>Yggdrasil layer — {names[view]}</title><style>{STYLE}</style></head>"
         f'<body><main data-layer="1"><nav aria-label="Layer views">{nav}</nav><div id="live">{body}</div></main>'
         f"<script>{SCRIPT}</script></body></html>"
     )

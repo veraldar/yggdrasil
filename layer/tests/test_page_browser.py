@@ -64,6 +64,7 @@ def layer(fake, start):
     fake.sessions = {r["id"]: [] for r in fake.roots}
     fake.sessions["elm"] = [ask(f"h{i}", 30 - i, LONG if i == 0 else "Folder access") for i in range(7)]
     fake.tree = [ask("s1", 1)]
+    fake.build = dict(fake.build, trunkUrl="https://home.example")  # a root with a trunk: the page links it
     run = start(door="https://home.example", relay="https://relay.example", hostname="desk-host")
     run.paths.state.mkdir(parents=True, exist_ok=True)
     run.paths.tokens.write_text(json.dumps({

@@ -201,3 +201,24 @@ def test_the_one_command_refuses_before_any_download(release, isolated, tmp_path
              env=dict(environment(signers, DEAD), PATH=str(tools)))
     assert says in out and "Nothing was changed" in out and "release:" not in out, out
     assert files(isolated) == before
+
+
+def test_the_one_command_removes_what_the_roots_uninstall_left(release, served, isolated, fake, tmp_path):
+    folder, signers, _ = release
+    user_home(isolated)
+    before = files(isolated)
+    env = environment(signers, served(folder))
+    command = shutil.copy(folder / "omarchy-layer.sh", tmp_path / "omarchy-layer.sh")
+    sh("bash", command, "--root", isolated, "--brain", fake.url, "--app", fake.url, env=env)
+    gone = lambda: [shutil.rmtree(isolated / rel, ignore_errors=True) for rel in (".config/yggdrasil", ".local/share/yggdrasil")]
+    mine = lambda state: {k: v for k, v in state.items() if not k.startswith((".local/share/yggdrasil", ".config/yggdrasil"))}
+    gone()
+    assert "removed" in sh("bash", command, "uninstall", "--root", isolated, env=dict(env, YGG_LAYER_RELEASES=DEAD))
+    assert mine(files(isolated)) == mine(before)
+    # a record with no program left beside it: the release's own undoes it
+    sh("bash", command, "--root", isolated, "--brain", fake.url, "--app", fake.url, env=env)
+    gone()
+    shutil.rmtree(isolated / ".local/state/yggdrasil/layer-install/program")
+    assert "cannot download" in sh("bash", command, "uninstall", "--root", isolated, env=dict(env, YGG_LAYER_RELEASES=DEAD), ok=False)
+    assert "removed" in sh("bash", command, "uninstall", "--root", isolated, env=env)
+    assert mine(files(isolated)) == mine(before)

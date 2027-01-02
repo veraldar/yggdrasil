@@ -579,3 +579,98 @@ def test_the_installer_refuses_in_one_sentence(source, isolated, fake, tmp_path,
         ok, out = run_main(source, isolated, monkeypatch, capsys, "install", "--no-panel", *args)
         assert ok, out
         assert not (isolated / ".config/omarchy/plugins/yggdrasil.roots").exists()
+
+
+# ---------------------------------------------------------------- the root's own uninstall, and the command
+
+def root_uninstall(home):
+    """What `install.sh --uninstall` of a root deletes, of what the layer also uses."""
+    for rel in (".config/yggdrasil", ".local/share/yggdrasil"):
+        shutil.rmtree(home / rel, ignore_errors=True)
+
+
+def kept_program(home, command):
+    out = subprocess.run(["sh", str(home / ".local/state/yggdrasil/layer-install/program/install.sh"), command, "--root", str(home)],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stdout + out.stderr
+    return out.stdout
+
+
+def without_the_root(state):
+    return {k: v for k, v in state.items() if not k.startswith((".local/share/yggdrasil", ".config/yggdrasil"))}
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_uninstall_works_after_the_roots_own_uninstall(source, isolated, again):
+    user_home(isolated)
+    before = files(isolated)
+    install(source, isolated, "install")
+    install(source, isolated, "install")  # with a release before it
+    root_uninstall(isolated)
+    assert not (isolated / ".local/share/yggdrasil").exists()
+    if again:  # the root is put back and the layer installed over what stayed
+        install(source, isolated, "install")
+        assert (isolated / ".local/share/yggdrasil/layer/current/service/ygg-layer").is_file()
+    assert "removed" in kept_program(isolated, "uninstall")
+    assert without_the_root(files(isolated)) == without_the_root(before)
+
+
+def test_a_record_kept_by_an_earlier_release_is_moved(source, isolated):
+    user_home(isolated)
+    before = files(isolated)
+    install(source, isolated, "install")
+    new = isolated / ".local/state/yggdrasil/layer-install/installed.json"
+    old = isolated / ".local/share/yggdrasil/layer/installed.json"
+    assert new.is_file() and not old.exists()
+    old.write_bytes(new.read_bytes())
+    shutil.rmtree(new.parent)  # as a release before this one leaves it
+    assert "not installed" not in install(source, isolated, "install")
+    assert new.is_file() and not old.exists()
+    install(source, isolated, "uninstall")
+    assert files(isolated) == before
+
+
+def test_what_is_left_without_its_program_rests_and_says_nothing(source, isolated):
+    user_home(isolated)
+    install(source, isolated, "install")
+    program = isolated / ".local/share/yggdrasil/layer/current/service/ygg-layer"
+    unit = (isolated / ".config/systemd/user/ygg-layer.service").read_text()
+    # not Condition*=: systemd does not look at those when it restarts a unit
+    assert f'ExecCondition=/usr/bin/test -x "{program}"' in unit and "Restart=on-failure" in unit
+    assert program.stat().st_mode & 0o111
+    root_uninstall(isolated)
+    hook = subprocess.run(["bash", str(isolated / ".config/omarchy/hooks/post-update.d/ygg-layer")], capture_output=True, text=True, timeout=30)
+    assert (hook.returncode, hook.stdout, hook.stderr) == (0, "", "")
+
+
+def test_the_command_is_on_the_path_while_installed(source, isolated, fake):
+    user_home(isolated)
+    link = isolated / ".local/bin/ygg-layer"
+    install(source, isolated, "install")
+    assert os.readlink(link) == str(isolated / ".local/share/yggdrasil/layer/current/service/ygg-layer")
+    env = dict(os.environ, HOME=str(isolated), PYTHONDONTWRITEBYTECODE="1")
+    out = subprocess.run([str(link), "version"], env=env, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0 and out.stdout.strip() == "1.0.0", out.stdout + out.stderr
+    install(source, isolated, "uninstall")
+    assert not link.exists() and not link.is_symlink()
+
+
+def test_a_ygg_layer_of_the_users_own_stays(source, isolated):
+    user_home(isolated)
+    link = isolated / ".local/bin/ygg-layer"
+    link.parent.mkdir(parents=True)
+    link.write_text("mine")
+    before = files(isolated)
+    assert "is yours and is left alone" in install(source, isolated, "install")
+    assert link.read_text() == "mine"
+    install(source, isolated, "uninstall")
+    assert files(isolated) == before
+
+
+def test_a_page_the_app_does_not_have_is_said_at_install(source, isolated, fake):
+    user_home(isolated)
+    fake.app_layer = (200, "This page could not be found.")
+    args = ["install", "--door", fake.url, "--page", f"{fake.url}/layer"]
+    assert "has no /layer page yet" in install(source, isolated, *args)
+    fake.app_layer = (200, '<main data-layer="1">')
+    assert "has no /layer page yet" not in install(source, isolated, *args)

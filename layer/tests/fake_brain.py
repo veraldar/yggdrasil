@@ -36,6 +36,7 @@ class Fake:
         self.build = {"id": "b1", "ttsVoice": "serena"}  # the app's own build, with its trunk's address when it has one
         self.home_null = False  # the app is up but cannot ask its brain
         self.paired_only = False  # an app with pairing on: its overview is for a paired device
+        self.app_layer = None  # (status, html) of the app's GET /layer; None: 404
         self.hits = []
         self.streams = []
         self.server = None
@@ -91,6 +92,14 @@ class Fake:
                 if self.path == "/event":
                     return self.stream()
                 time.sleep(fake.delay.get(self.path, 0))
+                if self.path == "/layer" and fake.app_layer:
+                    status, html = fake.app_layer
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(html.encode())))
+                    self.end_headers()
+                    self.wfile.write(html.encode())
+                    return
                 data = None if self.path in fake.fail else fake.answer(self.path)
                 status = 500 if self.path in fake.fail else 200 if data is not None else 404
                 if fake.paired_only and self.path == "/api/roots":

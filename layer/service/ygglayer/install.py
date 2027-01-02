@@ -2,7 +2,7 @@
 and uninstall puts back exactly what was there.
 
 The one rule: uninstall never loses a later change of the user's. So every change is recorded in
-installed.json before it is made (a broken-off install can then be undone), and a user file that
+installed.json (state folder, layer-install/) before it is made (a broken-off install can then be undone), and a user file that
 was changed since keeps its changes and loses only what is ours.
 
 With --root the whole thing happens in a scratch home: no systemd, no running shell."""
@@ -16,6 +16,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import VERSION, agents, discover, menu, page
 from .config import Paths, config_problem, load_config, page_url, read_json, write_atomic, write_json
@@ -57,18 +58,31 @@ def files_of(folder):
     return {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file() and "__pycache__" not in f.parts}
 
 
+def panel_print(files):
+    """One mark for a panel's files, kept in the record: ours is known when its release is gone."""
+    return sha("".join(f"{name}\0{sha(data)}\n" for name, data in sorted(files.items())).encode())
+
+
 class Installer:
     def __init__(self, paths, real):
         self.paths, self.real = paths, real  # real: the live desktop, not a scratch home
         self.releases = paths.data / "releases"
         self.current, self.previous = paths.data / "current", paths.data / "previous"
-        self.record_file = paths.data / "installed.json"
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
 
     # ------------------------------------------------------------ helpers
 
+    def load(self):
+        """The record of what this installer changed, wherever a release before this one kept it."""
+        for path in (self.paths.record, self.paths.old_record):
+            record = read_json(path)
+            if record is not None:
+                return record
+        return None
+
     def save(self, record):
-        write_json(self.record_file, record)
+        write_json(self.paths.record, record)
+        self.paths.old_record.unlink(missing_ok=True)
 
     def backup(self, path, link=False):
         """A dated copy of a user file before it is touched; its path, or None.
@@ -133,7 +147,8 @@ class Installer:
     def missing_dirs(self):
         """Folders that are not there yet: uninstall takes them away again."""
         p = self.paths
-        wanted = [p.data, p.state, p.config.parent, p.menu.parent, p.plugin.parent, p.hook.parent, p.unit.parent, p.shell_json.parent]
+        wanted = [p.data, p.state, p.install, p.link.parent, p.config.parent, p.menu.parent, p.plugin.parent, p.hook.parent,
+                  p.unit.parent, p.shell_json.parent]
         out = set()
         for folder in wanted:
             while folder != p.home and folder != folder.parent and not folder.exists():
@@ -222,13 +237,14 @@ class Installer:
 
     # ------------------------------------------------------------ the panel
 
-    def panel_is_ours(self):
+    def panel_is_ours(self, record):
         """A panel we put there, unchanged. Anything else in that place is the user's."""
         plugin = self.paths.plugin
         if plugin.is_symlink() or not plugin.is_dir():
             return False
         found = files_of(plugin)
-        return any(found == files_of(source) for source in self.releases.glob("*/omarchy/plugin"))
+        return (panel_print(found) in record.get("panels", [])
+                or any(found == files_of(source) for source in self.releases.glob("*/omarchy/plugin")))
 
     def put_panel(self, source):
         """Swap the panel folder for a copy of `source` (None: take it away). Built beside it and
@@ -252,9 +268,10 @@ class Installer:
         source = self.releases / release / "omarchy/plugin"
         if not source.is_dir():
             return False
-        if present(self.paths.plugin) and not self.panel_is_ours():
+        if present(self.paths.plugin) and not self.panel_is_ours(record):
             record["panel_before"] = self.backup(self.paths.plugin, link=True)  # theirs: uninstall brings it back
-            self.save(record)
+        record["panels"] = sorted(set(record.get("panels", [])) | {panel_print(files_of(source))})
+        self.save(record)
         self.put_panel(source)
         return True
 
@@ -364,6 +381,10 @@ class Installer:
         # a door given by hand: links go there, and the app on this computer is not needed
         if brain_ok and (app_ok or options.get("door") or cfg["door"]):
             print(f"root: brain {found['brain']}, app {found['app'] or 'not asked'}")
+            page_at = urlsplit(options.get("page") or "")
+            doors = {urlsplit(u).netloc for u in (options.get("door") or cfg["door"], found["app"], found["public"]) if u}
+            if app_ok and page_at.path.rstrip("/") == "/layer" and page_at.netloc in doors and discover.has_page(found["app"]) is False:
+                print("note: your root's app has no /layer page yet; until it does, the browser page opens on this computer")
             return
         if brain_ok:
             why = f"your root's brain answers at {found['brain']}, but its app does not" + (f" at {found['app']}" if found["app"] else "")
@@ -374,7 +395,7 @@ class Installer:
         else:
             why = "no Yggdrasil root answers " + (f"at {brain}" if brain else "on this computer")
             hint = "Install one first, or give its addresses with --brain and --app"
-        if read_json(self.record_file) is not None:
+        if self.load() is not None:
             print(f"note: {why}; updating anyway")
             return
         fail(f"{why}. {hint}. Quick start: {discover.QUICK_START} . Nothing was changed.")
@@ -435,22 +456,53 @@ class Installer:
         program = self.current / "service/ygg-layer"
         unit = (
             "[Unit]\nDescription=Yggdrasil layer (read-only: roots to the Omarchy desktop)\n\n"
-            f'[Service]\nExecStart="{program}" serve\nRestart=on-failure\nRestartSec=5\nNice=5\nMemoryHigh=400M\n\n'
+            # a program that is gone is not started again and again: the unit then rests (a Condition*=
+            # line would not do, it is not looked at when a unit restarts)
+            f'[Service]\nExecCondition=/usr/bin/test -x "{program}"\n'
+            f'ExecStart="{program}" serve\nRestart=on-failure\nRestartSec=5\nNice=5\nMemoryHigh=400M\n\n'
             "[Install]\nWantedBy=default.target\n"
         )
-        hook = f'#!/bin/bash\n# Yggdrasil layer: check the desktop pieces after an Omarchy update\n"{program}" check || true\n'
+        hook = ('#!/bin/bash\n# Yggdrasil layer: check the desktop pieces after an Omarchy update\n'
+                f'[ -x "{program}" ] || exit 0\n"{program}" check || true\n')
         for key, path, text, mode in (("unit", self.paths.unit, unit, 0o644), ("hook", self.paths.hook, hook, 0o755)):
             old = read_bytes(path)
             if old != text.encode():
                 self.change(record, key, path, old, text.encode(), mode)
+
+    def place_link(self, record):
+        """`ygg-layer` on the PATH; a file of that name that is not ours stays."""
+        link, target = self.paths.link, str(self.current / "service/ygg-layer")
+        if present(link):
+            if not (link.is_symlink() and os.readlink(link) == target):
+                print(f"note: {link} is yours and is left alone; the layer's command is {target}")
+            return
+        record["link"] = target
+        self.save(record)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+
+    def keep_program(self, release):
+        """A copy of what undoes the install, beside the record: it works when the releases are gone."""
+        kept, new = self.paths.install / "program", self.paths.install / "program.new"
+        clear(new)
+        new.mkdir(parents=True)
+        shutil.copytree(self.releases / release / "service", new / "service")
+        shutil.copy2(self.releases / release / "install.sh", new / "install.sh")
+        clear(kept)
+        new.rename(kept)
 
     def forget(self, record):
         """Our own folders and the record, which goes last: until then uninstall can be run again."""
         shutil.rmtree(self.paths.state, ignore_errors=True)
         shutil.rmtree(self.releases, ignore_errors=True)
         self.current.unlink(missing_ok=True), self.previous.unlink(missing_ok=True)
-        self.record_file.unlink(missing_ok=True)
+        self.paths.old_record.unlink(missing_ok=True)
         shutil.rmtree(self.paths.data, ignore_errors=True)
+        shutil.rmtree(self.paths.install / "program", ignore_errors=True)
+        shutil.rmtree(self.paths.install / "program.new", ignore_errors=True)
+        self.paths.record.unlink(missing_ok=True)
+        if self.paths.install.is_dir() and not any(self.paths.install.iterdir()):
+            self.paths.install.rmdir()
         for made in sorted(record["dirs"], key=len, reverse=True):
             try:
                 os.rmdir(made)
@@ -460,7 +512,7 @@ class Installer:
     def install(self, options, panel):
         self.preflight()
         options = {k: v for k, v in options.items() if v}
-        record = read_json(self.record_file)
+        record = self.load()
         first = record is None
         missing = self.missing_dirs()
         record = record or {"dirs": [], "menu_existed": self.paths.menu.exists()}
@@ -475,6 +527,7 @@ class Installer:
             if first:
                 self.forget(record)
             raise
+        self.keep_program(release)
         old = self.release_of(self.current)
         if old:
             self.point(self.previous, old)
@@ -488,6 +541,7 @@ class Installer:
         if not ok:
             print(f"note: {note}")
         self.write_unit_and_hook(record)
+        self.place_link(record)
         self.save(record)
         keep = {release, old}
         for stale in sorted((p.name for p in self.releases.iterdir()), reverse=True)[KEEP_RELEASES:]:
@@ -502,7 +556,7 @@ class Installer:
             print("scratch home: nothing started, the running desktop was not touched")
 
     def rollback(self):
-        record = read_json(self.record_file)
+        record = self.load()
         now, before = self.release_of(self.current), self.release_of(self.previous)
         if record is None or not before or not (self.releases / before).is_dir():
             fail("there is no earlier release to go back to")
@@ -515,7 +569,7 @@ class Installer:
         print(f"back on release {before} (was {now})")
 
     def uninstall(self):
-        record = read_json(self.record_file)
+        record = self.load()
         if record is None:
             fail("nothing installed here")
         self.systemctl("disable", "--now", "ygg-layer.service")
@@ -532,12 +586,15 @@ class Installer:
                 shutil.copy2(entry["backup"], path)
             else:
                 path.unlink(missing_ok=True)
+        link = self.paths.link
+        if link.is_symlink() and os.readlink(link) == record.get("link"):
+            link.unlink()
         config = self.paths.config
         self.restore(record, "config", config, self.config_without_ours)
         if "config_mode" in record and config.exists():
             os.chmod(config, record["config_mode"])
         before = record.get("panel_before")
-        if self.panel_is_ours() or not present(self.paths.plugin):
+        if self.panel_is_ours(record) or not present(self.paths.plugin):
             self.put_panel(Path(before) if before else None)
         elif not (before and self.paths.plugin.is_dir() and files_of(self.paths.plugin) == files_of(Path(before))):
             print(f"note: {self.paths.plugin} is not as it was installed; left as it is")
@@ -570,7 +627,8 @@ def require_omarchy(panel):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="install.sh", description="Install or remove the Yggdrasil layer.")
+    # the name the person ran: the one command says its own
+    parser = argparse.ArgumentParser(prog=os.environ.get("YGG_LAYER_PROG", "install.sh"), description="Install or remove the Yggdrasil layer.")
     parser.add_argument("command", nargs="?", default="install", choices=["install", "rollback", "uninstall"])
     parser.add_argument("--root", help="a scratch home: nothing outside it is touched")
     parser.add_argument("--brain", help="the root's brain on this computer (found by itself when left out)")

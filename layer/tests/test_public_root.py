@@ -231,3 +231,72 @@ def test_the_config_says_where_such_a_root_runs(fake, start):
     run = start(computers=[{"id": "studio", "name": "Studio", "roots": ["ash"]}])
     snap = until(lambda: run.snapshot()["roots"] and run.snapshot())
     assert grouped(snap) == {"This computer": ["oak"], "Studio": ["ash"], "Other computer": ["elm"]}
+
+
+# ---------------------------------------------------------------- a trunk link only where there is a trunk
+
+def links(run, start, port):
+    """(the snapshot's trunk link, the menu's trunk row, the page's trunk link, the name of the last view)"""
+    trunk = run.snapshot()["links"]["trunk"]
+    html = page(port)[1]
+    menu = run.paths.menu.read_text()
+    return trunk, "Open trunk" in menu, "trunk ↗</a>" in html, "Trunk" if ">Trunk</a>" in html else "Health"
+
+
+@pytest.mark.parametrize("trunk", ["none", "app says its address", "app config joins one", "by hand"])
+def test_a_trunk_is_offered_only_where_there_is_one(fake, start, isolated, trunk):
+    fake.paired_only = True
+    path = isolated / ".config/bifrost/app.env"
+    app_file(isolated, fake, fake, "https://oak.example")
+    config = {}
+    if trunk == "app says its address":
+        fake.build = dict(fake.build, trunkUrl="https://trunk.example")
+    elif trunk == "app config joins one":  # v1.2.2: its app says no address, its installer writes this
+        path.write_text(path.read_text() + "BIFROST_ROOTLINK_URL=wss://trunk.example/rootlink\n")
+    elif trunk == "by hand":
+        config = {"trunk": "https://mine.example/trunk"}
+    run = start(door="", **config)
+    want = {"none": None, "app says its address": "https://trunk.example/trunk",
+            "app config joins one": "https://oak.example/trunk", "by hand": "https://mine.example/trunk"}[trunk]
+    until(lambda: run.root("oak") and run.snapshot()["links"]["trunk"] == want)
+    has = want is not None
+    until(lambda: links(run, start, start.port) == (want, has, has, "Trunk" if has else "Health"))
+    validate(run.snapshot())
+
+
+# ---------------------------------------------------------------- the app has the page only if the page is there
+
+@pytest.mark.parametrize("answers, kept", [
+    ((200, "<h1>404</h1> This page could not be found."), False),  # v1.2.2: 200, and no such page
+    (None, False),  # 404
+    ((200, '<main data-layer="1">'), True),
+    ((503, "The layer is not running on this computer"), True),  # not to be told: the person's choice stays
+])
+def test_the_page_of_the_app_is_told_by_its_mark(fake, start, answers, kept):
+    fake.app_layer = answers
+    run = start(door=fake.url, page=f"{fake.url}/layer")
+    until(lambda: paths_asked(fake, "/layer") >= 1)
+    want = f"{fake.url}/layer" if kept else f"http://127.0.0.1:{start.port}/layer"
+    until(lambda: run.snapshot()["links"]["page"] == want)
+    if not kept:  # the app gets the page with a later release
+        fake.app_layer = (200, '<main data-layer="1">')
+        until(lambda: run.snapshot()["links"]["page"] == f"{fake.url}/layer")
+
+
+def test_a_page_that_is_not_the_apps_is_not_asked_about(fake, start):
+    run = start(page="https://elsewhere.example/layer")
+    until(lambda: run.root("oak") and run.snapshot()["links"]["page"] == "https://elsewhere.example/layer")
+    assert not paths_asked(fake, "/layer")
+
+
+def test_a_brain_that_cannot_be_read_is_not_all_roots_off(fake, start):
+    fake.paired_only = True
+    run = start()
+    until(lambda: run.root("ash")["state"] != "off")
+    fake.fail = {"/root"}
+    asked = paths_asked(fake, "/root")
+    until(lambda: paths_asked(fake, "/root") >= asked + 4)
+    at = run.snapshot()["at"]
+    until(lambda: paths_asked(fake, "/root") >= asked + 7)
+    snap = run.snapshot()
+    assert snap["at"] == at and "off" not in [r["state"] for r in snap["roots"]]  # it ages, and says nothing new

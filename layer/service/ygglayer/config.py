@@ -24,6 +24,11 @@ class Paths:
         self.data = self.data_home / "yggdrasil/layer"
         self.state = self.state_home / "yggdrasil/layer"
         self.backups = self.state_home / "yggdrasil/layer-backups"
+        # what undoes an install: outside the folders the root's own --uninstall deletes
+        self.install = self.state_home / "yggdrasil/layer-install"
+        self.record = self.install / "installed.json"
+        self.old_record = self.data / "installed.json"  # where it was kept before 1.0.0
+        self.link = self.home / ".local/bin/ygg-layer"
         self.snapshot = self.state / "v1.json"
         self.tokens = self.state / "tokens.json"
         self.health = self.state / "health.json"
@@ -108,7 +113,7 @@ def load_config(paths):
     user = read_json(paths.config_good if problem else paths.config, {})
     if isinstance(user, dict):
         cfg.update({k: v for k, v in user.items() if k != "config_error" and type(v) is type(cfg.get(k, v))})
-    if problem and (paths.data / "installed.json").exists():
+    if problem and (paths.record.exists() or paths.old_record.exists()):
         cfg["desktop"] = True  # installed: the desktop part is never switched off by a typo
     for key in ("brain", "app", "door", "trunk", "relay", "page"):
         cfg[key] = cfg[key].rstrip("/")

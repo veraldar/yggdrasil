@@ -13,7 +13,9 @@ APP_PORTS = (8082, 8101)
 # the env files that describe an app and the brain it talks to; `hub/` is a root run from its releases
 APP_FILES = ("bifrost/app.env", "yggdrasil/hub/app-tailnet.env")
 TIMEOUT_S = 3
-KEYS = ("YGG_LISTEN", "PORT", "OPENCODE_URL", "BIFROST_PUBLIC_URL", "BIFROST_APP_PORT")
+KEYS = ("YGG_LISTEN", "PORT", "OPENCODE_URL", "BIFROST_PUBLIC_URL", "BIFROST_APP_PORT",
+        "BIFROST_TRUNK_URL", "BIFROST_ROOTLINK_URL")
+TRUNK_KEYS = KEYS[-2:]  # an app's config has one of them when it is joined to a trunk
 
 
 def env_file(path):
@@ -71,6 +73,25 @@ def files(paths):
 def public_of(paths, app):
     """The https address the config of the app at `app` names; "" when none does."""
     return next((public for url, _, public in files(paths)[0] if public and url == local(app)), "")
+
+
+def trunk_of(paths, app):
+    """Does the config of the app at `app` join it to a trunk?"""
+    for name in APP_FILES:
+        env = env_file(paths.config_home / name)
+        if env.get("PORT", "").isdigit() and local(app) == f"http://127.0.0.1:{env['PORT']}":
+            if any(env.get(key) for key in TRUNK_KEYS):
+                return True
+    return False
+
+
+def has_page(app):
+    """Does the app at `app` pass the layer's page on? Told by the page's own mark, never by the status:
+    a root from before the page answers 200 with "could not be found". None: not to be told now."""
+    status, body = reader.get_page(f"{app}/layer", TIMEOUT_S)
+    if status == 200 and b"data-layer" in body:
+        return True
+    return False if status in (200, 404) else None
 
 
 def brain_at(url):

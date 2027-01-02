@@ -7,7 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from . import agents, discover, health, menu, model, reader
 from .config import config_problem, page_url, read_json, write_json
@@ -23,8 +23,9 @@ TIMEOUT_S = 6
 WRITE_S = 15
 FIRST_S = TIMEOUT_S + 1  # the longest the first snapshot waits for slow roots
 TOKENS_S, TOKENS_LIMIT_S = 900, 600  # the token collector: how often, and how long it may take
-# a count that cost much CPU waits longer, to stay near a third of a percent of one core; never longer than this
-TOKENS_SHARE, TOKENS_MOST_S = 300, 1800
+# a count that cost more CPU than this waits longer for the next, in proportion (near a third of a percent of one
+# core), and never more than so many times the usual
+TOKENS_CPU_S, TOKENS_SLOWEST = 3, 2
 LOST = 3  # home reads in a row that fail before the root is looked for again
 LOOK_S = 20  # and not more often than this
 COLLECTOR = Path(__file__).resolve().parents[2] / "tokens/tokens.py"
@@ -50,6 +51,9 @@ class Layer:
         self.public = discover.public_of(paths, cfg["app"]) if cfg["app"] else ""
         self.failed_reads, self.look_due, self.refused_until = 0, 0, 0
         self.joined = ""
+        # a trunk link only where there is a trunk: the app says its address, or its config joins it to one
+        self.trunk_said, self.has_trunk = False, False
+        self.told_page = cfg["page"]
         cfg["door"] = cfg["door"] or cfg["app"] or f"http://127.0.0.1:{discover.APP_PORTS[0]}"
         self.overview, self.at, self.tree, self.tree_read = None, 0, None, 0
         self.answered = {}  # id -> the overview's last word about a root that answered
@@ -133,11 +137,24 @@ class Layer:
         or as its config names it. Without one they go to the app itself. An app that does not answer
         changes nothing."""
         app = self.cfg["app"]
-        build = None if self.door_known or not app else reader.get_json(f"{app}/api/build", TIMEOUT_S)
+        build = reader.get_json(f"{app}/api/build", TIMEOUT_S) if app else None
         if isinstance(build, dict):
             trunk = build.get("trunkUrl")
             good = isinstance(trunk, str) and re.fullmatch(r"https?://[^\s/?#@]+", trunk.rstrip("/"))
-            self.cfg["door"] = trunk.rstrip("/") if good else self.public or app
+            self.trunk_said = bool(good)
+            if not self.door_known:
+                self.cfg["door"] = trunk.rstrip("/") if good else self.public or app
+        self.has_trunk = self.trunk_said or bool(app and discover.trunk_of(self.paths, app))
+        self.find_page()
+
+    def find_page(self):
+        """A `page` that is the app's /layer is used only while the app has it: else the page here."""
+        told, app = urlsplit(self.told_page), self.cfg["app"]
+        doors = {urlsplit(u).netloc for u in (self.cfg["door"], app, self.public) if u}
+        if app and told.path.rstrip("/") == "/layer" and told.netloc in doors:
+            has = discover.has_page(app)
+            if has is not None:
+                self.cfg["page"] = self.told_page if has else ""
 
     def steady(self, root):
         """Truth rule 5: a root on a bad line stays as it was until it has been silent for OFF_S.
@@ -196,7 +213,7 @@ class Layer:
         state = dict(state, home_release=model.text_or_none(describe, 80))
         return model.build(
             self.cfg, self.at, self.overview, self.home_self, tree, rows, self.usage,
-            read_json(self.paths.tokens), state,
+            read_json(self.paths.tokens), state, has_trunk=self.has_trunk,
         )
 
     def publish(self):
@@ -256,7 +273,7 @@ class Layer:
                 self._start_collector()
         elif self.collector.poll() is not None:
             spent = children_cpu() - self.tokens_cpu  # its own and that of what it ran
-            self.tokens_due += max(0, min(TOKENS_MOST_S, spent * TOKENS_SHARE) - TOKENS_S)
+            self.tokens_due += TOKENS_S * (min(TOKENS_SLOWEST, max(1, spent / TOKENS_CPU_S)) - 1)
             if self.collector.returncode:
                 print(f"tokens: the collector ended with {self.collector.returncode}", flush=True)
             else:

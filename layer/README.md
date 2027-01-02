@@ -32,7 +32,7 @@ then installs. Without Omarchy, as root, on an Omarchy whose plugin check reject
 answers, it says why in one sentence and changes nothing.
 
 It finds your root by itself: first from the files the root's installer wrote, then on the usual loopback ports.
-`ygg-layer where` (below) shows what it found.
+`ygg-layer where` shows what it found.
 
 | To | Run |
 |---|---|
@@ -41,9 +41,12 @@ It finds your root by itself: first from the files the root's installer wrote, t
 | go back one release | `bash omarchy-layer.sh rollback` |
 | remove it | `bash omarchy-layer.sh uninstall`: the desktop as it was; works offline |
 
+Removed your root first (`install.sh --uninstall`)? Run `bash omarchy-layer.sh uninstall` too: it still takes all
+of the layer off, although the root's uninstall deleted the layer's release.
+
 | Option of install | Meaning | Default |
 |---|---|---|
-| `--brain`, `--app` | where your root answers, for example `http://127.0.0.1:4096` | found |
+| `--brain`, `--app` | where your root answers, for example `http://127.0.0.1:4100` and `http://127.0.0.1:8082` | found |
 | `--door` | the address links open | your trunk's address as the app says it; else the app's `https` address from its config; else the app here |
 | `--page` | the address of the browser page, for example `<door>/layer` | the page on this computer |
 | `--brand` | a folder with another mark, `fork-16-mono.svg` | Yggdrasil's |
@@ -54,14 +57,15 @@ It finds your root by itself: first from the files the root's installer wrote, t
 v1.2.2 is the oldest root this works with. It does not give everything:
 
 - **`/layer` on the phone comes with a later root release.** Until then the page is only on this computer:
-  `http://127.0.0.1:4330/layer`. (Leave `--page` out: on a v1.2.2 app, `<door>/layer` is not the layer's page.)
+  `http://127.0.0.1:4330/layer`. A `--page <door>/layer` is kept but not used while the app has no such page.
 - With phone pairing on (the default of a public install), the app gives its list of roots to a paired device only.
   The layer then reads the brain's own list, which has **no host names and no WireGuard key prints**: joined roots
   are shown as "connected, key print not reported" under "Other computer", unless you list your computers in
   the config.
 - Links open your root's app. A browser that is not paired may be asked to pair before it shows a page, and other
   roots' pages need a paired browser.
-- What a root does not say is shown as "not known", never as zero.
+- What a root does not say is shown as "not known", never as zero. A root without a trunk gets no "Open trunk"
+  row, button or link.
 
 ## What it installs and changes
 
@@ -70,7 +74,10 @@ v1.2.2 is the oldest root this works with. It does not give everything:
 - the bar plugin `~/.config/omarchy/plugins/yggdrasil.roots/`, placed beside Agents in `shell.json`;
 - Omarchy's Agents sync, switched on (your own sync folder if you have one);
 - its own block in `omarchy-menu.jsonc`; every other byte is left alone;
-- `~/.config/yggdrasil/layer.json` (its settings).
+- `~/.config/yggdrasil/layer.json` (its settings);
+- `~/.local/bin/ygg-layer`, a link to its command (a file of yours by that name stays);
+- `~/.local/state/yggdrasil/layer-install/`: the record of all this and a copy of what undoes it, kept apart
+  from the folders the root's uninstall deletes.
 
 Before a file of yours is changed it is copied to `~/.local/state/yggdrasil/layer-backups/<date>/`. **Uninstall
 never loses a later change of yours.** A file you have not changed since gets the very bytes from before. One you
@@ -81,10 +88,9 @@ anything is touched. The backups stay.
 
 ## Commands
 
-    y=~/.local/share/yggdrasil/layer/current/service/ygg-layer
-    $y where     # the brain, app and link address it found
-    $y status    # one line: roots answering, working, asking
-    $y check     # the five health checks (also run after every Omarchy update)
+    ygg-layer where     # the brain, app and link address it found
+    ygg-layer status    # one line: roots answering, working, asking
+    ygg-layer check     # the five health checks (also run after every Omarchy update)
     journalctl --user -u ygg-layer
 
 ## Config
@@ -126,13 +132,15 @@ for this computer's roots, then the `root` of an account.
 ## What it reads and writes
 
 Of your root, `GET` only: `<app>/api/roots`, `<app>/api/build`, `<brain>/root`, `<brain>/tree` (this root's
-sessions), `<brain>/root/<id>/sessions`, `<brain>/usage` and the event stream `<brain>/event`.
+sessions), `<brain>/root/<id>/sessions`, `<brain>/usage` and the event stream `<brain>/event`; `<app>/layer` when
+your `page` is the app's.
 
 Files it reads:
 
 - to find the root: `~/.config/bifrost/app.env`, `~/.config/bifrost/bifrost.env`,
   `~/.config/yggdrasil/yggdrasil.env` and `~/.config/yggdrasil/hub/app-tailnet.env`, and of these only the keys
-  `YGG_LISTEN`, `PORT`, `OPENCODE_URL`, `BIFROST_PUBLIC_URL`, `BIFROST_APP_PORT`;
+  `YGG_LISTEN`, `PORT`, `OPENCODE_URL`, `BIFROST_PUBLIC_URL`, `BIFROST_APP_PORT`, and whether there is a
+  `BIFROST_TRUNK_URL` or `BIFROST_ROOTLINK_URL`;
 - for the token count: the agent logs of this computer (Claude Code, Codex, opencode and the others Omarchy's
   Agents panel counts), and over ssh those of the computers you list. Only counts are kept: day, model, tokens,
   root.

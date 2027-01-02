@@ -96,6 +96,21 @@ def fetch(url, timeout=6.0, last=None, slim=None):
             conn.close()
 
 
+def get_page(url, timeout=3.0):
+    """(HTTP status or None, the first MB of the body)."""
+    conn = None
+    try:
+        conn, path = _connect(url, timeout)
+        conn.request("GET", path, headers={"Accept": "text/html", "User-Agent": "ygg-layer"})
+        res = conn.getresponse()
+        return res.status, res.read(1 << 20)
+    except (OSError, ValueError, http.client.HTTPException):
+        return None, b""
+    finally:
+        if conn:
+            conn.close()
+
+
 def follow_events(url, on_change, stopped):
     """Call `on_change` for every event that matters, until `stopped` is set. Reconnects.
     `url`: the address, or a function that says it ("" while it is not known)."""
