@@ -99,7 +99,7 @@ const FREEB = () => {
     deck: document.querySelectorAll('.oz-deck').length, head: Number(getComputedStyle(document.querySelector('.oz-head')).opacity),
   };
 };
-const onlyThree = (x) => JSON.stringify(x.keys) === '["free-exit","free-strip","free-mute"]' && x.chat === 'hidden' && x.inert;
+const onlyBars = (x) => JSON.stringify(x.keys) === '["free-exit","free-strip"]' && x.chat === 'hidden' && x.inert;
 // E2E_GPU=1 (default off): groups i and r — the ones that wear the real live pack — run in a browser of their own that draws WebGL on the
 // machine's GPU. Headless Chromium draws it on the CPU otherwise, and a busy machine then takes her under the host's 15 fps rule. Every
 // other group keeps the plain browser (their pixel compares must not change).
@@ -1002,11 +1002,11 @@ async function groupF(b) {
   const snaps0 = await page.evaluate(() => window.__echoes.filter((e) => e.kind === 'snap'));
   check('f', 'the stage was told the state (snap with kbd:false, needs:false)', snaps0.length > 0 && snaps0.every((s) => s.kbd === false && typeof s.needs === 'boolean'));
 
-  // hands-free B: she has the place of the messages; the footer is ■ · bars · mute; one line says what is spoken, a tap on it opens the card
+  // hands-free B: she has the place of the messages; the footer is ■ · bars (no mute key on "classic"); one line says what is spoken, a tap on it opens the card
   const hdr = await page.evaluate(() => { const k = document.querySelector('.oz-head [data-testid="sessions-key-header"]'); return { has: !!k, icon: !!k && !!k.querySelector('svg') && !(k.textContent || '').trim().replace(/\d+/g, ''), label: k && k.getAttribute('aria-label'), href: k && k.getAttribute('href') }; });
   check('f', 'MAIN\'s header has the sessions key as an icon (the bulleted list, no word)', hdr.has && hdr.icon && /^sessions/.test(hdr.label), JSON.stringify(hdr));
   const b0 = await page.evaluate(FREEB);
-  check('f', 'hands-free: the footer has only ■, the bars and the mute key; the messages are away and take no taps; the header stays', onlyThree(b0) && b0.head === 1 && b0.deck === 0, JSON.stringify(b0));
+  check('f', 'hands-free: the footer has only ■ and the bars; the messages are away and take no taps; the header stays', onlyBars(b0) && b0.head === 1 && b0.deck === 0, JSON.stringify(b0));
   // `classic | new` stands behind ⋮
   await page.getByTestId('more-key').click();
   const chip = page.getByTestId('session-bar').getByTestId('conv-chip');
@@ -1022,7 +1022,7 @@ async function groupF(b) {
   const said = await lineSays('reply');
   await page.waitForTimeout(600);
   const b1 = await page.evaluate(FREEB);
-  check('f', 'a reply is spoken: its sentence is the line under her, no card, the footer and the header as they were', said && onlyThree(b1) && b1.deck === 0 && b1.head === 1 && /^Good news/.test(b1.line?.text || ''), JSON.stringify(b1));
+  check('f', 'a reply is spoken: its sentence is the line under her, no card, the footer and the header as they were', said && onlyBars(b1) && b1.deck === 0 && b1.head === 1 && /^Good news/.test(b1.line?.text || ''), JSON.stringify(b1));
   await page.touchscreen.tap(180, 200);
   await page.waitForTimeout(600);
   const b2 = await page.evaluate(FREEB);
@@ -1055,7 +1055,7 @@ async function groupF(b) {
   const b4 = await page.evaluate(FREEB);
   const over2 = await page.waitForFunction(() => !document.querySelector('[data-testid="free-line"][data-say="reply"], [data-testid="free-line"][data-say="synth"]'), null, { timeout: 40000 }).then(() => true, () => false);
   const b5 = await page.evaluate(FREEB);
-  check('f', 'the next reply starts as a line again (no card), and the line leaves with its end', again && b4.deck === 0 && over2 && b5.deck === 0 && onlyThree(b5), JSON.stringify({ b4, b5 }));
+  check('f', 'the next reply starts as a line again (no card), and the line leaves with its end', again && b4.deck === 0 && over2 && b5.deck === 0 && onlyBars(b5), JSON.stringify({ b4, b5 }));
 
   // keyboard: the layer stays at full height, only the scrim deepens (data-kbd)
   await page.getByTestId('sessions-key-header').click();
@@ -1998,7 +1998,7 @@ async function groupR(b) {
       await p2.evaluate((t) => window.__ozSpeak(t), '[mood:happy] The real Vanta hears this reply while the messages are away. She says a second sentence too, so that it lasts.');
       const rec = await p2.waitForSelector('[data-testid="free-line"][data-say="reply"]', { timeout: 20000 }).then(() => true, () => false);
       const rb = await p2.evaluate(FREEB);
-      check('r', 'Vanta (real): while a reply is spoken she has the page, its sentence is the line, the footer has only ■, the bars and mute', rec && onlyThree(rb) && rb.deck === 0 && rb.head === 1, JSON.stringify(rb));
+      check('r', 'Vanta (real): while a reply is spoken she has the page, its sentence is the line, the footer has only ■ and the bars', rec && onlyBars(rb) && rb.deck === 0 && rb.head === 1, JSON.stringify(rb));
       await p2.getByTestId('free-line').click({ timeout: 8000 }).catch(() => {});
       check('r', 'Vanta (real): a tap on the line opens the speech card', await p2.getByRole('button', { name: 'stop speaking' }).waitFor({ timeout: 8000 }).then(() => true, () => false));
       await p2.getByRole('button', { name: 'stop speaking' }).click({ timeout: 3000 }).catch(() => {});
@@ -2052,11 +2052,11 @@ async function iArm(b, label, wear) {
   chk('she stays full screen in hands-free (the main stage is ready), the dock sits on an opaque card', (await page.locator('[data-testid="skin-main"]').count()) === 1 && (await page.evaluate(() => { const c = getComputedStyle(document.querySelector('.oz-dock')); return c.backgroundColor !== 'rgba(0, 0, 0, 0)' && c.backgroundColor !== 'transparent'; })));
   const sends = () => page.evaluate(() => JSON.parse(localStorage.getItem('oz-diag') || '[]').filter((e) => /tap-to-send/.test(e.msg)).length);
   const b0 = await page.evaluate(FREEB);
-  chk('the footer has only ■, the bars and the mute key, the messages are away', onlyThree(b0), JSON.stringify(b0));
+  chk('the footer has only ■ and the bars, the messages are away', onlyBars(b0), JSON.stringify(b0));
   await page.evaluate((t) => window.__ozSpeak(t), REPLY3);
   const spoken = await page.waitForSelector('[data-testid="free-line"][data-say="reply"]', { timeout: 20000 }).then(() => true, () => false);
   const b1 = await page.evaluate(FREEB);
-  chk('a reply is spoken: its sentence is the line, no card', spoken && b1.deck === 0 && onlyThree(b1), JSON.stringify(b1));
+  chk('a reply is spoken: its sentence is the line, no card', spoken && b1.deck === 0 && onlyBars(b1), JSON.stringify(b1));
   await page.touchscreen.tap(180, 150);
   await page.waitForTimeout(700);
   const b2 = await page.evaluate(FREEB);

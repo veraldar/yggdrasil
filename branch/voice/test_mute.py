@@ -1,7 +1,7 @@
 # run: cd branch/voice && env -u YGGDRASIL_SESSION_ID uv run --offline python test_mute.py   (exit 0 = green)
 #      AGENT_DIR=<dir holding another agent.py> … runs the same arms against that copy (RED on the base)
-"""The mute key of hands-free, the agent's half (the phone says `phone_mode {mode: free, muted: true}`): the mic is
-off on purpose. The REAL entrypoint against the fake room/session of test_keyword_buffer, with a fake VAD: a segment
+"""The mic off in hands-free, the agent's half (the phone says `phone_mode {mode: free, muted: true}`): off on
+purpose — the owner's tap, the mute key, or on "classic" a turn that was just sent. The REAL entrypoint against the fake room/session of test_keyword_buffer, with a fake VAD: a segment
 ends only when silence reaches it — which a dead mic never sends.
   MA1  words in recognition when he mutes: the agent ends the segment itself, the final is kept in the turn, nothing is
        sent; a tap on the bars sends them (once), with the flush that brings its own silence
@@ -11,7 +11,12 @@ ends only when silence reaches it — which a dead mic never sends.
   MA5  words + "over" said just before the tap are his own send: they go
   MA6  a segment that never ends (another livekit) does not hold the turn for ever
   MA7  the "new" conversation: a reply lowered under his voice is let go at the mute, none is lowered while muted, and
-       words kept over a reply that goes on are no "talk-over→pause" in the A/B numbers"""
+       words kept over a reply that goes on are no "talk-over→pause" in the A/B numbers
+  MA8  a bare "over" tells the phone that nothing was sent (`free_state` words: false); a real one does not
+  MA9  the phone mutes right after "over": the turn goes once and whole, and what was still being said is ended by
+       the agent and kept for the next turn
+  MA10 the phone mutes while its tapped commit is still unanswered: the commit keeps the audio attached (the tail
+       of the words is not dropped) and the turn goes once"""
 import asyncio
 import json
 import logging
@@ -192,8 +197,50 @@ async def ma7():
         agent.logger.setLevel(level)
 
 
+async def ma8():
+    s, rpc = await start()
+    await emit(s, "over")
+    got = [p for _, p in sent("free_state")]
+    check("MA8a a bare 'over': the phone is told nothing was sent", got == [{"state": "processing", "words": False}], got)
+    RPCS.clear()
+    await emit(s, "check the backup over")
+    got = [p for _, p in sent("free_state")]
+    check("MA8b 'over' with words: sent", got == [{"state": "processing"}], got)
+
+
+async def ma9():
+    s, rpc = await start()
+    talk(s)
+    await settle()
+    await emit(s, "Check the backup over")
+    talk(s)  # he goes on as the phone is about to mute
+    await settle()
+    await mode(rpc, muted=True)
+    await settle()
+    check("MA9a the segment the mute cut is ended by the agent", s._activity.open is False)
+    await emit(s, "and the photos")
+    await asyncio.sleep(0.4)
+    check("MA9b the sent turn went once, whole", s.commits == ["Check the backup over"] and s.llm.runs == 1, (s.commits, s.llm.runs))
+    check("MA9c what came after is kept for the next turn", await is_open(rpc) is True, states())
+
+
+async def ma10():
+    s, rpc = await start()
+    talk(s)
+    await settle()
+    await emit(s, "Did the backup run last night")
+    before = s.input_detached
+    tap = asyncio.ensure_future(call(rpc, "commit_turn"))
+    await asyncio.sleep(0)  # the tap is being committed; the phone's mute comes after it
+    await mode(rpc, muted=True)
+    answer = await tap
+    await settle()
+    check("MA10a the tapped commit kept the audio attached", s.input_detached == before, s.input_detached)
+    check("MA10b the turn went once", answer == "ok" and len(s.commits) == 1 and s.llm.runs == 1, (answer, s.commits, s.llm.runs))
+
+
 async def main():
-    for part in (ma1, ma2, ma3, ma4, ma5, ma6, ma7):
+    for part in (ma1, ma2, ma3, ma4, ma5, ma6, ma7, ma8, ma9, ma10):
         try:
             await part()
         except Exception as e:  # noqa: BLE001

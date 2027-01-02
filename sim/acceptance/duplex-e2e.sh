@@ -3,7 +3,7 @@
 # nothing shuts the owner's mic; a reply is synthesized while his turn is open and plays after "over".
 #   branch/e2e/duplex.spec.ts   the page in hands-free on a PRIVATE LiveKit (docker, visibility-livekit.yaml:
 #                               17880/17881, never :7880), a stand-in voice agent, the room's view of his mic
-#   branch/e2e/hf-mute.spec.ts  the mute key (rules 1-7): DX_SPEC='hf-mute\.spec\.ts$', agent half voice/test_mute.py
+#   branch/e2e/hf-mute.spec.ts  the mic off and on (the mute key on "new"): DX_SPEC='hf-mute\.spec\.ts$', agent half voice/test_mute.py
 #   branch/voice/test_duplex.py the agent's own code against a fake room (turn_state, next turn, lost commit, D1)
 # A/B: APP_DIR=the live release's app (~/.local/share/yggdrasil/hub/current/app) and VOICE_DIR=its voice dir
 # must go RED; this branch GREEN. The verdict is the last line: "== DUPLEX: GREEN|RED".
@@ -46,7 +46,7 @@ if [ "${DX_SKIP_AGENT:-0}" != 1 ]; then
   if [ -f "$ROOT/branch/voice/test_conv.py" ] && [ -f "$VOICE/conv_ab.py" ]; then
     (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_conv.py) || rc=1
   fi
-  # the mute key of hands-free: the agent's half
+  # the mic turned off in hands-free: the agent's half
   if [ -f "$ROOT/branch/voice/test_mute.py" ]; then
     (cd "$ROOT/branch/voice" && AGENT_DIR="$VOICE" PYTHONDONTWRITEBYTECODE=1 timeout 120 "$PY" test_mute.py) || rc=1
   fi

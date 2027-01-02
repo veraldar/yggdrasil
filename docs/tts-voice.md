@@ -188,3 +188,37 @@ today's PCM (the Mac cuts its own sentence pieces only).
   and cues ≤ 0.3 s, pause/seek, old door, one piece), `room-road.sh` (private LiveKit + the real agent:
   room bytes = https bytes; old agent → raw), `bundle-size.mjs`. Phone width: `e2e/voice-cursor.spec.ts`
   (`playwright.voice-cursor.config.ts`, twin with `TWIN_SPEACHES_URL`).
+
+## Hands-free: when the microphone is on
+
+Hands-free starts with the mic on. "Off" always means the capture device is released (`releaseMicDevice`), the bars
+are flat with "mic off", and the voice agent is told (`phone_mode {muted}`); it then brings the silence that ends the
+last segment itself (`voice/agent.py` `_set_muted`). Every change is decided in `lib/hf-mute.ts` (pure).
+
+**"classic"** (the default): a turn that is really sent turns the mic off, and the bars are the one control (no mute key).
+
+| What happens | Mic |
+|---|---|
+| "over" (`free_state processing`; a bare "over" says `words: false`), or a tap on the bars with words | off ("sent") |
+| a tap on the bars, mic on, nothing said | off ("by hand") |
+| a tap on the bars, mic off | on — also over a reply, which keeps playing; kept words stay kept |
+| "sent", and the reply has ended or was stopped with its ■, or no speech is coming | on by itself |
+| "by hand" | only a tap opens it |
+| a reply that comes by itself, mic on | stays on |
+
+- A tapped send releases the device 300 ms after `commit_turn` went out, never before: the end of the words is still
+  on its way (the agent sends no `free_state` for a tap).
+- "No speech is coming" is judged from what is there, not from one event (`openAfter`): nothing on the deck or
+  loading, no early reply, no commit unanswered. Then: 0.7 s once their turn's wait is over; 15 s when the turn is out,
+  the strip shows work and no run is going; never while their turn's run goes on. The escape timers, a failed run and a
+  stopped reply cut the wait short.
+- Only their own turn's reply holds the mic. Once it was said (or given up on), a run that is not theirs (a report,
+  another session's) does not, however long it takes; its reply comes with the mic on. Two things heard while
+  their turn still waits do not count as its reply (`notTheirReply`): a report (`info.meta.autoReply`), and an
+  earlier reply that was already there when the turn went out.
+- The reason outlives a refresh and a reconnect (`localStorage oz-mic-muted`: `sent`, or `1` by hand). Leaving
+  hands-free clears it. Flipping the chip to "new" opens a "sent" mic.
+- While it is off nothing is heard: no spoken "stop" or "faster" over a reply, until a tap opens it.
+- A page off screen may be refused the mic (Android Chrome): it then opens once the page is on screen again.
+
+**"new"** (duplex 12-17): a sent turn leaves the mic on, the bars send, and the mute key turns it off and on.
