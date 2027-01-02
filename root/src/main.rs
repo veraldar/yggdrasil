@@ -6932,6 +6932,19 @@ fn fallback_takeover_note(from: Option<harness::Kind>, why: Why, done: &(usize, 
     format!("{head}\nDone in this turn before the switch:\n{}", shown.join("\n"))
 }
 
+/// R0102-32: drops the harness conversation a session points to, so its next run starts a new one. Not for
+/// a conversation continued from the terminal: that one is the owner's, and the brain may not have all of it.
+fn forget_conversation(st: &AppState, id: &str) -> bool {
+    with_session(st, id, |s| {
+        let own = s.info["harness"]["id"].is_string() && s.info["harness"]["attached"] != true;
+        if own {
+            s.info["harness"]["id"] = Value::Null;
+        }
+        own
+    })
+    .unwrap_or(false)
+}
+
 /// The conversation so far, for a harness that takes a session over in a NEW conversation of its
 /// own (it has no memory of the session): the user's messages, the replies and the steps, oldest
 /// first, the newest ~24k characters. Empty when this turn's message is the first.
@@ -6971,7 +6984,7 @@ fn takeover_transcript(history: &[Value], turn_id: &str) -> String {
         kept.push(s);
     }
     kept.reverse();
-    format!("<earlier_conversation>\nThis session ran on another engine until now. Its conversation so far, oldest first:\n\n{}\n</earlier_conversation>\n\n", kept.join("\n\n"))
+    format!("<earlier_conversation>\nYou have no memory of this session yet. Its conversation so far, oldest first:\n\n{}\n</earlier_conversation>\n\n", kept.join("\n\n"))
 }
 
 /// Records which harness/engine + model actually served the turn on the session's card. A MAIN
@@ -7344,11 +7357,21 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                     let r = match cur.engine {
                         Some(kind) => {
                             let mut prompt = harness_prompt(&history, turn_id, auto_class);
-                            if hops > 0 || (after_wait && (run.tool_count() > 0 || cur.engine != last_engine)) {
+                            let briefed = hops > 0 || (after_wait && (run.tool_count() > 0 || cur.engine != last_engine));
+                            if briefed {
                                 // a new conversation or post-wait resume: give it the session's transcript so far
                                 prompt = format!("{}{prompt}", takeover_transcript(&history, turn_id));
                             }
-                            harness_loop(st, id, prompt, tx, &mut run, kind, note.as_deref()).await
+                            let r = harness_loop(st, id, prompt.clone(), tx, &mut run, kind, note.as_deref()).await;
+                            // R0102-32: its conversation was deleted (the engine is fine): the same engine goes on
+                            // in a new one, given the session's own record
+                            if r.as_ref().is_err_and(|e| harness::conversation_gone(kind, e)) && forget_conversation(st, id) {
+                                eprintln!("HARNESS-NEW session={id} its {} conversation is gone: a new one, with the session's record", kind.name());
+                                let earlier = if briefed { String::new() } else { takeover_transcript(&history, turn_id) };
+                                harness_loop(st, id, format!("{earlier}{prompt}"), tx, &mut run, kind, note.as_deref()).await
+                            } else {
+                                r
+                            }
                         }
                         None => agent_loop_alive(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await,
                     };
@@ -16603,6 +16626,61 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let m2 = r2.expect("the queued message runs next").unwrap().expect("turn 2 ok");
         assert_eq!(message_text(&m2), "REPLY-2");
         assert!(stopped, "the harness was stopped with SIGTERM and stopped its background task");
+    }
+
+    /// R0102-32: a session written to again after 30 days points to a conversation Claude Code has deleted.
+    /// It stays on its engine, in a new conversation that is given the session's record; the turn after
+    /// resumes that one. A Claude that is down or out of quota still hands the turn to the next engine.
+    #[tokio::test]
+    async fn a_deleted_conversation_starts_anew_on_the_same_engine() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("conversation-gone").await;
+        let d = r.dirs[0].clone();
+        let fake = format!(
+            r#"#!/bin/sh
+cat > '{d}/stdin'
+echo "$*" >> '{d}/argv'
+case "$*" in *"--resume cc-old"*)
+  echo 'No conversation found with session ID: cc-old' >&2
+  echo '{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"cc-old","errors":["No conversation found with session ID: cc-old"]}}'
+  exit 1 ;;
+esac
+if [ -f '{d}/fail' ]; then cat '{d}/fail'; exit 1; fi
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"CLAUDE-SERVED","session_id":"cc-new"}}'
+"#,
+            d = d.display()
+        );
+        std::fs::write(d.join("bin").join("claude"), fake).unwrap();
+        let sid = r.post(json!({ "title": "old fix", "agent": "fix" })).await["id"].as_str().unwrap().to_string();
+        with_session(&r.st, &sid, |s| {
+            s.info["harness"] = json!({ "kind": "claude", "id": "cc-old" });
+            s.messages.push(make_message(&sid, "user", vec![text_part("fix the door page")]));
+            s.messages.push(make_message(&sid, "assistant", vec![text_part("fixed on branch door")]));
+        });
+        let runs = || std::fs::read_to_string(d.join("argv")).unwrap_or_default().lines().filter(|l| l.contains("stream-json")).count();
+        let (res, info) = r.turn(&sid, "is it still useful?").await;
+        let msg = res.expect("the turn is answered");
+        assert_eq!(message_text(&msg), "CLAUDE-SERVED", "on its own engine");
+        assert!(msg["info"]["meta"]["fallback"].is_null(), "no move: {}", msg["info"]["meta"]);
+        assert_eq!((info["engine"].as_str(), info["harness"]["id"].as_str()), (Some("claude"), Some("cc-new")));
+        let sent = std::fs::read_to_string(d.join("stdin")).unwrap();
+        assert!(sent.contains("USER: fix the door page\n\nASSISTANT: fixed on branch door"), "{sent}");
+        assert!(sent.contains("is it still useful?"), "{sent}");
+        assert_eq!(runs(), 2, "one refused, one answered");
+        // the next turn goes on in the new conversation, which has all of it
+        let (res, _) = r.turn(&sid, "thanks").await;
+        assert_eq!(message_text(&res.unwrap()), "CLAUDE-SERVED");
+        assert!(!std::fs::read_to_string(d.join("stdin")).unwrap().contains("earlier_conversation"));
+        assert!(std::fs::read_to_string(d.join("argv")).unwrap().contains("--resume cc-new"));
+        // really down, then really out of quota: another engine takes the turn, and the reason is on record
+        for (error, reason) in [("API Error: 529 Overloaded", "error: claude: API Error: 529 Overloaded"), ("You've hit your weekly limit", "quota: claude: You've hit your weekly limit")] {
+            let line = json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": "cc-new", "errors": [error] });
+            std::fs::write(d.join("fail"), format!("{line}\n")).unwrap();
+            let (res, _) = r.turn(&sid, "go on").await;
+            let msg = res.expect("the next engine answers");
+            assert_eq!(message_text(&msg), "AGY-SERVED", "{error}");
+            assert_eq!(msg["info"]["meta"]["fallback"]["chain"][0]["reason"], reason);
+        }
     }
 
     /// R1227-32: the stored reply (what the chat shows) and the report its manager gets hold the full
