@@ -694,7 +694,7 @@ pub(crate) fn mark_working(info: &mut Value) {
         info["card"]["needs"] = json!("");
     }
     if let Some(c) = info["card"].as_object_mut() {
-        for k in ["needs_at", "asked_at", "answered_without_owner", "deferred", "ask", "reworded"] {
+        for k in ["needs_at", "asked_at", "answered_without_owner", "deferred", "ask", "reworded", "notice"] {
             c.remove(k);
         }
     }
@@ -1060,11 +1060,14 @@ fn items_quoted(items: &[(String, String)], heading: &[&str], span: &str) -> Opt
     (alone.len() == 1).then_some(alone)
 }
 
+/// Words that open an answer to a point.
+const VERDICT: &[&str] = &["yes", "yeah", "yep", "no", "nope", "ok", "okay", "go"];
+
 /// Words on a point that answer nothing: a question back, "later", "I donno".
 fn says_nothing(t: &str, question: &str) -> bool {
     let w = told(t);
     let first = w.first().map_or("", String::as_str);
-    let verdict = w.len() > 1 && matches!(first, "yes" | "yeah" | "yep" | "no" | "nope" | "ok" | "okay" | "go");
+    let verdict = w.len() > 1 && VERDICT.contains(&first);
     if w.is_empty() || (!verdict && (t.trim_end().ends_with('?') || matches!(first, "why" | "what" | "how" | "who" | "whose" | "where" | "which"))) {
         return true;
     }
@@ -3536,7 +3539,8 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
         _ => String::new(),
     };
     let settled = question_settled(card);
-    let needs = card["needs"].as_str().filter(|n| !n.is_empty() && !running && !settled).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
+    let needs = question_on(card).filter(|_| !running && !settled).map(|n| format!(" NEEDS: {}{note}", one_line(n, 160))).unwrap_or_default();
+    let notice = card["notice"].as_str().filter(|_| !running).map(|n| format!(" ({n})")).unwrap_or_default();
     // where it runs (a proxy: on that root) or who asked for it (a session another root started here)
     let on = s.info["remote"]["root"].as_str().map(|r| format!(" on {}", st.config.peers.label(r)))
         .or_else(|| s.info["report_to"]["root"].as_str().map(|r| format!(" for root {}", st.config.peers.label(r))))
@@ -3557,7 +3561,7 @@ pub(crate) fn card_line(st: &AppState, id: &str, s: &Session, indent: usize) -> 
     let job = crate::jobs::unread_note(st, id);
     let updated = s.info["time"]["updated"].as_u64().unwrap_or(0);
     format!(
-        "{}- \"{}\" [{}{on}, {}, {}] {}{live}{}{ran}{held}{job} (id={id})",
+        "{}- \"{}\" [{}{on}, {}, {}] {}{live}{}{notice}{ran}{held}{job} (id={id})",
         "  ".repeat(indent),
         title_of(s),
         who,
@@ -3983,9 +3987,14 @@ fn protected_why(st: &AppState, s: &Session) -> Option<&'static str> {
     holds_question(s).then_some(HOLDS_QUESTION)
 }
 
-/// The card carries a question for the owner (the brain's own wake-budget note is no question).
+/// The question for the owner that a card holds. (A card from before R0102-13 may hold the wake-budget notice there.)
+pub(crate) fn question_on(card: &Value) -> Option<&str> {
+    card["needs"].as_str().filter(|n| !n.trim().is_empty() && *n != WAKE_BUDGET_NEEDS)
+}
+
+/// The card carries a question for the owner.
 pub(crate) fn holds_question(s: &Session) -> bool {
-    s.info["card"]["needs"].as_str().is_some_and(|n| !n.trim().is_empty() && n != WAKE_BUDGET_NEEDS)
+    question_on(&s.info["card"]).is_some()
 }
 
 /// The first protected session at or under `id` (the id and the reason), the session itself
@@ -4584,6 +4593,9 @@ pub(crate) fn read(st: &AppState, caller: &str, input: &Value) -> Out {
     }
     if let Some(n) = card["needs"].as_str().filter(|n| !n.is_empty()) {
         out.push_str(&format!("needs: {n}\n"));
+    }
+    if let Some(n) = card["notice"].as_str() {
+        out.push_str(&format!("notice: {n}\n"));
     }
     // an incognito root's words stay there; what it reported is on the card above (perms.rs)
     if !view.transcript(&s.info) {
@@ -5529,35 +5541,140 @@ fn put_before(card: &Value, q: &str) -> Option<u64> {
 /// 17:48: a lead asked at 16:26; a note of another session's woke it, its report had no question, and `write_card` emptied
 /// the card (a restart does too, `drop_invented_needs`): MAIN's list no longer had it, while the lead still waited. A turn
 /// without a question is no answer and takes nothing back. It ends by:
-/// - his answer: a send that quotes it settles it (`hand_over`), he wrote in that session himself since it asked, or the
-///   door passed on words of his about it (`passed_on_his_words`);
+/// - his answer: a send that quotes it settles it (`hand_over`), he gave it in that session himself (`he_answered`), on the
+///   page it is about (`answered_on_page`), or the door passed on words of his about it (`passed_on_his_words`);
 /// - its session: taken back or settled (`take_back_question`);
 /// - what was MAIN's to decide (`put.over`: the deploy of a fix, a question it answered itself and the work is done).
 ///
 /// (A closed session's ends with it: the lists skip those.) Only the lists read this: nothing is held or asked for it.
 pub(crate) fn still_put(door: &str, door_messages: &[Value], s: &Session) -> Option<(String, u64)> {
     let card = &s.info["card"];
-    let at = card["put"]["at"].as_u64().filter(|_| card["put"]["over"].is_null())?;
-    let q = card["put"]["needs"].as_array()?.iter().rev().filter_map(Value::as_str).find(|q| *q != WAKE_BUDGET_NEEDS)?;
-    let on_card = card["needs"].as_str().is_some_and(|n| n == q || same_question(n, q));
-    if on_card || settled_at(card, q) >= at || taken_back_since(card, q, at) {
+    let (q, at) = put_open(card)?;
+    if card["needs"].as_str().is_some_and(|n| n == q || same_question(n, q)) {
         return None;
     }
     let time = |m: &Value, k: &str| m["info"]["time"][k].as_u64().unwrap_or(0);
     // (he may answer it there before MAIN puts it to him)
-    let asks = |m: &&Value| m["info"]["role"] == "assistant" && time(m, "created") <= at && crate::asks::question_in(&message_text(m)).is_some();
-    let asked = s.messages.iter().rev().find(asks).map_or(at, |m| time(m, "created").min(at));
-    if s.messages.iter().any(|m| time(m, "created") > asked && crate::asks::is_owner_turn(m)) {
-        return None;
-    }
-    let since = door_messages.iter().position(|m| time(m, "created") > asked).unwrap_or(door_messages.len());
+    let (asked, report) = asking_report(s, at);
     let id = s.info["id"].as_str().filter(|id| *id != door)?;
-    (!passed_on_his_words(&door_messages[since..], id, q)).then(|| (q.to_string(), at))
+    let left = unanswered(&s.messages, asked, &report, &ask_of(q, "", id));
+    let since = door_messages.iter().position(|m| time(m, "created") > asked).unwrap_or(door_messages.len());
+    (!left.is_empty() && !passed_on_his_words(&door_messages[since..], id, q)).then(|| (left.join(" QUESTION: "), at))
+}
+
+/// The question `card` was last put to him with, and when: not settled, taken back or over since.
+fn put_open(card: &Value) -> Option<(&str, u64)> {
+    let at = card["put"]["at"].as_u64().filter(|_| card["put"]["over"].is_null())?;
+    let q = card["put"]["needs"].as_array()?.iter().rev().filter_map(Value::as_str).find(|q| *q != WAKE_BUDGET_NEEDS)?;
+    (settled_at(card, q) < at && !taken_back_since(card, q, at)).then_some((q, at))
+}
+
+/// The last report of `s` up to `at` that asks something: when, and its text.
+fn asking_report(s: &Session, at: u64) -> (u64, String) {
+    let time = |m: &Value| m["info"]["time"]["created"].as_u64().unwrap_or(0);
+    let asks = |m: &&Value| m["info"]["role"] == "assistant" && time(m) <= at && crate::asks::question_in(&message_text(m)).is_some();
+    s.messages.iter().rev().find(asks).map_or((at, String::new()), |m| (time(m).min(at), message_text(m)))
+}
+
+/// The questions of `q` that none of his messages in `record` since `asked` answers. R0102-11 (01-01 20:40: two comments on
+/// another page took a question about two keys off MAIN's list): a message of his is no answer for being written there.
+fn unanswered(record: &[Value], asked: u64, report: &str, q: &Asks) -> Vec<String> {
+    let his: Vec<String> = record.iter().filter(|m| m["info"]["time"]["created"].as_u64().unwrap_or(0) > asked && crate::asks::is_owner_turn(m)).map(message_text).collect();
+    q.parts.iter().filter(|p| his.is_empty() || !he_answered(record, &his, asked, report, &ask_of(p, q.title, q.target))).cloned().collect()
+}
+
+/// Is one of `his` messages in `record` the answer to `q`? They are read as a send that quotes every one of them whole would
+/// be (`settles_since`), or as comments on its page.
+fn he_answered(record: &[Value], his: &[String], asked: u64, report: &str, q: &Asks) -> bool {
+    let whole = his.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join("\n");
+    his.iter().any(|t| answered_on_page(t, report, q.question)) || settles_since(record, &whole, asked, false, q)
+}
+
+/// Are these his comments on the page `question` is about, with a yes or a no among them? It is about the page it names, or
+/// the one its `report` links when it does not stand alone ("Should I build it?", "Is this what you want?"). To a "which"
+/// question, naming one of the things it offers on a page its report links is the answer too (12-29 09:06, an icon).
+fn answered_on_page(said: &str, report: &str, question: &str) -> bool {
+    use crate::door_asks::{pages, stands_alone};
+    let Some((_, points)) = crate::points::comments(said) else { return false };
+    let (head, rest) = said.trim_start().split_once('\n').unwrap_or((said, ""));
+    let page = pages(head);
+    let on = |t: &str| !page.is_disjoint(&pages(t));
+    if !on(question) && !on(report) {
+        return false;
+    }
+    let its_page = on(question) || !stands_alone(question);
+    let which = told(question).iter().any(|w| w == "which");
+    let picks = |t: &str| which && shared(t, question) >= 2 && !says_nothing(t, question);
+    let verdict = |t: &str| told(&strip_links(t)).first().is_some_and(|w| VERDICT.contains(&w.as_str())) && !says_nothing(t, question);
+    match points.is_empty() {
+        // (the whole page: nothing but the answer)
+        true => picks(rest) || (its_page && verdict(rest) && told(rest).iter().all(|w| BARE_ANSWER.contains(&w.as_str()))),
+        false => points.iter().any(|(_, t)| picks(t) || (its_page && verdict(t))),
+    }
+}
+
+/// R0102-12 (12-30 14:33: his yes to a pitch, given on its page, went to MAIN; the session that wrote the page never heard of
+/// it, and its question was put to him again for two days): comments of his in session `id` settle the question they
+/// answer, whichever session asked it. Returns those sessions.
+pub(crate) fn comments_settle(st: &AppState, id: &str, said: &Value) -> Vec<String> {
+    if crate::points::comments(&message_text(said)).is_none() {
+        return Vec::new();
+    }
+    // (the door's mark is stored on it a moment later)
+    let mut said = said.clone();
+    said["info"]["meta"]["person"] = json!("owner");
+    let (text, record) = ([message_text(&said)], [said]);
+    let mut done: Vec<(String, String, Vec<String>)> = Vec::new();
+    for (sid, s) in st.sessions.lock().unwrap().iter().filter(|(_, s)| !is_archived(s)) {
+        let card = &s.info["card"];
+        let Some(q) = question_on(card).or_else(|| put_open(card).map(|(q, _)| q)) else { continue };
+        let (_, report) = asking_report(s, u64::MAX);
+        let (answered, left): (Vec<String>, Vec<String>) = ask_of(q, "", sid).parts.into_iter().partition(|p| he_answered(&record, &text, 0, &report, &ask_of(p, "", sid)));
+        if !answered.is_empty() {
+            done.push((sid.clone(), answered.join(" QUESTION: "), left));
+        }
+    }
+    for (sid, answered, left) in &done {
+        eprintln!("TREE {sid}: its question is answered on its page, in {id}: {}", one_line(answered, 120));
+        let info = with_session(st, sid, |s| {
+            settle(&mut s.info["card"], answered, left);
+            s.info.clone()
+        });
+        publish(st, "session.updated", json!({ "info": info }));
+    }
+    done.into_iter().map(|(sid, ..)| sid).collect()
+}
+
+/// His words settled `answered` of the question on the card, or of the one put to him that it shows no more; `left` of it
+/// stays his.
+fn settle(card: &mut Value, answered: &str, left: &[String]) {
+    let mut all = card["settled"].as_array().cloned().unwrap_or_default();
+    all.push(json!({ "at": now_ms(), "needs": answered }));
+    let skip = all.len().saturating_sub(SETTLED_KEPT);
+    card["settled"] = json!(all[skip..]);
+    let open = left.join(" QUESTION: ");
+    if card["put"].is_object() {
+        card["put"] = if left.is_empty() { Value::Null } else { json!({ "at": card["put"]["at"], "needs": [open] }) };
+    }
+    if question_on(card).is_some() {
+        card["needs"] = json!(open);
+        if let Some(c) = card.as_object_mut() {
+            c.remove("ask");
+            if left.is_empty() {
+                for k in ["needs_at", "asked_at", "answered_without_owner", "deferred", "reworded"] {
+                    c.remove(k);
+                }
+            }
+        }
+    }
 }
 
 /// Did a send of the door's to session `id`, in its record since the question was asked, quote words he wrote since then
-/// and speak of that question (two words of it, or its page)? `hand_over` asks for more before it calls it settled; an
-/// answer it did not take for one ("not important", 01-01 16:40) is still his answer.
+/// and say they are about that question: two words of it, or its page, in the words that lead up to the quote; or "the
+/// owner's answer: …" there, in a send that speaks of that question? `hand_over`
+/// asks for more before it calls it settled; an answer it did not take for one ("not important", 01-01 16:40) is still his
+/// answer. R0102-11: read over the whole send, his answers on another page (12-30 13:11), and a list of orders with words of
+/// his on a schedule in it (01-02 07:46), each ended a question they never spoke of.
 fn passed_on_his_words(since: &[Value], id: &str, question: &str) -> bool {
     let about = |t: &str| shared(t, question) >= 2 || !crate::door_asks::pages(t).is_disjoint(&crate::door_asks::pages(question));
     since
@@ -5566,7 +5683,27 @@ fn passed_on_his_words(since: &[Value], id: &str, question: &str) -> bool {
         .filter(|p| p["type"] == "tool" && p["tool"].as_str().is_some_and(|t| t.ends_with("session_send")))
         .filter(|p| p["state"]["output"].as_str().is_some_and(|o| (o.starts_with("SENT") || o.starts_with("QUEUED")) && o.contains(id)))
         .filter_map(|p| p["state"]["input"]["message"].as_str())
-        .any(|t| about(t) && !quote_hit_spans(since, t, 0, false).is_empty())
+        .any(|t| {
+            let leads_up = |span: &str| {
+                let words = said_before(t, span);
+                let low = words.to_lowercase().replace('\u{2019}', "'");
+                about(&words) || ANSWER_CLAIMS.iter().any(|c| low.contains(c))
+            };
+            about(t) && quote_hit_spans(since, t, 0, false).iter().any(|(_, _, span)| leads_up(span))
+        })
+}
+
+/// What a send says in front of `span`, which it quotes, in the same sentence; what follows the quote, or the line above it,
+/// when it opens one.
+fn said_before(send: &str, span: &str) -> String {
+    let first = span.trim().lines().next().unwrap_or_default();
+    let Some(at) = send.find(span).or_else(|| send.find(first)) else { return send.to_string() };
+    let ends = |t: &str| t.char_indices().filter(|(i, c)| matches!(c, '.' | '!' | '?') && t[i + 1..].chars().next().is_none_or(char::is_whitespace)).map(|(i, _)| i + 1).collect::<Vec<_>>();
+    let (above, head) = send[..at].rsplit_once('\n').unwrap_or(("", &send[..at]));
+    let head = &head[ends(head).last().copied().unwrap_or(0)..];
+    let rest = send[at..].strip_prefix(span).unwrap_or_default().lines().next().unwrap_or_default();
+    let rest = &rest[..ends(rest).first().copied().unwrap_or(rest.len())];
+    [head, rest, above.trim_end().lines().last().unwrap_or_default()].into_iter().find(|t| !plain_words(t).is_empty()).unwrap_or_default().to_string()
 }
 
 /// How many withdrawn questions a card remembers (`card.withdrawn`).
@@ -5649,6 +5786,7 @@ fn write_card(st: &AppState, sid: &str, ev: &Value) {
         }
         if let Some(c) = card.as_object_mut() {
             c.remove("ask");
+            c.remove("notice");
         }
         if ev["ask"].is_array() && ev["needs"].as_str().is_some_and(|n| !n.is_empty()) {
             card["ask"] = ev["ask"].clone();
@@ -6273,6 +6411,7 @@ fn take_events_but(st: &AppState, parent: &str, door: bool, hold: &HashSet<Strin
 }
 
 /// The brain's own ask on a session whose wakes ran out (no session wrote it).
+/// It stands in `card.notice`.
 pub(crate) const WAKE_BUDGET_NEEDS: &str = "wake budget spent — a person should look at this session";
 
 /// One pending wake per session; it collects whatever is undelivered when it fires.
@@ -6344,11 +6483,13 @@ pub(crate) fn refill_wakes(st: &AppState, sid: &str, by: &str) -> bool {
         if let Some(c) = card.as_object_mut() {
             c.remove("wakes_at");
         }
+        let mut held = card.as_object_mut().is_some_and(|c| c.remove("notice").is_some());
         if card["needs"] == WAKE_BUDGET_NEEDS {
             card["needs"] = json!("");
-            if card["status"] == "blocked" {
-                card["status"] = json!("working");
-            }
+            held = true;
+        }
+        if held && card["status"] == "blocked" && question_on(card).is_none() {
+            card["status"] = json!("working");
         }
         (spent, s.inbox.iter().any(|e| e["delivered"] != true), s.info.clone())
     });
@@ -6403,8 +6544,12 @@ fn wake(st: &AppState, parent: &str) {
     if !door && wakes >= st.config.tree.max_wakes {
         eprintln!("TREE wake budget spent for {parent} ({wakes}); reports stay in its inbox until a wake comes back or a person writes to it");
         with_session(st, parent, |s| {
-            s.info["card"]["status"] = json!("blocked");
-            s.info["card"]["needs"] = json!(WAKE_BUDGET_NEEDS);
+            // R0102-13 (01-01 14:45: it stood in the place of a question he had been given at 10:10, with that question's
+            // time): a notice of ours is no question, and the session's own stays, with its status
+            s.info["card"]["notice"] = json!(WAKE_BUDGET_NEEDS);
+            if question_on(&s.info["card"]).is_none() {
+                s.info["card"]["status"] = json!("blocked");
+            }
             s.info["card"]["wakes"] = json!(wakes);
             if let Some(at) = clock {
                 s.info["card"]["wakes_at"] = json!(at);
@@ -7339,7 +7484,8 @@ pub(crate) fn waits_on_owner_go(e: &Value) -> bool {
         "yes" => whose(i) && at(i + 1) != "no",
         "green" => at(i + 1) == "light",
         "sign" => at(i + 1) == "off",
-        "say" => at(i + 1) == "so",
+        // "until you say so", "on your say-so": R0102-14, "I'll say so next to the numbers" and "the page says so" wait for nobody
+        "say" => at(i + 1) == "so" && (at(i.wrapping_sub(1)) == "you" || whose(i)),
         "new" => matches!(at(i + 1), "behaviour" | "behavior" | "feature"),
         "call" | "choice" => at(i.wrapping_sub(1)) == "s" && matches!(at(i.wrapping_sub(2)), "owner" | "user"),
         _ => false,
@@ -8086,6 +8232,9 @@ mod links_ids_1227_tests;
 #[cfg(test)]
 #[path = "question_stays_tests.rs"]
 mod question_stays_tests;
+#[cfg(test)]
+#[path = "waits_on_owner_tests.rs"]
+mod waits_on_owner_tests;
 
 #[cfg(test)]
 #[path = "claims_1224_tests.rs"]

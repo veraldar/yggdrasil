@@ -129,6 +129,8 @@ fn his_answer_ends_it() {
     for at in [30_000, 5 * MIN] {
         let (st, t) = asked(&format!("there-{at}"), KEY);
         he_writes(&st, "lead", "Comments on /api/artifact/keys.html\n\nPoint 3: yes", t + at);
+        // (what that point asks is kept on his message: `points::asked`)
+        st.sessions.lock().unwrap().get_mut("lead").unwrap().messages.last_mut().unwrap()["info"]["meta"]["points"] = json!({ "2": "The sign of the shop.", "3": "A key for the night baker to the flour store?" });
         report(&st, "done", "", "The key is made.");
         assert!(waits(&st).starts_with("none"), "{}", waits(&st));
     }

@@ -4911,10 +4911,13 @@ fn submit(st: &AppState, id: &str, turn: Turn) -> Result<Submitted, Response> {
     // R1223-17: the owner's own words answer an Owner's call that was put to them
     if prof.name == "coordinator" && speaker_of(&user_msg) == "OWNER" {
         ledger::owner_said(st, id, &message_text(&user_msg));
-        // R0101-21: what the points of the page he comments on ask, before the page is written anew
+    }
+    // R0101-21: what the points of the page he comments on ask, before the page is written anew
+    if speaker_of(&user_msg) == "OWNER" {
         if let Some(p) = points::asked(st, id, &message_text(&user_msg)) {
             user_msg["info"]["meta"]["points"] = p;
         }
+        tree::comments_settle(st, id, &user_msg);
     }
     // root-coord: the door's owner turn carries every undelivered report, frozen on the
     // message at creation (rendered as `[inbox since your last turn]` — cache law)
@@ -13881,7 +13884,7 @@ mod c5_tests {
         {
             let s = &st.sessions.lock().unwrap()[&lead];
             assert_eq!(s.info["card"]["status"], json!("blocked"), "spent: the tree stops waking it");
-            assert_eq!(s.info["card"]["needs"], json!(tree::WAKE_BUDGET_NEEDS));
+            assert_eq!(s.info["card"]["notice"], json!(tree::WAKE_BUDGET_NEEDS));
             assert!(s.inbox.iter().all(|e| e["delivered"] != true), "the report waits in its inbox");
         }
         // the door looks in
@@ -13890,7 +13893,7 @@ mod c5_tests {
         {
             let card = &st.sessions.lock().unwrap()[&lead].info["card"];
             assert_eq!(card["wakes"], json!(0), "the door's message gives the whole budget back: {card}");
-            assert_ne!(card["needs"], json!(tree::WAKE_BUDGET_NEEDS), "the budget's ask is answered");
+            assert!(card["notice"].is_null(), "the budget's notice is gone: {card}");
             assert_ne!(card["status"], json!("blocked"));
         }
         assert!(st.wakes.lock().unwrap().contains(&lead), "the reports that waited are on their way");
