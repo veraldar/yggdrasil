@@ -214,6 +214,11 @@ pub(crate) fn resolve(sessions: &HashMap<String, Session>, key: &str) -> Option<
     if sessions.contains_key(&full) {
         return Some(full);
     }
+    // R0102-20: the id it has on its own root (that root's links and messages hold no other): the row it has here
+    let there = |s: &Session| s.info["remote"]["id"].as_str().is_some_and(|r| r == key || r == full);
+    if let Some((id, _)) = sessions.iter().filter(|(_, s)| there(s)).min_by_key(|(_, s)| (is_archived(s), std::cmp::Reverse(s.info["time"]["updated"].as_u64()))) {
+        return Some(id.clone());
+    }
     sessions
         .iter()
         .filter(|(_, s)| title_of(s).to_lowercase() == low)
@@ -318,6 +323,38 @@ fn target_of(st: &AppState, caller: &str, input: &Value) -> Result<String, Out> 
         return Err(err("not in your subtree".into()));
     }
     Ok(t)
+}
+
+/// The root a page's link puts session `id` on (`…/api/artifact/<page>?root=<root>&session=<id>`), from the newest of
+/// `messages` that holds one.
+fn linked_root(messages: &[Value], id: &str) -> Option<String> {
+    let of = |url: &str| {
+        let param = |k: &str| url.split(['?', '&', '#']).skip(1).find_map(|p| p.strip_prefix(k));
+        (param("session=") == Some(id)).then(|| param("root=")).flatten().filter(|r| !r.is_empty()).map(String::from)
+    };
+    let in_text = |t: &str| t.split(|c: char| c.is_whitespace() || ")]>\"'`<,".contains(c)).find_map(|w| of(w.trim_end_matches(['.', ';', ':', '!'])));
+    messages.iter().rev().map(message_text).filter(|t| t.contains(id)).find_map(|t| in_text(&t))
+}
+
+/// R0102-20 (01-01 21:24 #12252: the owner's comment named its page, `?root=<root>&session=<id>`; MAIN used that id, got "no
+/// such session", and his order went to a third root): a session this brain has no row for is looked up on the root its
+/// link names, and gets its row here the way the app opens one (`roots::adopt`). `Some` = it could not be opened there.
+/// Only for who sees every session here; a root hidden from this one's agents stays hidden.
+async fn open_linked(st: &AppState, caller: &str, key: &str) -> Option<Out> {
+    let low = key.trim().to_lowercase();
+    let id = if low.starts_with(ID_PREFIX) { low } else { format!("{ID_PREFIX}{low}") };
+    let root = {
+        let sessions = st.sessions.lock().unwrap();
+        if resolve(&sessions, key).is_some() || !sees_whole_tree(st, &sessions, caller) {
+            return None;
+        }
+        st.config.peers.canon(&linked_root(&sessions.get(caller)?.messages, &id)?)
+    };
+    if root == st.config.peers.me || crate::perms::hidden_roots(st, crate::perms::Kind::Sessions).contains(&root) {
+        return None;
+    }
+    let (_, why) = crate::roots::adopt(st, &root, &id).await.err()?;
+    Some(err(format!("no such session here: its link says it is on root {}, and it could not be opened there ({why}). Nothing was done.", st.config.peers.label(&root))))
 }
 
 /// A mistyped id shares at least this many leading characters with the session it meant.
@@ -465,10 +502,63 @@ fn peer_main_order_refusal(st: &AppState, caller: &str, target: &str, lbl: &str,
     if !spans.is_empty() && spans.iter().all(|sp| owner_wrote(&door.messages, &format!("\"{}\"", sp.replace('"', "")), since)) {
         return None;
     }
+    if brings_owner_words(&door.messages, message, since) {
+        return None;
+    }
     Some(format!(
         "{PEER_MAIN_ORDER} {lbl}'s MAIN is a read-only peer: what it or its card says is {lbl}'s claim, never a report of work you placed and never a task for you to re-send. Send it a question, or the owner's own words in quotes (a message of his from the last {} hours), never work in your own words; a lost link or an old summary there is no reason to send anything.",
         OWNER_QUOTE_MS / 3_600_000
     ))
+}
+
+/// R0102-19 (01-01 #12096, #12244, #12252: his words went out under a heading, in a list, or after a page's name, and were
+/// refused): `owner_attributed_spans` reads who a quote is put on from the few words before it, back to a dot or a line
+/// break, so "his words on page.html:" or a line of its own put it on nobody. Here the words decide: the message says he
+/// spoke, a quote in it (3+ words) is his since `since`, and no other quote stands where one put on him would — after
+/// `:` or a dash, on a line of its own, or after words that name him — without being his.
+fn brings_owner_words(door_messages: &[Value], message: &str, since: u64) -> bool {
+    let long = |t: &str| t.split_whitespace().count() >= 3;
+    // a quote of `> ` lines is one quote, wrapped
+    let mut text = String::new();
+    let mut block: Vec<&str> = Vec::new();
+    for l in message.lines().chain([""]) {
+        if let Some(q) = l.trim_start().strip_prefix('>') {
+            block.push(q.trim());
+            continue;
+        }
+        let lines: Vec<String> = std::mem::take(&mut block).iter().map(|q| q.replace('"', "")).collect();
+        let whole = format!("\"{}\"\n", lines.join(" "));
+        if lines.len() > 1 && !owner_wrote(door_messages, &whole, since) {
+            lines.iter().for_each(|q| text.push_str(&format!("\"{q}\"\n")));
+        } else if !lines.is_empty() {
+            text.push_str(&whole);
+        }
+        text.push_str(l);
+        text.push('\n');
+    }
+    let his: Vec<String> = quote_hit_spans(door_messages, &text, since, false).into_iter().map(|(_, _, s)| s).filter(|s| long(s)).collect();
+    let around = his.iter().fold(text.clone(), |t, h| t.replace(h.as_str(), " "));
+    if his.is_empty() || !says_owner_spoke(&around) {
+        return false;
+    }
+    let is_his = |span: &str| his.iter().any(|h| h.contains(span.trim()));
+    if owner_attributed_spans(&text).iter().any(|s| !is_his(s)) {
+        return false;
+    }
+    for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
+        let mut from = 0;
+        while let Some(start) = text[from..].find(open).map(|i| from + i) {
+            let after = start + open.len_utf8();
+            let Some(end) = text[after..].find(close).map(|j| after + j) else { break };
+            from = end + close.len_utf8();
+            let before = text[..start].trim_end_matches(|c: char| c.is_whitespace() || "*_(".contains(c));
+            let own_line = !text[..start].rsplit('\n').next().unwrap_or_default().contains(char::is_alphabetic);
+            if long(&text[after..end]) && !is_his(&text[after..end]) && (own_line || before.ends_with([':', '—', '–'])) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The head of the refusal for work sent to another root's MAIN without the owner's word.
@@ -553,7 +643,13 @@ async fn run_remote(st: &AppState, caller: &str, name: &str, input: &Value) -> O
             Err(e) => err(format!("could not start on {lbl}: {e}")),
         });
     }
-    let target = resolve(&st.sessions.lock().unwrap(), input["id"].as_str().unwrap_or_default())?;
+    let key = input["id"].as_str().unwrap_or_default();
+    if matches!(name, "session_send" | "session_read" | "session_close") {
+        if let Some(no) = open_linked(st, caller, key).await {
+            return Some(no);
+        }
+    }
+    let target = resolve(&st.sessions.lock().unwrap(), key)?;
     let (root, rid) = crate::peers::remote_of(st, &target)?;
     let lbl = st.config.peers.label(&root);
     if let Err(o) = target_of(st, caller, input) {
@@ -2240,6 +2336,13 @@ const SPOKE_WORDS: &[&str] = &[
     "said", "says", "say", "answer", "answered", "replied", "wrote", "verdict", "words", "word", "message", "told", "asked", "confirmed", "approved", "decided", "call", "quote", "quoted", "voice", "typed", "wants", "meant",
 ];
 
+/// Does `ctx` name the owner and say he spoke?
+fn says_owner_spoke(ctx: &str) -> bool {
+    let c = ctx.to_lowercase().replace('’', "'");
+    // ("answers" is a verb of MAIN's too: "a page that answers, for the owner, what “…” means")
+    OWNER_WORDS.iter().any(|w| c.contains(w)) && (["owner's answers", "user's answers"].iter().any(|w| c.contains(w)) || SPOKE_WORDS.iter().any(|w| c.split(|ch: char| !ch.is_alphanumeric()).any(|x| x == *w)))
+}
+
 /// The quoted spans of `message` (3+ words) put on the owner: a quote whose few words before it name the
 /// owner and say he spoke ("the owner's standing verdict (\"…\")", "the user said \"…\"", "his answer: \"…\""),
 /// or a `> ` line under such a line.
@@ -2249,11 +2352,7 @@ fn owner_attributed_spans(message: &str) -> Vec<String> {
 
 /// The same, for spans of `min` words and more.
 fn owner_attributed_spans_of(message: &str, min: usize) -> Vec<String> {
-    let owned = |ctx: &str| {
-        let c = ctx.to_lowercase().replace('’', "'");
-        // ("answers" is a verb of MAIN's too: "a page that answers, for the owner, what “…” means")
-        OWNER_WORDS.iter().any(|w| c.contains(w)) && (["owner's answers", "user's answers"].iter().any(|w| c.contains(w)) || SPOKE_WORDS.iter().any(|w| c.split(|ch: char| !ch.is_alphanumeric()).any(|x| x == *w)))
-    };
+    let owned = says_owner_spoke;
     let mut out = Vec::new();
     for (open, close) in [('"', '"'), ('“', '”'), ('«', '»')] {
         let mut from = 0;
@@ -8357,6 +8456,9 @@ mod claim_guard_1222_tests;
 #[cfg(test)]
 #[path = "peer_main_1223_tests.rs"]
 mod peer_main_1223_tests;
+#[cfg(test)]
+#[path = "words_to_roots_tests.rs"]
+mod words_to_roots_tests;
 
 #[cfg(test)]
 #[path = "status_not_go_tests.rs"]
