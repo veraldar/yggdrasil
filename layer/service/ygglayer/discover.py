@@ -68,6 +68,11 @@ def files(paths):
     return apps, unique(brains)
 
 
+def public_of(paths, app):
+    """The https address the config of the app at `app` names; "" when none does."""
+    return next((public for url, _, public in files(paths)[0] if public and url == local(app)), "")
+
+
 def brain_at(url):
     """What GET /root says there, when a root's brain answers; else None."""
     said = reader.get_json(f"{url}/root", TIMEOUT_S)
@@ -126,8 +131,8 @@ def find(paths, brain="", app="", name=""):
         brain, joined = find_brain(unique(mine + brains + [f"http://127.0.0.1:{p}" for p in BRAIN_PORTS]), name)
     public = ""
     if app:
-        public = next((p for url, _, p in told if url == local(app) and p), "")
-    else:
+        public = public_of(paths, app)
+    elif brain:  # with no brain an app found might be any root's
         known = [url for url, _, _ in told]
         probes = [(f"http://127.0.0.1:{p}", "", "") for p in APP_PORTS if f"http://127.0.0.1:{p}" not in known]
         app, public = find_app(told + probes, brain)

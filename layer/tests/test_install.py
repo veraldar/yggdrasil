@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from conftest import LAYER, free_port, until, validate
+from ygglayer import discover
 from ygglayer import install as installer
 from ygglayer.config import Paths
 
@@ -493,3 +494,88 @@ def test_old_releases_are_removed(source, isolated):
     assert len(releases) == installer.KEEP_RELEASES
     assert os.path.basename(os.readlink(data / "current")) in releases
     assert os.path.basename(os.readlink(data / "previous")) in releases
+
+
+# ---------------------------------------------------------------- finding the root, and refusing without one
+
+def run_main(source, home, monkeypatch, capsys, *args):
+    """The installer in this process (so that no port of this computer is looked at)."""
+    monkeypatch.setattr(installer, "LAYER", source / "layer")
+    try:
+        installer.main([*args, "--root", str(home)])
+    except SystemExit as stopped:
+        return False, str(stopped) + capsys.readouterr().out
+    return True, capsys.readouterr().out
+
+
+DEAD = "http://127.0.0.1:1"
+
+
+@pytest.mark.parametrize("case, says", [
+    ("nothing", "no Yggdrasil root answers on this computer. Install one first"),
+    ("no app", "but its app does not"),
+    ("joined", "is joined to another computer's tree"),
+    ("wrong address", f"no Yggdrasil root answers at {DEAD}"),
+])
+def test_without_a_root_nothing_is_changed(source, isolated, fake, monkeypatch, capsys, case, says):
+    user_home(isolated)
+    before = files(isolated)
+    args = {"no app": ["--brain", fake.url, "--app", DEAD], "wrong address": ["--brain", DEAD]}.get(case, [])
+    if case == "joined":
+        fake.brain_says = lambda: {"name": "elm", "home": "oak", "load": {}}
+        monkeypatch.setattr(discover, "BRAIN_PORTS", (fake.port,))
+    ok, out = run_main(source, isolated, monkeypatch, capsys, "install", *args)
+    assert not ok and says in out and discover.QUICK_START in out and "Nothing was changed" in out, out
+    assert files(isolated) == before
+
+
+def test_the_root_is_found_by_its_files(source, isolated, fake, monkeypatch, capsys):
+    user_home(isolated)
+    (isolated / ".config/bifrost").mkdir(parents=True)
+    (isolated / ".config/bifrost/app.env").write_text(f"PORT={fake.port}\nOPENCODE_URL={fake.url}\n")
+    ok, out = run_main(source, isolated, monkeypatch, capsys, "install")
+    assert ok and f"root: brain {fake.url}, app {fake.url}" in out, out
+    written = json.loads((isolated / ".config/yggdrasil/layer.json").read_text())
+    assert "brain" not in written and "app" not in written  # found, so found again when it moves
+
+
+def test_an_update_goes_on_while_the_root_is_stopped(source, isolated, monkeypatch, capsys):
+    user_home(isolated)
+    install(source, isolated, "install")
+    ok, out = run_main(source, isolated, monkeypatch, capsys, "install", "--brain", DEAD, "--app", DEAD)
+    assert ok and "updating anyway" in out and "installed" in out, out
+
+
+def test_a_door_given_by_hand_needs_no_app(source, isolated, fake, monkeypatch, capsys):
+    user_home(isolated)
+    ok, out = run_main(source, isolated, monkeypatch, capsys, "install", "--brain", fake.url, "--app", DEAD,
+                       "--door", "https://oak.example")
+    assert ok, out
+
+
+@pytest.mark.parametrize("case, says", [
+    ("root user", "do not run this as root"),
+    ("no omarchy", "omarchy-shell was not found"),
+    ("panel rejected", "does not pass this Omarchy's plugin check (omarchy-plugin-validate: schema changed)"),
+    ("not an address", "--brain takes an address"),
+])
+def test_the_installer_refuses_in_one_sentence(source, isolated, fake, tmp_path, monkeypatch, capsys, case, says):
+    user_home(isolated)
+    before = files(isolated)
+    args = ["--brain", fake.url, "--app", fake.url]
+    if case == "root user":
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+    elif case == "no omarchy":
+        real = shutil.which
+        monkeypatch.setattr(shutil, "which", lambda name, *a, **kw: None if name == "omarchy-shell" else real(name, *a, **kw))
+    elif case == "panel rejected":
+        (tmp_path / "plugin-broken").touch()
+    else:
+        args = ["--brain", "nonsense"]
+    ok, out = run_main(source, isolated, monkeypatch, capsys, "install", *args)
+    assert not ok and says in out and "Nothing was changed" in out and len(out.strip().splitlines()) == 1, out
+    assert files(isolated) == before
+    if case == "panel rejected":  # what the sentence advises does work
+        ok, out = run_main(source, isolated, monkeypatch, capsys, "install", "--no-panel", *args)
+        assert ok, out
+        assert not (isolated / ".config/omarchy/plugins/yggdrasil.roots").exists()

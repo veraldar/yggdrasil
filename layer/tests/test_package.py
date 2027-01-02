@@ -1,0 +1,203 @@
+"""The release files (package.sh) and the one command (omarchy-layer.sh): built from a scratch git
+repository, signed with a throwaway key, served on loopback, installed into a scratch home."""
+import functools
+import os
+import shutil
+import subprocess
+import tarfile
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from conftest import LAYER, script
+from test_install import files, user_home
+from ygglayer import VERSION
+
+REPO = LAYER.parent
+NAME = f"omarchy-layer-{VERSION}"
+
+
+def sh(*command, env=None, ok=True, cwd=None):
+    out = subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=120, env=env, cwd=cwd)
+    assert (out.returncode == 0) is ok, f"{command}\n{out.stdout}{out.stderr}"
+    return out.stdout + out.stderr
+
+
+def git(repo, *args):
+    return sh("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    tree = tmp_path / "repo"
+    shutil.copytree(LAYER, tree / "layer", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(REPO / "docs/brand", tree / "docs/brand")
+    (tree / "branch/components").mkdir(parents=True)
+    shutil.copy(REPO / "branch/components/ygg.tsx", tree / "branch/components/ygg.tsx")
+    shutil.copy(REPO / "LICENSE", tree / "LICENSE")
+    git(tree, "init", "-q")
+    git(tree, "add", "-A")
+    git(tree, "commit", "-q", "-m", "layer")
+    return tree
+
+
+def sign(folder, key):
+    (folder / "SHA256SUMS.sig").unlink(missing_ok=True)
+    sh("ssh-keygen", "-q", "-Y", "sign", "-f", key, "-n", "yggdrasil-release", folder / "SHA256SUMS")
+
+
+@pytest.fixture
+def release(repo, tmp_path):
+    """(the folder of a signed test release, its signers file, the key)."""
+    key = tmp_path / "throwaway"
+    sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", key)
+    signers = tmp_path / "signers"
+    signers.write_text(f'release@yggdrasil namespaces="yggdrasil-release" {key.with_suffix(".pub").read_text()}')
+    out = tmp_path / "release"
+    sh(repo / "layer/package.sh", "--test", "--out", out)
+    sign(out, key)
+    return out, signers, key
+
+
+@pytest.fixture
+def served():
+    """served(folder) -> its address on loopback."""
+    servers = []
+
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    def go(folder):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(folder)))
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    yield go
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def environment(signers, address):
+    return dict(os.environ, YGG_RELEASE_TEST_SIGNERS=str(signers), YGG_LAYER_RELEASES=address, PYTHONDONTWRITEBYTECODE="1")
+
+
+def test_the_same_commit_gives_the_same_bytes(repo, tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    sh(repo / "layer/package.sh", "--out", one)
+    os.utime(repo / "layer/install.sh", (1, 1))  # the working tree's times are not packed
+    sh(repo / "layer/package.sh", "--out", two)
+    names = [f"{NAME}.tar.gz", "SHA256SUMS", "omarchy-layer.sh"]
+    assert sorted(p.name for p in one.iterdir()) == sorted(names)
+    assert all((one / n).read_bytes() == (two / n).read_bytes() for n in names)
+    sh("sha256sum", "-c", "SHA256SUMS", cwd=one)
+    stamped = (one / "omarchy-layer.sh").read_text()
+    assert f"LAYER_RELEASE='{VERSION}'" in stamped and "LAYER_TEST=''" in stamped
+    with tarfile.open(one / f"{NAME}.tar.gz") as tar:
+        inside = {m.name.removeprefix(f"{NAME}/") for m in tar.getmembers()}
+        assert {(m.uid, m.gid) for m in tar.getmembers()} == {(0, 0)}
+    assert {"install.sh", "mark.svg", "tree.svg", "VERSION", "COMMIT", "LICENSE", "README.md",
+            "service/ygg-layer", "service/ygglayer/discover.py", "tokens/tokens.py", "omarchy/plugin/manifest.json"} <= inside
+    assert not [n for n in inside if "test" in n.lower() or "__pycache__" in n or n.startswith("contract")], inside
+
+
+def test_what_is_not_committed_is_not_packed(repo, tmp_path):
+    (repo / "layer/service/ygglayer/new.py").write_text("x = 1\n")
+    out = sh(repo / "layer/package.sh", "--out", tmp_path / "out", ok=False)
+    assert "uncommitted" in out and not (tmp_path / "out").exists()
+
+
+def test_one_command_installs_updates_and_removes(release, served, isolated, fake, tmp_path):
+    folder, signers, _ = release
+    user_home(isolated)
+    before = files(isolated)
+    env = environment(signers, served(folder))
+    command = shutil.copy(folder / "omarchy-layer.sh", tmp_path / "omarchy-layer.sh")
+    root = ["--root", isolated, "--brain", fake.url, "--app", fake.url]
+    out = sh("bash", command, *root, env=env)
+    assert "signature OK" in out and f"installed {VERSION}" in out, out
+    current = isolated / ".local/share/yggdrasil/layer/current"
+    assert (current / "mark.svg").read_bytes() == (folder.parent / "repo/docs/brand").joinpath(
+        f"{(folder.parent / 'repo/docs/brand/MARK').read_text().strip()}-16-mono.svg").read_bytes()
+    assert (current / "tree.svg").is_file() and (current / "COMMIT").is_file()
+    sh("bash", command, *root, env=env)  # again: an update
+    gone = dict(env, YGG_LAYER_RELEASES=DEAD)  # rollback and uninstall need no download
+    assert "back on release" in sh("bash", command, "rollback", "--root", isolated, env=gone)
+    assert "removed" in sh("bash", command, "uninstall", "--root", isolated, env=gone)
+    assert files(isolated) == before
+    assert "not installed here. Nothing was changed." in sh("bash", command, "uninstall", "--root", isolated, env=gone, ok=False)
+
+
+DEAD = "http://127.0.0.1:1"
+
+
+@pytest.mark.parametrize("case, says", [
+    ("another package", "does not match SHA256SUMS"),
+    ("another key", "NOT signed by the yggdrasil release key"),
+    ("changed sums", "NOT signed by the yggdrasil release key"),
+    ("no signature", "has no signature"),
+    ("another script", "is not the one release"),
+    ("real key only", "NOT signed by the yggdrasil release key"),
+    ("no server", "cannot download"),
+])
+def test_what_was_not_signed_is_not_installed(release, served, isolated, fake, tmp_path, case, says):
+    folder, signers, _ = release
+    user_home(isolated)
+    before = files(isolated)
+    command = Path(shutil.copy(folder / "omarchy-layer.sh", tmp_path / "omarchy-layer.sh"))
+    env = environment(signers, served(folder))
+    if case == "another package":
+        (folder / f"{NAME}.tar.gz").write_bytes((folder / f"{NAME}.tar.gz").read_bytes() + b"x")
+    elif case == "another key":
+        other = tmp_path / "other"
+        sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other)
+        sign(folder, other)
+    elif case == "changed sums":
+        with (folder / "SHA256SUMS").open("a") as f:
+            f.write("0" * 64 + "  extra\n")
+    elif case == "no signature":
+        (folder / "SHA256SUMS.sig").unlink()
+    elif case == "another script":
+        command.write_text(command.read_text() + "# changed\n")
+    elif case == "real key only":
+        del env["YGG_RELEASE_TEST_SIGNERS"]
+    else:
+        env["YGG_LAYER_RELEASES"] = DEAD
+    out = sh("bash", command, "--root", isolated, "--brain", fake.url, "--app", fake.url, env=env, ok=False)
+    assert says in out, out
+    assert files(isolated) == before
+
+
+def test_a_real_release_takes_no_other_signer(repo, tmp_path, isolated):
+    sh(repo / "layer/package.sh", "--out", tmp_path / "real")
+    out = sh("bash", tmp_path / "real/omarchy-layer.sh", "--root", isolated, ok=False,
+             env=dict(os.environ, YGG_RELEASE_TEST_SIGNERS="/dev/null", YGG_LAYER_RELEASES=DEAD))
+    assert "trusts only the yggdrasil release key" in out
+
+
+def test_the_built_in_key_is_the_repositorys(repo):
+    signer = next(l for l in (REPO / "allowed_signers").read_text().splitlines() if l.startswith("release@yggdrasil "))
+    assert f"YGG_SIGNER='{signer}'" in (repo / "layer/omarchy-layer.sh").read_text()
+
+
+@pytest.mark.parametrize("case, says", [("as root", "do not run this as root"), ("no omarchy", "omarchy-shell was not found")])
+def test_the_one_command_refuses_before_any_download(release, isolated, tmp_path, case, says):
+    folder, signers, _ = release
+    tools = tmp_path / "only"
+    tools.mkdir()
+    for name in ("bash", "sh", "env", "id", "curl", "ssh-keygen", "sha256sum", "tar", "gzip", "python3", "mktemp", "rm", "sed",
+                 "grep", "cut", "cat", "head", "dirname", "readlink", "mkdir"):
+        (tools / name).symlink_to(shutil.which(name))
+    if case == "as root":
+        (tools / "id").unlink()
+        script(tools / "id", "echo 0\n")
+    user_home(isolated)
+    before = files(isolated)
+    out = sh(tools / "bash", folder / "omarchy-layer.sh", "--root", isolated, ok=False,
+             env=dict(environment(signers, DEAD), PATH=str(tools)))
+    assert says in out and "Nothing was changed" in out and "release:" not in out, out
+    assert files(isolated) == before

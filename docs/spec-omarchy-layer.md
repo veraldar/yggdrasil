@@ -22,12 +22,13 @@ approves anything or changes a root. No part of it holds an owner credential.
 
 | Part | Where | Reads | Gives |
 |---|---|---|---|
-| Service `ygg-layer` | `layer/service/`, Python 3 standard library only | brain and app on loopback | the snapshot file, `/layer` page, `/v1.json`, menu rows, notifications, health |
+| Service `ygg-layer` | `layer/service/`, Python 3 standard library only | brain and app of the root on this computer | the snapshot file, `/layer` page, `/v1.json`, menu rows, notifications, health |
 | Contract | `layer/contract/v1.schema.json`, `fixtures/` | — | the shape both sides are tested against |
 | Omarchy plugin `yggdrasil.roots` | `layer/omarchy/plugin/` | the snapshot file only | bar mark and panel |
 | Token collector | `layer/tokens/` | usage logs of each computer, read-only | Omarchy sync snapshots, split per root |
 | App door | `branch/app/layer/` | the service on loopback | `/layer` behind the app's normal sign-in |
 | Installer | `layer/install.sh` | — | install, update, roll back, uninstall |
+| Release | `layer/package.sh`, `layer/omarchy-layer.sh` | a clean commit; the signed release | the package; one command that verifies and installs it |
 
 ## 3. Contract v1
 
@@ -67,12 +68,14 @@ approves anything or changes a root. No part of it holds an owner credential.
 
 - The home root: every 5 s, and at once after an event on the brain's event stream. Other roots: every 15 s, in
   parallel, 6 s timeout each; one slow root never delays the rest.
-- A root the brain calls off is not asked again until the brain says it answers. The service stays under 1 % of one core and 60 MB on average.
+- A root the brain calls off is not asked again until the brain says it answers. The service stays under 1 % of one core and 60 MB on average:
+  of the home root's `/tree` only the rows that changed are parsed, and a token count that cost much CPU waits longer
+  for the next one (15 to 30 minutes).
 
 ## 4. Bar mark and panel
 
-- Mark: the brand mark `fork` (single colour, taken from the brand folder at install, never copied into the
-  repo) + `answering/all`, `· n` when n sessions work.
+- Mark: the brand mark `fork` (single colour: from the user's brand folder at install, else the one the package
+  carries from `docs/brand`) + `answering/all`, `· n` when n sessions work.
   Calm = dim. Asking = amber dot. Stale or contract mismatch = `⚠ v1`.
 - Left click opens the panel. Right click opens the home root's MAIN in the browser. Middle click refreshes.
 - Panel, top to bottom: the whole Yggdrasil tree (the drawing in `branch/components/ygg.tsx`), the pill
@@ -133,6 +136,17 @@ the desktop part off for it. The Agents check also fails when no token count has
 - Releases in `$XDG_DATA_HOME/yggdrasil/layer/releases/<id>`, link `current`, user unit `ygg-layer.service`. It is not
   one of the `hub-*` units and never restarts them.
 - Config `$XDG_CONFIG_HOME/yggdrasil/layer.json` (mode 600): doors, computers, ssh names, brand folder.
+- **Finding the root.** What `layer.json` or `--brain`/`--app` say is kept. Otherwise the env files a root's install
+  writes, then the usual loopback ports. Only a home root is taken. After three failed reads the layer looks again
+  and takes only a root of the same name. A first install without a root changes nothing.
+- **Older roots.** v1.2.2 is the oldest. An app that gives `/api/roots` to paired devices only is replaced by the
+  brain's own `/root`; what is then missing (host names, key prints) is "not known".
+- **Links** go to `door` if set, else the trunk's address the app says, else the `https` address its config names,
+  else the app on this computer.
+- **A second root** on the computer: the page says whose it is (`Ygg-Layer-Brain`), and another root's app does not
+  pass it on.
+- **Release.** `omarchy-layer-v<version>`, its own GitHub release, never "Latest". `omarchy-layer.sh` installs the
+  package of its own version after `SHA256SUMS` verifies against the release key it carries.
 - Every user file touched is backed up first with a date. `uninstall` puts back exactly what was there; a test
   compares the bytes. It never loses a later change of the user's: a file changed since keeps the changes and loses
   only what is ours, also after an install that was broken off.

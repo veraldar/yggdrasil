@@ -16,7 +16,7 @@ sys.path.insert(0, str(LAYER / "service"))
 sys.path.insert(0, str(Path(__file__).parent))
 
 from fake_brain import Fake  # noqa: E402
-from ygglayer import service  # noqa: E402
+from ygglayer import discover, service  # noqa: E402
 from ygglayer.config import Paths, load_config, write_json  # noqa: E402
 
 try:
@@ -72,6 +72,9 @@ def isolated(tmp_path, monkeypatch):
     script(bin_dir / "omarchy-version", "echo 9.9.9\n")
     script(bin_dir / "omarchy-plugin-validate", f'test ! -e "{tmp_path}/plugin-broken" || {{ echo "omarchy-plugin-validate: schema changed" >&2; exit 1; }}\ntest -f "$1/manifest.json"\n')
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    # a test that forgets to say where its root is finds nothing, never a root that runs on this computer
+    monkeypatch.setattr(discover, "BRAIN_PORTS", (1,))
+    monkeypatch.setattr(discover, "APP_PORTS", (1,))
     return home
 
 
@@ -115,7 +118,7 @@ def quick(monkeypatch):
     """The service's clocks, a hundred times faster."""
     for name, value in (("HOME_S", 0.15), ("PEER_S", 0.3), ("SLOW_S", 0.3), ("EVENT_GAP_S", 0.1),
                         ("HOLD_S", 1.5), ("TIMEOUT_S", 1.0), ("WRITE_S", 0.4), ("FIRST_S", 2.0),
-                        ("OFF_S", 1.5), ("DOWN_GAP_S", 3.0)):
+                        ("OFF_S", 1.5), ("DOWN_GAP_S", 3.0), ("LOOK_S", 0.3)):
         monkeypatch.setattr(service, name, value)
 
 

@@ -3,7 +3,7 @@
 Counts the tokens of every computer that runs a root and splits them by root (spec section 7).
 Python 3.9+ standard library only; it needs Omarchy on the computer that runs it.
 
-    python3 layer/tokens/tokens.py [--config FILE]      # the service runs this every 15 minutes
+    python3 layer/tokens/tokens.py [--config FILE]      # the service runs this every 15 to 30 minutes
 
 Writes, under `$XDG_STATE_HOME/yggdrasil/layer/` (mode 600):
 

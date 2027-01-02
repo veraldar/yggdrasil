@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tokens per computer and per root, for the Yggdrasil layer. Run every 15 minutes; see README.md.
+"""Tokens per computer and per root, for the Yggdrasil layer. Run every 15 to 30 minutes; see README.md.
 
 Reads the config's computers, runs scan.py on each (over ssh, or here), and writes
   - tokens.json, the contract's `tokens` object,

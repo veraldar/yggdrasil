@@ -35,6 +35,7 @@ class Fake:
         self.fail = set()  # paths answered 500
         self.build = {"id": "b1", "ttsVoice": "serena"}  # the app's own build, with its trunk's address when it has one
         self.home_null = False  # the app is up but cannot ask its brain
+        self.paired_only = False  # an app with pairing on: its overview is for a paired device
         self.hits = []
         self.streams = []
         self.server = None
@@ -48,7 +49,7 @@ class Fake:
         if path == "/api/build":
             return self.build
         if path == "/root":
-            return {"name": self.home["name"], "build": {"id": "b2", "describe": "v1.2.2-1"}, "load": {"running": self.home["running"]}}
+            return self.brain_says()
         if path == "/tree":
             return self.tree
         if path == "/usage":
@@ -60,6 +61,19 @@ class Fake:
                 return None
             return {"root": rid, "reachable": r["reachable"], "sessions": self.sessions.get(rid, [])}
         return None
+
+    def brain_says(self):
+        """GET /root as a v1.2.2 brain answers it: the home root and the ones joined to it."""
+        home = self.home
+        models = lambda names: [{"id": m, "tier": "full"} for m in names]
+        return {
+            "name": home["name"], "label": home["name"], "note": "", "home": None, "main": home["main"], "theme": home["theme"],
+            "build": {"id": "b2", "describe": "v1.2.2-1"}, "load": {"running": home["running"], "sessions": 3},
+            "hardware": {k: home[k] for k in ("os", "arch", "cpus", "mem_gb")}, "models": models(home["models"]),
+            "peers": [r["id"] for r in self.roots],
+            "roots": [dict({k: v for k, v in r.items() if k not in ("id", "name", "host", "wg_fp", "models")},
+                           name=r["id"], label=r["name"], models=models(r["models"])) for r in self.roots],
+        }
 
     def event(self, kind="tree.updated"):
         for q in list(self.streams):
@@ -78,8 +92,11 @@ class Fake:
                     return self.stream()
                 time.sleep(fake.delay.get(self.path, 0))
                 data = None if self.path in fake.fail else fake.answer(self.path)
+                status = 500 if self.path in fake.fail else 200 if data is not None else 404
+                if fake.paired_only and self.path == "/api/roots":
+                    status, data = 403, {"error": "a paired device sees the roots"}
                 body = json.dumps(data).encode()
-                self.send_response(500 if self.path in fake.fail else 200 if data is not None else 404)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()

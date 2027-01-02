@@ -271,3 +271,37 @@ test('there is no /api/layer: it answers like any unknown address, and /v1.json 
   assert.equal(r.status, 503);
   assert.doesNotMatch(await r.text(), /secret/);
 });
+
+test('a page of another root on this computer is not passed on', async () => {
+  const was = process.env.OPENCODE_URL;
+  const page = (whose) => (req, res) =>
+    send(res, 200, 'text/html', 'its roots', whose ? { 'ygg-layer-brain': whose } : {});
+  const ask = async (own, whose) => {
+    if (own) process.env.OPENCODE_URL = own;
+    else delete process.env.OPENCODE_URL;
+    how = page(whose);
+    const r = await visit(undefined);
+    const text = await r.text();
+    return r.status === 200 ? text : text.includes(GONE) && !text.includes('its roots') && 'gone';
+  };
+  try {
+    const mine = 'http://127.0.0.1:4100';
+    assert.equal(await ask(mine, mine), 'its roots');
+    assert.equal(
+      await ask('http://localhost:4100/', mine),
+      'its roots',
+      'the same, written another way'
+    );
+    assert.equal(await ask('', 'http://127.0.0.1:4096'), 'its roots', 'the default brain');
+    assert.equal(await ask('http://127.0.0.1:4196', mine), 'gone', 'a second root');
+    assert.equal(await ask('', mine), 'gone');
+    assert.equal(
+      await ask('http://127.0.0.1:4196', ''),
+      'its roots',
+      'a layer that does not say whose'
+    );
+  } finally {
+    if (was === undefined) delete process.env.OPENCODE_URL;
+    else process.env.OPENCODE_URL = was;
+  }
+});

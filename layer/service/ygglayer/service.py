@@ -47,7 +47,8 @@ class Layer:
         self.door_known = bool(cfg["door"])
         # what layer.json says is kept; the rest is found, and found again when it stops answering
         self.told = {"brain": cfg["brain"], "app": cfg["app"]}
-        self.public, self.failed_reads, self.look_due, self.refused_until = "", 0, 0, 0
+        self.public = discover.public_of(paths, cfg["app"]) if cfg["app"] else ""
+        self.failed_reads, self.look_due, self.refused_until = 0, 0, 0
         self.joined = ""
         cfg["door"] = cfg["door"] or cfg["app"] or f"http://127.0.0.1:{discover.APP_PORTS[0]}"
         self.overview, self.at, self.tree, self.tree_read = None, 0, None, 0
@@ -78,8 +79,9 @@ class Layer:
         found = discover.find(self.paths, **self.told, name=(self.overview or {}).get("home", {}).get("name", ""))
         self.joined = found["joined"]
         before = self.cfg["brain"], self.cfg["app"]
-        for key in ("brain", "app"):
-            self.cfg[key] = found[key] or self.cfg[key]  # nothing answering changes nothing
+        if found["brain"] and found["brain"] != self.cfg["brain"]:
+            self.cfg["brain"], self.cfg["app"] = found["brain"], self.told["app"]  # the old app was the old address's
+        self.cfg["app"] = found["app"] or self.cfg["app"]  # nothing answering changes nothing
         if (self.cfg["brain"], self.cfg["app"]) != before:
             print(f"root: brain {self.cfg['brain'] or 'not found'}, app {self.cfg['app'] or 'not found'}", flush=True)
             self.tree_last.clear()
@@ -247,7 +249,7 @@ class Layer:
         self.tokens_since = clock()
 
     def tokens(self):
-        """Every 15 minutes, beside the loop: the collector runs, leaves tokens.json and ends."""
+        """Every 15 to 30 minutes, beside the loop: the collector runs, leaves tokens.json and ends."""
         if self.collector is None:
             if clock() >= self.tokens_due:
                 self.tokens_due = clock() + TOKENS_S
