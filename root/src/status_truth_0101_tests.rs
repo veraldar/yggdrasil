@@ -126,6 +126,10 @@ async fn r0101_32_gone_and_live_are_checked_against_the_deploy_log() {
     let (text, n) = s.turn(&[GONE_11529]).await;
     assert_eq!(n, 2);
     assert!(text.ends_with(&format!("(not live yet: \"Settings page button removal\", commit {fix})")), "{text}");
+    // under a reply that ends with its flat feeling plan, the note stands ahead of the plan (the app reads it only at the end)
+    let plan = "feel calm \"removal\": focused /feel";
+    let (text, _) = s.turn(&[&format!("{GONE_11529} {plan}")]).await;
+    assert_eq!(text, format!("{GONE_11529}\n\n(not live yet: \"Settings page button removal\", commit {fix}) {plan}"));
     // the other arm: merged is not deployed, deployed is
     s.merge("fix/settings-no-account-row");
     assert_eq!(s.turn(&[GONE_11529, "ok"]).await.1, 2, "merged, not deployed");
