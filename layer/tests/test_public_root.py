@@ -7,6 +7,7 @@ import pytest
 from conftest import free_port, until, validate
 from fake_brain import Fake, session
 from ygglayer import discover, reader, service
+from ygglayer.config import Paths
 
 
 def app_file(home, app, brain, public=""):
@@ -26,6 +27,36 @@ def page(port):
 
 def paths_asked(fake, path):
     return sum(1 for _, p in fake.hits if p == path)
+
+
+def test_an_app_that_listens_on_one_address_only(fake, isolated):
+    paths = Paths(env={"HOME": str(isolated)})
+    app = Fake()
+    app.host = "127.0.0.2"  # BIFROST_APP_HOST: not where loopback apps usually are
+    app.start()
+    folder = isolated / ".config/bifrost"
+    folder.mkdir(parents=True)
+    try:
+        (folder / "app.env").write_text(f"PORT={app.port}\nHOST={app.host}\nOPENCODE_URL={fake.url}\n"
+                                        "BIFROST_PUBLIC_URL=https://oak.example\nBIFROST_ROOTLINK_URL=wss://oak.example/rootlink\n")
+        for given in ("", app.url):
+            found = discover.find(paths, app=given)
+            assert (found["app"], found["public"], found["brain"]) == (app.url, "https://oak.example", fake.url), given
+        assert discover.trunk_of(paths, app.url)
+        # another address on that port is not the app this file describes
+        assert discover.public_of(paths, f"http://127.0.0.1:{app.port}") == ""
+        # on every address: whichever of them is given, it is this app
+        (folder / "app.env").write_text(f"PORT={app.port}\nHOST=0.0.0.0\nOPENCODE_URL={fake.url}\n"
+                                        "BIFROST_PUBLIC_URL=https://oak.example\n")
+        assert discover.public_of(paths, app.url) == "https://oak.example"
+        assert discover.find(paths, fake.url)["app"] == ""  # nothing of it on 127.0.0.1
+        # the root's own config file says the same, before an app.env is written
+        (folder / "app.env").unlink()
+        (folder / "bifrost.env").write_text(f"BIFROST_APP_PORT={app.port}\nBIFROST_APP_HOST={app.host}\n")
+        assert discover.find(paths, fake.url)["app"] == app.url
+    finally:
+        app.stop()
+    assert discover.dialled("::", 8082) == "http://127.0.0.1:8082" and discover.dialled("::1", 8082) == "http://[::1]:8082"
 
 
 def test_only_the_keys_it_needs_are_taken_from_an_env_file(tmp_path):

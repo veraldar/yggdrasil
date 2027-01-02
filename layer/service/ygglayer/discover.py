@@ -13,9 +13,9 @@ APP_PORTS = (8082, 8101)
 # the env files that describe an app and the brain it talks to; `hub/` is a root run from its releases
 APP_FILES = ("bifrost/app.env", "yggdrasil/hub/app-tailnet.env")
 TIMEOUT_S = 3
-KEYS = ("YGG_LISTEN", "PORT", "OPENCODE_URL", "BIFROST_PUBLIC_URL", "BIFROST_APP_PORT",
-        "BIFROST_TRUNK_URL", "BIFROST_ROOTLINK_URL")
-TRUNK_KEYS = KEYS[-2:]  # an app's config has one of them when it is joined to a trunk
+TRUNK_KEYS = ("BIFROST_TRUNK_URL", "BIFROST_ROOTLINK_URL")  # an app's config has one when it is joined to a trunk
+KEYS = ("YGG_LISTEN", "PORT", "HOST", "OPENCODE_URL", "BIFROST_PUBLIC_URL", "BIFROST_APP_PORT", "BIFROST_APP_HOST", *TRUNK_KEYS)
+EVERY = ("", "0.0.0.0", "::", "[::]")  # a listener on these answers on every address of the computer
 
 
 def env_file(path):
@@ -44,9 +44,32 @@ def local(url):
         return ""
     if u.scheme not in ("http", "https") or not host or not port:
         return ""
-    if host in ("localhost", "0.0.0.0", "::", "::1"):  # "every address" is dialled on loopback
+    if host in ("localhost", "0.0.0.0", "::"):  # "every address" is dialled on loopback
         host = "127.0.0.1"
     return f"{u.scheme}://{f'[{host}]' if ':' in host else host}:{port}"
+
+
+def dialled(host, port):
+    """The address a program that listens on `host` (a config's HOST line) is reached at."""
+    host = (host or "").strip("[]")
+    if host in EVERY:
+        host = "127.0.0.1"
+    return local(f"http://{f'[{host}]' if ':' in host else host}:{port}")
+
+
+def serves(env, app):
+    """Is `app` the address of the app this env file describes? Its port, on an address it listens on."""
+    url = local(app)
+    if not url or not env.get("PORT", "").isdigit():
+        return False
+    u = urlsplit(url)
+    return u.scheme == "http" and u.port == int(env["PORT"]) and (
+        env.get("HOST", "") in EVERY or urlsplit(dialled(env["HOST"], env["PORT"])).hostname == u.hostname)
+
+
+def public_in(env):
+    public = env.get("BIFROST_PUBLIC_URL", "").rstrip("/")
+    return public if re.fullmatch(r"https://[^\s/?#@]+", public) else ""
 
 
 def unique(items):
@@ -60,29 +83,25 @@ def files(paths):
         env = env_file(paths.config_home / name)
         brain = local(env.get("OPENCODE_URL"))
         if env.get("PORT", "").isdigit():
-            public = env.get("BIFROST_PUBLIC_URL", "").rstrip("/")
-            apps.append((f"http://127.0.0.1:{env['PORT']}", brain, public if re.fullmatch(r"https://[^\s/?#@]+", public) else ""))
+            apps.append((dialled(env.get("HOST"), env["PORT"]), brain, public_in(env)))
         brains.append(brain)
-    port = env_file(paths.config_home / "bifrost/bifrost.env").get("BIFROST_APP_PORT", "")
-    if port.isdigit():
-        apps.append((f"http://127.0.0.1:{port}", "", ""))
+    env = env_file(paths.config_home / "bifrost/bifrost.env")
+    if env.get("BIFROST_APP_PORT", "").isdigit():
+        apps.append((dialled(env.get("BIFROST_APP_HOST"), env["BIFROST_APP_PORT"]), "", ""))
     brains.append(local(env_file(paths.config_home / "yggdrasil/yggdrasil.env").get("YGG_LISTEN")))
     return apps, unique(brains)
 
 
 def public_of(paths, app):
     """The https address the config of the app at `app` names; "" when none does."""
-    return next((public for url, _, public in files(paths)[0] if public and url == local(app)), "")
+    envs = (env_file(paths.config_home / name) for name in APP_FILES)
+    return next((public_in(env) for env in envs if serves(env, app) and public_in(env)), "")
 
 
 def trunk_of(paths, app):
     """Does the config of the app at `app` join it to a trunk?"""
-    for name in APP_FILES:
-        env = env_file(paths.config_home / name)
-        if env.get("PORT", "").isdigit() and local(app) == f"http://127.0.0.1:{env['PORT']}":
-            if any(env.get(key) for key in TRUNK_KEYS):
-                return True
-    return False
+    envs = (env_file(paths.config_home / name) for name in APP_FILES)
+    return any(serves(env, app) and any(env.get(key) for key in TRUNK_KEYS) for env in envs)
 
 
 def has_page(app):
@@ -149,7 +168,8 @@ def find(paths, brain="", app="", name="", last=""):
     joined = ""
     if not brain:
         # an app given by hand says its brain, when its files are here
-        mine = [theirs for url, theirs, _ in told if app and url == local(app) and theirs]
+        envs = [env_file(paths.config_home / n) for n in APP_FILES]
+        mine = [local(env.get("OPENCODE_URL")) for env in envs if app and serves(env, app)]
         brain, joined = find_brain(unique(mine + [last] + brains + [f"http://127.0.0.1:{p}" for p in BRAIN_PORTS]), name)
     public = ""
     if app:

@@ -7,12 +7,15 @@ was changed since keeps its changes and loses only what is ours.
 
 With --root the whole thing happens in a scratch home: no systemd, no running shell."""
 import argparse
+import errno
 import hashlib
+import http.client
 import json
 import os
 import pwd
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -25,6 +28,7 @@ from .config import Paths, config_problem, load_config, page_url, read_json, wri
 
 PANEL_ID = "yggdrasil.roots"
 KEEP_RELEASES = 5
+START_S, START_STEP_S = 15, 1.0  # how long the service has to answer after a start
 LAYER = Path(__file__).resolve().parents[2]  # layer/ in the source tree, releases/<id>/ once installed
 OMARCHY_TOOLS = ("omarchy-shell", "omarchy-plugin-validate")  # what the desktop part stands on
 
@@ -58,6 +62,28 @@ def clear(path):
 
 def files_of(folder):
     return {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file() and "__pycache__" not in f.parts}
+
+
+def layer_answers(port):
+    """Is there a layer page on that port?"""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("GET", "/layer")
+        return conn.getresponse().getheader("Ygg-Layer-Brain") is not None
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def port_taken(port):
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError as error:
+            return error.errno == errno.EADDRINUSE
+    return False
 
 
 def number(version):
@@ -196,6 +222,29 @@ class Installer:
     def rescan_shell(self):
         if self.real and shutil.which("omarchy-shell"):
             self.command(["omarchy-shell", "-q", "shell", "rescanPlugins"])
+
+    def check_started(self):
+        """systemd says "started" before the service has its port: wait until it answers, and say it when not."""
+        if not self.real:
+            return
+        port, seen, state = load_config(self.paths)["port"], 0, ""
+        end = time.monotonic() + START_S
+        while time.monotonic() < end and state != "failed" and seen < 2:
+            time.sleep(START_STEP_S)
+            try:
+                state = subprocess.run(["systemctl", "--user", "is-active", "ygg-layer.service"], capture_output=True,
+                                       text=True, timeout=10).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                state = ""
+            seen = seen + 1 if state == "active" and layer_answers(port) else 0  # twice: it stays up
+        if seen >= 2:
+            return
+        if state != "active" and port_taken(port):
+            why = (f'port {port} on this computer is taken by another program. Set another "port" in {self.paths.config} '
+                   "and run this again")
+        else:
+            why = "`systemctl --user status ygg-layer` says why"
+        fail(f"the files are installed, but the layer does not run: {why}.")
 
     def point(self, link, release):
         tmp = link.with_name(link.name + ".new")
@@ -492,7 +541,8 @@ class Installer:
             # a program that is gone is not started again and again: the unit then rests (a Condition*=
             # line would not do, it is not looked at when a unit restarts)
             f'[Service]\nExecCondition=/usr/bin/test -x "{program}"\n'
-            f'ExecStart="{program}" serve\nRestart=on-failure\nRestartSec=5\nNice=5\nMemoryHigh=400M\n\n'
+            f'ExecStart="{program}" serve\nRestart=on-failure\nRestartSec=5\nNice=5\nMemoryHigh=400M\n'
+            "RestartPreventExitStatus=78\n\n"  # its port is taken: trying again every 5 s would not help
             "[Install]\nWantedBy=default.target\n"
         )
         hook = ('#!/bin/bash\n# Yggdrasil layer: check the desktop pieces after an Omarchy update\n'
@@ -590,6 +640,7 @@ class Installer:
         self.systemctl("daemon-reload")
         self.systemctl("enable", "ygg-layer.service")
         self.systemctl("restart", "ygg-layer.service")
+        self.check_started()
         print(f"installed {VERSION} as release {release}")
         if not self.real:
             print("scratch home: nothing started, the running desktop was not touched")
@@ -605,6 +656,7 @@ class Installer:
         self.save(record)
         self.rescan_shell()
         self.systemctl("restart", "ygg-layer.service")
+        self.check_started()
         print(f"back on release {before} (was {now})")
 
     def uninstall(self):

@@ -137,11 +137,12 @@ the desktop part off for it. The Agents check also fails when no token count has
   one of the `hub-*` units and never restarts them.
 - The record of what was changed, and a copy of the program that undoes it, are in
   `$XDG_STATE_HOME/yggdrasil/layer-install/`: a root's own `--uninstall` deletes the data and config folders, and
-  the layer's uninstall still works. The unit rests when its program is gone (`ExecCondition`).
+  the layer's uninstall still works. The unit rests when its program is gone (`ExecCondition`) and when its port
+  is taken (exit 78, `RestartPreventExitStatus`); the installer waits until the service answers and says it when not.
 - `~/.local/bin/ygg-layer` links to the command while installed.
 - Config `$XDG_CONFIG_HOME/yggdrasil/layer.json` (mode 600): doors, computers, ssh names, brand folder.
 - **Finding the root.** What `layer.json` or `--brain`/`--app` say is kept. Otherwise the env files a root's install
-  writes, then the usual loopback ports. Only a home root is taken. After three failed reads the layer looks again
+  writes (an app bound to one address is asked there), then the usual loopback ports. Only a home root is taken. After three failed reads the layer looks again
   and takes only a root of the same name; that name and
   the brain's address are kept over restarts (`root.json` in the state folder) until the installer is run again. A first install without a root changes nothing.
 - **Older roots.** v1.2.2 is the oldest. An app that gives `/api/roots` to paired devices only is replaced by the
@@ -157,7 +158,7 @@ the desktop part off for it. The Agents check also fails when no token count has
   package of its own version after `SHA256SUMS` verifies against the release key it carries.
 - Every user file touched is backed up first with a date. `uninstall` puts back exactly what was there; a test
   compares the bytes. It never loses a later change of the user's: a file changed since keeps the changes and loses
-  only what is ours, also after an install that was broken off.
+  only what is ours, also after an install that was broken off, and when the backups have been deleted.
 - The installer takes `--root <dir>` to install into a scratch home, so every test runs without the real desktop.
 
 ## 10. Done means

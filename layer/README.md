@@ -26,6 +26,9 @@ It is a separate download from Yggdrasil itself, released as `omarchy-layer-v<ve
     curl -fsSLO https://github.com/veraldar/yggdrasil/releases/download/omarchy-layer-v1.0.0/omarchy-layer.sh
     bash omarchy-layer.sh
 
+The service listens on port 4330 of this computer only. If another program has that port, the installer says so:
+set another `port` in `~/.config/yggdrasil/layer.json` and run the script again.
+
 The script downloads the package of its own version, refuses it unless `SHA256SUMS` is signed by the Yggdrasil
 release key ([`RELEASE-KEY.pub`](../RELEASE-KEY.pub), built into the script) and the package matches it, and only
 then installs. Without Omarchy, as root, on an Omarchy whose plugin check rejects the panel, or when no root
@@ -36,7 +39,7 @@ It finds your root by itself: first from the files the root's installer wrote, t
 
 | To | Run |
 |---|---|
-| update | download the newer release's `omarchy-layer.sh` and run it. Nothing updates by itself |
+| update | download the newer release's `omarchy-layer.sh` and run it. Nothing updates by itself; an older one over a newer one says so |
 | repair | run the same script again |
 | go back one release | `bash omarchy-layer.sh rollback` |
 | remove it | `bash omarchy-layer.sh uninstall`: the desktop as it was; works offline |
@@ -84,7 +87,8 @@ never loses a later change of yours.** A file you have not changed since gets th
 have changed keeps your changes and loses only what the layer put there (the running Omarchy shell rewrites
 `shell.json` itself, so that one usually counts as changed); a panel folder that is not the one installed stays.
 An install that was broken off is undone the same way. A `layer.json` that cannot be read stops the install before
-anything is touched. The backups stay.
+anything is touched. The backups stay; if you delete them, uninstall takes out only what is the layer's. An
+uninstall stopped by a full disk says so, and running it again finishes it.
 
 ## Commands
 
@@ -115,7 +119,7 @@ optional. Real host names and addresses belong here and nowhere else. All names 
 | `brain`, `app` | where the home brain and app answer | found, and found again when they stop answering |
 | `door`, `page` | as the installer options | |
 | `trunk`, `relay` | the trunk pages | `<door>/trunk`, none |
-| `port` | the service's own port, loopback only | 4330 |
+| `port` | the service's own port, loopback only. A root's app looks for the page on 4330 | 4330 |
 | `hosts` | more `Host` names the page may be asked for | none |
 | `brand`, `mark` | the brand folder and mark name | none, `fork` |
 | `computers` | how roots are grouped, and whose logs are counted | by host name |
@@ -139,7 +143,7 @@ Files it reads:
 
 - to find the root: `~/.config/bifrost/app.env`, `~/.config/bifrost/bifrost.env`,
   `~/.config/yggdrasil/yggdrasil.env` and `~/.config/yggdrasil/hub/app-tailnet.env`, and of these only the keys
-  `YGG_LISTEN`, `PORT`, `OPENCODE_URL`, `BIFROST_PUBLIC_URL`, `BIFROST_APP_PORT`, and whether there is a
+  `YGG_LISTEN`, `PORT`, `HOST`, `OPENCODE_URL`, `BIFROST_PUBLIC_URL`, `BIFROST_APP_PORT`, `BIFROST_APP_HOST`, and whether there is a
   `BIFROST_TRUNK_URL` or `BIFROST_ROOTLINK_URL`;
 - for the token count: the agent logs of this computer (Claude Code, Codex, opencode and the others Omarchy's
   Agents panel counts), and over ssh those of the computers you list. Only counts are kept: day, model, tokens,

@@ -3,9 +3,12 @@ import errno
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -551,6 +554,76 @@ def test_an_older_release_over_a_newer_one_says_so(source, isolated, monkeypatch
     assert "older" not in put("1.9.0")
     assert "older" not in put("1.10.0") and "older" not in put("1.10.0")
     assert "release 1.10.0 is installed, and this puts the older 1.9.0 over it" in put("1.9.0")
+
+
+def listener():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    return s
+
+
+def test_a_taken_port_ends_the_service_with_one_line_and_for_good(isolated):
+    other = listener()
+    port = other.getsockname()[1]
+    (isolated / ".config/yggdrasil").mkdir(parents=True)
+    (isolated / ".config/yggdrasil/layer.json").write_text(json.dumps({"brain": DEAD, "app": DEAD, "port": port}))
+    try:
+        out = subprocess.run([sys.executable, "-B", str(LAYER / "service/ygg-layer"), "serve", "--root", str(isolated)],
+                             capture_output=True, text=True, timeout=30, env=child_env())
+    finally:
+        other.close()
+    assert out.returncode == 78 and f"port {port} on this computer is taken" in out.stdout and "Traceback" not in out.stderr, out
+
+
+@pytest.mark.parametrize("case", ["up", "port taken", "another layer has the port", "does not answer"])
+def test_the_installer_says_when_the_layer_does_not_run(source, isolated, tmp_path, monkeypatch, capsys, case):
+    monkeypatch.setattr(installer, "LAYER", source / "layer")
+    monkeypatch.setattr(installer, "START_S", 1.5)
+    monkeypatch.setattr(installer, "START_STEP_S", 0.05)
+    state = {"up": "active", "does not answer": "active"}.get(case, "failed")
+    script(tmp_path / "bin/systemctl", f'[ "$2" != is-active ] || echo {state}\n')
+    assert shutil.which("systemctl") == str(tmp_path / "bin/systemctl")  # never the desktop's own
+
+    class Page(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Ygg-Layer-Brain", "unknown")
+            self.end_headers()
+
+    server = None
+    if case in ("up", "another layer has the port"):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        port = server.server_address[1]
+    elif case == "port taken":
+        other = listener()
+        port = other.getsockname()[1]
+    else:
+        port = free_port()
+    user_home(isolated, config=json.dumps({"port": port}))
+    run = installer.Installer(Paths(str(isolated)), real=True)
+    options = {"door": "https://home.example", "page": None, "brand": None}
+    try:
+        if case == "up":
+            run.install(options, True)
+            assert "installed " in capsys.readouterr().out
+        else:
+            with pytest.raises(SystemExit) as stopped:
+                run.install(options, True)
+            said = str(stopped.value)
+            assert "the layer does not run" in said and "installed " not in capsys.readouterr().out, said
+            assert (f"port {port} on this computer is taken" in said) is (case != "does not answer"), said
+    finally:
+        if server:
+            server.shutdown()
+            server.server_close()
+        if case == "port taken":
+            other.close()
+    assert "RestartPreventExitStatus=78" in (isolated / ".config/systemd/user/ygg-layer.service").read_text()
 
 
 def test_only_our_snapshots_are_removed(source, isolated):

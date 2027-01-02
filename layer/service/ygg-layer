@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """ygg-layer: serve | check | status | where"""
 import argparse
+import errno
 import signal
 import sys
 from pathlib import Path
@@ -11,6 +12,8 @@ from ygglayer import VERSION, discover, health  # noqa: E402
 from ygglayer.config import Paths, load_config, page_url, read_json  # noqa: E402
 from ygglayer.notify import Notifier  # noqa: E402
 from ygglayer.service import Layer  # noqa: E402
+
+PORT_TAKEN = 78  # the unit does not start the service again after this
 
 
 def main():
@@ -34,6 +37,12 @@ def main():
         signal.signal(signal.SIGINT, layer.stop)
         try:
             layer.run()
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            print(f'port {cfg["port"]} on this computer is taken by another program: set another "port" in {paths.config} '
+                  "and run the installer again", flush=True)
+            return PORT_TAKEN
         finally:
             layer.close()
     elif args.command == "check":  # the post-update hook

@@ -41,6 +41,7 @@ class Fake:
         self.hits = []
         self.streams = []
         self.server = None
+        self.host = "127.0.0.1"
         self.port = 0
 
     def answer(self, path):
@@ -140,14 +141,14 @@ class Fake:
             def handle_error(self, *a):
                 pass
 
-        self.server = Server(("127.0.0.1", self.port), Handler)
+        self.server = Server((self.host, self.port), Handler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
         return self
 
     @property
     def url(self):
-        return f"http://127.0.0.1:{self.port}"
+        return f"http://{self.host}:{self.port}"
 
     def stop(self):
         if self.server:
