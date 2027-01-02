@@ -130,6 +130,39 @@ async fn a_report_with_no_turn_to_come_is_read_by_the_next_turn() {
     }
 }
 
+/// A report whose session got new work since is not put back in the inbox, its next report says where it is. But nobody has
+/// read this one yet: it stays in the record and the next turn reads it, with a cut reply or without.
+#[tokio::test]
+async fn an_unread_report_that_does_not_go_back_to_the_inbox_is_not_lost() {
+    for was_cut in [false, true] {
+        let (st, main, _) = brain(&format!("r0102-left-newer-{was_cut}"), Model::default()).await;
+        let lead = crate::new_session(&st, "lead", Some(&main), None, None, None)["id"].as_str().unwrap().to_string();
+        load(&st, &lead, vec![msg(&lead, "w1", "user", "one more thing", 2_500, "", json!({}))], &[]);
+        let mut ms = vec![
+            wake(&main, 1, 1_000, true),
+            msg(&main, "q1", "user", "Q1 please", 2_000, "", json!({ "key": "k1" })),
+            msg(&main, "a1", "assistant", "ANSWER: Q1", 3_000, "q1", json!({})),
+        ];
+        let mut cuts = Vec::new();
+        if was_cut {
+            ms.push(msg(&main, "q2", "user", "Q2 as well", 4_000, "", json!({ "key": "k2" })));
+            let mut cut = msg(&main, "a2", "assistant", "", 5_000, "q2", json!({}));
+            cut["info"]["error"] = json!({ "name": "UnknownError", "data": { "message": CUT } });
+            ms.push(cut);
+            cuts.push((main.clone(), vec!["a2".to_string()]));
+        }
+        load(&st, &main, ms, &[1]);
+        st.sessions.lock().unwrap().get_mut(&main).unwrap().inbox[0]["from"] = json!(lead);
+        resume_after_restart(&st, &cuts);
+        let now = record(&st, &main);
+        assert!(of(&now, "r1")["info"]["meta"]["retired"].is_null(), "cut {was_cut}: {}", of(&now, "r1"));
+        assert!(next_view(&now, &main).contains("R1 is done"), "cut {was_cut}: the next turn reads it");
+        assert_eq!(st.sessions.lock().unwrap()[&main].inbox[0]["delivered"], true, "cut {was_cut}: and it is not told a second time");
+        assert!(!st.wakes.lock().unwrap().contains(&main));
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+}
+
 /// A roll-up stored behind the waiting report is no reply to it: cut in its own turn, it goes back to the inbox.
 #[tokio::test]
 async fn a_roll_up_is_not_the_reply_to_a_waiting_report() {

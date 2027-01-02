@@ -2744,7 +2744,8 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
     for (sid, cut_ids) in cuts {
         struct Plan {
             resend: Vec<(Vec<Value>, String, Value, Option<String>, bool)>,
-            retire: Vec<Value>,
+            /// true: taken out only when its whole content goes back to the inbox
+            retire: Vec<(Value, bool)>,
             no_turn: Vec<String>,
             wake: bool,
             other_auto: bool,
@@ -2753,7 +2754,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
         }
         // a turn waits or runs in THIS process: a copy with no run yet is not lost, it is next
         let waits_here = door_asks::turn_waits(st, sid);
-        let plan = {
+        let mut plan = {
             let sessions = st.sessions.lock().unwrap();
             let Some(s) = sessions.get(sid) else { continue };
             if s.info["archived"] == true {
@@ -2814,7 +2815,8 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                     // reply did nothing yet (a started tool = MAIN may have acted on it: it stays)
                     let did = ms.iter().any(|r| r["info"]["role"] == "assistant" && r["info"]["parentID"].as_str() == Some(id) && acted(r));
                     if unseen && !did {
-                        plan.retire.push(m.clone());
+                        // (one no cut turn stood before would stay in the history without R0102-21: it is not lost for it)
+                        plan.retire.push((m.clone(), !was_cut || created(m) <= last_end));
                     }
                     continue;
                 }
@@ -2849,7 +2851,11 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
         //    reply folded with them), their still-true reports back in the inbox, and the wake
         //    budget they used given back (they never ran to an end)
         let mut back = 0;
-        for w in &plan.retire {
+        for (w, whole) in &plan.retire {
+            if *whole && !tree::all_goes_back(st, sid, w) {
+                plan.no_turn.push(w["info"]["id"].as_str().unwrap_or_default().to_string()); // nobody has read it: the next turn does
+                continue;
+            }
             back += tree::refile_cut_wake(st, sid, w);
             let wid = w["info"]["id"].clone();
             with_session(st, sid, |s| {

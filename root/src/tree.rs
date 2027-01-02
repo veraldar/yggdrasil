@@ -7439,55 +7439,66 @@ fn stamp_put_to_user(st: &AppState, events: &[Value]) {
 /// How long a question waits before the next look when a turn of the door hangs.
 const ASK_HELD_MS: u64 = 15_000;
 
+/// How many reports a wake carried, and which of them still hold (`refile_cut_wake`).
+fn goes_back(st: &AppState, parent: &str, wake: &Value) -> (usize, Vec<String>) {
+    let sessions = st.sessions.lock().unwrap();
+    let Some(s) = sessions.get(parent) else { return (0, Vec::new()) };
+    let created = wake["info"]["time"]["created"].as_u64().unwrap_or(u64::MAX);
+    let at = |e: &Value| e["at"].as_u64().unwrap_or(0);
+    // the reports it carried: recorded on the wake since 11-19; an older wake names its
+    // senders in its text (`(id=…)`), and carried the newest report of each
+    let carried: Vec<String> = match wake["info"]["meta"]["events"].as_array() {
+        Some(ids) => ids.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        None => {
+            let text = message_text(wake);
+            let froms: HashSet<&str> = text.match_indices("(id=").filter_map(|(i, _)| text[i + 4..].split(')').next()).collect();
+            froms
+                .iter()
+                .filter_map(|f| {
+                    s.inbox
+                        .iter()
+                        .filter(|e| e["from"].as_str() == Some(*f) && e["delivered"] == true && at(e) <= created)
+                        .max_by_key(|e| at(e))
+                        .and_then(|e| e["id"].as_str().map(String::from))
+                })
+                .collect()
+        }
+    };
+    let holds = |e: &Value| {
+        let from = e["from"].as_str().unwrap_or_default();
+        if from == "external" {
+            return true; // an automation's report: no session to check it against
+        }
+        if s.inbox.iter().any(|o| o["from"].as_str() == Some(from) && at(o) > at(e)) {
+            return false; // that session has said something newer
+        }
+        let Some(src) = sessions.get(from) else { return false };
+        // closed since, or given more to do since: its next report will say where it is
+        !is_archived(src) && !src.messages.iter().any(|m| m["info"]["role"] == "user" && m["info"]["time"]["created"].as_u64().unwrap_or(0) > at(e))
+    };
+    let back = s
+        .inbox
+        .iter()
+        .filter(|e| e["delivered"] == true && e["id"].as_str().is_some_and(|id| carried.iter().any(|c| c == id)))
+        .filter(|e| holds(e))
+        .filter_map(|e| e["id"].as_str().map(String::from))
+        .collect();
+    (carried.len(), back)
+}
+
+/// Whether every report the wake carried still holds, so that nothing is lost when it is taken out.
+pub(crate) fn all_goes_back(st: &AppState, parent: &str, wake: &Value) -> bool {
+    let (carried, back) = goes_back(st, parent, wake);
+    carried > 0 && back.len() == carried
+}
+
 /// C5, a wake cut by a restart (lead 11-19): its text is never sent again — at 20:58 that handed
 /// MAIN an old report about a session it had just closed, and MAIN put that session back to work.
 /// The reports it carried go back in the inbox only while they still hold: the session that sent
 /// one is open, has filed nothing newer here, and was given nothing new since. The wake that
 /// follows (`schedule_wake`) is built from the inbox as it is then. Returns how many went back.
 pub(crate) fn refile_cut_wake(st: &AppState, parent: &str, wake: &Value) -> usize {
-    let back: Vec<String> = {
-        let sessions = st.sessions.lock().unwrap();
-        let Some(s) = sessions.get(parent) else { return 0 };
-        let created = wake["info"]["time"]["created"].as_u64().unwrap_or(u64::MAX);
-        let at = |e: &Value| e["at"].as_u64().unwrap_or(0);
-        // the reports it carried: recorded on the wake since 11-19; an older wake names its
-        // senders in its text (`(id=…)`), and carried the newest report of each
-        let carried: Vec<String> = match wake["info"]["meta"]["events"].as_array() {
-            Some(ids) => ids.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
-            None => {
-                let text = message_text(wake);
-                let froms: HashSet<&str> = text.match_indices("(id=").filter_map(|(i, _)| text[i + 4..].split(')').next()).collect();
-                froms
-                    .iter()
-                    .filter_map(|f| {
-                        s.inbox
-                            .iter()
-                            .filter(|e| e["from"].as_str() == Some(*f) && e["delivered"] == true && at(e) <= created)
-                            .max_by_key(|e| at(e))
-                            .and_then(|e| e["id"].as_str().map(String::from))
-                    })
-                    .collect()
-            }
-        };
-        let holds = |e: &Value| {
-            let from = e["from"].as_str().unwrap_or_default();
-            if from == "external" {
-                return true; // an automation's report: no session to check it against
-            }
-            if s.inbox.iter().any(|o| o["from"].as_str() == Some(from) && at(o) > at(e)) {
-                return false; // that session has said something newer
-            }
-            let Some(src) = sessions.get(from) else { return false };
-            // closed since, or given more to do since: its next report will say where it is
-            !is_archived(src) && !src.messages.iter().any(|m| m["info"]["role"] == "user" && m["info"]["time"]["created"].as_u64().unwrap_or(0) > at(e))
-        };
-        s.inbox
-            .iter()
-            .filter(|e| e["delivered"] == true && e["id"].as_str().is_some_and(|id| carried.iter().any(|c| c == id)))
-            .filter(|e| holds(e))
-            .filter_map(|e| e["id"].as_str().map(String::from))
-            .collect()
-    };
+    let back = goes_back(st, parent, wake).1;
     // a question's own wake: what it put aside for the next one (`asked_apart`) was not asked after all
     if wake["info"]["meta"]["ask"].is_object() {
         let ids = wake["info"]["meta"]["events"].as_array().cloned().unwrap_or_default();
