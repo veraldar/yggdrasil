@@ -248,23 +248,18 @@ def gate_took(rec):
 
 HELD = {
     "night": "goes with tonight’s batch, then its checks start",
-    "cpu": "not enough CPU left for its checks",
-    "memory": "not enough memory left for its checks",
     "queue": "another check runs first, they go one at a time",
     "next": "next in line for its checks",
 }
 
 
 def not_started(goes, m, at):
-    """Why the checks of a piece have not started (a word of HELD)."""
+    """Why the checks of a piece have not started (a word of HELD). Checks wait for one another and for nothing else
+    (scripts/heavy.sh looks at no CPU and no memory before it starts one), so a busy machine is never the reason."""
     if goes == "tonight" and not is_night(at):
         return "night"
-    if m and m["free"] < m["test"]:
-        return "cpu"
-    if m and m["running"]:
+    if m and (m["running"] or m["waiting"]):
         return "queue"
-    if m and m["mem_gb"] < TEST_MEM_GB:
-        return "memory"
     return "next"
 
 
@@ -804,7 +799,7 @@ def brief(items, ships, rows, night, m, at, run=None):
     if run:
         say = {"line": "in line for the checks", "testing": "its checks run", "green": "checks green, goes live next", "live": "live", "red": "a check is red", "held": "on hold", "out": "taken out"}
         out += ["", f"RUN EVERYTHING NOW: tapped by the owner at {clock(run['at'])}"] + [f"{x['title']}: {say[x['step']]}" for x in run["items"]]
-    why = {"cpu": "there is not enough CPU free for its checks", "memory": "there is not enough memory free for its checks", "queue": "another check run is going and only one goes at a time (this is not a lack of CPU)", "night": f"it goes with tonight's batch, which starts at {night.get('from', '23:00')}", "next": "nothing blocks it, it is next in line", "nobody": "it is finished, but nobody has put it in the plan"}
+    why = {"queue": "another check run is going and only one goes at a time (this is not a lack of CPU)", "night": f"it goes with tonight's batch, which starts at {night.get('from', '23:00')}", "next": "nothing blocks it, it is next in line", "nobody": "it is finished, but nobody has put it in the plan"}
     place = {"now": "ships as soon as its checks are green", "tonight": "goes with tonight's batch", "yes": "waits for the owner's yes", "hold": "on hold", "found": "finished, in nobody's plan", "building": "still being built"}
     out += ["", "NOT SHIPPED YET"]
     for n, i in enumerate(items, 1):

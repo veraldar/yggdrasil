@@ -188,10 +188,14 @@ with tempfile.TemporaryDirectory() as t:
     m, why, words, v = look(80)
     check("room and nobody ahead: next in line", (m["free"], m["test"], m["running"], why) == (80, 30, False, "next") and "integrator" not in words, (m, why, words))
     m, why, words, v = look(12, holder=5, waiting=2)
-    check("not enough CPU is said, also when a check runs", (m["free"], why) == (12, "cpu") and "CPU" in words, (m, why))
+    check("a busy machine while a check runs: the check is what holds it", (m["free"], why) == (12, "queue") and "CPU" not in words, (m, why, words))
+    m, why, words, v = look(12)
+    told = v["brief"].split("NOT SHIPPED YET")[1]
+    check("a busy machine and nobody ahead: nothing holds it, a check waits for no CPU", (m["free"], why) == (12, "next") and "CPU" not in words + told and "nothing blocks it" in told, (m, why, words))
+    check("…and for no memory", look(70, mem=3)[1] == "next")
+    check("between two checks the one that waits goes first", look(70, waiting=1)[1] == "queue")
     m, why, words, v = look(70, holder=5, waiting=2)
     check("another check runs: so many wait", (m["running"], m["waiting"], why) == (True, 2, "queue"), (m, why))
-    check("not enough memory is said", look(70, mem=3)[1] == "memory")
     check("the plan as text has the numbers and the reason", all(x in v["brief"] for x in ("CPU free now: 70 %", "check run started now: 40 %", "Waiting in line: 2", "held because: another check run is going", "The icon")), v["brief"])
     cores, spent = os.cpu_count() or 1, 0
     for i in range(13):
