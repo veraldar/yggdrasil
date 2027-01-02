@@ -121,6 +121,9 @@ mod ledger_tests;
 #[path = "owner_first_0102_tests.rs"]
 mod owner_first_0102_tests;
 #[cfg(test)]
+#[path = "owner_first_restart_tests.rs"]
+mod owner_first_restart_tests;
+#[cfg(test)]
 #[path = "written_0102_tests.rs"]
 mod written_0102_tests;
 #[cfg(test)]
@@ -2718,6 +2721,24 @@ fn acted(r: &Value) -> bool {
     r["parts"].as_array().is_some_and(|ps| ps.iter().any(|p| p["type"] == "tool"))
 }
 
+/// R0102-21: the sessions a restart left with no cut reply (those are `cuts`) but with a turn that waited: a report no run has
+/// read, or a session's message that gave way. No turn of the process before comes back by itself. Each with no cut, for
+/// `resume_interrupted`.
+fn left_waiting(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<(String, Vec<String>)> {
+    let sessions = st.sessions.lock().unwrap();
+    let waits = |s: &Session| {
+        let gave_way = |m: &Value| m["info"]["meta"]["gave_way"] == true && m["info"]["meta"]["auto"] != true && m["info"]["meta"]["retired"].is_null();
+        s.messages.iter().any(gave_way) || !unread_reports(&s.messages, |_| true).is_empty()
+    };
+    sessions.iter().filter(|(id, s)| !tree::is_archived(s) && !cuts.iter().any(|(c, _)| c == *id) && waits(s)).map(|(id, _)| (id.clone(), Vec::new())).collect()
+}
+
+/// What the restart cut, and what only waited. Returns the cut sessions taken care of.
+fn resume_after_restart(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<String> {
+    resume_interrupted(st, &left_waiting(st, cuts)); // (first: no turn of this process is on its way yet)
+    resume_interrupted(st, cuts)
+}
+
 fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<String> {
     let mut handled = Vec::new();
     for (sid, cut_ids) in cuts {
@@ -2728,6 +2749,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
             wake: bool,
             other_auto: bool,
             second: bool,
+            was_cut: bool,
         }
         // a turn waits or runs in THIS process: a copy with no run yet is not lost, it is next
         let waits_here = door_asks::turn_waits(st, sid);
@@ -2753,12 +2775,14 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                     None => ms[..i].iter().rev().find(|u| u["info"]["role"] == "user" && !is_compaction(u)),
                 })
                 .collect();
-            let Some(since) = answering.iter().map(|m| created(m)).min() else { continue };
+            // no cut reply: only what is marked as waiting (`left_waiting`) is taken up
+            let was_cut = !answering.is_empty();
+            let since = answering.iter().map(|m| created(m)).min().unwrap_or(u64::MAX);
             let ended = |r: &Value| ended_run(r) && !cut_here(r);
             let last_end = ms.iter().filter(|r| ended(r)).map(|r| created(r)).max().unwrap_or(0);
             // R0102-21: a report an owner message ran ahead of is as unread as one that came after it
             let unread = unread_reports(ms, |r| !cut_here(r));
-            let mut plan = Plan { resend: Vec::new(), retire: Vec::new(), no_turn: Vec::new(), wake: false, other_auto: false, second: false };
+            let mut plan = Plan { resend: Vec::new(), retire: Vec::new(), no_turn: Vec::new(), wake: false, other_auto: false, second: false, was_cut };
             for m in ms.iter().filter(|m| m["info"]["role"] == "user" && !is_compaction(m) && m["info"]["meta"]["inbox"] != true && m["info"]["meta"]["retired"].is_null()) {
                 let meta = &m["info"]["meta"];
                 let id = m["info"]["id"].as_str().unwrap_or_default();
@@ -2766,6 +2790,13 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                     // unseen = no run that started after it was stored ran to its end and had it in its
                     // view (`unread_reports`; coalesced ones get no reply of their own)
                     let unseen = created(m) > last_end || unread.contains(id);
+                    if !was_cut && meta["gave_way"] != true {
+                        // from before the mark, or never run ahead of: as ever, the next turn reads it
+                        if unread.contains(id) && !waits_here {
+                            plan.no_turn.push(id.to_string());
+                        }
+                        continue;
+                    }
                     if !unseen && !answering.iter().any(|a| a["info"]["id"] == m["info"]["id"]) {
                         continue;
                     }
@@ -2833,13 +2864,14 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                 }
             });
         }
-        // R0102-21: a completion gets no turn of its own any more, so the next turn has to read it (`unread_reports`)
+        // R0102-21: these get no turn of their own any more, so the next turn has to read them (`unread_reports`). In memory
+        // only, the next write takes it along: a start must not write, and so date anew, every session with an old report
         if !plan.no_turn.is_empty() {
-            with_session(st, sid, |s| {
+            if let Some(s) = st.sessions.lock().unwrap().get_mut(sid) {
                 for m in s.messages.iter_mut().filter(|m| plan.no_turn.iter().any(|i| m["info"]["id"] == i.as_str())) {
                     m["info"]["meta"]["gave_way"] = json!(false);
                 }
-            });
+            }
         }
         // 2. real messages, once, from the same sender (`meta.resent_of` keeps the second-cut rule)
         let mut sent = 0;
@@ -2886,7 +2918,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                 s.inbox.iter().any(|e| e["delivered"] != true && !(door && e["relevance"] == "routine"))
             })
         };
-        if !plan.second && !plan.other_auto && !stuck && (sent > 0 || plan.wake) {
+        if plan.was_cut && !plan.second && !plan.other_auto && !stuck && (sent > 0 || plan.wake) {
             handled.push(sid.clone());
         }
     }
@@ -7477,6 +7509,8 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                                 // a new conversation or post-wait resume: give it the session's transcript so far
                                 prompt = format!("{}{prompt}", takeover_transcript(&history, turn_id));
                             }
+                            // (a turn that moved here from the brain's own engine: from now on its work is out of sight, R0102-21)
+                            run.begun.store(true, std::sync::atomic::Ordering::Relaxed);
                             let r = harness_loop(st, id, prompt.clone(), tx, &mut run, kind, note.as_deref()).await;
                             // R0102-32: its conversation was deleted (the engine is fine): the same engine goes on
                             // in a new one, given the session's own record
@@ -7801,16 +7835,18 @@ fn unread_reports(messages: &[Value], counts: impl Fn(&Value) -> bool) -> std::c
         Some(a) => a.is_some_and(|(_, auto)| auto),
         None => r["info"]["meta"]["folded"] != true, // (from before replies named their message; the inbox's stubs are folded)
     };
-    let reply = |r: &Value| r["info"]["role"] == "assistant" && counts(r);
+    let reply = |r: &Value| r["info"]["role"] == "assistant" && r["info"]["summary"] != true && counts(r); // (a roll-up is no turn's reply)
     let from = messages.iter().rposition(|r| reply(r) && by_auto(r)).map_or(0, |i| i + 1);
     // (where its reply stands, where its own message does)
     let ran: Vec<(usize, usize)> = messages.iter().enumerate().skip(from).filter(|(_, r)| reply(r) && ended_run(r)).map(|(j, r)| (j, asked(r).flatten().map_or(j, |(i, _)| i))).collect();
-    let waits = |i: usize, m: &Value| {
+    let report = |m: &Value| {
         let meta = &m["info"]["meta"];
         m["info"]["role"] == "user" && !is_compaction(m) && meta["auto"] == true && meta["gave_way"] != false && meta["inbox"] != true && meta["digest"].is_null() && meta["retired"].is_null()
-            && (meta["gave_way"] == true || !ran.iter().any(|(j, own)| *j > i && *own > i))
     };
-    messages.iter().enumerate().skip(from).filter(|(i, m)| waits(*i, m)).filter_map(|(_, m)| m["info"]["id"].as_str().map(String::from)).collect()
+    // (one that came while a marked one waited waits with it, also where only the first has the mark: 03477959)
+    let marked = messages.iter().enumerate().skip(from).position(|(_, m)| report(m) && m["info"]["meta"]["gave_way"] == true).map_or(usize::MAX, |n| from + n);
+    let waits = |i: usize| i >= marked || !ran.iter().any(|(j, own)| *j > i && *own > i);
+    messages.iter().enumerate().skip(from).filter(|(i, m)| report(m) && waits(*i)).filter_map(|(_, m)| m["info"]["id"].as_str().map(String::from)).collect()
 }
 
 /// The same fix for the brain's own engine (the agent loop sends the stored history, 12-02): THIS
@@ -10956,7 +10992,7 @@ async fn main() {
     // C5: what each cut run was answering is taken up once more, automatically (the coordinator
     // prompt promises exactly this): real messages sent again, wakes rebuilt from the inbox; a
     // second cut is only reported to the parent (tree::recover, below)
-    let resumed = resume_interrupted(&state, &interrupted);
+    let resumed = resume_after_restart(&state, &interrupted);
     // R1227-38: a restart nobody planned is told to MAIN, with its cause and what it cut
     if let Some((at, down)) = died {
         let title = |sid: &String| state.sessions.lock().unwrap().get(sid).and_then(|s| s.info["title"].as_str().map(String::from)).unwrap_or_else(|| sid.clone());
@@ -16837,6 +16873,60 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"REPLY-'$n
         let m2 = r2.expect("the queued message runs next").unwrap().expect("turn 2 ok");
         assert_eq!(message_text(&m2), "REPLY-2");
         assert!(stopped, "the harness was stopped with SIGTERM and stopped its background task");
+    }
+
+    /// R0102-21: a report's turn that moved from the brain's own engine to Antigravity is not cut for an owner
+    /// message: what it has done there is out of the brain's sight, and a second run would do it again.
+    #[tokio::test]
+    async fn a_report_turn_that_moved_to_another_engine_is_not_run_twice() {
+        let _path_guard = harness::TEST_PATH_LOCK.lock().await;
+        let r = role_rig("moved").await;
+        let marks = r.dirs[0].join("marks");
+        std::fs::create_dir_all(&marks).unwrap();
+        // the first run uses a tool, then works on for a while; each later one answers at once
+        let fake = r#"#!/bin/sh
+cat >/dev/null
+n=$(ls 'DIR' | grep -c '^run'); n=$((n+1)); : > "DIR/run$n"
+echo '{"event":"init","conversation_id":"agy-m"}'
+if [ "$n" -eq 1 ]; then
+  echo '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_info":{"name":"write_file","parameters":{"path":"a"},"output":"written"}}}'
+  : > 'DIR/worked'
+  sleep 1
+fi
+echo '{"event":"result","result":{"conversation_id":"agy-m","status":"SUCCESS","response":"RUN-'$n'"}}'
+"#
+        .replace("DIR", &marks.display().to_string());
+        std::fs::write(r.dirs[0].join("bin").join("agy"), fake).unwrap();
+        let (_, kid) = r.start(json!({ "title": "moved", "agent": "junior_fb", "brief": "x" })).await;
+        let sid = kid["id"].as_str().unwrap().to_string();
+        for _ in 0..200 {
+            if !r.st.run_locks.lock().unwrap().get(&sid).is_some_and(|g| g.busy()) {
+                break; // its brief is answered, by the root
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!marks.join("run1").exists(), "the root served the brief");
+        r.st.usage.mark_out("root", Some(now_ms() + 3_600_000), "root: quota (test)");
+        let send = |text: &str, auto: bool| {
+            let turn = Turn { parts: vec![text_part(text)], modality: None, auto_turn: auto, internal: auto, origin: None, completes: None, from: None, digest_hint: None };
+            let (_, mut rx, done) = submit(&r.st, &sid, turn).map_err(|_| "submit refused").unwrap();
+            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            done
+        };
+        let report = send("[inbox] R1 is done", true);
+        for _ in 0..400 {
+            if marks.join("worked").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(marks.join("worked").exists(), "the report's turn works on Antigravity");
+        let his = send("Q1 please", false);
+        let end = |d: oneshot::Receiver<Result<Value, String>>| async { tokio::time::timeout(Duration::from_secs(15), d).await.expect("the turn ends").unwrap().expect("a reply") };
+        let (his, report) = (end(his).await, end(report).await);
+        assert_eq!((message_text(&report).as_str(), message_text(&his).as_str()), ("RUN-1", "RUN-2"), "the report's turn went on, his came after it");
+        assert!(acted(&report), "its steps are in the record: {report}");
+        assert!(!marks.join("run3").exists(), "nothing ran twice");
     }
 
     /// R0102-32: a session written to again after 30 days points to a conversation Claude Code has deleted.

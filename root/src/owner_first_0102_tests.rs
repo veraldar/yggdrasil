@@ -16,7 +16,7 @@ const SILENT_MS: u64 = 1_500;
 /// A stand-in model, streamed: a report (`[inbox] …`) is answered `TOLD: <the reports it was asked about>` after
 /// `silent` ms, in two pieces `between` ms apart; anything else `ANSWER: <the message>` at once. It keeps what it was sent.
 #[derive(Clone, Default)]
-struct Model {
+pub(super) struct Model {
     silent: u64,
     between: u64,
     /// the first answer to a report is a tool call
@@ -40,7 +40,7 @@ fn asked(messages: &[Value]) -> (bool, String) {
     (report, tail.iter().rev().flat_map(names).collect::<Vec<_>>().join(" "))
 }
 
-async fn brain(tag: &str, model: Model) -> (AppState, String, Arc<Mutex<Vec<Vec<Value>>>>) {
+pub(super) async fn brain(tag: &str, model: Model) -> (AppState, String, Arc<Mutex<Vec<Vec<Value>>>>) {
     let seen = model.seen.clone();
     let app = Router::new().route(
         "/chat/completions",
@@ -102,12 +102,12 @@ async fn calls(seen: &Arc<Mutex<Vec<Vec<Value>>>>, n: usize) {
     panic!("the model never got call {n}");
 }
 
-fn record(st: &AppState, main: &str) -> Vec<Value> {
+pub(super) fn record(st: &AppState, main: &str) -> Vec<Value> {
     st.sessions.lock().unwrap()[main].messages.clone()
 }
 
 /// How many replies in the record tell the report `name`.
-fn told(ms: &[Value], name: &str) -> usize {
+pub(super) fn told(ms: &[Value], name: &str) -> usize {
     ms.iter().filter(|m| m["info"]["role"] == "assistant" && message_text(m).split_whitespace().any(|w| w == name)).count()
 }
 
