@@ -50,7 +50,7 @@ const COUNTS: &[&str] = &["two", "three", "four", "five", "six", "seven", "eight
 pub(crate) const OWNER_ONLY: &str = "It closes only when the user's message in this turn asks for that close";
 
 /// The closed list. A yes;
-const YES: &[&str] = &["yes", "yeah", "yep", "yup", "ok", "okay", "sure", "of course", "approved", "please", "go", "go ahead", "go for it", "do it", "do that", "go do it", "just do it", "yes thanks", "yes thank you", "yep thanks"];
+pub(crate) const YES: &[&str] = &["yes", "yeah", "yep", "yup", "ok", "okay", "sure", "of course", "approved", "please", "go", "go ahead", "go for it", "do it", "do that", "go do it", "just do it", "yes thanks", "yes thank you", "yep thanks"];
 /// what may stand around it ("N": how many they are);
 const AROUND: &[&str] = &[
     "and", "then", "now", "no rush", "no hurry", "keep it short", "keep it brief", "tell me when it is done", "tell me when its done", "let me know when it is done", "let me know when its done",
