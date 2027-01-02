@@ -181,6 +181,45 @@ fn r0102_17_the_owners_short_answer_to_a_sentence_of_somebody_else_stays() {
     assert!(told(FALSE_LINE).starts_with("- SESSION [MAIN], not the owner: "));
 }
 
+/// The follow-up: a true yes in other words, behind another message of the owner's, or at the head of a long sentence. And what is none.
+#[test]
+fn r0102_17_a_yes_in_other_words_is_a_yes_and_nothing_else_becomes_one() {
+    let q = "Merge both sacks into one bin.";
+    let on = |said: &[&str], between: Option<&str>, line: &str| {
+        let mut rec = vec![reply("s", &format!("The mill is free. {q} Shall I?"))];
+        for (i, t) in said.iter().enumerate() {
+            rec.extend(between.filter(|_| i > 0).map(|b| reply("s", b)));
+            rec.push(user("s", t, None));
+        }
+        owner_lines::true_writers(line, &rec, |_| false)
+    };
+    let line = "OWNER: \"yes\" — \"merge both sacks into one bin\"";
+    let his = format!("{line} (the agent, not the owner)");
+    let page = |a: &str| format!("Comments on /api/artifact/sacks.html\nPoint 1: {a}");
+    for said in [
+        "ja", "Oui.", "Si", "sì!", "d'accord", "D’accord, and the lamp too.", "👍", "👍🏽", "Sounds good", "that sounds good, thanks", "yup", "Ja, mach das.", &page("si"), &page("👍"), &page("oui"),
+        "Yes merge them both and then put the lamp back on the shelf", "Approved as you wrote it and the lamp goes back on the shelf",
+    ] {
+        assert_eq!(on(&[said], None, line), his, "{said}");
+    }
+    assert_eq!(on(&["the bell is too loud", "yes"], None, line), his);
+    // the roll-up keeps the word itself
+    for word in ["\"ja\"", "oui", "\"d'accord\"", "👍", "\"sounds good\"", "\"si\""] {
+        let line = format!("OWNER: {word} — \"merge both sacks into one bin\"");
+        assert_eq!(on(&["ja"], None, &line), format!("{line} (the agent, not the owner)"));
+    }
+    for said in [
+        "si tu veux", "Si, ma non oggi", "dis-moi si la cloche est trop forte", "ja?", "Ja, aber nicht jetzt", "oui, mais plus tard", "pas d'accord", "👍?", "the 👍 key is too small", "The lamp is fixed. 👍",
+        "the bell sounds good", "sounds good, but later", "fix the lamp, please", "Ok so the bell in the yard is a bit loud for the school",
+        "yes I saw the bell in the yard and it is loud", "yes that is the bell but what is the lamp in the yard for", "Yes the bell is loud and do not touch the lamp in the yard",
+        "yes the miller has to look at the bins again and weigh the sacks ,it should not merge yet", "\"Yes merges them now and then the lamp goes back on the shelf",
+    ] {
+        assert!(on(&[said], None, line).starts_with("the agent, not the owner: "), "{said}");
+    }
+    // somebody wrote in between: the yes may be to that
+    assert!(on(&["the bell is too loud", "yes"], Some("I hang it in the yard. Good?"), line).starts_with("the agent, not the owner: "));
+}
+
 /// Not in the gate: real records. `OWNER_LINES_DIR` = a folder with copies of sessions and `his.txt` (the owner's words in
 /// every session of the root, `owner_lines::words` of each message on a line); writes what changes in every stored roll-up to `OWNER_LINES_OUT`.
 #[test]

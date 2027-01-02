@@ -1142,7 +1142,7 @@ pub fn owner_said(st: &AppState, door: &str, text: &str) {
 /// What a few words of the owner say to a pitch: yes, no, or neither ("not yet", a question, a thought).
 /// "ok" is a yes, and so are his typos of it; "yes, I think …" is an opinion and "yes but what is new?" a question,
 /// as `ask_turn::kind` reads them.
-fn verdict(said: &str) -> Option<bool> {
+pub(crate) fn verdict(said: &str) -> Option<bool> {
     let w = crate::ask_turn::words(said);
     let first = w.iter().map(String::as_str).find(|x| !matches!(*x, "and" | "also" | "then" | "so" | "to"))?;
     if said.trim_end().ends_with('?') || w.windows(2).any(|p| p[0] == "not" && matches!(p[1].as_str(), "yet" | "now" | "sure")) || w.iter().any(|x| matches!(x.as_str(), "later" | "wait" | "hold")) {

@@ -30,7 +30,7 @@ pub fn true_writers(summary: &str, record: &[Value], elsewhere: impl Fn(&str) ->
         let wrote: Vec<(&Range<usize>, Option<String>)> = c.quotes.iter().map(|q| (q, record.other_writer(&line[q.clone()], &elsewhere))).collect();
         let mut l = line.to_string();
         // "OWNER: yes — "<what the agent proposed>"": he did answer that, and only the quote is not his
-        let gave = |at: &Range<usize>| answer(&besides(line, at.start, &c.quotes)).is_some_and(|yes| c.quotes.iter().any(|q| record.answered(&line[q.clone()], yes)));
+        let gave = |at: &Range<usize>| claimed(&besides(line, at.end, &c.quotes)).is_some_and(|yes| c.quotes.iter().any(|q| record.answered(&line[q.clone()], yes)));
         match (&c.credit, wrote.iter().all(|(_, w)| w.is_some()) && !c.credit.as_ref().is_some_and(gave)) {
             // every quote of the line is somebody else's: the line says whose
             (Some(at), true) if !wrote.is_empty() => {
@@ -67,20 +67,53 @@ fn besides(line: &str, from: usize, quotes: &[Range<usize>]) -> String {
 
 /// The yes or no in a few words; none: neither.
 fn answer(said: &str) -> Option<bool> {
-    const YES: &[&str] = &["yes", "yeah", "yep", "ok", "okay", "go", "sure", "approved", "approves", "agreed", "agrees", "accepted", "confirmed", "confirms", "proceed"];
+    // (beside the one-word yeses of `close_ask::YES`; "please" in a sentence only asks nicely)
+    const YES: &[&str] = &["approves", "agreed", "agrees", "accepted", "confirmed", "confirms", "proceed"];
     const NO: &[&str] = &["no", "nope", "not", "never", "dont", "stop", "cancel", "rejected", "declined", "refused"];
     let w = words(&said.replace(['\'', '’'], ""));
-    let has = |l: &[&str]| w.split_whitespace().any(|w| l.contains(&w));
-    if has(NO) {
+    let has = |f: &dyn Fn(&str) -> bool| w.split_whitespace().any(f);
+    if has(&|w| NO.contains(&w)) {
         return Some(false);
     }
-    (has(YES) || crate::go_guard::says_go(said)).then_some(true)
+    (has(&|w| YES.contains(&w) || (w != "please" && crate::close_ask::YES.contains(&w))) || crate::go_guard::says_go(said)).then_some(true)
 }
 
-/// What a message of the owner answers: each of its short clauses that says yes or no and asks nothing ("Point 1: yes").
+/// A yes in words that `answer` finds in no list, because inside a sentence they are none ("the bell sounds good", "si" in
+/// French and Italian): a whole clause in a line that asks nothing and takes nothing back, or the whole answer.
+/// (Not in `close_ask::YES`: a word there closes sessions.)
+fn other_yes(text: &str) -> bool {
+    const CLAUSE: &[&str] = &["ja", "oui", "daccord", "sounds good", "that sounds good", "sounds good to me"];
+    const WHOLE: &[&str] = &["si", "sì", "sí"];
+    const BACK: &[&str] = &["but", "not", "no", "dont", "later", "wait", "hold", "aber", "nicht", "nein", "nee", "niet", "maar", "mais", "non", "pas", "ma", "però", "pero"];
+    let plain = |t: &str| words(&t.replace(['\'', '’'], "")).trim().trim_end_matches(" thanks").trim_end_matches(" please").to_string();
+    let whole = |t: &str| {
+        let w = plain(t);
+        !t.contains('?') && (WHOLE.contains(&w.as_str()) || (w.is_empty() && t.contains('👍')))
+    };
+    let clauses = |l: &str| !l.contains('?') && !words(&l.replace(['\'', '’'], "")).split_whitespace().any(|w| BACK.contains(&w)) && l.split(['.', ',', ':', ';', '!']).any(|c| CLAUSE.contains(&plain(c).as_str()));
+    whole(text) || crate::points::comments(text).is_some_and(|(_, p)| p.iter().any(|(_, t)| whole(t))) || text.lines().any(clauses)
+}
+
+/// What a line of a roll-up says the owner answered.
+fn claimed(said: &str) -> Option<bool> {
+    answer(said).or_else(|| other_yes(said).then_some(true))
+}
+
+/// What a message of the owner answers: each of its short clauses that says yes or no and asks nothing ("Point 1: yes"). A long
+/// one counts when it opens with its yes and no other takes it back; "ok so …" opens a thought, a quote mark somebody's words.
 fn answers(text: &str) -> Vec<bool> {
     const CLAUSE_WORDS: usize = 8;
-    text.split_inclusive(['\n', '.', ',', ':', ';', '!', '?']).filter(|c| !c.ends_with('?') && words(c).split_whitespace().count() <= CLAUSE_WORDS).filter_map(answer).collect()
+    let (short, long): (Vec<&str>, Vec<&str>) = text.split_inclusive(['\n', '.', ',', ':', ';', '!', '?']).filter(|c| !c.ends_with('?')).partition(|c| words(c).split_whitespace().count() <= CLAUSE_WORDS);
+    let long_yes = |c: &&str| {
+        let w = words(c);
+        let mut w = w.split_whitespace();
+        c.trim_start().starts_with(char::is_alphanumeric) && matches!(w.next(), Some("yes" | "yep" | "yeah" | "approved")) && w.next() != Some("i") && crate::ledger::verdict(c) == Some(true) && answer(c) == Some(true)
+    };
+    let mut out: Vec<bool> = short.into_iter().filter_map(answer).collect();
+    if other_yes(text) || (!out.contains(&false) && long.iter().any(long_yes)) {
+        out.push(true);
+    }
+    out
 }
 
 /// The insides of 'single quotes' in `text`; the ' in "don't" opens and ends none.
@@ -279,10 +312,15 @@ impl Record {
         r
     }
 
-    /// Is the first thing the owner said after somebody wrote `quote` that yes (or no)?
+    /// Is the first thing the owner answers after somebody wrote `quote` that yes (or no)? A message of theirs that answers
+    /// nothing may stand before it. Once somebody else has written again, a yes may be to that, and does not count.
     fn answered(&self, quote: &str, yes: bool) -> bool {
         let all = words(quote);
-        self.others.iter().enumerate().filter(|(_, (_, t))| t.contains(&all)).any(|(i, _)| self.answers.iter().find(|(before, _)| *before > i).is_some_and(|(_, a)| a.contains(&yes)))
+        self.others.iter().enumerate().filter(|(_, (_, t))| t.contains(&all)).any(|(i, _)| {
+            let mut after = self.answers.iter().skip_while(|(before, _)| *before <= i).peekable();
+            let turn = after.peek().map_or(0, |(before, _)| *before);
+            after.take_while(|(before, _)| *before == turn).find(|(_, a)| !a.is_empty()).is_some_and(|(_, a)| a.contains(&yes))
+        })
     }
 
     /// Who wrote `quote`, if it was not the owner. A quote with `…` in it: one of its pieces is enough to be the owner's.
@@ -316,5 +354,5 @@ fn but_for_typos(quote: &str, text: &str) -> bool {
 #[cfg(test)]
 pub fn credited(summary: &str) -> (usize, Vec<&str>) {
     let found: Vec<(&str, Credit)> = summary.lines().zip(credits(summary)).filter(|(_, c)| !c.quotes.is_empty()).collect();
-    (found.len(), found.iter().filter(|(l, c)| c.credit.as_ref().is_some_and(|at| answer(&besides(l, at.start, &c.quotes)).is_some())).map(|(l, _)| *l).collect())
+    (found.len(), found.iter().filter(|(l, c)| c.credit.as_ref().is_some_and(|at| claimed(&besides(l, at.end, &c.quotes)).is_some())).map(|(l, _)| *l).collect())
 }
