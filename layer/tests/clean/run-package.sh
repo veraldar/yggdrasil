@@ -12,6 +12,22 @@ ref=${1:-origin/layer-public}
 export PYTHONDONTWRITEBYTECODE=1
 src=$cache/src pkg=$cache/pkg
 results=$cache/results/package-$(date +%Y%m%d-%H%M%S)
+# No machine from the time written in $cache/no-vm-from (as `date -d` reads it), when that file is there: too late
+# to be done before it = nothing runs and the lock goes straight back (exit 5); a run still going stops 5 min before.
+from=''
+if [ -s "$cache/no-vm-from" ]; then
+  from=$(date -d "$(cat "$cache/no-vm-from")" +%s) || exit 1
+  need=5400; [ -e "$cache/img/rooted.qcow2" ] || need=7200  # the machine has still to be made
+  if [ $((from - $(date +%s))) -lt "$need" ]; then
+    echo "== TOO LATE at $(date '+%F %H:%M'): no machine from $(cat "$cache/no-vm-from") and this run may take $((need / 60)) min. Nothing run: queue it again after the word."
+    exit 5
+  fi
+fi
+capped() {
+  [ -n "$from" ] || { "$@"; return; }
+  local left=$((from - 300 - $(date +%s)))
+  timeout -s INT -k 60 "$((left > 1 ? left : 1))" "$@"
+}
 trap 'docker ps -aq --filter label=layer-clean=1 | xargs -r docker rm -f >/dev/null' EXIT
 
 make_packages() {
@@ -43,12 +59,12 @@ make_packages || packaged=$?
 [ "${PACKAGE_ONLY:-}" = 1 ] && exit $((packaged ? 3 : 0))
 
 echo "== the machine $(date)"
-python3 "$here/build.py" || { echo "== the machine could not be made"; exit 1; }
+capped python3 "$here/build.py" || { echo "== the machine could not be made (124 = stopped for the time)"; exit 1; }
 if [ "$packaged" != 0 ]; then
   echo "== $ref does not build: nothing walked"; exit 3
 fi
 echo "== the walk $(date), results in $results"
-python3 "$here/walk.py" "$pkg/now" --update "$pkg/next" --out "$results" \
+capped python3 "$here/walk.py" "$pkg/now" --update "$pkg/next" --out "$results" \
   --env 'YGG_LAYER_RELEASES={url}' --env 'YGG_RELEASE_TEST_SIGNERS={dir}/signers' \
   --note "Package built from $ref at $(git -C "$here" rev-parse --short "$sha") with its layer/package.sh --test, signed with a throwaway key." \
   --note "Not as a stranger: the package is downloaded from a local address (YGG_LAYER_RELEASES) and the script, stamped as a test release, is told to trust the throwaway key (YGG_RELEASE_TEST_SIGNERS). The public release does not exist yet." \
