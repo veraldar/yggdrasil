@@ -174,6 +174,9 @@ mod rollup_1224_tests;
 #[path = "rollup_memory_tests.rs"]
 mod rollup_memory_tests;
 #[cfg(test)]
+#[path = "rollup_waiting_tests.rs"]
+mod rollup_waiting_tests;
+#[cfg(test)]
 #[path = "rollup_not_told_tests.rs"]
 mod rollup_not_told_tests;
 #[cfg(test)]
@@ -8936,6 +8939,14 @@ async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate
     let cutoff_ms = live[..cut].iter().rev().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).find_map(|m| m["info"]["time"]["created"].as_u64());
     let cutoff = cutoff_ms.map(rollup::cutoff_label).unwrap_or_default();
     let owner_list = rollup_owner_list(st, id);
+    // what waits on the owner is the brain's to write where there is a ledger: the model neither reads the old list nor
+    // keeps one of its own
+    if ledger::rollup_lists(st, id).is_some()
+        && let Some(at) = covered.iter().position(|m| m["content"] == rollup::COMPACTION_ASK)
+        && let Some(old) = covered.get_mut(at + 1).filter(|m| m["role"] == "assistant")
+    {
+        old["content"] = json!(rollup::without_waiting(rollup::summary_alone(old["content"].as_str().unwrap_or_default())));
+    }
     // R1224-15: what MAIN stored as a correction overrides the earlier roll-up it reads
     let corrections = stored_corrections(messages, now_ms());
     let system = |cutoff: &str| rollup::with_corrections(rollup::prompt_for(digests, cutoff, owner_list.as_deref()), &corrections);
@@ -8957,7 +8968,11 @@ async fn write_roll_up(st: &AppState, id: &str, key: &str, slot: Option<Arc<gate
     let ask = make_message(id, "user", vec![json!({ "type": "compaction", "auto": true })]);
     // R1227-17: what shipped is written into MAIN's roll-up by the brain, never left to the summary
     let shipped = if session_profile(st, id).name == "coordinator" { shipped::load(&st.data_dir).kept() } else { String::new() };
-    let mut sum = make_message(id, "assistant", vec![text_part(&(rollup::stamped(&cutoff, &summary) + &rollup::answers_block(&numbered_answers(&messages[..start + cut], now_ms())) + &shipped))]);
+    let (summary, waiting) = match ledger::rollup_lists(st, id) {
+        Some((waiting, _, _)) => (rollup::without_waiting(&summary), rollup::waiting_block(&rollup::cutoff_label(now_ms()), &waiting)),
+        None => (summary, String::new()),
+    };
+    let mut sum = make_message(id, "assistant", vec![text_part(&(rollup::stamped(&cutoff, &summary) + &waiting + &rollup::answers_block(&numbered_answers(&messages[..start + cut], now_ms())) + &shipped))]);
     sum["info"]["summary"] = json!(true);
     sum["info"]["mode"] = json!("compaction");
     sum["info"]["time"]["completed"] = json!(now_ms());
@@ -9054,18 +9069,24 @@ async fn reroll_session(st: &AppState, id: &str) {
 /// R0101-19: the one-time rebuild of MAIN's memory. From 12-31 19:12 roll-ups were written without thinking and kept next
 /// to nothing (R0101-14), and each reads the one before it. The last whole one is #11389 (12-31 19:19 CET).
 ///
-/// This is the first damaged one, by the id of its summary (12-31 21:04 CET). A roll-up always reads the one before it
-/// (`write_roll_up`, their only writer), so every later one of that session was built on this one, whoever wrote it and
-/// whenever: all of them go, up to the moment of the swap. This id still in the record is the one sign that the rebuild
-/// is to be done; once it is gone, it is done. Where it never was, nothing happens.
-const FIRST_DAMAGED: &str = "msg_5b6e65f30a9b4595a17fe2f8d89325d9";
+/// These are the first damaged ones, one a record, each by the id of its summary. A roll-up always reads the one before
+/// it (`write_roll_up`, their only writer), so every later one of that session was built on this one, whoever wrote it and
+/// whenever: all of them go, up to the moment of the swap. Such an id still in the record of a root's own MAIN is the one
+/// sign that the rebuild is to be done there; once it is gone, it is done. Where none ever was, nothing happens. So each
+/// root has the whole list, and no root is named in it.
+const FIRST_DAMAGED: &[&str] = &[
+    "msg_5b6e65f30a9b4595a17fe2f8d89325d9", // 12-31 21:04 CET, rebuilt 01-01 23:19
+    "msg_6a291466c5a34e75839305784ad791d4", // 01-01 17:04 CET, half of the one before it
+    "msg_c90c438ec7ae458f847078803dd949c5", // 01-01 20:25 CET, the first of its record: next to nothing of what it covers
+];
 /// Between two looks at a rebuild that did not go through (a failed roll-up waits by itself: `roll_parts`).
 const REBUILD_EVERY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 10 * 60_000 });
 /// It is given up after this many failed tries in a row, counted over restarts (`rollup-backoff.json`; their waits, 10
 /// minutes to 3 hours, add up to some 17 hours) ...
 const REBUILD_TRIES: u64 = 10;
-/// ... and seven days after the first damaged one was written: later the good ones of weeks would go with it.
-const REBUILD_MS: u64 = 7 * 86_400_000;
+/// ... and fourteen days after the first damaged one was written (the joined roots take a release some days after home):
+/// later the good ones of weeks would go with it.
+const REBUILD_MS: u64 = 14 * 86_400_000;
 
 /// What one try at the rebuild came to. Nothing was changed but for `Done`.
 #[derive(Debug, PartialEq)]
@@ -9078,20 +9099,20 @@ enum Rebuild {
     Off,
 }
 
-/// Runs beside everything, after each start of the home root, while the `first` damaged roll-up is in MAIN's record. The
+/// Runs beside everything, after each start of a root, while one of the `firsts` is in the record of its own MAIN. The
 /// new one is written first, over a copy of the conversation without the damaged ones, and only then put in their place,
 /// so a model that fails changes nothing. It holds no run slot, and any owner turn stops its call (`rollup_gate`).
-async fn rebuild_memory(st: &AppState, first: &str) {
-    if !st.config.peers.is_home_root() {
-        return;
-    }
+async fn rebuild_memory(st: &AppState, firsts: &[&str]) {
     let main = {
         let all = st.sessions.lock().unwrap();
         all.iter()
             .filter(|(_, s)| is_main_title(s.info["title"].as_str().unwrap_or_default()) && s.info["agent"] == "coordinator" && !roots::is_root_main(s))
-            .find_map(|(id, s)| damaged_from(&s.messages, first).map(|at| (id.clone(), s.messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0))))
+            .find_map(|(id, s)| {
+                let (at, first) = firsts.iter().filter_map(|f| Some((damaged_from(&s.messages, f)?, *f))).min()?;
+                Some((id.clone(), first, s.messages[at]["info"]["time"]["created"].as_u64().unwrap_or(0)))
+            })
     };
-    let Some((id, written)) = main else { return };
+    let Some((id, first, written)) = main else { return };
     let mut tries = st.rolls.fails(&st.data_dir, &rebuild_key(&id));
     while !is_draining(st) {
         if tries >= REBUILD_TRIES || now_ms().saturating_sub(written) > REBUILD_MS {
@@ -9129,13 +9150,15 @@ async fn rebuild_session(st: &AppState, id: &str, first: &str) -> Rebuild {
         return Rebuild::Waits;
     }
     let old: Vec<Value> = msgs.split_off(from);
-    // one that lost its memory too is no rebuild: it has half the length of the whole one before it, or more
-    let whole = msgs.iter().rev().find(|m| m["info"]["summary"] == true).map_or(0, |m| rollup::summary_alone(&message_text(m)).len());
+    // one that lost its memory too is no rebuild: it has half the length of the whole one before it, or more; where none
+    // is before it, it is longer than the damaged one
+    let length = |m: &Value| rollup::summary_alone(&message_text(m)).len();
+    let least = msgs.iter().rev().find(|m| m["info"]["summary"] == true).map_or_else(|| length(&old[1]) + 1, |m| length(m) / 2);
     msgs.extend(old.into_iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true));
     // MAIN's own roll-up waits while this one is written, and not while this one waits after a failure
     let paused = digest_rollup_cooled(id);
     // nothing is left out, however long the range
-    let Some(new) = write_roll_up(st, id, &key, None, &msgs, true, Sizes { read: usize::MAX, written: whole / 2 }).await else {
+    let Some(new) = write_roll_up(st, id, &key, None, &msgs, true, Sizes { read: usize::MAX, written: least }).await else {
         if paused {
             digest_rollup_uncool(id);
         }

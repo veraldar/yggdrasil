@@ -370,7 +370,7 @@ fn first_bad(st: &AppState, id: &str) -> String {
 }
 
 async fn rebuild(st: &AppState, first: &str) {
-    rebuild_memory(st, first).await
+    rebuild_memory(st, &[first]).await
 }
 
 /// Is the first damaged one still in the record?
@@ -530,21 +530,66 @@ async fn r0101_19_a_roll_up_begun_before_the_rebuild_is_dropped() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
-/// Without the first damaged roll-up in the record, or on a joined root, nothing is written, asked or changed. BASE
-/// (28a0912a): every roll-up since 12-31 20:00 was replaced, on every root.
+/// Without a first damaged roll-up in the record nothing is written, asked or changed, on no root. BASE (28a0912a): every
+/// roll-up since 12-31 20:00 was replaced, on every root.
 #[tokio::test]
 async fn r0101_19_a_record_without_the_first_damaged_one_is_untouched() {
     let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
-    for case in ["a joined root", "not in the record"] {
+    for case in ["home", "a joined root", "in another session"] {
         let mut st = brain("roll-rebuild-none", "omarchy", &url);
-        Arc::get_mut(&mut st.config).unwrap().peers.own_main = case == "a joined root";
+        if case == "a joined root" {
+            as_joined(&mut st);
+        }
         let id = damaged(&st);
-        let first = if case == "a joined root" { first_bad(&st, &id) } else { FIRST_DAMAGED.to_string() };
+        if case == "in another session" {
+            // another root's MAIN, as this one keeps it: not this root's own
+            with_session(&st, &id, |s| s.info["title"] = json!("[MAIN] the mill"));
+            rebuild(&st, &first_bad(&st, &id)).await;
+        }
         let before = messages(&st, &id);
-        rebuild(&st, &first).await;
+        rebuild_memory(&st, FIRST_DAMAGED).await;
         assert!(messages(&st, &id) == before, "{case}: {:#?}", summaries(&st, &id));
         assert!(mock.seen.lock().unwrap().is_empty(), "{case}: asked the model");
         assert!(undo_files(&st).is_empty(), "{case}");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+}
+
+/// A brain set up as a joined root's (`install/rootjoin.py`): it makes its own MAIN, names its home, and has the Mac's model.
+fn as_joined(st: &mut AppState) {
+    let c = Arc::get_mut(&mut st.config).unwrap();
+    (c.peers.own_main, c.peers.home) = (true, Some("bakery".into()));
+    (c.model, c.models) = ("m".into(), vec!["m".into()]);
+    c.max_tokens = 16_384; // (the default of `YGG_MAX_TOKENS`)
+    assert!(!c.peers.is_home_root());
+}
+
+/// The list goes to every root, and the one that has an id of it in its MAIN's record is the one that rebuilds: a joined
+/// root too, on its own model, with the room a roll-up has. Once; the other ids of the list do nothing. BASE (a93ec1b1): a
+/// joined root never rebuilt, and one id was all a brain could be told.
+#[tokio::test]
+async fn a_joined_root_with_an_id_of_the_list_is_rebuilt_once() {
+    for joined in [true, false] {
+        let (url, seen) = server(omlx_levels(), &["The whole memory: two ovens."]).await;
+        let mut st = brain("roll-rebuild-joined", "mill", &url);
+        as_joined(&mut st);
+        if !joined {
+            let c = Arc::get_mut(&mut st.config).unwrap();
+            (c.peers.own_main, c.peers.home) = (false, None);
+        }
+        let id = damaged(&st);
+        let (first, later) = (first_bad(&st, &id), messages(&st, &id).iter().rfind(|m| m["info"]["summary"] == true).unwrap()["info"]["id"].as_str().unwrap().to_string());
+        // (a later damaged one in the list too: the earliest counts, and both go)
+        let list = [FIRST_DAMAGED[0], later.as_str(), first.as_str(), FIRST_DAMAGED[1]];
+        rebuild_memory(&st, &list).await;
+        let s = summaries(&st, &id);
+        assert!(s.len() == 2 && s[0].starts_with("The good roll-up") && s[1].contains("The whole memory: two ovens."), "{joined}: {s:#?}");
+        let sent = seen.lock().unwrap().clone();
+        assert!(sent.len() == 1 && sent[0]["model"] == "m" && sent[0]["max_tokens"] == ROLLUP_MAX_TOKENS && sent[0]["thinking_budget"] == 4_096, "{sent:#?}");
+        // not twice: the id is gone from the record
+        let after = messages(&st, &id);
+        rebuild_memory(&st, &list).await;
+        assert!(messages(&st, &id) == after && seen.lock().unwrap().len() == 1 && undo_files(&st).len() == 1, "{joined}");
         let _ = std::fs::remove_dir_all(st.data_dir.as_path());
     }
 }
@@ -616,23 +661,25 @@ async fn r0101_19_the_rebuild_gives_up_after_its_last_try() {
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
-/// Seven days after the first damaged one it is given up too. BASE (3428dc79): no end.
+/// Fourteen days after the first damaged one it is given up too; a day before, it is not. BASE (3428dc79): no end.
 #[tokio::test]
 async fn r0101_19_the_rebuild_has_an_end_date() {
-    let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
-    let st = brain("roll-rebuild-end", "omarchy", &url);
-    let id = damaged(&st);
-    let first = first_bad(&st, &id);
-    let at = messages(&st, &id).iter().position(|m| m["info"]["id"] == first.as_str()).unwrap();
-    with_session(&st, &id, |s| {
-        for m in &mut s.messages[at - 1..=at] {
-            m["info"]["time"]["created"] = json!(now_ms() - 7 * 24 * HOUR - HOUR);
-        }
-    });
-    let before = messages(&st, &id);
-    rebuild(&st, &first).await;
-    assert!(messages(&st, &id) == before && mock.seen.lock().unwrap().is_empty());
-    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    for (days, ends) in [(13, false), (14, true)] {
+        let (url, mock) = mock_upstream("The whole memory: two ovens.").await;
+        let st = brain("roll-rebuild-end", "omarchy", &url);
+        let id = damaged(&st);
+        let first = first_bad(&st, &id);
+        let at = messages(&st, &id).iter().position(|m| m["info"]["id"] == first.as_str()).unwrap();
+        with_session(&st, &id, |s| {
+            for m in &mut s.messages[at - 1..=at] {
+                m["info"]["time"]["created"] = json!(now_ms() - days * 24 * HOUR - HOUR);
+            }
+        });
+        let before = messages(&st, &id);
+        rebuild(&st, &first).await;
+        assert!((messages(&st, &id) == before) == ends && mock.seen.lock().unwrap().is_empty() == ends, "{days}");
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
 }
 
 /// A rebuild that comes out short is a failed try: nothing is changed, and it is written again later. Short = under half
@@ -650,6 +697,30 @@ async fn r0101_19_a_poor_rebuild_is_tried_again() {
     std::fs::remove_file(st.data_dir.join("rollup-backoff.json")).unwrap(); // its wait is over
     job.await.unwrap();
     assert!(summaries(&st, &id)[1].contains("The whole memory: two ovens."));
+    let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+}
+
+/// The damaged one may be the first of its record, with no whole one before it: then the rebuild reads from the start, and
+/// it must be longer than what it replaces. BASE (2d220e6d): any word went in, and it was done for good.
+#[tokio::test]
+async fn a_damaged_first_roll_up_is_rebuilt_by_a_longer_one() {
+    let (url, mock) = mock_upstream("Idle.").await;
+    let st = brain("roll-rebuild-first", "mill", &url);
+    let id = damaged(&st);
+    with_session(&st, &id, |s| {
+        let good = s.messages.iter().position(|m| message_text(m).starts_with("The good roll-up")).unwrap();
+        s.messages.drain(good - 1..=good);
+    });
+    let (first, before) = (first_bad(&st, &id), messages(&st, &id));
+    let job = failed_once(&st, &first).await;
+    assert!(messages(&st, &id) == before && undo_files(&st).is_empty(), "{:#?}", summaries(&st, &id));
+    *mock.line.lock().unwrap() = "The whole memory: two ovens.".into();
+    std::fs::remove_file(st.data_dir.join("rollup-backoff.json")).unwrap(); // its wait is over
+    job.await.unwrap();
+    let s = summaries(&st, &id);
+    assert!(s.len() == 1 && s[0].contains("The whole memory: two ovens."), "{s:#?}");
+    let lines = mock.seen.lock().unwrap().last().unwrap()["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(lines.contains("item 0 =>") && !lines.contains("EARLIER ROLL-UP"), "{lines}");
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }
 
@@ -739,7 +810,7 @@ async fn rebuild_a_copy_of_a_record() {
     rebuild_memory(&st, FIRST_DAMAGED).await;
     let after = messages(&st, &id);
     let talk = |v: &[Value]| v.iter().filter(|m| !is_compaction(m) && m["info"]["summary"] != true).cloned().collect::<Vec<_>>();
-    assert!(!to_do(&st, &id, FIRST_DAMAGED) && talk(&after) == talk(&before));
+    assert!(!FIRST_DAMAGED.iter().any(|f| to_do(&st, &id, f)) && talk(&after) == talk(&before));
     let at = after.iter().rposition(|m| m["info"]["summary"] == true).unwrap();
     let out = json!({ "before": before.len(), "after": after.len(), "roll_ups": [summaries_of(&before), summaries_of(&after)], "at": at, "text": message_text(&after[at]),
         "context": rollup::est_tokens(&upstream_history(&after)), "context_before": rollup::est_tokens(&upstream_history(&before)) });
