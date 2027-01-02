@@ -482,6 +482,11 @@ fn a_linked_root_whose_app_is_still_starting_shows_a_starting_page_not_a_bare_50
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!((v["why"].as_str(), v["retry_after"].as_i64()), (Some("starting"), Some(2)), "{v}");
 
+    // what the "computer offline" page asks (`HEAD /`, as a script): not yet, while the app is silent
+    let poll = "Accept: application/json\r\n";
+    let (st, _, _) = raw_req(t.addr, "HEAD", "/", &admin, poll);
+    assert!(st == 502 || st == 503, "{st}");
+
     // a websocket upgrade is never rewritten: the root's own answer passes
     let (st, _, body) = raw_req(t.addr, "GET", "/somews", &admin, "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n");
     assert_eq!(st, 502, "an upgrade keeps the root's answer: {body}");
@@ -506,9 +511,73 @@ fn a_linked_root_whose_app_is_still_starting_shows_a_starting_page_not_a_bare_50
     let (st, _, body) = raw_req(t.addr, "GET", "/", &admin, html);
     assert_eq!(st, 200, "{body}");
     assert!(body.contains("the door"), "{body}");
+    assert_eq!(raw_req(t.addr, "HEAD", "/", &admin, poll).0, 200, "the offline page's question says: answered");
     // an app's own 502 (its business, not the bridge's) is passed on as it is
     let (st, _, body) = raw_req(t.addr, "GET", "/bad", &admin, html);
     assert_eq!((st, body.as_str()), (502, "the app's own 502"));
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
+
+/// R1231-49: the link to the computer ends before one byte of the answer. A person's page load used to get a bare
+/// "reload in a moment" that stayed on the screen after the computer was back. Now it is a trunk page whose script
+/// asks and loads the same address again; a form and a script keep the JSON 502 (nothing is sent twice).
+#[test]
+fn a_page_lost_with_the_link_is_a_trunk_page_that_comes_back_by_itself() {
+    let t = trunk();
+    let admin = t.token("dev_admin", "admin");
+    let a = installer();
+    let (_, start) = t.call("POST", "/t/roots/enroll", Some(&enroll_body(&a, "cut-box", true)), None, false);
+    let (eid, secret) = (start["id"].as_str().unwrap().to_string(), start["poll_secret"].as_str().unwrap().to_string());
+    assert_eq!(t.call("POST", &format!("/t/roots/enroll/{eid}/approve"), Some(&json!({})), Some(&admin), true).0, 200);
+    let (_, result) = t.call("POST", &format!("/t/roots/enroll/{eid}/poll"), Some(&json!({ "secret": secret })), None, false);
+    // an app that takes the request and says nothing: the answer is lost with the link
+    let app = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let app_addr = app.local_addr().unwrap();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        let mut held = vec![];
+        for c in app.incoming().flatten() {
+            held.push(c);
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let (first, _) = link(&t, &result, &a.root_key, app_addr);
+    wait("the root linked", || first.is_up());
+    // send a request, and once the app holds it, link the same computer again: the old link is replaced
+    let lost = |method: &str, extra: &str| {
+        let before = asked.load(std::sync::atomic::Ordering::SeqCst);
+        let (addr, tok, method, extra) = (t.addr, admin.clone(), method.to_string(), extra.to_string());
+        let req = std::thread::spawn(move || raw_req(addr, &method, "/some/page?x=1", &tok, &extra));
+        wait("the app holds the request", || asked.load(std::sync::atomic::Ordering::SeqCst) > before);
+        let _again = link(&t, &result, &a.root_key, app_addr);
+        req.join().unwrap()
+    };
+    let html = "Accept: text/html,application/xhtml+xml\r\nSec-Fetch-Dest: document\r\n";
+
+    let (st, head, body) = lost("GET", html);
+    assert_eq!(st, 502, "{head}\n{body}");
+    assert!(head.contains("content-type: text/html") && head.contains("retry-after: 5") && head.contains("cache-control: no-store"), "{head}");
+    assert!(head.contains(&format!("content-security-policy: {}", crate::v1::http::CSP_SHELL.to_ascii_lowercase())), "the trunk's page CSP, unchanged: {head}");
+    assert!(body.contains("data-page=\"lost\"") && body.contains("/t/s/shell.js") && body.contains("lost its connection"), "{body}");
+    assert!(body.contains("(its link was replaced)") && !body.contains("{{"), "the reason is filled in: {body}");
+    // it names the computer it waits for, by the id the script finds in the list of computers
+    let id = result["root_id"].as_str().unwrap();
+    assert!(body.contains(&format!("data-root=\"{id}\"")), "{body}");
+    let (st, mine) = t.call("GET", "/t/me/roots", None, Some(&admin), false);
+    assert!(st == 200 && mine.as_array().unwrap().iter().any(|r| r["id"] == id && r["online"].is_boolean()), "{mine}");
+
+    // in a frame (an artifact) it is the same answer, and the browser refuses to draw it (frame-ancestors 'none')
+    let (st, head, _) = lost("GET", "Accept: text/html\r\nSec-Fetch-Dest: iframe\r\n");
+    assert!(st == 502 && head.contains("frame-ancestors 'none'"), "{head}");
+
+    // a form that was sent, and a script's call: the JSON 502, never a page that would load anything again
+    for (method, extra) in [("POST", "Accept: text/html\r\nSec-Fetch-Dest: document\r\nContent-Length: 0\r\n"), ("GET", "Accept: application/json\r\n")] {
+        let (st, head, body) = lost(method, extra);
+        assert_eq!(st, 502, "{method}: {head}\n{body}");
+        assert!(head.contains("content-type: application/json") && head.contains("retry-after: 5"), "{method}: {head}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["why"], "root-link-down", "{method}: {body}");
+    }
     let _ = std::fs::remove_dir_all(&t.dir);
 }
 

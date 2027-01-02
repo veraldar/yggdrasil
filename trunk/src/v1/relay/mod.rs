@@ -72,6 +72,7 @@ pub fn hub(st: &Arc<State>) -> &Arc<Hub> {
         let key = Arc::new(super::proto::SignKey::from_seed(st.trunk_key.seed()).expect("the trunk key's seed"));
         let h = Hub::new(&st.trunk_id, key, Arc::new(roots::DbRegistry::new(st)), Arc::new(roots::DbAuthority { st: Arc::downgrade(st) }));
         h.set_starting_page(super::shell::starting_page(st));
+        h.set_lost_pages(|why| super::shell::lost_page(st, why));
         h
     })
 }

@@ -40,6 +40,7 @@ const LOGIN: &str = include_str!("../../../../frontend/trunk/login.html");
 const ACCOUNT: &str = include_str!("../../../../frontend/trunk/account.html");
 const OFFLINE: &str = include_str!("../../../../frontend/trunk/offline.html");
 const STARTING: &str = include_str!("../../../../frontend/trunk/starting.html");
+const LOST: &str = include_str!("../../../../frontend/trunk/lost.html");
 const EMPTY: &str = include_str!("../../../../frontend/trunk/empty.html");
 
 /// `GET /t/s/<name>`
@@ -91,6 +92,14 @@ fn html(st: &State, status: u16, page: &str, title: &str, body: &str) -> Resp {
 /// address (a door fragment `#door=…` comes along) as soon as the app answers.
 pub fn starting_page(st: &State) -> Resp {
     html(st, 503, "starting", "BIFROST · your computer is starting", STARTING).header("Retry-After", "2")
+}
+
+/// "Your computer is not answering": the root's link ended before one byte of its answer came back. The relay
+/// serves it for a person's page load — the same 502 and Retry-After as before, and a script that asks, less and
+/// less often and not while the page is hidden, until the computer answers, then loads the very same address.
+/// In a frame the browser refuses it (`frame-ancestors 'none'`), so there it runs no script.
+pub fn lost_page(st: &State, why: &str) -> Resp {
+    html(st, 502, "lost", "BIFROST · computer offline", &LOST.replace("{{WHY}}", &esc(why))).header("Retry-After", "5")
 }
 
 /// The empty-trunk page, the offline page … for a signed-in device.
@@ -200,7 +209,7 @@ mod tests {
     /// The CSP allows no inline script, no inline style, nothing from elsewhere.
     #[test]
     fn pages_have_no_inline_script_style_or_third_party() {
-        for (name, body) in [("claim", CLAIM), ("claimed", CLAIMED), ("login", LOGIN), ("account", ACCOUNT), ("offline", OFFLINE), ("starting", STARTING), ("empty", EMPTY), ("devices", DEVICES), ("permissions", PERMISSIONS), ("pair", PAIR), ("audit", AUDIT)] {
+        for (name, body) in [("claim", CLAIM), ("claimed", CLAIMED), ("login", LOGIN), ("account", ACCOUNT), ("offline", OFFLINE), ("starting", STARTING), ("lost", LOST), ("empty", EMPTY), ("devices", DEVICES), ("permissions", PERMISSIONS), ("pair", PAIR), ("audit", AUDIT)] {
             let low = body.to_lowercase();
             assert!(!low.contains("<script"), "{name}: inline script");
             assert!(!low.contains("style="), "{name}: inline style");

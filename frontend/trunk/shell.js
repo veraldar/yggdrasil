@@ -634,6 +634,80 @@ async function startingPage() {
   setTimeout(tick, 1000);
 }
 
+// The link to the computer ended before one byte of this page came back (the trunk's 502, relay/hub.rs). Ask
+// until it answers, then load this very address again — a page a person opened, so nothing is ever sent twice.
+// The question is `HEAD /`: relayed like the page, and not a path the app's service worker carries over its own
+// channel. Fewer asks the longer it takes, none while the page is hidden.
+// The trunk picks the computer by the phone, not by the address: with two of them another one answers while this
+// page's own is still away, and it does not have what was asked for. So the page also waits for its own.
+const LOST_WAITS = [2, 3, 5, 8, 13, 20, 30]; // seconds; the last one repeats
+
+async function lostPage() {
+  const KEY = 'bifrost-lost';
+  let step = 0;
+  // loaded again and lost again: go on waiting where the last one stopped, never from the start
+  try {
+    const was = JSON.parse(sessionStorage.getItem(KEY));
+    if (was && Date.now() - was.at < 90000) step = was.step;
+  } catch (e) { /* no storage */ }
+  let timer = 0;
+  let asking = false;
+  let renewed = false;
+  const mine = $('l-box').dataset.root;
+  const mineBack = async () => {
+    const r = await call('GET', '/t/me/roots');
+    if (r.status === 200 && Array.isArray(r.data)) return !r.data.some((x) => x.id === mine && !x.online);
+    return r.status === 401 || r.status === 403; // signed out: the address itself leads to the sign-in
+  };
+  const again = () => {
+    try { sessionStorage.setItem(KEY, JSON.stringify({ step, at: Date.now() })); } catch (e) { /* no storage */ }
+    location.reload();
+  };
+  const plan = (ms) => {
+    clearTimeout(timer);
+    if (!document.hidden) timer = setTimeout(ask, ms);
+  };
+  const next = () => {
+    const s = LOST_WAITS[Math.min(step, LOST_WAITS.length - 1)];
+    $('l-status').textContent = 'not yet — asking again in ' + s + ' s';
+    plan(s * 1000);
+  };
+  const ask = async () => {
+    asking = true;
+    $('l-status').textContent = 'asking your computer…';
+    let st = 0;
+    try {
+      const r = await fetch('/', { method: 'HEAD', credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' } });
+      st = r.status;
+    } catch (e) { st = 0; }
+    step += 1;
+    // a long wait outlives the sign-in's short token: renew it here, so the page stays on its own address
+    if (st === 401 && !renewed) {
+      const s = (await post('/t/auth/refresh')).status;
+      if (s === 200) renewed = true;
+      else if (s && s !== 429) { again(); return; } // signed out: the address itself leads to the sign-in
+    } else {
+      renewed = false;
+      if (st && ![429, 502, 503, 504].includes(st) && (await mineBack())) { again(); return; }
+    }
+    asking = false;
+    next();
+  };
+  // "try again" asks now, and loads nothing while the computer is away (that would end on /offline, and the
+  // address the person asked for would be gone)
+  $('l-retry').addEventListener('click', (ev) => {
+    ev.preventDefault();
+    if (asking) return;
+    clearTimeout(timer);
+    ask();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else if (!asking) plan(500);
+  });
+  next();
+}
+
 async function offlinePage() {
   whoami();
   // back to the door as soon as one answers (the trunk sends us here again while none does)
@@ -1502,6 +1576,6 @@ async function pairRedeem(tok, door) {
   $('p-burned-line').textContent = r.data && r.data.error ? r.data.error : 'This QR is not valid any more.';
 }
 
-const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, starting: startingPage, devices: devicesPage, trunk: devicesPage, permissions: permissionsPage, pair: pairPage, audit: auditPage };
+const pages = { claim: claimPage, login: loginPage, account: accountPage, empty: emptyPage, offline: offlinePage, starting: startingPage, lost: lostPage, devices: devicesPage, trunk: devicesPage, permissions: permissionsPage, pair: pairPage, audit: auditPage };
 const run = pages[document.body.dataset.page];
 if (run) run();
