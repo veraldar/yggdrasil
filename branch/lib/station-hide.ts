@@ -37,6 +37,8 @@ export function isQuietReply(text: string): boolean {
   // R0101-35 (12-31): the bare word, and a marker the model began twice ("(q quiet)", "(ququiet)"); the brain's `marker`
   // is the same rule (both tests read quiet-forms.json)
   if (t === 'quiet' || /^\((?:q|qu|qui|quie|quiet)?\s*quiet\)$/.test(t)) return true;
+  // R0102-29 (01-01 "(qr)"): one that broke off after two letters
+  if (/^\(q[a-z]\)$/.test(t)) return true;
   // eval 12-18 B6: a mistyped marker ("(qiuet)", glm-5.3-flash 12-17 #7692) is the marker: one
   // parenthesised word within one edit or adjacent swap of "quiet" — the brain's `near_quiet`
   const m = /^\(([a-z]+)\)$/.exec(t);
