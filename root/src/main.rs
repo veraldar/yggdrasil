@@ -2783,6 +2783,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
             // R0102-21: a report an owner message ran ahead of is as unread as one that came after it
             let unread = unread_reports(ms, |r| !cut_here(r));
             let mut plan = Plan { resend: Vec::new(), retire: Vec::new(), no_turn: Vec::new(), wake: false, other_auto: false, second: false, was_cut };
+            let mut behind = false; // a marked report still waits: the unread ones after it wait with it (`unread_reports`)
             for m in ms.iter().filter(|m| m["info"]["role"] == "user" && !is_compaction(m) && m["info"]["meta"]["inbox"] != true && m["info"]["meta"]["retired"].is_null()) {
                 let meta = &m["info"]["meta"];
                 let id = m["info"]["id"].as_str().unwrap_or_default();
@@ -2790,7 +2791,8 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                     // unseen = no run that started after it was stored ran to its end and had it in its
                     // view (`unread_reports`; coalesced ones get no reply of their own)
                     let unseen = created(m) > last_end || unread.contains(id);
-                    if !was_cut && meta["gave_way"] != true {
+                    behind |= meta["gave_way"] == true && unread.contains(id);
+                    if !was_cut && meta["gave_way"] != true && !(behind && unread.contains(id)) {
                         // from before the mark, or never run ahead of: as ever, the next turn reads it
                         if unread.contains(id) && !waits_here {
                             plan.no_turn.push(id.to_string());
