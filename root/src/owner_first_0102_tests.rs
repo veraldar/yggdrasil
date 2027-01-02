@@ -178,7 +178,7 @@ async fn a_report_turn_that_speaks_or_has_acted_is_not_cut() {
         let (_, mut words, report) = send(&st, &main, turn("[inbox] R1 is done", true));
         calls(&seen, runs).await;
         if runs == 1 {
-            words.recv().await.expect("the first word");
+            let _ = words.recv().await.expect("the first word");
         }
         let (_, _b, his) = send(&st, &main, turn("Q1 please", false));
         let (report, his) = (end(report).await, end(his).await);
@@ -190,39 +190,84 @@ async fn a_report_turn_that_speaks_or_has_acted_is_not_cut() {
     }
 }
 
-/// A deploy while the report waits: its wake is taken out and its report goes back to the inbox, as for one cut in its run.
+/// A deploy while a report waits behind two owner messages, the second one cut. Four records:
+/// - `marked`: the first ran ahead of the report and left it out. Its wake is built anew, its report goes back to the inbox.
+/// - `before`: written by the version before, no mark. The first had the report in its view: its bytes stay, in the
+///   next turns too, and it is not told again.
+/// - `after`: no mark, and the report came after the first message: that turn (of either version) never had it.
+/// - `completion`: as `marked`, but no wake: it gets no new turn, so the next turn reads it.
 #[tokio::test]
-async fn a_report_that_waits_behind_the_owner_survives_a_restart() {
-    let (st, main, _) = brain("r0102-restart", Model::default()).await;
-    let msg = |id: &str, role: &str, text: &str, at: u64, parent: &str, meta: Value| {
-        let mut m = make_message(&main, role, vec![text_part(text)]);
-        m["info"]["id"] = json!(id);
-        m["info"]["time"]["created"] = json!(at);
-        m["info"]["meta"] = meta;
-        if role == "assistant" {
-            m["info"]["time"]["completed"] = json!(at + 1);
-            m["info"]["parentID"] = json!(parent);
+async fn a_restart_goes_by_what_was_read() {
+    for case in ["marked", "before", "after", "completion"] {
+        let (st, main, _) = brain(&format!("r0102-restart-{case}"), Model::default()).await;
+        let msg = |id: &str, role: &str, text: &str, at: u64, parent: &str, meta: Value| {
+            let mut m = make_message(&main, role, vec![text_part(text)]);
+            m["info"]["id"] = json!(id);
+            m["info"]["time"]["created"] = json!(at);
+            m["info"]["meta"] = meta;
+            if role == "assistant" {
+                m["info"]["time"]["completed"] = json!(at + 1);
+                m["info"]["parentID"] = json!(parent);
+            }
+            m
+        };
+        let mut cut = msg("a2", "assistant", "", 5_000, "q2", json!({}));
+        cut["info"]["error"] = json!({ "name": "UnknownError", "data": { "message": CUT } });
+        let report_at = if case == "after" { 2_500 } else { 1_000 };
+        let mut report = msg("r1", "user", "[inbox] R1 is done", report_at, "", json!({ "auto": true, "internal": true, "events": ["evt1"] }));
+        if case == "completion" {
+            report = msg("r1", "user", "ASYNC-DONE R1 is done", report_at, "", json!({ "auto": true, "async": { "turn_id": "t" } }));
         }
-        m
-    };
-    let mut cut = msg("a2", "assistant", "", 5_000, "q2", json!({}));
-    cut["info"]["error"] = json!({ "name": "UnknownError", "data": { "message": CUT } });
-    with_session(&st, &main, |s| {
-        s.inbox.push(json!({ "id": "evt1", "at": 900, "from": "external", "title": "a check", "status": "done", "headline": "R1", "relevance": "worth_knowing", "delivered": true }));
-        s.messages = vec![
-            msg("r1", "user", "[inbox] R1 is done", 1_000, "", json!({ "auto": true, "internal": true, "events": ["evt1"], "gave_way": true })),
-            msg("q1", "user", "Q1 please", 2_000, "", json!({ "key": "k1" })),
-            msg("a1", "assistant", "ANSWER: Q1", 3_000, "q1", json!({})),
-            msg("q2", "user", "Q2 as well", 4_000, "", json!({ "key": "k2" })),
-            cut,
-        ];
-    });
-    resume_interrupted(&st, &[(main.clone(), vec!["a2".into()])]);
+        if case == "marked" || case == "completion" {
+            report["info"]["meta"]["gave_way"] = json!(true);
+        }
+        let mut ms = vec![report, msg("q1", "user", "Q1 please", 2_000, "", json!({ "key": "k1" })), msg("a1", "assistant", "ANSWER: Q1", 3_000, "q1", json!({})), msg("q2", "user", "Q2 as well", 4_000, "", json!({ "key": "k2" })), cut];
+        if case == "after" {
+            ms.swap(0, 1);
+        }
+        // (had it before the restart; its wake stays in the record; the next turn has it)
+        let (read, stays) = (case == "before", case == "before" || case == "completion");
+        let sent = |ms: &[Value], turn: &str| serde_json::to_string(&upstream_history(&turn_view(ms, turn, false))).unwrap();
+        assert_eq!(sent(&ms, "q2").contains("R1 is done"), read, "{case}: the view of his next turn");
+        with_session(&st, &main, |s| {
+            s.inbox.push(json!({ "id": "evt1", "at": 900, "from": "external", "title": "a check", "status": "done", "headline": "R1", "relevance": "worth_knowing", "delivered": true }));
+            s.messages = ms.clone();
+        });
+        resume_interrupted(&st, &[(main.clone(), vec!["a2".into()])]);
+        let now = record(&st, &main);
+        let wake = now.iter().find(|m| m["info"]["id"] == "r1").unwrap();
+        let back = st.sessions.lock().unwrap()[&main].inbox.iter().any(|e| e["id"] == "evt1" && e["delivered"] == false);
+        // (his message, sent again, takes what is in the inbox with it)
+        let carried = now.iter().any(|m| m["info"]["meta"]["inbox_lines"].to_string().contains("R1"));
+        let again = now.iter().find(|m| m["info"]["meta"]["resent_of"] == "q2").expect("his cut message goes out again")["info"]["id"].as_str().unwrap().to_string();
+        assert_eq!(wake["info"]["meta"]["retired"].is_null(), stays, "{case}: {wake}");
+        assert_eq!(back || carried, !stays, "{case}: lost, or told twice");
+        assert_eq!(sent(&now, &again).contains("R1 is done"), stays, "{case}: the view of the message sent again");
+        if read {
+            assert_eq!(serde_json::to_string(wake).unwrap(), serde_json::to_string(&ms[0]).unwrap(), "{case}: its bytes stay");
+            assert!(!st.wakes.lock().unwrap().contains(&main), "{case}: nothing left to tell");
+        }
+        let _ = std::fs::remove_dir_all(st.data_dir.as_path());
+    }
+}
+
+/// The mark is there while the report waits (what a restart in that moment finds), and gone once it is told.
+#[tokio::test]
+async fn an_owner_turn_marks_the_report_it_runs_ahead_of() {
+    let (st, main, seen) = brain("r0102-mark", Model { silent: SILENT_MS, ..Default::default() }).await;
+    let (_, _a, first) = send(&st, &main, turn("[inbox] R1 is done", true));
+    calls(&seen, 1).await;
+    let (_, _b, his) = send(&st, &main, turn("Q1 please", false));
+    end(his).await;
+    calls(&seen, 3).await; // the report runs again
+    let (r2, _c, later) = send(&st, &main, turn("[inbox] R2 is done", true));
+    let (_, _d, his) = send(&st, &main, turn("Q2 as well", false));
+    assert_eq!(message_text(&end(his).await), "ANSWER: Q2");
     let ms = record(&st, &main);
-    assert!(ms[0]["info"]["meta"]["retired"].is_string(), "the wake that waited is built anew: {}", ms[0]);
-    let s = st.sessions.lock().unwrap()[&main].inbox.clone();
-    // (his message, sent again, takes what is in the inbox with it)
-    let carried = ms.iter().any(|m| m["info"]["meta"]["inbox_lines"].to_string().contains("R1"));
-    assert!(s.iter().any(|e| e["id"] == "evt1" && e["delivered"] == false) || carried, "its report is not lost: {s:?}");
+    assert_eq!(ms.iter().find(|m| m["info"]["id"] == r2.as_str()).unwrap()["info"]["meta"]["gave_way"], true, "never started, run ahead of: {ms:?}");
+    (end(first).await, end(later).await);
+    let ms = record(&st, &main);
+    assert!(ms.iter().all(|m| m["info"]["meta"]["gave_way"].is_null()), "{ms:?}");
+    assert_eq!((told(&ms, "R1"), told(&ms, "R2")), (1, 1));
     let _ = std::fs::remove_dir_all(st.data_dir.as_path());
 }

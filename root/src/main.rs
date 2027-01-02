@@ -2699,6 +2699,7 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
         struct Plan {
             resend: Vec<(Vec<Value>, String, Value, Option<String>, bool)>,
             retire: Vec<Value>,
+            no_turn: Vec<String>,
             wake: bool,
             other_auto: bool,
             second: bool,
@@ -2731,20 +2732,23 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
             let ended = |r: &Value| ended_run(r) && !cut_here(r);
             let last_end = ms.iter().filter(|r| ended(r)).map(|r| created(r)).max().unwrap_or(0);
             // R0102-21: a report an owner message ran ahead of is as unread as one that came after it
-            let waiting = reports_wait_from(ms, |r| !cut_here(r));
-            let mut plan = Plan { resend: Vec::new(), retire: Vec::new(), wake: false, other_auto: false, second: false };
-            for (i, m) in ms.iter().enumerate().filter(|(_, m)| m["info"]["role"] == "user" && !is_compaction(m) && m["info"]["meta"]["inbox"] != true && m["info"]["meta"]["retired"].is_null()) {
+            let unread = unread_reports(ms, |r| !cut_here(r));
+            let mut plan = Plan { resend: Vec::new(), retire: Vec::new(), no_turn: Vec::new(), wake: false, other_auto: false, second: false };
+            for m in ms.iter().filter(|m| m["info"]["role"] == "user" && !is_compaction(m) && m["info"]["meta"]["inbox"] != true && m["info"]["meta"]["retired"].is_null()) {
                 let meta = &m["info"]["meta"];
                 let id = m["info"]["id"].as_str().unwrap_or_default();
                 if meta["auto"] == true {
-                    // unseen = no run that started after it was stored ran to its end (every run
-                    // sees every stored auto message; coalesced ones get no reply of their own)
-                    let unseen = created(m) > last_end || (i >= waiting && meta["digest"].is_null());
+                    // unseen = no run that started after it was stored ran to its end and had it in its
+                    // view (`unread_reports`; coalesced ones get no reply of their own)
+                    let unseen = created(m) > last_end || unread.contains(id);
                     if !unseen && !answering.iter().any(|a| a["info"]["id"] == m["info"]["id"]) {
                         continue;
                     }
                     if !is_wake(m) {
                         plan.other_auto = true; // a completion or an automation post: reported as before
+                        if unseen && !waits_here {
+                            plan.no_turn.push(id.to_string());
+                        }
                         continue;
                     }
                     plan.wake = true;
@@ -2804,12 +2808,20 @@ fn resume_interrupted(st: &AppState, cuts: &[(String, Vec<String>)]) -> Vec<Stri
                 }
             });
         }
+        // R0102-21: a completion gets no turn of its own any more, so the next turn has to read it (`unread_reports`)
+        if !plan.no_turn.is_empty() {
+            with_session(st, sid, |s| {
+                for m in s.messages.iter_mut().filter(|m| plan.no_turn.iter().any(|i| m["info"]["id"] == i.as_str())) {
+                    m["info"]["meta"]["gave_way"] = json!(false);
+                }
+            });
+        }
         // 2. real messages, once, from the same sender (`meta.resent_of` keeps the second-cut rule)
         let mut sent = 0;
         for (parts, pid, from, origin, internal) in plan.resend {
             if send_again(st, sid, parts, &pid, from, origin, internal, resent_marker(), "resent_of") {
                 sent += 1;
-                no_longer_waits(st, sid, &pid); // (its copy does)
+                no_longer_waits(st, sid, &pid, false); // (its copy does)
                 eprintln!("RESTART-RESEND {sid}: sent {pid} again once");
             } else {
                 eprintln!("RESTART-RESEND {sid}: session gone, dropped");
@@ -5018,7 +5030,6 @@ fn submit_held(st: &AppState, id: &str, turn: Turn, held_ms: u64) -> Result<Subm
     let (st, id, turn_id) = (st.clone(), id.to_string(), user_msg["info"]["id"].as_str().unwrap_or_default().to_string());
     tokio::spawn(async move {
         let mut admitted = gate.admit(&ticket).await;
-        let mut gave_way = false;
         let result = loop {
             break match admitted {
                 // RE (eval 12-05): the session was closed while this waited — a cancel aborted the run
@@ -5040,13 +5051,10 @@ fn submit_held(st: &AppState, id: &str, turn: Turn, held_ms: u64) -> Result<Subm
                     let way = (class != gate::Class::Owner && engine_of(&st, &info).is_none()).then(|| gate.clone());
                     let result = run_turn_guarded(&st, &id, &tx, queue_ms, auto_turn, &turn_id, way).await;
                     if matches!(&result, Err(e) if e == gate::GAVE_WAY) {
-                        gave_way = true;
                         admitted = gate.again(&ticket, permit).await;
                         continue;
                     }
-                    if gave_way {
-                        no_longer_waits(&st, &id, &turn_id);
-                    }
+                    no_longer_waits(&st, &id, &turn_id, auto_turn);
                     permit.finish(&result);
                     let _ = done_tx.send(result.clone());
                     drop(owner_turn);
@@ -5116,11 +5124,30 @@ fn submit_held(st: &AppState, id: &str, turn: Turn, held_ms: u64) -> Result<Subm
     Ok((user_msg, rx, done_rx))
 }
 
-/// A turn that gave way has run now (R0102-21).
-fn no_longer_waits(st: &AppState, id: &str, turn_id: &str) {
+/// A turn an owner message ran ahead of has run now (R0102-21); an automatic one has read every report that waited.
+fn no_longer_waits(st: &AppState, id: &str, turn_id: &str, auto: bool) {
+    let waited = |m: &Value| m["info"]["meta"]["gave_way"] == true && (m["info"]["id"] == turn_id || (auto && m["info"]["meta"]["auto"] == true));
+    if !st.sessions.lock().unwrap().get(id).is_some_and(|s| s.messages.iter().any(waited)) {
+        return;
+    }
     with_session(st, id, |s| {
-        if let Some(meta) = s.messages.iter_mut().rev().find(|m| m["info"]["id"] == turn_id).and_then(|m| m["info"]["meta"].as_object_mut()) {
-            meta.remove("gave_way");
+        for m in s.messages.iter_mut().filter(|m| waited(m)) {
+            m["info"]["meta"].as_object_mut().map(|meta| meta.remove("gave_way"));
+        }
+    });
+}
+
+/// The reports stored before this owner turn that it leaves out (`turn_view`) are marked as it starts, so the record says
+/// who has read what: in one from before R0102-21 there is no mark, and the turn did read them.
+fn mark_passed(st: &AppState, id: &str, history: &[Value], turn_id: &str) {
+    let unread = unread_reports(history, |_| true);
+    let passed = |m: &Value| m["info"]["meta"]["gave_way"] != true && m["info"]["id"].as_str().is_some_and(|i| unread.contains(i));
+    if !history.iter().take_while(|m| m["info"]["id"] != turn_id).any(passed) {
+        return;
+    }
+    with_session(st, id, |s| {
+        for m in s.messages.iter_mut().take_while(|m| m["info"]["id"] != turn_id).filter(|m| passed(m)) {
+            m["info"]["meta"]["gave_way"] = json!(true);
         }
     });
 }
@@ -7410,7 +7437,12 @@ async fn run_turn_with(st: &AppState, id: &str, tx: &mpsc::Sender<Event>, queue_
                             }
                             harness_loop(st, id, prompt, tx, &mut run, kind, note.as_deref()).await
                         }
-                        None => agent_loop_alive(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await,
+                        None => {
+                            if !auto_class {
+                                mark_passed(st, id, &history, turn_id);
+                            }
+                            agent_loop_alive(st, id, turn_view(&history, turn_id, auto_class), tx, &mut run, note.as_deref()).await
+                        }
                     };
                     let e = match r {
                         Ok(()) => {
@@ -7707,16 +7739,27 @@ fn harness_prompt(history: &[Value], turn_id: &str, auto: bool) -> String {
     reports.join("\n\n")
 }
 
-/// Where the reports no turn has read yet begin: after the last reply of an automatic turn (`counts`: of those replies),
-/// for each of these reads every report stored before it.
-fn reports_wait_from(messages: &[Value], counts: impl Fn(&Value) -> bool) -> usize {
-    let autos: std::collections::HashSet<&str> =
-        messages.iter().filter(|m| m["info"]["role"] == "user" && m["info"]["meta"]["auto"] == true).filter_map(|m| m["info"]["id"].as_str()).collect();
-    let read = |m: &Value| match m["info"]["parentID"].as_str() {
-        Some(p) => autos.contains(p),
-        None => m["info"]["meta"]["folded"] != true, // (from before replies named their message; the inbox's stubs are folded)
+/// The reports (ids) no run has read yet. An automatic turn reads every one stored before its reply. Another turn that ran
+/// to its end read those stored before its own message, but for the ones it marked `gave_way` (`mark_passed`).
+/// `gave_way: false` waits for no turn of its own (a restart took it). `counts`: the replies to go by.
+fn unread_reports(messages: &[Value], counts: impl Fn(&Value) -> bool) -> std::collections::HashSet<String> {
+    let at: HashMap<&str, (usize, bool)> =
+        messages.iter().enumerate().filter(|(_, m)| m["info"]["role"] == "user").filter_map(|(i, m)| Some((m["info"]["id"].as_str()?, (i, m["info"]["meta"]["auto"] == true)))).collect();
+    let asked = |r: &Value| r["info"]["parentID"].as_str().map(|p| at.get(p).copied());
+    let by_auto = |r: &Value| match asked(r) {
+        Some(a) => a.is_some_and(|(_, auto)| auto),
+        None => r["info"]["meta"]["folded"] != true, // (from before replies named their message; the inbox's stubs are folded)
     };
-    messages.iter().rposition(|m| m["info"]["role"] == "assistant" && read(m) && counts(m)).map_or(0, |i| i + 1)
+    let reply = |r: &Value| r["info"]["role"] == "assistant" && counts(r);
+    let from = messages.iter().rposition(|r| reply(r) && by_auto(r)).map_or(0, |i| i + 1);
+    // (where its reply stands, where its own message does)
+    let ran: Vec<(usize, usize)> = messages.iter().enumerate().skip(from).filter(|(_, r)| reply(r) && ended_run(r)).map(|(j, r)| (j, asked(r).flatten().map_or(j, |(i, _)| i))).collect();
+    let waits = |i: usize, m: &Value| {
+        let meta = &m["info"]["meta"];
+        m["info"]["role"] == "user" && !is_compaction(m) && meta["auto"] == true && meta["gave_way"] != false && meta["inbox"] != true && meta["digest"].is_null() && meta["retired"].is_null()
+            && (meta["gave_way"] == true || !ran.iter().any(|(j, own)| *j > i && *own > i))
+    };
+    messages.iter().enumerate().skip(from).filter(|(i, m)| waits(*i, m)).filter_map(|(_, m)| m["info"]["id"].as_str().map(String::from)).collect()
 }
 
 /// The same fix for the brain's own engine (the agent loop sends the stored history, 12-02): THIS
@@ -7733,13 +7776,16 @@ fn turn_view(history: &[Value], turn_id: &str, auto: bool) -> Vec<Value> {
         return history.to_vec();
     };
     let user = |m: &Value| m["info"]["role"] == "user" && !is_compaction(m);
-    let waiting = reports_wait_from(history, |_| true);
-    let waits = |i: usize, m: &Value| user(m) && (m["info"]["meta"]["gave_way"] == true || (i >= waiting && m["info"]["meta"]["auto"] == true));
+    let unread = unread_reports(history, |_| true);
+    let waits = |m: &Value| {
+        let meta = &m["info"]["meta"];
+        user(m) && if meta["auto"] == true { m["info"]["id"].as_str().is_some_and(|i| unread.contains(i)) } else { meta["gave_way"] == true }
+    };
     let (mut view, mut own) = (Vec::with_capacity(history.len()), Vec::new());
     for (i, m) in history.iter().enumerate() {
         if i == at || (auto && i > at && user(m) && m["info"]["meta"]["auto"] == true) {
             own.push(m.clone());
-        } else if auto || (i < at && !waits(i, m)) || !user(m) {
+        } else if auto || (i < at && !waits(m)) || !user(m) {
             view.push(m.clone());
         }
         // (else: an owner turn, and a message stored after its own that waits for its own turn)
